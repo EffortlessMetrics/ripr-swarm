@@ -85,11 +85,11 @@ Aggregate `complete` requires every catalog identity exactly once with terminal
 
 ## Test Mapping
 
-- `crates/ripr/src/app/repair_attempt_closeout_matrix.rs::tests::repair_attempt_closeout_matrix_catalog_has_twenty_five_scenarios`
-- `crates/ripr/src/app/repair_attempt_closeout_matrix.rs::tests::repair_attempt_closeout_matrix_slice_one_exercises_normal_use_rows`
-- `crates/ripr/src/app/repair_attempt_closeout_matrix.rs::tests::repair_attempt_closeout_matrix_json_and_markdown_agree_on_aggregate`
-- `crates/ripr/src/app/repair_attempt_closeout_matrix.rs::tests::repair_attempt_closeout_matrix_unexercised_rows_stay_missing_evidence`
-- `crates/ripr/src/app/repair_attempt_closeout_matrix.rs::tests::explicit_store_resolver_matches_manifest_store`
+- `crates/ripr/src/app/repair_attempt_closeout_matrix/tests.rs::repair_attempt_closeout_matrix_catalog_has_twenty_five_scenarios`
+- `crates/ripr/src/app/repair_attempt_closeout_matrix/tests.rs::repair_attempt_closeout_matrix_slice_one_exercises_normal_use_rows`
+- `crates/ripr/src/app/repair_attempt_closeout_matrix/tests.rs::repair_attempt_closeout_matrix_json_and_markdown_agree_on_aggregate`
+- `crates/ripr/src/app/repair_attempt_closeout_matrix/tests.rs::repair_attempt_closeout_matrix_unexercised_rows_stay_missing_evidence`
+- `crates/ripr/src/app/repair_attempt_closeout_matrix/tests.rs::explicit_store_resolver_matches_manifest_store`
 
 ## Implementation Mapping
 

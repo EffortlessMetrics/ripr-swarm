@@ -122,7 +122,7 @@ Input parameters:
 | Input | Required? | Purpose |
 | --- | --- | --- |
 | Language | required | Preview language under review, initially `typescript` or `python` in the command surface; JavaScript remains preview and requires an explicit future packet or adapter-family scope before promotion review. |
-| Candidate class | required | Evidence class under review, for example `boundary_gap`. |
+| Candidate class | required | Evidence class under review, for example `boundary_gap`. A plain label of 1-64 letters, digits, `_` or `-`; anything else is refused before any report is written, because the label names the default output files. |
 | Evidence receipts | optional | Explicit artifact for fixture coverage, static limits, false-positive review, calibration, baseline behavior, waiver/suppression behavior, rollback, and generated CI posture. Missing receipts block promotion. |
 
 ## Outputs
@@ -427,6 +427,17 @@ Preview boundary protection:
   history ledgers.
 
 ## Test Mapping
+
+`ripr policy preview-promote` resolves the workspace root the way `ripr check` does when `--root` is
+omitted, and writes the default and relative `--out` / `--out-md` paths under
+that root, never the invocation directory (#18181). Supplied input paths are
+read as typed.
+
+- `crates/ripr/tests/cli_smoke/root_anchored_outputs.rs::policy_report_commands_anchor_outputs_to_the_resolved_root` (#18181)
+- `crates/ripr/src/output/policy_preview_promotion/tests.rs::preview_promotion_default_typescript_is_blocked`
+- `crates/ripr/src/output/policy_preview_promotion/tests.rs::preview_promotion_default_python_is_blocked`
+- `crates/ripr/src/output/policy_preview_promotion/tests.rs::preview_promotion_partial_evidence_remains_blocked`
+- `crates/ripr/src/output/policy_preview_promotion/tests.rs::preview_promotion_complete_evidence_stays_advisory_until_later_policy`
 
 Implementation includes:
 

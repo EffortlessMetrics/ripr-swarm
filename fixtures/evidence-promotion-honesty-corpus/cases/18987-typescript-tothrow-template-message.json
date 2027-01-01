@@ -1,0 +1,37 @@
+{
+  "id": "typescript_tothrow_template_message",
+  "language": "typescript",
+  "tier": "pure",
+  "source_fixture": "fixtures/typescript_tothrow_template_message",
+  "vector": "substitution_free_template_message_reads_as_its_string",
+  "probe_family": "error_path",
+  "assertions": [
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "exposed"
+    },
+    {
+      "type": "expected_oracle",
+      "kind": "exact_error_variant",
+      "strength": "strong"
+    },
+    {
+      "type": "expected_related_test",
+      "name": "throws on multi-char",
+      "file": "tests/trimEnd.test.ts",
+      "line": 8,
+      "kind": "exact_error_variant",
+      "strength": "strong"
+    }
+  ]
+}

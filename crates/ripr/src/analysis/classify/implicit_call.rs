@@ -26,6 +26,8 @@
 //! test must spell (`Display`, `Debug`, `PartialEq`, `Hash`, `Clone`,
 //! `Default`, `FromStr`, serde) keeps its own rules.
 
+mod returned_value;
+
 use super::gap_admission::{is_ignored, withhold_gap};
 use super::related_tests::{
     expr_ending_at_has_type, impl_self_type_name, inherent_receiver_call_resolves,
@@ -109,7 +111,11 @@ pub(in crate::analysis) fn withhold_implicit_call_gap(
     index: &RustIndex,
     pre_cap_syntax_only: Option<bool>,
 ) -> bool {
-    if finding.static_limit_kind.is_some()
+    // A chain through a caller ripr could not follow says nothing about the
+    // value a test gets from a function (#22116).
+    let unfollowed_caller =
+        finding.static_limit_kind == Some(StaticLimitKind::RustTransitiveReachUnresolved);
+    if (finding.static_limit_kind.is_some() && !unfollowed_caller)
         || !matches!(
             finding.class,
             ExposureClass::WeaklyExposed | ExposureClass::ReachableUnrevealed
@@ -156,25 +162,52 @@ pub(in crate::analysis) fn withhold_implicit_call_gap(
     if trait_is_shadowed(owner, &self_type, index, kind) {
         return false;
     }
-    let judged: Vec<String> = index
-        .tests()
-        .iter()
-        .filter(|test| !is_ignored(test) && test_makes_implicit_call(test, owner, &self_type, kind))
-        .take(JUDGED_TEST_LIMIT)
-        .map(|test| {
-            format!(
-                "`{}` ({}:{})",
-                test.name,
-                test.file.display().to_string().replace('\\', "/"),
-                test.start_line
-            )
-        })
-        .collect();
+    let describe = |test: &TestFact| {
+        format!(
+            "`{}` ({}:{})",
+            test.name,
+            test.file.display().to_string().replace('\\', "/"),
+            test.start_line
+        )
+    };
+    let mut judged: Vec<String> = if unfollowed_caller {
+        Vec::new()
+    } else {
+        index
+            .tests()
+            .iter()
+            .filter(|test| {
+                !is_ignored(test) && test_makes_implicit_call(test, owner, &self_type, kind)
+            })
+            .take(JUDGED_TEST_LIMIT)
+            .map(describe)
+            .collect()
+    };
+    let mut gets_it = "names";
+    // Running a comparison is not enough to notice a changed boundary, so a
+    // changed condition stays a gap (#22116).
+    if judged.is_empty()
+        && finding.probe.family != ProbeFamily::Predicate
+        && let ImplicitCall::Syntax(trait_name) = kind
+    {
+        gets_it = "gets a value of type";
+        judged = index
+            .call_identity_memos
+            .returned_value_tests
+            .get_or_build(&owner.id.0, || {
+                returned_value::ReturnedValue::of(owner, &self_type, trait_name, index)
+                    .map_or_else(Vec::new, |value| value.tests(JUDGED_TEST_LIMIT))
+            })
+            .iter()
+            .filter_map(|position| index.tests().get(*position))
+            .map(describe)
+            .collect();
+    }
     if judged.is_empty() {
         return false;
     }
     let next_step = format!(
-        "{} names `{self_type}` and {}, and ripr does not follow that call to `{}`, so it does not report a gap. Check that an assertion in that test would fail if `{}` returned the wrong value; add a test only if none does.",
+        "{} {gets_it} `{self_type}` and {}, and ripr does not follow that call to `{}`, so it does not report a gap. Check that an assertion in that test would fail if `{}` returned the wrong value; add a test only if none does.",
         judged.join(", "),
         kind.advice(&owner.name),
         owner.name,
@@ -514,7 +547,10 @@ fn impl_self_type_is_unqualified(owner_id: &str) -> bool {
         .rsplit_once(" for ")
         .map_or(impl_body, |(_, ty)| ty);
     let bare = self_ty.trim_start_matches('&').trim();
-    !bare.is_empty() && bare.chars().all(|ch| ch.is_alphanumeric() || ch == '_')
+    !bare.is_empty()
+        && bare
+            .chars()
+            .all(|ch| crate::analysis::name_letter::is_settled_name_letter(ch) || ch == '_')
 }
 
 /// How the language reaches the owner without a call that names it.
@@ -589,6 +625,12 @@ fn test_makes_implicit_call(
     }
 }
 
+// Files [`trait_is_shadowed`] masked on this thread.
+#[cfg(test)]
+thread_local! {
+    static TRAIT_DECLARATION_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Whether the owner's trait is not the one the implicit call reaches. A
 /// dispatch trait is shadowed when it is declared more than once in the
 /// workspace or another impl of it for the same self type defines the same
@@ -619,10 +661,15 @@ fn trait_is_shadowed(
     let declarations: usize = index
         .files()
         .values()
+        // Masking blanks bytes in place, so a file that never spells the name
+        // declares no such trait and is not masked (#11613).
+        .filter(|file| file.source.contains(short_name))
         .map(|file| {
+            #[cfg(test)]
+            TRAIT_DECLARATION_SCANS.with(|scans| scans.set(scans.get() + 1));
             let masked = crate::analysis::extract::mask_comments_and_strings(&file.source);
             let tokens: Vec<&str> = masked
-                .split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+                .split(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))
                 .filter(|token| !token.is_empty())
                 .collect();
             tokens
@@ -687,7 +734,8 @@ fn binary(code: &str, op: char) -> bool {
     code.match_indices(op).any(|(at, _)| {
         let before = code[..at].trim_end().chars().next_back();
         let after = code[at + 1..].chars().next();
-        before.is_some_and(|ch| ch.is_alphanumeric() || matches!(ch, '_' | ')' | ']'))
+        before
+            .is_some_and(|ch| crate::analysis::is_name_letter(ch) || matches!(ch, '_' | ')' | ']'))
             && after != Some(op)
             && after != Some('=')
             && !code[..at].ends_with(op)
@@ -728,7 +776,7 @@ fn indexes(code: &str) -> bool {
         code[..at]
             .chars()
             .next_back()
-            .is_some_and(|ch| ch.is_alphanumeric() || matches!(ch, '_' | ')' | ']'))
+            .is_some_and(|ch| crate::analysis::is_name_letter(ch) || matches!(ch, '_' | ')' | ']'))
     })
 }
 
@@ -750,7 +798,8 @@ fn not_operator(code: &str) -> bool {
     code.match_indices('!').any(|(at, _)| {
         let after = code[at + 1..].chars().next();
         let before = code[..at].chars().next_back();
-        after != Some('=') && !before.is_some_and(|ch| ch.is_alphanumeric() || ch == '_')
+        after != Some('=')
+            && !before.is_some_and(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
     })
 }
 
@@ -923,11 +972,9 @@ pub(in crate::analysis) fn operator_positions(
 
 /// Whether the nearest non-space character before `at` ends an operand.
 fn operand_char_before(code: &str, at: usize) -> bool {
-    code[..at]
-        .trim_end()
-        .chars()
-        .next_back()
-        .is_some_and(|ch| ch.is_alphanumeric() || matches!(ch, '_' | ')' | ']' | '}'))
+    code[..at].trim_end().chars().next_back().is_some_and(|ch| {
+        crate::analysis::is_name_letter(ch) || matches!(ch, '_' | ')' | ']' | '}')
+    })
 }
 
 /// The `Self` operand ending just before byte `end`.
@@ -937,7 +984,7 @@ fn operand_before(code: &str, end: usize, ty: &str) -> Operand {
     }
     let head = code[..end].trim_end();
     let token_start = head
-        .rfind(|ch: char| !(ch.is_alphanumeric() || matches!(ch, '_' | '.')))
+        .rfind(|ch: char| !(crate::analysis::is_name_letter(ch) || matches!(ch, '_' | '.')))
         .map_or(0, |i| {
             i + head[i..].chars().next().map_or(1, char::len_utf8)
         });
@@ -987,7 +1034,7 @@ fn operand_after(code: &str, start: usize, ty: &str) -> Operand {
     let rest = rest.strip_prefix('&').map_or(rest, str::trim_start);
     let rest = rest.strip_prefix("mut ").map_or(rest, str::trim_start);
     let path_len = rest
-        .find(|ch: char| !(ch.is_alphanumeric() || matches!(ch, '_' | ':' | '.')))
+        .find(|ch: char| !(crate::analysis::is_name_letter(ch) || matches!(ch, '_' | ':' | '.')))
         .unwrap_or(rest.len());
     let path = &rest[..path_len];
     if is_literal_token(path) {
@@ -1124,7 +1171,7 @@ pub(in crate::analysis) fn result_is_used(code: &str, at: usize) -> bool {
         .strip_prefix("mut ")
         .map_or(pattern, str::trim_start);
     let len = pattern
-        .find(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+        .find(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))
         .unwrap_or(pattern.len());
     let name = &pattern[..len];
     // `let Money(v) = ..` and `let P { x } = ..` bind names after the head.
@@ -1205,7 +1252,7 @@ fn calls_any_method(code: &str) -> bool {
     code.match_indices('.').any(|(dot, _)| {
         let rest = &code[dot + 1..];
         let len = rest
-            .find(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+            .find(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))
             .unwrap_or(rest.len());
         len > 0
             && !rest.starts_with(|ch: char| ch.is_ascii_digit())
@@ -1233,7 +1280,7 @@ fn ident_before(code: &str, end: usize) -> Option<&str> {
     let start = head
         .char_indices()
         .rev()
-        .find(|(_, ch)| !(ch.is_alphanumeric() || *ch == '_'))
+        .find(|(_, ch)| !(crate::analysis::is_name_letter(ch) || *ch == '_'))
         .map_or(0, |(i, ch)| i + ch.len_utf8());
     let name = &head[start..];
     let preceded_by_dot = head[..start].trim_end().ends_with('.');
@@ -1246,9 +1293,7 @@ fn method_call_dots(code: &str, name: &str) -> Vec<usize> {
         .filter_map(|(at, _)| {
             let before = code[..at].trim_end();
             let rest = code[at + name.len()..].trim_start();
-            let whole = at == 0
-                || !code.as_bytes()[at - 1].is_ascii_alphanumeric()
-                    && code.as_bytes()[at - 1] != b'_';
+            let whole = at == 0 || !crate::analysis::is_name_byte_at(code.as_bytes(), at - 1);
             (whole && before.ends_with('.') && (rest.starts_with('(') || rest.starts_with("::<")))
                 .then(|| before.len() - 1)
         })
@@ -1377,6 +1422,104 @@ pub(super) struct HiddenImpls {
     trait_defaults: std::collections::BTreeMap<String, std::collections::BTreeSet<String>>,
     /// Trait names of blanket impls (`impl<T: Bound> Trait for T`).
     blanket_traits: std::collections::BTreeSet<String>,
+    /// Macro calls that write the items of a blanket impl (the impl's trait,
+    /// the macro, the words of its arguments).
+    blanket_macro_calls: Vec<(String, String, std::collections::BTreeSet<String>)>,
+    /// Every `macro_rules!`/`macro` definition, by macro name.
+    macro_definitions: std::collections::BTreeMap<String, Vec<MacroDefinition>>,
+    /// Item-level invocations (macro name, words of the arguments).
+    item_macro_invocations: Vec<(String, std::collections::BTreeSet<String>)>,
+    /// Macro calls in associated-item position of an impl or a trait
+    /// (`impl Square { area!(); }`): the impl's self type, the macro, the
+    /// words of its arguments. A trait body, and a self type that is not one
+    /// plain name, read as "", which stands for any type.
+    /// The second field is the trait the impl implements or the trait whose
+    /// body holds the call ("" for an inherent impl).
+    impl_macro_calls: Vec<(String, String, String, std::collections::BTreeSet<String>)>,
+    /// Names the workspace declares as a `struct`, `enum` or `union`. Any
+    /// other self-type name (an alias, a renamed import, a type a macro
+    /// declares) may stand for a declared type.
+    declared_types: std::collections::BTreeSet<String>,
+    /// Names a `type` alias or a `use .. as` rename declares anywhere. Names
+    /// are read without scope, so a self-type name found here may stand for
+    /// another type even when a `struct` of that name exists in some module.
+    renamed_types: std::collections::BTreeSet<String>,
+    /// How many workspace traits declare each trait name. Names are read
+    /// without paths, so `Measure` and `other::Measure` share one count.
+    trait_declarations: std::collections::BTreeMap<String, usize>,
+    /// Names of workspace traits that declare type or const parameters
+    /// (`trait Measure<T = u8>`); an impl may name one without arguments.
+    generic_traits: std::collections::BTreeSet<String>,
+}
+
+/// What one macro definition's own text can put into its expansion.
+#[derive(Default)]
+struct MacroDefinition {
+    words: std::collections::BTreeSet<String>,
+    /// Names of the macros its text invokes.
+    invokes: Vec<String>,
+    /// It names a function, or the macro it invokes, by a metavariable
+    /// (`fn $name`, `$callback!(..)`), so its text does not list the method
+    /// names it can write.
+    opaque: bool,
+}
+
+impl MacroDefinition {
+    fn read(text: &str) -> Self {
+        let bytes = text.as_bytes();
+        let mut definition = Self {
+            words: words_of(text).into_iter().map(String::from).collect(),
+            ..Self::default()
+        };
+        for (at, _) in text.match_indices("fn") {
+            let whole =
+                !text[..at].ends_with(is_word_char) && !text[at + 2..].starts_with(is_word_char);
+            if whole && text[at + 2..].trim_start().starts_with('$') {
+                definition.opaque = true;
+            }
+        }
+        for (bang, _) in text.match_indices('!') {
+            if !text[bang + 1..].trim_start().starts_with(['(', '[', '{']) {
+                continue;
+            }
+            let before = text[..bang].trim_end();
+            let spaced = before.len() != bang;
+            // A combining mark continues an identifier and is not a word
+            // character here, so the name starts after the whole character.
+            let start = before
+                .char_indices()
+                .rev()
+                .find(|&(_, ch)| !is_word_char(ch))
+                .map_or(0, |(at, ch)| at + ch.len_utf8());
+            let name = &before[start..];
+            // A name that ends in a character this scanner does not read as
+            // part of a word (`cafe\u{301}!()`) is an invocation it cannot name.
+            if name.is_empty() && before.ends_with(|ch: char| !ch.is_ascii()) {
+                definition.opaque = true;
+                continue;
+            }
+            // `if !(a)` and `return !{ .. }` negate; a bare `!(` has no name.
+            if name.is_empty() || (spaced && NEGATION_HEADS.contains(&name)) {
+                continue;
+            }
+            if start > 0 && bytes[start - 1] == b'$' {
+                definition.opaque = true;
+            } else if name != "macro_rules" {
+                definition.invokes.push(name.to_string());
+            }
+        }
+        definition
+    }
+}
+
+/// Keywords an expression-position `!(`, `![` or `!{` can follow after a
+/// space, where the `!` negates and invokes nothing.
+const NEGATION_HEADS: &[&str] = &[
+    "if", "while", "return", "match", "in", "else", "break", "yield", "move",
+];
+
+fn is_word_char(ch: char) -> bool {
+    crate::analysis::is_name_letter(ch) || ch == '_'
 }
 
 /// Macros of `std`/`core` that expand to expressions or diagnostics, never to
@@ -1463,6 +1606,13 @@ impl HiddenImpls {
             // write an `impl` (#10625).
             if node.kind() == SyntaxKind::FN {
                 self.read_body_macros(&node);
+                // An impl in a function body applies everywhere, and it can
+                // be written under a name that body aliases or imports.
+                for inner in node.descendants() {
+                    if let Some(name) = renamed_name(&inner) {
+                        self.renamed_types.insert(plain_name(name.text()));
+                    }
+                }
                 walk.skip_subtree();
                 continue;
             }
@@ -1470,13 +1620,50 @@ impl HiddenImpls {
                 continue;
             };
             match &item {
-                ast::Item::Struct(it) => self.read_derives(it, it.name()),
-                ast::Item::Enum(it) => self.read_derives(it, it.name()),
-                ast::Item::Union(it) => self.read_derives(it, it.name()),
+                ast::Item::Struct(it) => {
+                    self.note_declared_type(it.name());
+                    self.read_derives(it, it.name());
+                }
+                ast::Item::Enum(it) => {
+                    self.note_declared_type(it.name());
+                    self.read_derives(it, it.name());
+                }
+                ast::Item::Union(it) => {
+                    self.note_declared_type(it.name());
+                    self.read_derives(it, it.name());
+                }
+                ast::Item::TypeAlias(_) | ast::Item::Use(_) => {
+                    for inner in item.syntax().descendants() {
+                        if let Some(name) = renamed_name(&inner) {
+                            self.renamed_types.insert(plain_name(name.text()));
+                        }
+                    }
+                }
                 ast::Item::MacroRules(_) | ast::Item::MacroDef(_) => {
                     self.read_macro_definition(item.syntax());
                 }
-                ast::Item::Trait(it) => self.read_trait_defaults(it),
+                ast::Item::Trait(it) => {
+                    self.read_trait_defaults(it);
+                    // A macro can write a provided method any implementor
+                    // inherits, so it is read for every type.
+                    let trait_name = it
+                        .name()
+                        .map(|name| name.text().to_string())
+                        .unwrap_or_default();
+                    // `r#Measure` and `Measure` name one trait.
+                    *self
+                        .trait_declarations
+                        .entry(plain_name(&trait_name))
+                        .or_default() += 1;
+                    if it.generic_param_list().is_some_and(|params| {
+                        params
+                            .generic_params()
+                            .any(|param| !matches!(param, ast::GenericParam::LifetimeParam(_)))
+                    }) {
+                        self.generic_traits.insert(plain_name(&trait_name));
+                    }
+                    self.read_assoc_macro_calls(it.assoc_item_list(), "", &trait_name);
+                }
                 ast::Item::MacroCall(call) => {
                     // Expression and statement macros (`assert_eq!`) are not items.
                     let at_item_level = item.syntax().parent().is_some_and(|parent| {
@@ -1489,7 +1676,9 @@ impl HiddenImpls {
                         let text = masked_text(tokens.syntax());
                         let words = words_of(&text);
                         if let Some(name) = macro_call_name(call) {
-                            self.item_macro_sites.push((name, words.is_empty()));
+                            self.item_macro_sites.push((name.clone(), words.is_empty()));
+                            self.item_macro_invocations
+                                .push((name, words.iter().map(|word| word.to_string()).collect()));
                         }
                         self.item_macro_words
                             .extend(words.into_iter().map(String::from));
@@ -1497,6 +1686,7 @@ impl HiddenImpls {
                 }
                 ast::Item::Impl(imp) => {
                     self.read_blanket_impl(imp);
+                    self.read_impl_macro_calls(imp);
                     self.read_body_macros(imp.syntax());
                     walk.skip_subtree();
                 }
@@ -1520,6 +1710,10 @@ impl HiddenImpls {
             if writes_impl {
                 self.impl_macro_names.insert(name.clone());
             }
+            self.macro_definitions
+                .entry(name.clone())
+                .or_default()
+                .push(MacroDefinition::read(&text));
             self.defined_macros.insert(name);
         }
     }
@@ -1606,6 +1800,63 @@ impl HiddenImpls {
         }
     }
 
+    fn note_declared_type(&mut self, name: Option<ast::Name>) {
+        if let Some(name) = name {
+            self.declared_types.insert(plain_name(name.text()));
+        }
+    }
+
+    /// Whether `name` is a declared `struct`, `enum` or `union` that no alias
+    /// or renamed import also uses as a name.
+    fn names_only_a_declared_type(&self, name: &str) -> bool {
+        self.declared_types.contains(name) && !self.renamed_types.contains(name)
+    }
+
+    /// Whether an alias or renamed import takes `name`.
+    fn renames(&self, name: &str) -> bool {
+        self.renamed_types.contains(name)
+    }
+
+    /// Macro calls that write associated items of an impl. The arguments need
+    /// not name the type: the impl block supplies it.
+    fn read_impl_macro_calls(&mut self, imp: &ast::Impl) {
+        let self_type = imp
+            .self_ty()
+            .and_then(referent_type_name)
+            .unwrap_or_default();
+        let trait_name = imp
+            .trait_()
+            .and_then(|t| referent_trait_name(&t))
+            .unwrap_or_default();
+        self.read_assoc_macro_calls(imp.assoc_item_list(), &self_type, &trait_name);
+    }
+
+    fn read_assoc_macro_calls(
+        &mut self,
+        items: Option<ast::AssocItemList>,
+        self_type: &str,
+        trait_name: &str,
+    ) {
+        let Some(items) = items else {
+            return;
+        };
+        for item in items.assoc_items() {
+            if let ast::AssocItem::MacroCall(call) = item {
+                let words = call
+                    .token_tree()
+                    .map(|tokens| masked_text(tokens.syntax()))
+                    .map(|text| words_of(&text).into_iter().map(String::from).collect())
+                    .unwrap_or_default();
+                self.impl_macro_calls.push((
+                    self_type.to_string(),
+                    trait_name.to_string(),
+                    macro_call_name(&call).unwrap_or_default(),
+                    words,
+                ));
+            }
+        }
+    }
+
     /// A trait impl whose self type is one of its own generic parameters
     /// (`impl<T: Into<i64>> Wide for T`, also through `&T`, `&'a mut T` or a
     /// raw pointer) records the methods it defines.
@@ -1626,15 +1877,34 @@ impl HiddenImpls {
         if !generic {
             return;
         }
-        if let Some(trait_name) = imp.trait_().and_then(|t| referent_trait_name(&t)) {
-            self.blanket_traits.insert(trait_name);
+        let trait_name = imp.trait_().and_then(|t| referent_trait_name(&t));
+        if let Some(trait_name) = &trait_name {
+            self.blanket_traits.insert(trait_name.clone());
         }
         if let Some(items) = imp.assoc_item_list() {
             for item in items.assoc_items() {
-                if let ast::AssocItem::Fn(f) = item
-                    && let Some(name) = f.name()
-                {
-                    self.blanket_methods.insert(name.text().to_string());
+                match item {
+                    ast::AssocItem::Fn(f) => {
+                        if let Some(name) = f.name() {
+                            self.blanket_methods.insert(name.text().to_string());
+                        }
+                    }
+                    // `impl<T: Buf> Buf for &mut T { forward!(); }`: the
+                    // methods are not listed. An unnamed trait or macro reads
+                    // as "", which matches no trait and no definition.
+                    ast::AssocItem::MacroCall(call) => {
+                        let words = call
+                            .token_tree()
+                            .map(|tokens| masked_text(tokens.syntax()))
+                            .map(|text| words_of(&text).into_iter().map(String::from).collect())
+                            .unwrap_or_default();
+                        self.blanket_macro_calls.push((
+                            trait_name.clone().unwrap_or_default(),
+                            macro_call_name(&call).unwrap_or_default(),
+                            words,
+                        ));
+                    }
+                    _ => {}
                 }
             }
         }
@@ -1651,6 +1921,176 @@ impl HiddenImpls {
             || self.item_macro_words.contains(self_type)
             || self.blanket_default_defines(name)
             || self.unresolved_macro_may_write_impl(self_type)
+    }
+
+    /// [`Self::may_define`] for a method call on a value of `self_type` that
+    /// `owner_trait`'s impl for it would otherwise take. It reads two sources
+    /// by what they can write, not only by the type they mention:
+    ///
+    /// - a workspace macro that names the type counts only when its
+    ///   expansion can hold a `fn name` (see [`Self::macro_may_write_fn`]),
+    ///   so `fmt_impl!(Debug, BytesMut)` says nothing about `advance_mut`;
+    /// - a blanket impl whose items a macro writes counts when that macro can
+    ///   write a `fn name`, unless it implements `owner_trait` itself: one
+    ///   trait's method selects its impl by the receiver's type, and
+    ///   coherence keeps a blanket impl of that trait from covering a type
+    ///   with its own impl.
+    ///
+    /// A macro call in associated-item position counts by the same reading,
+    /// whatever its arguments name: in an impl for the type, in an impl whose
+    /// self type is not a declared type (it may be an alias of this one), and
+    /// in a trait body, whose provided methods any implementor inherits.
+    ///
+    /// Every other source answers as in [`Self::may_define`].
+    fn may_define_method(&self, self_type: &str, name: &str, owner_trait: &str) -> bool {
+        self.may_define_method_sources(self_type, name, owner_trait, true)
+    }
+
+    /// The unindexed part of [`Self::may_define_method`]. Written methods in
+    /// blanket impls and trait defaults are omitted: a caller resolving one
+    /// indexed method already reads those rows itself and fails closed on the
+    /// receiver evidence they carry. Derives, macro expansions, macro-written
+    /// blanket items and unreadable source remain invisible to that read.
+    fn may_define_unindexed_method(&self, self_type: &str, name: &str, owner_trait: &str) -> bool {
+        self.may_define_method_sources(self_type, name, owner_trait, false)
+    }
+
+    fn may_define_method_sources(
+        &self,
+        self_type: &str,
+        name: &str,
+        owner_trait: &str,
+        include_indexed_blanket_sources: bool,
+    ) -> bool {
+        // A trait name stands for the owner's trait only when no other
+        // workspace trait shares it: `other::Measure` records `Measure` too.
+        // A raw identifier (`r#Measure`) names the same trait as the plain one.
+        let owner_trait = plain_name(owner_trait);
+        let is_the_owner_trait = |recorded: &str| {
+            plain_name(recorded) == owner_trait
+                && self.trait_declarations.get(&owner_trait).copied() == Some(1)
+        };
+        self.unreadable_source
+            || (include_indexed_blanket_sources && self.blanket_methods.contains(name))
+            || self
+                .blanket_macro_calls
+                .iter()
+                .any(|(blanket, macro_name, words)| {
+                    !is_the_owner_trait(blanket)
+                        && (words.contains(name)
+                            || self.macro_may_write_fn(
+                                macro_name,
+                                name,
+                                &mut std::collections::BTreeSet::new(),
+                            ))
+                })
+            || self
+                .derives
+                .get(self_type)
+                .is_some_and(|d| d.unreadable || d.methods.contains(name))
+            || (include_indexed_blanket_sources && self.blanket_default_defines(name))
+            || self.unresolved_macro_may_write_impl(self_type)
+            || self.macro_naming_type_may_write_fn(self_type, name)
+            || self
+                .impl_macro_calls
+                .iter()
+                .any(|(impl_type, in_trait, macro_name, words)| {
+                    // The owner's trait has one impl per type and the owner
+                    // overrides its provided method, so its other impls and
+                    // its own body write nothing this receiver runs.
+                    (impl_type == self_type
+                        || (!is_the_owner_trait(in_trait)
+                            && (impl_type.is_empty()
+                                || !self.names_only_a_declared_type(impl_type))))
+                        && (words.contains(name)
+                            || self.macro_may_write_fn(
+                                macro_name,
+                                name,
+                                &mut std::collections::BTreeSet::new(),
+                            ))
+                })
+    }
+
+    /// Whether a macro whose definition or item-level invocation names
+    /// `self_type`, or a name some alias or renamed import gives a type, can
+    /// write a `fn name`. `type Tile = Square;` lets `impl Tile { .. }`
+    /// written by a macro add methods to `Square` without naming it, and the
+    /// alias's target is not read, so every aliased name counts.
+    fn macro_naming_type_may_write_fn(&self, self_type: &str, name: &str) -> bool {
+        let names_the_type = |words: &std::collections::BTreeSet<String>| {
+            words.contains(self_type)
+                || self.renamed_types.iter().any(|alias| words.contains(alias))
+        };
+        let defined_with_type = self
+            .macro_definitions
+            .iter()
+            .filter(|(_, definitions)| {
+                definitions
+                    .iter()
+                    .any(|definition| names_the_type(&definition.words))
+            })
+            .map(|(macro_name, _)| macro_name.as_str());
+        let invoked_with_type = self
+            .item_macro_invocations
+            .iter()
+            .filter(|(_, words)| names_the_type(words))
+            .map(|(macro_name, _)| macro_name.as_str());
+        let mut seen = std::collections::BTreeSet::new();
+        defined_with_type
+            .chain(invoked_with_type)
+            .any(|macro_name| self.macro_may_write_fn(macro_name, name, &mut seen))
+    }
+
+    /// Whether an expansion of `macro_name` can hold the identifier `name`,
+    /// which a `fn name` needs. The identifier reaches an expansion from the
+    /// definition's own text, from the arguments of an invocation, or from a
+    /// macro the definition invokes. A macro the workspace does not define, a
+    /// definition that names a function or its callee by a metavariable, and
+    /// a non-std macro it invokes that the workspace does not define are not
+    /// readable, so they answer yes.
+    fn macro_may_write_fn<'a>(
+        &'a self,
+        macro_name: &'a str,
+        name: &str,
+        seen: &mut std::collections::BTreeSet<&'a str>,
+    ) -> bool {
+        if !seen.insert(macro_name) {
+            return false;
+        }
+        let Some(definitions) = self.macro_definitions.get(macro_name) else {
+            return true;
+        };
+        if definitions
+            .iter()
+            .any(|definition| definition.opaque || definition.words.contains(name))
+        {
+            return true;
+        }
+        let passed_by_an_invocation = self
+            .item_macro_invocations
+            .iter()
+            .chain(&self.body_macro_sites)
+            .any(|(invoked, words)| invoked == macro_name && words.contains(name))
+            || self.macro_definitions.values().flatten().any(|definition| {
+                definition.words.contains(name)
+                    && definition
+                        .invokes
+                        .iter()
+                        .any(|invoked| invoked == macro_name)
+            });
+        if passed_by_an_invocation {
+            return true;
+        }
+        definitions
+            .iter()
+            .flat_map(|definition| &definition.invokes)
+            .any(|invoked| {
+                if self.macro_definitions.contains_key(invoked) {
+                    self.macro_may_write_fn(invoked, name, seen)
+                } else {
+                    !is_std_expression_macro(invoked)
+                }
+            })
     }
 
     /// A workspace trait with a default body for `name` that a blanket impl
@@ -1717,7 +2157,7 @@ fn masked_text(node: &ra_ap_syntax::SyntaxNode) -> String {
 }
 
 fn words_of(text: &str) -> Vec<&str> {
-    text.split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+    text.split(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))
         .filter(|word| !word.is_empty())
         .collect()
 }
@@ -1764,12 +2204,89 @@ fn unindexed_impl_may_define(owner: &FunctionSummary, index: &RustIndex) -> bool
         .may_define(&self_type, owner.name.as_str())
 }
 
+/// [`unindexed_impl_may_define`] for a method call on a value of the owner's
+/// self type, where `owner` is `owner_trait`'s impl method for that type.
+/// Macros and macro-written blanket impls are read by what they can write
+/// (`HiddenImpls::may_define_method`); every other source answers alike.
+pub(super) fn unindexed_impl_may_take_method_call(
+    owner: &FunctionSummary,
+    owner_trait: &str,
+    index: &RustIndex,
+) -> bool {
+    let Some(self_type) = impl_self_type_name(&owner.id.0) else {
+        return true;
+    };
+    index
+        .call_identity_memos
+        .hidden_impls(index)
+        .may_define_method(
+            &self_type,
+            owner.name.strip_prefix("r#").unwrap_or(&owner.name),
+            owner_trait,
+        )
+}
+
+/// Whether an unindexed source may define `name` on `self_type` when no
+/// owner-trait exemption applies. Method-resolution evidence for an indexed
+/// method uses this broader form: even a macro-written override in the same
+/// trait impl would make the indexed row the wrong method to trust.
+pub(super) fn unindexed_method_may_take_call(
+    self_type: &str,
+    name: &str,
+    index: &RustIndex,
+) -> bool {
+    index
+        .call_identity_memos
+        .hidden_impls(index)
+        .may_define_unindexed_method(self_type, name.strip_prefix("r#").unwrap_or(name), "")
+}
+
+/// Whether the workspace declares a `struct`, `enum` or `union` of this name
+/// and no alias or renamed import of this name. A self-type name that fails
+/// either half may stand for another type: names are read without scope.
+pub(super) fn workspace_declares_type(name: &str, index: &RustIndex) -> bool {
+    index
+        .call_identity_memos
+        .hidden_impls(index)
+        .names_only_a_declared_type(name)
+}
+
+/// Whether a type alias or renamed import in the workspace takes this name.
+/// An impl written for such a name may be an impl for any type, including a
+/// generic type's other instantiation (`type Tile = Square<u16>;`).
+pub(super) fn workspace_renames_type(name: &str, index: &RustIndex) -> bool {
+    index.call_identity_memos.hidden_impls(index).renames(name)
+}
+
+/// Whether a workspace trait of this name declares a type or const
+/// parameter. A default (`trait Measure<T = u8>`) lets an impl name the
+/// trait with no arguments while a sibling impl names other ones.
+pub(super) fn workspace_trait_is_generic(name: &str, index: &RustIndex) -> bool {
+    index
+        .call_identity_memos
+        .hidden_impls(index)
+        .generic_traits
+        .contains(&plain_name(name))
+}
+
+/// The name a `type` alias or a `use .. as` rename at this node declares.
+fn renamed_name(node: &ra_ap_syntax::SyntaxNode) -> Option<ast::Name> {
+    ast::TypeAlias::cast(node.clone())
+        .and_then(|alias| alias.name())
+        .or_else(|| ast::Rename::cast(node.clone()).and_then(|rename| rename.name()))
+}
+
+/// An identifier without a raw `r#` prefix.
+fn plain_name(name: &str) -> String {
+    name.strip_prefix("r#").unwrap_or(name).to_string()
+}
+
 /// Whether the test body brings another item in under the impl type's name, by
 /// a `use` or a local `type`, `struct`, `enum`, `trait` or `union`. A path
 /// through that name may then name a different type (`use crate::other::Money;
 /// Money::add(..)`), so no path call of it is attributed to this impl.
 fn rebinds_type_name(code: &str, self_type: &str) -> bool {
-    let word = |ch: char| ch.is_alphanumeric() || ch == '_';
+    let word = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
     let whole =
         |at: usize, len: usize| !code[..at].ends_with(word) && !code[at + len..].starts_with(word);
     let imports = code.match_indices("use").any(|(at, _)| {
@@ -1801,7 +2318,7 @@ fn rebinds_type_name(code: &str, self_type: &str) -> bool {
 /// text inside `stringify!` (never evaluated) are not a call of this impl and
 /// leave the test syntax-only (#10551).
 fn calls_by_type_path(code: &str, name: &str, owner: &TypePathOwner) -> bool {
-    let word = |ch: char| ch.is_alphanumeric() || ch == '_';
+    let word = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
     let self_type = owner.self_type.as_str();
     if rebinds_type_name(code, self_type) {
         return false;
@@ -1896,288 +2413,4 @@ fn trait_path_names_owner(trait_path: &str, owner: &TypePathOwner) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn operator_syntax_is_read_per_trait() {
-        assert!(uses_syntax_of("Add", "Money(2) + Money(3)"));
-        assert!(!uses_syntax_of("Add", "Money(2) - Money(3)"));
-        assert!(uses_syntax_of("Neg", "let _ = -Money(1);"));
-        assert!(!uses_syntax_of("Neg", "let f = |m| -> u32 { 1 };"));
-        assert!(!uses_syntax_of("Neg", "x -= 1;"));
-        assert!(uses_syntax_of("Not", "!flag"));
-        assert!(!uses_syntax_of("Not", "assert_eq!(a, b); assert!(a != b);"));
-        assert!(uses_syntax_of("Index", "table[2]"));
-        assert!(uses_syntax_of("Drop", "fn t() { { let _g = Guard; } }"));
-        assert!(!uses_syntax_of(
-            "Drop",
-            "fn t() { assert_eq!(Guard.id(), 1); }"
-        ));
-        assert!(uses_syntax_of("BitAnd", "a & b"));
-        assert!(!uses_syntax_of("BitAnd", "let r = &flags; a && b"));
-        assert!(uses_syntax_of("BitOr", "a | b"));
-        assert!(!uses_syntax_of("BitOr", "v.iter().map(|x| x)"));
-        assert!(!uses_syntax_of("Index", "let v = vec![1, 2];"));
-        assert!(uses_syntax_of("Index", "table[2]"));
-        assert!(!uses_syntax_of("Mul", "*r"));
-    }
-
-    #[test]
-    fn operator_positions_find_operators_not_lookalikes() {
-        let binary = |code: &str, op: &str| operator_positions(code, op, true).len();
-        let unary = |code: &str, op: &str| operator_positions(code, op, false).len();
-        assert_eq!(binary("Money(2) + Money(3)", "+"), 1);
-        assert_eq!(binary("x += 1", "+"), 0);
-        assert_eq!(binary("a && b", "&"), 0);
-        assert_eq!(binary("&x", "&"), 0);
-        assert_eq!(binary("fn f() -> u32 { 1 }", "-"), 0);
-        assert_eq!(binary("a - b", "-"), 1);
-        assert_eq!(unary("let n = -Money(1);", "-"), 1);
-        assert_eq!(unary("a != b", "!"), 0);
-        assert_eq!(unary("assert!(x)", "!"), 0);
-        assert_eq!(unary("let f = !flag;", "!"), 1);
-        // A closure's pipes are not a bitwise or, and offsets survive blanking.
-        let code = "let f = |x| x; a | b";
-        let sites = operator_positions(code, "|", true);
-        assert_eq!(sites.len(), 1);
-        assert_eq!(&code[sites[0].at..sites[0].at + 1], "|");
-    }
-
-    #[test]
-    fn a_receiver_is_a_plain_name_only() {
-        assert_eq!(ident_before("tile.area()", 4), Some("tile"));
-        assert_eq!(ident_before("self.tile.area()", 9), None);
-        assert_eq!(ident_before("shapes[0].area()", 9), None);
-        // A multi-byte character before the name is a boundary, not a panic.
-        let code = "x→tile.area()";
-        assert_eq!(
-            ident_before(code, code.find('.').unwrap_or(0)),
-            Some("tile")
-        );
-    }
-
-    #[test]
-    fn operands_are_bound_other_or_unknown() {
-        let before = |code: &str| operand_before(code, code.find(" +").unwrap_or(0), "Money");
-        assert!(before("Money(2) + 1") == Operand::Bound);
-        // The unary operand of `-Money(1).0` is the field, not the `Money`.
-        let after = |code: &str| operand_after(code, 1, "Money");
-        assert!(after("-Money(1)") == Operand::Bound);
-        assert!(after("-Money(1).0") == Operand::Unknown);
-        assert!(after("-Money { v: 1 }.v") == Operand::Unknown);
-        assert!(after("-Money(1)?") == Operand::Unknown);
-        assert!(before("1 + 2") == Operand::Other);
-        assert!(before("2.5 + 1.0") == Operand::Other);
-        assert!(before("let t = Tile(1); t + t") == Operand::Other);
-        assert!(before("let m = Money(1); m + m") == Operand::Bound);
-        // A helper's return value, a constant, a field and a name with no
-        // `let` are not typed, so none can rule the impl out.
-        assert!(before("let m = money(1); m + m") == Operand::Unknown);
-        assert!(before("Money::ZERO + 1") == Operand::Unknown);
-        assert!(before("m.0 + 1") == Operand::Unknown);
-        assert!(before("total + 1") == Operand::Unknown);
-        // A constructor-named call says nothing about the type it returns.
-        assert!(before("let v = Factory::new(); v + v") == Operand::Unknown);
-        assert!(before("let v: Tile = make(); v + v") == Operand::Other);
-        // A name bound twice may be the outer value at the use.
-        assert!(before("let m = Money(1); { let m = Tile(1); } m + m") == Operand::Unknown);
-        assert!(before("let t = Tile(1); for t in ts { t + t }") == Operand::Unknown);
-        // A tighter operator before the token takes the operand first.
-        assert!(before("let a = Tile(1); Money(2) * 3 + a") == Operand::Unknown);
-        assert!(before("let t = Tile(1); x * t + 1") == Operand::Unknown);
-        assert!(before("assert_eq!(1 + 2, 3)") == Operand::Other);
-        // A postfix `[` or `?` on a bare name takes the operand first.
-        assert!(after("-t[0]") == Operand::Unknown);
-        assert!(after("!t?") == Operand::Unknown);
-        // A literal can be the primitive `Self` of `impl Mul<Money> for f64`.
-        assert!(operand_before("2.0 * x", 3, "f64") == Operand::Unknown);
-        assert!(operand_after("-2.0", 1, "f64") == Operand::Unknown);
-        // A match arm that destructures the name rebinds it.
-        assert!(before("let t = Tile(1); match p { Foo { a: t } => t + t }") == Operand::Unknown);
-        assert!(
-            before("let t = Tile(1); match p { Some(t) if c => t + t, _ => 0 }")
-                == Operand::Unknown
-        );
-    }
-
-    #[test]
-    fn iteration_is_any_method_call_or_loop() {
-        assert!(iterates("for n in Countdown(3) {}"));
-        assert!(iterates("Countdown(3).any(|n| n == 3)"));
-        assert!(iterates("it.next_back()"));
-        assert!(iterates("it.len()"));
-        assert!(iterates("Vec::from_iter(c)"));
-        assert!(iterates("Iterator::next(&mut c)"));
-        assert!(!iterates("assert_eq!(Countdown(3).0, 3);"));
-        assert!(!iterates("let v = 1.5; assert_eq!(v, 1.5);"));
-    }
-
-    #[test]
-    fn assignment_operators_mutate_their_operand() {
-        let code = "let mut acc = Money(0); let _ = acc += Money(1); assert_eq!(acc, Money(1));";
-        assert!(binds_impl_value(code, "AddAssign", "Money"));
-        let code = "let mut acc = Money(0); let _ = acc + Money(1); assert_eq!(1, 1);";
-        assert!(!binds_impl_value(code, "Add", "Money"));
-    }
-
-    #[test]
-    fn a_result_is_used_unless_discarded() {
-        let used = |code: &str| result_is_used(code, code.find(" +").unwrap_or(0));
-        assert!(used("assert_eq!(a + b, c);"));
-        assert!(used("let t = a + b; assert_eq!(t, c);"));
-        assert!(used("acc = acc + b; assert_eq!(acc, c);"));
-        assert!(used("let (x, y) = (a + b, 1);"));
-        assert!(used("let t = P { v: 1 } + P { v: 2 }; assert_eq!(t, c);"));
-        assert!(used("let Money(v) = a + b; assert_eq!(v, 5);"));
-        assert!(used("let P { x } = p + q; assert_eq!(x, 5);"));
-        assert!(!used("let _ = a + b; assert_eq!(1, 1);"));
-        assert!(!used("let _unused = a + b; assert_eq!(1, 1);"));
-        assert!(!used("let _ = P { v: 1 } + P { v: 2 };"));
-    }
-
-    #[test]
-    fn method_calls_need_a_dot_receiver_and_a_whole_name() {
-        assert!(calls_method_named("shapes[0].area()", "area"));
-        assert!(calls_method_named("s\n    .area ()", "area"));
-        assert!(calls_method_named("s.area::<u32>()", "area"));
-        assert!(!calls_method_named("area(&s)", "area"));
-        assert!(!calls_method_named("s.areas()", "area"));
-        assert!(!calls_method_named("s.total_area()", "area"));
-        assert!(!calls_method_named("s.area", "area"));
-    }
-
-    #[test]
-    fn type_path_calls_need_the_owner_type_and_a_whole_name() {
-        let path_owner = |sole_method| TypePathOwner {
-            self_type: "Money".into(),
-            trait_name: "Add".into(),
-            sole_method,
-            trait_unique: true,
-            trait_args: None,
-        };
-        assert!(calls_by_type_path(
-            "Money::add(a, b)",
-            "add",
-            &path_owner(true)
-        ));
-        assert!(calls_by_type_path(
-            "Money::add::<u8>(a, b)",
-            "add",
-            &path_owner(true)
-        ));
-        assert!(calls_by_type_path(
-            "<Money as Add>::add(a, b)",
-            "add",
-            &path_owner(true)
-        ));
-        // A module-qualified path may name another module's `Money`; stay
-        // conservative and leave the test syntax-only.
-        assert!(!calls_by_type_path(
-            "crate::Money::add(a, b)",
-            "add",
-            &path_owner(true)
-        ));
-        assert!(!calls_by_type_path(
-            "Other::add(a, b)",
-            "add",
-            &path_owner(true)
-        ));
-        assert!(!calls_by_type_path(
-            "MyMoney::add(a, b)",
-            "add",
-            &path_owner(true)
-        ));
-        assert!(!calls_by_type_path(
-            "Money::address(a)",
-            "add",
-            &path_owner(true)
-        ));
-        assert!(!calls_by_type_path("Money::add", "add", &path_owner(true)));
-        assert!(!calls_by_type_path(
-            "<Other as Add>::add(a, b)",
-            "add",
-            &path_owner(true)
-        ));
-        assert!(!calls_by_type_path("m.add(a)", "add", &path_owner(true)));
-        // Another trait's method of the same name, an inherent method that
-        // wins `Type::name`, and stringified tokens are not this call.
-        assert!(!calls_by_type_path(
-            "<Money as Audit>::add(a, b)",
-            "add",
-            &path_owner(true)
-        ));
-        assert!(!calls_by_type_path(
-            "Money::add(a, b)",
-            "add",
-            &path_owner(false)
-        ));
-        assert!(calls_by_type_path(
-            "<Money as std::ops::Add>::add(a, b)",
-            "add",
-            &path_owner(false)
-        ));
-        assert!(!calls_by_type_path(
-            "stringify!(Money::add(1, 2))",
-            "add",
-            &path_owner(true)
-        ));
-        // Another module's trait of the same name, an import of that trait, and
-        // a second impl of the same trait for the type are not this call.
-        assert!(!calls_by_type_path(
-            "<Money as other::Add>::add(a, b)",
-            "add",
-            &path_owner(true)
-        ));
-        assert!(!calls_by_type_path(
-            "use other::Add; <Money as Add>::add(a, b)",
-            "add",
-            &path_owner(true)
-        ));
-        let mut twice = path_owner(true);
-        twice.trait_unique = false;
-        assert!(!calls_by_type_path(
-            "<Money as Add>::add(a, b)",
-            "add",
-            &twice
-        ));
-        assert!(calls_by_type_path(
-            "<Money as core::ops::Add>::add(a, b)",
-            "add",
-            &path_owner(true)
-        ));
-        // Spelled trait arguments must be the impl header's (#10625).
-        assert!(calls_by_type_path(
-            "<Money as Add<Money>>::add(a, b)",
-            "add",
-            &path_owner(true)
-        ));
-        assert!(!calls_by_type_path(
-            "<Money as Add<i64>>::add(a, b)",
-            "add",
-            &path_owner(true)
-        ));
-        assert!(!calls_by_type_path(
-            "Wrapper<<Money as Add<Money>>::Output>::add(a, b)",
-            "add",
-            &path_owner(true)
-        ));
-        let mut declared = path_owner(true);
-        declared.trait_args = Some("i64".into());
-        assert!(calls_by_type_path(
-            "<Money as core::ops::Add< i64 >>::add(a, 1)",
-            "add",
-            &declared
-        ));
-        assert!(!calls_by_type_path(
-            "<Money as Add<Money>>::add(a, b)",
-            "add",
-            &declared
-        ));
-        assert!(calls_by_type_path(
-            "let _ = stringify!(x); Money::add(1, 2)",
-            "add",
-            &path_owner(true)
-        ));
-    }
-}
+mod tests;

@@ -28,6 +28,7 @@
 //! the verdict to the other rules.
 
 use super::assertion_selection::PythonAssertionFocus;
+use super::boundary::discarded_call::{joined_statement, makes_assertion};
 use super::boundary::{
     PythonOwnerCallValues, literal_value, static_operand, strong_owner_call_values,
     unrebound_constants,
@@ -39,13 +40,13 @@ use super::related_tests::{PythonHiddenCode, PythonRelatedCandidate, python_text
 use super::source_utils::{SourceText, line_for_range_end, line_for_range_start, text_for_range};
 use super::static_limits::has_identifier_boundary;
 use super::{PythonAssertion, PythonOwner, PythonParameter, PythonTest, expr_full_name};
+use crate::analysis::language::python::rustpython_substrate::{Mode, parse};
 use crate::{
     domain::{OracleStrength, OwnerKind, ValueContext},
     value_origins::LocatedValueFact as ValueFact,
 };
 use rustpython_parser::ast::{self, Expr, Mod, Ranged, Stmt};
 use rustpython_parser::text_size::TextSize;
-use rustpython_parser::{Mode, parse};
 
 /// A function body that is one guarded return of literals:
 /// `if <parameter> <op> <operand>: return <then>` then `return <else>`.
@@ -85,14 +86,118 @@ pub(super) struct PythonTermFacts {
     /// function may recurse. Textual and over-approximate (#5491 `missing_input`
     /// withholds on it).
     calls_own_name: bool,
+    /// The owner can run again inside one call: it calls itself, or a
+    /// function of its file that it calls, directly or not, calls it
+    /// (`owner_reentry.rs`,
+    /// #19548). Found per classification from the file's text and the run's
+    /// owners, so it is never stored: a cached fact reads false.
+    #[serde(skip)]
+    runs_again: bool,
+    /// The owner makes no call but a literal's method or an inert builtin
+    /// (`module_callees::calls_opaque_attribute`). A call such as
+    /// `registry.retry(..)`, `type(cls).retry(..)` or `self.store.retry(..)`
+    /// may run project code that calls back into the owner with inputs no
+    /// test names, which neither `module_callees` nor `same_class_callees`
+    /// records (#19501). False by default and in facts
+    /// read from an older cache, so a consumer fails closed.
+    #[serde(default)]
+    attribute_calls_closed: bool,
     /// The function's text holds no `return` and no `yield` as code, so a
     /// call's result is never a value the body computed (the implicit `None`,
     /// or a coroutine/wrapper the call returns before the body runs). Textual
     /// and over-approximate: a nested or bare `return` makes it false.
     returns_no_value: bool,
+    /// The start line of the first top-level body statement that mentions
+    /// each parameter as code. A parameter no statement mentions is absent,
+    /// and facts read from an older cache carry none.
+    #[serde(default)]
+    first_mention_lines: Vec<(String, usize)>,
+    /// For a nested function whose name the module binds to something that
+    /// cannot run it: the module-level names that can (`module_namesake.rs`,
+    /// #21882).
+    #[serde(default)]
+    pub(super) module_namesake_reach: Option<Vec<String>>,
+    /// The bare name this function hands its own parameters to: it is
+    /// undecorated, synchronous and nothing but `return name(p1, .., pn)`
+    /// with every parameter in order, literals aside (#21491, #22645).
+    #[serde(default)]
+    forwards_to: Option<ForwardedCall>,
+}
+
+/// The one call a pure forwarder makes (#21491).
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(super) struct ForwardedCall {
+    pub(super) callee: String,
+    /// How many leading parameters are passed by position. The rest are passed
+    /// by keyword under their own names (`size=size`).
+    pub(super) positional: usize,
+    /// The literals it adds of its own: `return name(size, 3)` (#22645).
+    #[serde(default)]
+    pub(super) fixed: Vec<FixedArgument>,
+}
+
+/// A literal a pure forwarder passes beside its parameters (#22645).
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(super) struct FixedArgument {
+    /// The keyword, or `None` for a positional argument.
+    pub(super) name: Option<String>,
+    /// The position, for one without a keyword.
+    pub(super) at: usize,
+    /// The Python text of the literal.
+    pub(super) value: String,
+}
+
+/// The text of a number, a bool, `None` or a plain string.
+fn literal_text(value: &Expr) -> Option<String> {
+    let number = |value: &Expr| match value {
+        Expr::Constant(constant) => match &constant.value {
+            ast::Constant::Int(number) => Some(number.to_string()),
+            ast::Constant::Float(number) if number.is_finite() => Some(format!("{number:?}")),
+            _ => None,
+        },
+        _ => None,
+    };
+    match value {
+        Expr::UnaryOp(unary) if matches!(unary.op, ast::UnaryOp::USub) => {
+            number(&unary.operand).map(|number| format!("-{number}"))
+        }
+        Expr::Constant(constant) => match &constant.value {
+            ast::Constant::None => Some("None".to_string()),
+            ast::Constant::Bool(true) => Some("True".to_string()),
+            ast::Constant::Bool(false) => Some("False".to_string()),
+            ast::Constant::Str(text)
+                if text.chars().all(|ch| {
+                    (ch.is_ascii_graphic() || ch == ' ') && !matches!(ch, '"' | '\\')
+                }) =>
+            {
+                Some(format!("\"{text}\""))
+            }
+            _ => number(value),
+        },
+        _ => None,
+    }
 }
 
 impl PythonTermFacts {
+    /// The start line of the first top-level body statement that mentions
+    /// `name`: before it, the body cannot have changed the object the caller
+    /// passed (#16203).
+    pub(super) fn first_mention_line(&self, name: &str) -> Option<usize> {
+        self.first_mention_lines
+            .iter()
+            .find(|(parameter, _)| parameter == name)
+            .map(|(_, line)| *line)
+    }
+
+    pub(super) fn forwards_to(&self) -> Option<&ForwardedCall> {
+        self.forwards_to.as_ref()
+    }
+
+    pub(super) fn with_forwards_to(mut self, call: Option<ForwardedCall>) -> Self {
+        self.forwards_to = call;
+        self
+    }
+
     pub(super) fn returns_no_value(&self) -> bool {
         self.returns_no_value
     }
@@ -104,6 +209,37 @@ impl PythonTermFacts {
     pub(super) fn with_calls_own_name(mut self, calls: bool) -> Self {
         self.calls_own_name = calls;
         self
+    }
+
+    pub(super) fn with_run_again(mut self) -> Self {
+        self.runs_again = true;
+        self
+    }
+
+    /// The owner can run again inside one test call, by recursion or through
+    /// a function of its file, with arguments no test call spells. The
+    /// strong test calls are then not every input its changed line sees
+    /// (#19548). Narrower than `calls_own_name`, which also counts
+    /// `super().name(` and a call on another receiver.
+    pub(super) fn runs_beyond_test_calls(&self) -> bool {
+        self.runs_again
+    }
+
+    pub(super) fn calls_opaque_attribute(&self) -> bool {
+        !self.attribute_calls_closed
+    }
+
+    pub(super) fn with_calls_opaque_attribute(mut self, calls: bool) -> Self {
+        self.attribute_calls_closed = !calls;
+        self
+    }
+
+    /// Count statement bindings in the parsed body, including repeated names
+    /// in compound suites. Parameters are excluded. An opaque scope has no
+    /// count, and expression-level bindings still need their own check.
+    pub(super) fn body_binding_count(&self, name: &str) -> Option<usize> {
+        let bound = self.bound_names.as_ref()?;
+        Some(bound.iter().filter(|bound| bound.as_str() == name).count())
     }
 
     /// Whether the body never rebinds this parameter (and has no scope the
@@ -123,18 +259,22 @@ impl PythonTermFacts {
 
 /// The rule 20 facts of a function owner.
 pub(super) fn term_facts(
-    source: &str,
+    source: &SourceText<'_>,
     body: &[Stmt],
     parameters: &[PythonParameter],
     owner_text: &str,
     wrapped: bool,
-    // Synchronous, with every decorator `@classmethod` or `@staticmethod`.
+    // Every decorator is `@classmethod` or `@staticmethod`.
     binding_only: bool,
 ) -> PythonTermFacts {
     let bound_names = body_bound_names(body);
+    // The outer async declaration changes how a caller obtains the return
+    // value. It does not rebind a parameter inside the function.
+    let async_signature = owner_text.strip_prefix("async");
+    let scope_text = async_signature.unwrap_or(owner_text);
     let opaque_scope = ["lambda", "for", "async", "await", ":="]
         .into_iter()
-        .any(|keyword| code_mentions(owner_text, keyword));
+        .any(|keyword| code_mentions(scope_text, keyword));
     let stable_parameters = match (&bound_names, opaque_scope) {
         (Some(bound), false) => parameters
             .iter()
@@ -159,18 +299,157 @@ pub(super) fn term_facts(
         }
         _ => None,
     };
+    // The statement texts once: the scan below reads each of them for every
+    // parameter. A statement the scan must refuse is found once too, since
+    // that reading costs a pass over the statement.
+    let statement_texts: Vec<String> = body
+        .iter()
+        .map(|statement| text_for_range(source, statement.range()))
+        .collect();
+    let statement_unreadable: Vec<bool> = statement_texts
+        .iter()
+        .map(|text| code_may_fold_a_name(text) || code_reader_stops_short(text))
+        .collect();
+    let first_mention_lines = parameters
+        .iter()
+        .filter_map(|parameter| {
+            // #16221: Python NFKC-normalises identifiers, so a raw spelling
+            // match can miss a prior use (`K` for `K`). A non-ASCII character
+            // in code may spell the parameter under such a normalization or a
+            // confusable, so abstain for that parameter; non-ASCII string
+            // data or comment text cannot name it.
+            if !parameter.name.chars().all(crate::analysis::folds_to_itself) {
+                return None;
+            }
+            let mut first = None;
+            for ((statement, text), unreadable) in
+                body.iter().zip(&statement_texts).zip(&statement_unreadable)
+            {
+                // A statement the text reader stops short of hides every
+                // later mention in it: reading on would take a later line
+                // for the parameter's first mention.
+                if *unreadable {
+                    return None;
+                }
+                if code_mentions(text, &parameter.name) {
+                    let line = line_for_range_start(source, statement.range());
+                    first = Some((parameter.name.clone(), line));
+                    break;
+                }
+            }
+            first
+        })
+        .collect();
     PythonTermFacts {
         may_yield: super::mentions_python_name(owner_text, "yield"),
         guarded_return: (!wrapped)
             .then(|| guarded_return(source, body, parameters))
             .flatten(),
-        stable_parameters,
+        // Existing call-site propagation only models synchronous callers.
+        stable_parameters: if async_signature.is_some() {
+            Vec::new()
+        } else {
+            stable_parameters
+        },
         bound_names,
         returned_parameter,
         calls_own_name: false,
+        runs_again: false,
+        attribute_calls_closed: false,
         returns_no_value: code_mention_count(owner_text, "return") == 0
             && code_mention_count(owner_text, "yield") == 0,
+        first_mention_lines,
+        module_namesake_reach: None,
+        forwards_to: None,
     }
+}
+
+/// The call of a body that is one `return name(p1, .., pn)`, a docstring
+/// aside, where `p1 .. pn` are all of `args`, plain and without defaults, in
+/// order. A parameter may be passed under its own name (`size=size`), and the
+/// result may be held in a local first (`out = name(size)`, `return out`).
+/// Literals may follow the parameters or stand under a keyword
+/// (`name(size, 3)`, `name(size, limit=3)`, #22645).
+pub(super) fn forwarded_call(args: &ast::Arguments, body: &[Stmt]) -> Option<ForwardedCall> {
+    let plain = args.posonlyargs.is_empty()
+        && args.kwonlyargs.is_empty()
+        && args.vararg.is_none()
+        && args.kwarg.is_none()
+        && args.args.iter().all(|arg| arg.default.is_none());
+    let body = match body {
+        [Stmt::Expr(docstring), rest @ ..]
+            if matches!(
+                docstring.value.as_ref(),
+                Expr::Constant(constant) if matches!(constant.value, ast::Constant::Str(_))
+            ) =>
+        {
+            rest
+        }
+        body => body,
+    };
+    let (held, returned) = match body {
+        [Stmt::Return(returned)] => (None, returned),
+        [Stmt::Assign(held), Stmt::Return(returned)] => (Some(held), returned),
+        _ => return None,
+    };
+    let returned = returned.value.as_deref()?;
+    let value = match held {
+        None => returned,
+        Some(held) => match (held.targets.as_slice(), returned) {
+            ([Expr::Name(target)], Expr::Name(returned)) if target.id == returned.id => {
+                held.value.as_ref()
+            }
+            _ => return None,
+        },
+    };
+    let Expr::Call(call) = value else {
+        return None;
+    };
+    let Expr::Name(callee) = call.func.as_ref() else {
+        return None;
+    };
+    let own = |value: &Expr, parameter: &ast::ArgWithDefault| matches!(value, Expr::Name(name) if name.id == parameter.def.arg);
+    let handed = call
+        .args
+        .iter()
+        .zip(&args.args)
+        .take_while(|(argument, parameter)| own(argument, parameter))
+        .count();
+    let (positional, named) = args.args.split_at_checked(handed)?;
+    let mut fixed = Vec::new();
+    for (at, argument) in call.args.iter().enumerate().skip(handed) {
+        fixed.push(FixedArgument {
+            name: None,
+            at,
+            value: literal_text(argument)?,
+        });
+    }
+    let own_keyword = |keyword: &ast::Keyword| {
+        named.iter().any(|parameter| {
+            keyword.arg.as_ref() == Some(&parameter.def.arg) && own(&keyword.value, parameter)
+        })
+    };
+    for keyword in call.keywords.iter().filter(|keyword| !own_keyword(keyword)) {
+        fixed.push(FixedArgument {
+            name: Some(keyword.arg.as_ref()?.to_string()),
+            at: 0,
+            value: literal_text(&keyword.value)?,
+        });
+    }
+    let handed_on = named.iter().all(|parameter| {
+        call.keywords.iter().any(|keyword| {
+            keyword.arg.as_ref() == Some(&parameter.def.arg) && own(&keyword.value, parameter)
+        })
+    });
+    let own_name = args.args.iter().any(|arg| arg.def.arg == callee.id)
+        || held.is_some_and(|held| {
+            matches!(held.targets.as_slice(), [Expr::Name(target)] if target.id == callee.id)
+        });
+    (plain && handed_on && !own_name).then(|| ForwardedCall {
+        callee: callee.id.to_string(),
+        positional: positional.len(),
+        fixed,
+    })
 }
 
 /// Whether `text` holds `token` as code, not in a string, docstring or
@@ -179,9 +458,29 @@ fn code_mentions(text: &str, token: &str) -> bool {
     code_mention_count(text, token) > 0
 }
 
+/// Whether `text` holds a character outside strings and comments that does not
+/// fold to itself: it may spell an identifier in code, and Python may
+/// normalize it onto another name (`K` is `K`), so a raw-text scan cannot
+/// safely read past it (#16221).
+fn code_may_fold_a_name(text: &str) -> bool {
+    let mut hidden = PythonHiddenCode::new(text);
+    text.char_indices()
+        .any(|(offset, ch)| !crate::analysis::folds_to_itself(ch) && !hidden.hides(offset))
+}
+
+/// Whether `text` holds a single-line f-string whose quote pairing cannot be
+/// followed, or a field of a triple-quoted f-string the reader cannot prove
+/// closed: after it the reader hides the rest of the text, so a mention of
+/// the parameter there is missed. For finding calls a miss withholds; for a
+/// first mention it would let the sort gate fire on a body that reaches the
+/// list before the sorted line (#16203 review).
+fn code_reader_stops_short(text: &str) -> bool {
+    PythonHiddenCode::new(text).hides_unproven_rest()
+}
+
 /// How many times `text` holds `token` as code (see `code_mentions`).
-fn code_mention_count(text: &str, token: &str) -> usize {
-    let is_word = |ch: char| ch.is_alphanumeric() || ch == '_';
+pub(super) fn code_mention_count(text: &str, token: &str) -> usize {
+    let is_word = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
     let word = token.chars().all(is_word);
     let mut hidden = PythonHiddenCode::new(text);
     text.match_indices(token)
@@ -308,31 +607,29 @@ fn changed_call_term<'a>(old_line: &'a str, new_line: &'a str) -> Option<CallTer
     let before = longer.get(..prefix)?.trim_end();
     let after = longer.get(prefix + middle.len()..)?.trim_start();
     let last_word = before
-        .rsplit(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+        .rsplit(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))
         .next()
         .unwrap_or_default();
-    let operand_ends = before
-        .chars()
-        .last()
-        .is_some_and(|ch| ch.is_alphanumeric() || matches!(ch, '_' | ')' | ']' | '"' | '\''))
-        && !matches!(
-            last_word,
-            "return"
-                | "yield"
-                | "in"
-                | "is"
-                | "and"
-                | "or"
-                | "not"
-                | "if"
-                | "else"
-                | "lambda"
-                | "await"
-                | "raise"
-                | "assert"
-                | "del"
-                | "except"
-        );
+    let operand_ends = before.chars().last().is_some_and(|ch| {
+        crate::analysis::is_name_letter(ch) || matches!(ch, '_' | ')' | ']' | '"' | '\'')
+    }) && !matches!(
+        last_word,
+        "return"
+            | "yield"
+            | "in"
+            | "is"
+            | "and"
+            | "or"
+            | "not"
+            | "if"
+            | "else"
+            | "lambda"
+            | "await"
+            | "raise"
+            | "assert"
+            | "del"
+            | "except"
+    );
     // At the end of the line the expression must end too: an open bracket or
     // a `\` continuation can carry a `* 2` on the next line.
     let line_ends_expression =
@@ -347,7 +644,11 @@ fn changed_call_term<'a>(old_line: &'a str, new_line: &'a str) -> Option<CallTer
     let call = term.strip_prefix(['+', '-'])?.trim_start();
     let open = call.find('(')?;
     let callee = &call[..open];
-    if callee.is_empty() || !callee.chars().all(|ch| ch.is_alphanumeric() || ch == '_') {
+    if callee.is_empty()
+        || !callee
+            .chars()
+            .all(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
+    {
         return None;
     }
     let arguments = call[open + 1..].strip_suffix(')')?;
@@ -407,6 +708,8 @@ pub(super) struct PythonTermEvidence {
     pub(super) discriminator: String,
     pub(super) observed_values: Vec<ValueFact>,
     pub(super) reason: String,
+    /// The infection-stage summary the downgrade reports.
+    pub(super) infection: String,
 }
 
 /// Inactive-term evidence for a changed line, or None when the change is not
@@ -517,6 +820,7 @@ pub(super) fn python_inactive_term_evidence(
         .collect::<Vec<_>>()
         .join(" and ");
     Some(PythonTermEvidence {
+        infection: "Related tests reach the changed term, but every strong related test call gives it the value 0.".to_string(),
         discriminator: format!("{} != 0", term.text),
         reason: format!(
             "static evidence gives the changed term `{}` the value 0 in every strong related test call a strong assertion observes ({}; `{}` {branch}), so those calls read the same asserted result with or without it",
@@ -572,10 +876,19 @@ fn call_observation(
     row: &PythonOwnerCallValues,
     no_store: bool,
 ) -> CallObservation {
-    let Some(candidate) = candidate_for_row(related_candidates, row.line) else {
+    let Some(candidate) = candidate_for_row(related_candidates, row) else {
         return CallObservation::Unclear;
     };
     let strong = strong_admitted_assertions(candidate.test, focus);
+    if let Some(statement) = joined_statement(candidate.test, row.line, row.start) {
+        return joined_call_observation(
+            owner,
+            candidate.test,
+            &strong,
+            (row.line, statement),
+            no_store,
+        );
+    }
     if strong.iter().any(|assertion| assertion.line == row.line) {
         return CallObservation::Observed;
     }
@@ -583,14 +896,47 @@ fn call_observation(
         .unwrap_or(CallObservation::Unclear)
 }
 
+/// The same for a call whose `statement` shares its line with others: each is
+/// read as if it had a line of its own (#21506).
+fn joined_call_observation(
+    owner: &PythonOwner,
+    test: &PythonTest,
+    strong: &[&PythonAssertion],
+    (line, statement): (usize, &str),
+    no_store: bool,
+) -> CallObservation {
+    if strong
+        .iter()
+        .any(|assertion| assertion.line == line && makes_assertion(statement, assertion))
+    {
+        return CallObservation::Observed;
+    }
+    let Ok(Mod::Module(module)) = parse(statement, Mode::Module, "<python-joined-call>") else {
+        return CallObservation::Unclear;
+    };
+    if owner_call_count_on_line(statement, owner, test) > 1 {
+        return CallObservation::Unclear;
+    }
+    match module.body.as_slice() {
+        [Stmt::Expr(expr)] if no_store && is_owner_call_expr(&expr.value, owner, test) => {
+            CallObservation::Discarded
+        }
+        // An assertion on the same line stands after the binding it reads.
+        [Stmt::Assign(assign)] => bound_owner_result(assign, owner, test, strong, line - 1),
+        [Stmt::AnnAssign(assign)] => annotated_owner_result(assign, owner, test, strong, line - 1),
+        _ => CallObservation::Unclear,
+    }
+}
+
 fn candidate_for_row<'a>(
     related_candidates: &'a [PythonRelatedCandidate<'a>],
-    line: usize,
+    row: &PythonOwnerCallValues,
 ) -> Option<&'a PythonRelatedCandidate<'a>> {
+    // Tests of two files can stand on the same lines.
     related_candidates.iter().find(|candidate| {
         let start = candidate.test.line;
         let end = start + candidate.test.body_text.lines().count().saturating_sub(1);
-        line >= start && line <= end
+        candidate.test.file == row.file && (start..=end).contains(&row.line)
     })
 }
 
@@ -644,12 +990,7 @@ fn classify_body_call(
             }
         }
         Stmt::Assign(assign) => bound_owner_result(assign, owner, test, strong, row.line),
-        Stmt::AnnAssign(assign) => match (assign.target.as_ref(), assign.value.as_deref()) {
-            (Expr::Name(name), Some(value)) if is_owner_call_expr(value, owner, test) => {
-                later_strong_assertion_reads(strong, row.line, name.id.as_str())
-            }
-            _ => CallObservation::Unclear,
-        },
+        Stmt::AnnAssign(assign) => annotated_owner_result(assign, owner, test, strong, row.line),
         _ => CallObservation::Unclear,
     })
 }
@@ -695,6 +1036,21 @@ fn bound_owner_result(
         return CallObservation::Unclear;
     }
     later_strong_assertion_reads(strong, row_line, name.id.as_str())
+}
+
+fn annotated_owner_result(
+    assign: &ast::StmtAnnAssign,
+    owner: &PythonOwner,
+    test: &PythonTest,
+    strong: &[&PythonAssertion],
+    row_line: usize,
+) -> CallObservation {
+    match (assign.target.as_ref(), assign.value.as_deref()) {
+        (Expr::Name(name), Some(value)) if is_owner_call_expr(value, owner, test) => {
+            later_strong_assertion_reads(strong, row_line, name.id.as_str())
+        }
+        _ => CallObservation::Unclear,
+    }
 }
 
 fn later_strong_assertion_reads(
@@ -743,16 +1099,7 @@ fn owner_call_count_on_line(line: &str, owner: &PythonOwner, test: &PythonTest) 
 }
 
 fn owner_call_names(owner: &PythonOwner, test: &PythonTest) -> Vec<String> {
-    let mut names = vec![owner.name.clone()];
-    names.extend(
-        test.imports
-            .iter()
-            .filter(|import| import.imported == owner.name)
-            .map(|import| import.alias.clone()),
-    );
-    names.sort();
-    names.dedup();
-    names
+    super::boundary::owner_call_names(owner, test, false)
 }
 
 fn return_change_has_no_effect_store(old_line: &str, new_line: &str, owner: &PythonOwner) -> bool {
@@ -771,12 +1118,12 @@ fn return_line_is_value_expression(line: &str) -> bool {
         return false;
     }
     let ident_len = rest
-        .find(|ch: char| !(ch.is_alphanumeric() || ch == '_' || ch == '.'))
+        .find(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_' || ch == '.'))
         .unwrap_or(rest.len());
     ident_len == 0 || !rest[ident_len..].trim_start().starts_with('(')
 }
 
-fn offset_of_line_code(source: &str, line: usize) -> Option<TextSize> {
+pub(super) fn offset_of_line_code(source: &str, line: usize) -> Option<TextSize> {
     if line == 0 {
         return None;
     }
@@ -873,89 +1220,4 @@ fn is_zero(value: &str) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_removed_or_added_additive_call_term_is_read() {
-        let old = "    return {\"total_cents\": total + shipping_fee(subtotal_cents)}";
-        let new = "    return {\"total_cents\": total}";
-        let term = changed_call_term(old, new);
-        assert_eq!(
-            term,
-            Some(CallTerm {
-                callee: "shipping_fee",
-                arguments: vec!["subtotal_cents"],
-                text: "shipping_fee(subtotal_cents)",
-            })
-        );
-        assert_eq!(changed_call_term(new, old), term);
-        assert!(changed_call_term("    return a - fee(x, 2)", "    return a").is_some());
-    }
-
-    #[test]
-    fn a_term_whose_removal_changes_the_rest_of_the_expression_is_not_read() {
-        // Precedence: `x - f(y) * 2` without `- f(y)` is `x * 2`.
-        assert_eq!(
-            changed_call_term("    return x - f(y) * 2", "    return x * 2"),
-            None
-        );
-        // A unary sign is not an additive term.
-        assert_eq!(changed_call_term("    return -f(y)", "    return "), None);
-        // A changed argument is not a removed term.
-        assert_eq!(
-            changed_call_term("    return x + f(y)", "    return x + f(z)"),
-            None
-        );
-        // A method call or a nested call chain is not a bare callee.
-        assert_eq!(
-            changed_call_term("    return x + a.f(y)", "    return x"),
-            None
-        );
-        assert_eq!(
-            changed_call_term("    return x + f(y)(z)", "    return x"),
-            None
-        );
-        // The next line may hold a higher-precedence operator.
-        assert_eq!(
-            changed_call_term("    return (x + f(y)", "    return (x"),
-            None
-        );
-        assert_eq!(
-            changed_call_term("    return x + f(y) \\", "    return x \\"),
-            None
-        );
-        // Inside a string or a comment the term is not code.
-        assert_eq!(
-            changed_call_term("    return \"x + f(y), ok\"", "    return \"x, ok\""),
-            None
-        );
-        assert_eq!(
-            changed_call_term("    return x  # x + f(y)", "    return x  # x"),
-            None
-        );
-        // A default value is read in the enclosing scope.
-        assert_eq!(
-            changed_call_term("def g(x, y=B + f(x)):", "def g(x, y=B):"),
-            None
-        );
-        assert_eq!(changed_call_term("    raise -f(y)", "    raise "), None);
-    }
-
-    #[test]
-    fn a_keyword_in_a_docstring_or_comment_is_not_code() {
-        let text = "def quote(s):\n    \"\"\"Total for an order.\"\"\"\n    # lambda for later\n    return s\n";
-        assert!(!code_mentions(text, "for"));
-        assert!(!code_mentions(text, "lambda"));
-        assert!(code_mentions("    return [s for s in x]\n", "for"));
-        assert!(code_mentions("    return (y := s)\n", ":="));
-        assert!(!code_mentions("    return before\n", "for"));
-    }
-
-    #[test]
-    fn integer_zero_only() {
-        assert!(is_zero("0"));
-        assert!(!is_zero("0.0"));
-        assert!(!is_zero("499"));
-    }
-}
+mod tests;

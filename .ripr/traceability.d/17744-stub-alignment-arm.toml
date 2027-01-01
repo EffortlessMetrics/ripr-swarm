@@ -1,0 +1,9 @@
+# Registers the #17744 alignment-arm stub spec under RIPR-SPEC-0122.
+[[extend]]
+id = "RIPR-SPEC-0122"
+tests = [
+  "crates/ripr/tests/agent_stub_compiles.rs::a_fmt_alignment_arm_stub_selects_its_arm",
+]
+code = [
+  "crates/ripr/src/analysis/test_stub/format_alignment.rs",
+]

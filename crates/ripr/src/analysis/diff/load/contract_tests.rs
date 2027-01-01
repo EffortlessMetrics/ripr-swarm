@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::diff"))]
 //! Regression controls for the Git source-patch contract (#3850).
 
 use super::{load_diff, load_diff_range, load_worktree_diff, run_git_diff_bytes};
@@ -146,10 +147,9 @@ fn source(changed: bool) -> String {
         .collect()
 }
 
-/// Commit two repository paths that only canonical side prefixes keep
-/// distinct: `b/identity.rs` is literally the token the parser strips from a
-/// `+++` marker, so a diff that drops or re-letters the side prefix collapses
-/// that real `b/` directory component onto the sibling `identity.rs` (#4086).
+/// Commit two repository paths where one is literally the other behind a side
+/// prefix: without canonical prefixes `+++ b/identity.rs` names the `b/` file
+/// with the same bytes a prefixed patch uses for `identity.rs` (#4086, #20919).
 fn commit_colliding_identity_paths(repo: &Repo) -> io::Result<()> {
     fs::create_dir_all(repo.root.join("b"))?;
     fs::write(
@@ -229,7 +229,11 @@ fn loaders_ignore_external_diff_helper() -> io::Result<()> {
     repo.config("diff.external", "git --version")?;
     // The pre-repair worktree argv actually invokes this helper. Without
     // this control a broken helper fixture could let the regression pass.
-    let raw = git(&repo.root, &["diff", "--submodule=short", &repo.base])?;
+    // The wrapper turns the helper off, so the control asks for it.
+    let raw = git(
+        &repo.root,
+        &["diff", "--ext-diff", "--submodule=short", &repo.base],
+    )?;
     assert!(raw.contains("git version"));
     assert!(!raw.contains("VALUE_100"));
     let actual = repo.patches()?;
@@ -248,9 +252,10 @@ fn loaders_ignore_textconv_even_when_external_diff_is_disabled() -> io::Result<(
     // shell script, executable permission, or global environment mutation.
     repo.config("diff.audit.textconv", "git --version")?;
     let range = format!("{}...HEAD", repo.base);
+    // The wrapper turns text conversion off, so the control asks for it.
     let raw = git(
         &repo.root,
-        &["diff", "--no-ext-diff", "--unified=0", &range],
+        &["diff", "--no-ext-diff", "--textconv", "--unified=0", &range],
     )?;
     assert!(
         raw.is_empty(),
@@ -349,14 +354,11 @@ fn worktree_loader_keeps_staged_and_unstaged_source_edits() -> io::Result<()> {
 #[test]
 fn loaders_pin_canonical_side_prefixes_against_ambient_diff_config() -> io::Result<()> {
     // #4086 acceptance: `diff.mnemonicPrefix` (and its `diff.noprefix`
-    // sibling) must not change parsed file identity. The parser strips a
-    // fixed `a/`/`b/` side prefix, so either setting rewrites identity:
-    // `diff.noprefix` drops the prefixes, after which the parser's `b/` strip
-    // eats a real `b/` directory component and `b/identity.rs` collapses onto
-    // `identity.rs`; `diff.mnemonicPrefix` re-labels the sides `c/`/`w/`.
-    // Since #15103 the parser reads that mnemonic pair as the canonical one,
-    // so its raw control keeps parsed identity and the pin is shown by the
-    // boundary spelling alone. Both are demonstrated on every loader.
+    // sibling) must not change parsed file identity or the patch ripr hands
+    // on, so every loader pins the `a/`/`b/` side prefixes. The parser reads
+    // both hostile spellings of these files back to the same identity, the
+    // mnemonic pair since #15103 and a prefix-free `b/` directory since
+    // #20919, so each raw control shows the pin by its boundary spelling.
     //
     // `diff.mnemonicPrefix` only rewrites the base-tree-to-worktree
     // comparison that `load_worktree_diff` issues. It does not touch the
@@ -370,27 +372,23 @@ fn loaders_pin_canonical_side_prefixes_against_ambient_diff_config() -> io::Resu
         PathBuf::from("src/lib.rs"),
     ];
 
-    for (setting, value, mutated_boundary, raw_loses_identity) in [
+    for (setting, value, mutated_boundary) in [
         (
             "diff.noprefix",
             "true",
             "diff --git identity.rs identity.rs",
-            true,
         ),
         (
             "diff.mnemonicPrefix",
             "true",
             "diff --git c/identity.rs w/identity.rs",
-            false,
         ),
     ] {
         repo.config(setting, value)?;
 
         // The unpinned control is the exact argv shape the worktree loader
-        // issues. Assert the divergence directly, by parsing the control with
-        // the same production parser and requiring it to lose identity: a
-        // control that merely mentions both paths, or that survives intact,
-        // would leave every assertion below vacuous.
+        // issues. It must present the hostile boundary, or every assertion
+        // below is vacuous, and the parser must still read both files.
         let raw = git(&repo.root, &["diff", &repo.base])?;
         assert!(
             raw.contains(mutated_boundary),
@@ -406,9 +404,8 @@ fn loaders_pin_canonical_side_prefixes_against_ambient_diff_config() -> io::Resu
             .collect();
         raw_paths.sort();
         assert_eq!(
-            raw_paths != canonical_paths,
-            raw_loses_identity,
-            "{setting} raw control parsed to an unexpected identity: {raw_paths:?}"
+            raw_paths, canonical_paths,
+            "{setting} raw control parsed to an unexpected identity"
         );
 
         let [committed, range, worktree] = repo.patches()?;
@@ -799,4 +796,150 @@ fn ambient_rename_detection_config_does_not_change_the_source_patch() -> io::Res
     .map_err(io::Error::other)?;
     assert!(!no_renames.contains("rename from "), "{no_renames}");
     Ok(())
+}
+
+#[test]
+fn ambient_hunk_and_index_config_does_not_change_the_source_patch() -> io::Result<()> {
+    // #15954: each setting below changed the analyzed patch, and with it
+    // `input_identity`, for one range on two machines. One commit carries a
+    // stimulus for each: a reorder that myers and histogram split
+    // differently, an insertion the indent heuristic slides, two inexact
+    // renames, and source files larger than a low big-file threshold.
+    let repo = Repo::new("ambient-hunk-and-index")?;
+    let function = |n: usize, body: usize| format!("pub fn f{n}() -> u8 {{\n    {body}\n}}\n");
+    let reorder = |order: &[usize]| {
+        let bodies = [2, 0, 1, 1, 1];
+        order
+            .iter()
+            .map(|&n| function(n, bodies[n]))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let test_fn = |name: &str, n: u8| format!("#[test]\nfn {name}() {{\n    check({n});\n}}\n");
+    let numbered = |prefix: &str| {
+        (1..=12)
+            .map(|n| format!("pub fn {prefix}_{n}() -> u16 {{ {n}00 }}\n"))
+            .collect::<String>()
+    };
+    fs::write(repo.root.join("src/reorder.rs"), reorder(&[0, 1, 2, 3, 4]))?;
+    fs::write(
+        repo.root.join("src/slide.rs"),
+        format!("{}\n{}", test_fn("a", 1), test_fn("c", 3)),
+    )?;
+    fs::write(repo.root.join("src/one.rs"), numbered("one"))?;
+    fs::write(repo.root.join("src/two.rs"), numbered("two"))?;
+    git(&repo.root, &["add", "."])?;
+    git(&repo.root, &["commit", "--quiet", "-m", "ambient base"])?;
+    let base = git(&repo.root, &["rev-parse", "HEAD"])?.trim().to_string();
+    fs::write(repo.root.join("src/reorder.rs"), reorder(&[1, 3, 4, 0, 2]))?;
+    fs::write(
+        repo.root.join("src/slide.rs"),
+        format!(
+            "{}\n{}\n{}",
+            test_fn("a", 1),
+            test_fn("b", 2),
+            test_fn("c", 3)
+        ),
+    )?;
+    for (old, new, prefix) in [("one", "uno", "one"), ("two", "dos", "two")] {
+        git(
+            &repo.root,
+            &["mv", &format!("src/{old}.rs"), &format!("src/{new}.rs")],
+        )?;
+        fs::write(
+            repo.root.join(format!("src/{new}.rs")),
+            numbered(prefix).replace("{ 700 }", "{ 701 }"),
+        )?;
+    }
+    git(&repo.root, &["add", "."])?;
+    git(&repo.root, &["commit", "--quiet", "-m", "ambient change"])?;
+
+    let range = format!("{base}...HEAD");
+    // The loaders drop the text after a hunk header's closing `@@` (#14230);
+    // cut it from the raw control by this test's own reading.
+    let without_index = |patch: &str| {
+        patch
+            .lines()
+            .filter(|line| !line.starts_with("index "))
+            .map(|line| match line.split_once(" @@ ") {
+                Some((header, _)) if line.starts_with("@@ -") => format!("{header} @@"),
+                _ => line.to_string(),
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let raw_default = git(&repo.root, &["diff", &range])?;
+    assert!(
+        raw_default
+            .lines()
+            .any(|line| line.starts_with("@@ -") && line.contains(" @@ ")),
+        "the default control printed no hunk heading:\n{raw_default}"
+    );
+    let expected = repo_patches(&repo, &base)?;
+    // An unconfigured machine sees the same hunks as the unpinned git
+    // default; only the `index` line length and the hunk heading change.
+    for patch in &expected {
+        assert_eq!(
+            without_index(patch),
+            without_index(&raw_default),
+            "the pins changed default hunks:\n{patch}"
+        );
+    }
+    assert!(
+        raw_default.contains("rename from src/one.rs") && !raw_default.contains("Binary files"),
+        "the default control lost a rename or a text section:\n{raw_default}"
+    );
+    // Full blob ids, whatever the object format.
+    let full = git(&repo.root, &["rev-parse", "HEAD"])?.trim().len();
+    for line in expected[0]
+        .lines()
+        .filter(|line| line.starts_with("index "))
+    {
+        let ids = line["index ".len()..]
+            .split_whitespace()
+            .next()
+            .and_then(|range| range.split_once(".."));
+        assert!(
+            ids.is_some_and(|(old, new)| old.len() == full && new.len() == full),
+            "abbreviated index line {line:?}:\n{}",
+            expected[0]
+        );
+    }
+
+    for (setting, value) in [
+        ("diff.algorithm", "histogram"),
+        ("diff.indentHeuristic", "false"),
+        ("diff.renameLimit", "1"),
+        ("core.bigFileThreshold", "100"),
+        ("core.abbrev", "12"),
+    ] {
+        repo.config(setting, value)?;
+        // The raw control must differ, or the setting does not discriminate.
+        let raw = git(&repo.root, &["diff", &range])?;
+        assert_ne!(
+            raw, raw_default,
+            "{setting}={value} raw control kept the default patch"
+        );
+        let loaders = ["load_diff", "load_diff_range", "load_worktree_diff"];
+        for ((loader, patch), before) in loaders
+            .into_iter()
+            .zip(repo_patches(&repo, &base)?)
+            .zip(&expected)
+        {
+            assert_eq!(
+                &patch, before,
+                "{loader} let {setting}={value} change the source patch"
+            );
+        }
+        git(&repo.root, &["config", "--unset", setting])?;
+    }
+    Ok(())
+}
+
+fn repo_patches(repo: &Repo, base: &str) -> io::Result<[String; 3]> {
+    Ok([
+        load_diff(&repo.root, Some(base), None, Some(GIT_TIMEOUT)).map_err(io::Error::other)?,
+        load_diff_range(&repo.root, base, "HEAD").map_err(io::Error::other)?,
+        load_worktree_diff(&repo.root, Some(base), Some(GIT_TIMEOUT)).map_err(io::Error::other)?,
+    ])
 }

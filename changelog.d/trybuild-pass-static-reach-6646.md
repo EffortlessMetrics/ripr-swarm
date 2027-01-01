@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Rust: trybuild pass files selected by a qualified integration-test runner now contribute static reach from `fn main` assertions; compile-fail stderr pins stay non-oracle (#6646).

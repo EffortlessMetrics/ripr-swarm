@@ -16,7 +16,8 @@ advisory, not runtime mutation results.
 
 ## Install and First Run
 
-Install `EffortlessMetrics.ripr` and open a Rust/Cargo workspace. The released
+Install `EffortlessMetrics.ripr` and open a Rust, Python or TypeScript/JavaScript project (Python and
+TypeScript/JavaScript are preview). The released
 extension uses a compatible `ripr` already on your `PATH` and otherwise
 downloads and caches its matching native server, so you do not need to build
 that server with `cargo install ripr`. A `PATH` binary older than the
@@ -36,17 +37,24 @@ enabled = ["rust", "typescript"]
 
 After changing `enabled`, run **ripr: Restart Server** (or reload the window).
 With no `ripr.toml`, Python auto-enables on Python project markers or
-detectable `.py` files under root `src/` or `tests/`, and TypeScript
-auto-enables on a `tsconfig.json` or `jsconfig.json`, or detectable
-`.ts`/`.tsx` files under `src/` or `tests/`; a `package.json` or JavaScript
-files alone do not enable it.
+detectable `.py` files under root `src/`, `tests/` or `test/`, and TypeScript
+auto-enables on a `tsconfig.json`, `jsconfig.json`, `deno.json` or
+`deno.jsonc`, or detectable `.ts`, `.tsx`, `.mts` or `.cts` files under
+`src/` or `tests/`; a `package.json` or JavaScript files alone do not enable it.
 [Support tiers](https://github.com/EffortlessMetrics/ripr/blob/main/docs/status/SUPPORT_TIERS.md)
 lists per-language conditions.
 
 Open Problems and hover a diagnostic labeled `ripr`. Inspect the changed
-behavior, the missing case or assertion, and the related test. Use the available
-code actions to open that test or copy a brief, then make the test edit in your
-editor.
+behavior, the missing case or assertion, and the related test. With default
+settings, use the code lens to open a related test; the diagnostic's code
+actions copy its context or refresh. To copy a brief, open the test from a code
+action or start a repair, set `ripr.diagnosticProfile` to `full`, run
+**ripr: Refresh Full Analysis**, and use the actions on the added diagnostic.
+Then make the test edit in your editor.
+
+If the status bar reads `ripr: no project found`, the open folder has no project
+file ripr recognizes. Open the project root, or click that item to start anyway
+(a JavaScript project with only `package.json` needs this).
 
 If no diagnostics appear, run `ripr: Show Status`. It shows the selected workspace,
 server, analysis state, and next action. `ripr: Show Output` provides the logs.
@@ -71,6 +79,14 @@ describes that release. A development extension needs a compatible local server
 until matching release assets are available. Do not assume an unreleased server
 can be downloaded.
 
+### Behind a proxy
+
+The managed server download uses VS Code's proxy support: set `http.proxy`
+(or `HTTPS_PROXY` in the environment VS Code starts from), list hosts that
+should go direct in `http.noProxy`, and leave `http.proxySupport` on. The
+download still verifies the archive checksum. If no proxy route works, set
+`ripr.server.path` to a `ripr` binary or install `ripr` on `PATH`.
+
 ## What ripr Does
 
 A test can execute the changed code without checking the behavior that changed.
@@ -88,16 +104,19 @@ explain the classifications used in detailed reports.
 
 ## Repair a gap
 
-In the development extension, `ripr: Start Current Repair` prepares a supported
-repair for the current selection. Read the packet's allowed test files,
+In the development extension, `ripr: Start or Continue Repair` prepares a
+supported repair for the current selection. It needs `ripr.diagnosticProfile`
+set to `full`, a full refresh and committed source changes. After you add the
+test and run it yourself, run the same command to record the static movement.
+Read the packet's allowed test files,
 proposed assertion, verification route, and stop conditions before editing or
 delegating work. A diagnostic alone is not authorization or a complete repair
 route.
 
 Use the copied continuation commands to finish the attempt. The before/after
 receipt records static evidence movement; retain actual test results separately.
-Do not substitute a probe ID from `ripr check` for the repository-scoped seam ID
-required by the repair command.
+`ripr repair` accepts both repository-scoped seam IDs and `probe:` finding IDs
+from `ripr check` (refusing stale or ambiguous IDs rather than guessing).
 
 Follow the [editor repair walkthrough](https://github.com/EffortlessMetrics/ripr-swarm/blob/main/docs/EDITOR_FIRST_RUN_TO_FIRST_RECEIPT.md)
 and [repair recovery](https://github.com/EffortlessMetrics/ripr-swarm/blob/main/docs/REPAIR_ATTEMPT.md)
@@ -117,11 +136,11 @@ with the defaults.
 | `ripr.server.autoDownload` | Download a matching server when needed. | `true` |
 | `ripr.server.version` | Pin a server version. | Empty; match the extension |
 | `ripr.server.downloadBaseUrl` | Use an internal download mirror. | Built-in release location |
-| `ripr.check.mode` | Choose editor analysis mode. | `draft` |
+| `ripr.check.mode` | Choose editor analysis mode. | `inherit`: `ripr.toml`, else `draft` |
 | `ripr.baseRef` | Select the Git comparison base. Empty resolves the repository default branch; set it when that fails. | `""` |
-| `ripr.includeUnchangedTests` | Include unchanged tests as evidence. | `true` |
-| `ripr.seamDiagnostics` | Include repository-scoped diagnostics. | `true` |
-| `ripr.diagnosticProfile` | Show actionable routes or full audit output. | `actionable` |
+| `ripr.includeUnchangedTests` | Include unchanged tests as evidence. | `inherit`: `ripr.toml`, else on |
+| `ripr.seamDiagnostics` | Include repository-scoped diagnostics. Needs `ripr.diagnosticProfile` set to `full`. | `inherit`: `ripr.toml`, else on |
+| `ripr.diagnosticProfile` | Show actionable routes or full audit output. | `inherit`: `ripr.toml`, else `actionable` |
 | `ripr.gitTimeoutMs` | Bound each Git invocation. | `30000` |
 | `ripr.refreshDeadlineMs` | Bound one refresh attempt. | `600000` |
 | `ripr.trace.server` | Configure language-server tracing. | See extension settings |
@@ -130,7 +149,13 @@ with the defaults.
 
 Start with `ripr: Show Status`, `ripr: Show Output`, and
 `ripr: Refresh Full Analysis`. Finding-specific code actions appear on diagnostics.
-The development extension also exposes the following commands:
+The development extension also contributes the following commands. Most are
+hidden from the Command Palette: it lists Restart Server, Refresh Full
+Analysis, Select Workspace Root, Show Output, Show Status, Diagnose Setup, Start
+or Continue Repair, Copy Repair Packet at Cursor, Open Settings and Show Main
+Analysis Limit. Commands that act on one diagnostic (agent commands, test
+brief, suggested assertion, open related test) run from its code actions; assign
+a key in Keyboard Shortcuts to run one of the other hidden commands.
 
 <details>
 <summary>Command reference</summary>
@@ -155,6 +180,7 @@ The development extension also exposes the following commands:
 - `ripr: Start Repair - Copy Repair Command`
 - `ripr: Agent Handoff - Copy Packet Command`
 - `ripr: Agent Handoff - Copy Brief Command`
+- `ripr: Verify After Test - Copy Before Snapshot Command`
 - `ripr: Verify After Test - Copy After Snapshot Command`
 - `ripr: Verify After Test - Copy Verify Command`
 - `ripr: Review Result - Copy Result Record Command`
@@ -173,13 +199,13 @@ The development extension also exposes the following commands:
 
 </details>
 
-Some repair commands appear in the editor context menu for Rust and preview
-languages. `Copy Repair Packet at Cursor` stays at the top level; the remaining
-top-packet copy and inspection commands live behind the **ripr** submenu so the
-context menu stays glanceable. Actions that need a diagnostic payload remain
-code-action-only. Default shortcuts are `Ctrl+Alt+R` for Show Status,
-`Ctrl+Alt+P` for Copy Top Repair Packet, and `Ctrl+Alt+Shift+P` for Copy Repair
-Packet at Cursor; use `Cmd` instead of `Ctrl` on macOS. All are configurable.
+The editor context menu for Rust and preview languages contributes a single
+**ripr** submenu (`Copy Repair Packet at Cursor`, `Show Status`, and
+`Show Main Analysis Limit`) so the top-level context menu stays uncluttered.
+Actions that need a diagnostic payload remain code-action-only. Default
+shortcuts are `Ctrl+Alt+R` for Show Status, `Ctrl+Alt+P` for Copy Top Repair
+Packet, and `Ctrl+Alt+Shift+P` for Copy Repair Packet at Cursor; use `Cmd`
+instead of `Ctrl` on macOS. All are configurable.
 
 ## Preview Limitations
 

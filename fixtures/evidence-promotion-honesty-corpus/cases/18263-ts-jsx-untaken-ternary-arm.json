@@ -1,0 +1,36 @@
+{
+  "id": "typescript_jsx_untaken_ternary_arm",
+  "language": "typescript",
+  "tier": "pure",
+  "source_fixture": "fixtures/typescript_jsx_untaken_ternary_arm",
+  "vector": "jsx_render_without_prop_never_selects_changed_ternary_arm",
+  "probe_family": "return_value",
+  "assertions": [
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "reachable_unrevealed"
+    },
+    {
+      "type": "must_not_emit_repair_packet"
+    },
+    {
+      "type": "expected_finding_owner",
+      "owner": "typescript:app/src/ui/btn.tsx::Btn"
+    },
+    {
+      "type": "expected_oracle",
+      "kind": "exact_value",
+      "strength": "strong"
+    }
+  ]
+}

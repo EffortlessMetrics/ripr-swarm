@@ -127,3 +127,94 @@ Command:
 
 Updated:
 - `expected/human-full.txt`
+
+## Pending — python_dunder_truthiness_foreign_import (11)
+
+Reason:
+RIPR-SPEC-0201: dunder dynamic_dispatch limit makes the reach stage unknown instead of no (#15339)
+
+Command:
+`cargo xtask goldens bless python_dunder_truthiness_foreign_import --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`
+
+## Pending — python_dunder_truthiness_foreign_import (12)
+
+Reason:
+RIPR-SPEC-0201: reach summary names the dunder path for both the dunder owner and its self.-helper variant (#15339 review)
+
+Command:
+`cargo xtask goldens bless python_dunder_truthiness_foreign_import --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
+## Pending — python_dunder_truthiness_foreign_import (13)
+
+Reason:
+RIPR-SPEC-0201 example 8: reach summary says the owner may be reached, not that it is reached (#15339 review)
+
+Command:
+`cargo xtask goldens bless python_dunder_truthiness_foreign_import --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
+## Pending — python_dunder_truthiness_foreign_import (14)
+
+Reason:
+RIPR-SPEC-0122: #15336 unconfirmed-reach note severity, possible-gap State line, legend and Terms glosses
+
+Command:
+`cargo xtask goldens bless python_dunder_truthiness_foreign_import --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
+## Pending — python_dunder_truthiness_foreign_import (15)
+
+Reason:
+RIPR-SPEC-0122: #15336 human-full Terms line stops claiming test reach for weakly_exposed and reachable_unrevealed
+
+Command:
+`cargo xtask goldens bless python_dunder_truthiness_foreign_import --reason "..."`
+
+Updated:
+- `expected/human-full.txt`
+
+## Pending — python_dunder_truthiness_foreign_import (16)
+
+Reason:
+RIPR-SPEC-0311: Python preview findings without a canonical gap name the packet state and Safe next action instead of claiming no gap ID (#17046)
+
+Command:
+`cargo xtask goldens bless python_dunder_truthiness_foreign_import --reason "RIPR-SPEC-0311: Python preview findings without a canonical gap name the packet state and Safe next action instead of claiming no gap ID (#17046)"`
+
+Updated:
+- `expected/human.txt`
+
+## Pending — python_dunder_truthiness_foreign_import (17)
+
+Reason:
+RIPR-SPEC-0238: hosted formatting-only re-bless (renderer prose drift; PR #17185 merge 775a7772cd68208d06e36ba827c2d16b89e3dcd1; run https://github.com/EffortlessMetrics/ripr-swarm/actions/runs/47878954238); note: Evidence legend prints once after the top finding (DX default-output layout); re-bless after main merge 775a7772
+
+Command:
+`cargo xtask goldens bless python_dunder_truthiness_foreign_import --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
+## Pending — python_dunder_truthiness_foreign_import (18)
+
+Reason:
+RIPR-SPEC-0238: formatting-only re-bless; human text names a static limitation in plain words instead of its wire token
+
+Command:
+`cargo xtask goldens bless python_dunder_truthiness_foreign_import --reason "..."`
+
+Updated:
+- `expected/human.txt`
+- `expected/human-full.txt`

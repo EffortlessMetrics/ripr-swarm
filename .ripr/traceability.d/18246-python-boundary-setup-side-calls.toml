@@ -1,0 +1,17 @@
+# Registers the #18246 setup-side boundary-input tests under the Python preview
+# static-facts spec that documents the boundary rule.
+[[extend]]
+id = "RIPR-SPEC-0028"
+tests = [
+  "crates/ripr/src/analysis/language/python/boundary/setup_side/tests.rs::a_module_level_owner_call_withholds_the_boundary_target",
+  "crates/ripr/src/analysis/language/python/boundary/setup_side/tests.rs::a_setup_hook_owner_call_withholds_the_boundary_target",
+  "crates/ripr/src/analysis/language/python/boundary/setup_side/tests.rs::a_same_file_fixture_owner_call_withholds_the_boundary_target",
+  "crates/ripr/src/analysis/language/python/boundary/setup_side/tests.rs::a_helper_or_aliased_owner_call_withholds_the_boundary_target",
+  "crates/ripr/src/analysis/language/python/boundary/setup_side/tests.rs::unreadable_outside_code_withholds_the_boundary_target",
+  "crates/ripr/src/analysis/language/python/boundary/setup_side/tests.rs::setup_code_that_never_names_the_owner_keeps_the_boundary_target",
+  "crates/ripr/src/analysis/language/python/boundary/setup_side/tests.rs::an_observed_boundary_call_still_credits_beside_setup_code",
+]
+fixtures = [
+  "fixtures/python_boundary_setup_side_calls_unread",
+  "fixtures/python_boundary_setup_side_unrelated_control",
+]

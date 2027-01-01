@@ -10,7 +10,7 @@
 //! `evidence_promotion`, and `tests.rs`) compile unchanged.
 
 use crate::no_panic::contains_word;
-use crate::run::{run_output_bytes, run_output_optional, run_output_owned_with_envs};
+use crate::run::{run_output_bytes, run_output_optional};
 use crate::{
     collect_pr_changes, forbidden_static_terms, has_markdown_heading, json_escape, markdown_cell,
     normalize_path, read_text_lossy, ripr_debug_binary, ripr_debug_binary_in,
@@ -22,9 +22,16 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
+mod hidden_block;
+mod human_compaction;
+mod next_step_lift;
 mod observation_tail_return;
 mod preparation;
+mod row_ids;
+mod shared_lines;
 mod transitional;
+mod undecided_preview_state;
+mod wording_migrations;
 
 /// Result of a single fixture run: violation lines + optional run output.
 type FixtureResult = Result<(Vec<String>, Option<FixtureRun>), String>;
@@ -40,6 +47,17 @@ pub(crate) fn fixtures_impl(name: Option<&String>) -> Result<(), String> {
         Some(value) => vec![fixture_dir_for_name(value)?],
         None => fixture_dirs,
     };
+    if let Err(refusal) = refuse_empty_fixture_selection(&selected) {
+        // Replace any earlier passing report before refusing.
+        let body = fixture_report_body(
+            name.map(String::as_str),
+            &[],
+            &[],
+            std::slice::from_ref(&refusal),
+        );
+        write_report("fixtures.md", &body)?;
+        return Err(refusal);
+    }
     let run_set = collect_fixture_runs(selected, evaluate_fixture);
     write_fixture_report(name.map(String::as_str), &run_set)?;
     if run_set.violations.is_empty() {
@@ -50,6 +68,18 @@ pub(crate) fn fixtures_impl(name: Option<&String>) -> Result<(), String> {
             run_set.violations.join("\n")
         ))
     }
+}
+
+/// A run over no fixture compared nothing, so it is not a pass (#15925). An
+/// absent or emptied `fixtures/` used to exit 0 here.
+fn refuse_empty_fixture_selection(selected: &[PathBuf]) -> Result<(), String> {
+    if selected.is_empty() {
+        return Err(
+            "fixture command selected zero fixtures; nothing was compared, so this is not a pass. Run from the repository root with `fixtures/` present."
+                .to_string(),
+        );
+    }
+    Ok(())
 }
 
 fn evaluate_fixture(path: &Path) -> FixtureResult {
@@ -291,15 +321,29 @@ fn is_fixture_expectation_path(path: &str) -> bool {
     path.starts_with("fixtures/") && path.contains("/expected/")
 }
 
+/// Production analysis source: the classifiers whose verdicts every golden
+/// records. Test modules under `analysis/` cannot change a fixture's output.
+fn is_golden_analysis_source_path(path: &str) -> bool {
+    crate::is_analysis_path(path)
+        && path.ends_with(".rs")
+        && !path.contains("/tests/")
+        && !path.ends_with("/tests.rs")
+        && !path.ends_with("_tests.rs")
+}
+
 /// The first changed path that can make a golden stale: output-surface code
-/// (the renderers and domain vocabulary every golden is produced from) or a
-/// fixture expectation itself. Analysis-only, docs-only and test-only diffs
-/// do not pay for the fixture run.
+/// (the renderers and domain vocabulary every golden is produced from),
+/// production analysis source (the classifiers whose verdicts goldens record)
+/// or a fixture expectation itself. Analysis changes were skipped until
+/// 2026-12-20, when four merge-queue entries flipped fixtures already on main
+/// with analysis-only diffs (#19956). Docs-only and test-only diffs still do
+/// not pay for the fixture run.
 pub(crate) fn golden_staleness_trigger(changed: &[String]) -> Option<&str> {
-    changed
-        .iter()
-        .map(String::as_str)
-        .find(|path| crate::is_output_surface_path(path) || is_fixture_expectation_path(path))
+    changed.iter().map(String::as_str).find(|path| {
+        crate::is_output_surface_path(path)
+            || is_golden_analysis_source_path(path)
+            || is_fixture_expectation_path(path)
+    })
 }
 
 /// Run the assistant-loop-health corpus contract used by `goldens check`.
@@ -336,9 +380,9 @@ pub(crate) fn goldens_check_failure_message(
     ));
     for entry in entries {
         let blessing = if entry.blessing_reason_present {
-            "blessing CHANGELOG present"
+            "bless record present"
         } else {
-            "no blessing CHANGELOG — re-bless if the flip is intended"
+            "no bless record — re-bless if the flip is intended"
         };
         message.push_str(&format!(
             "  drift: fixture `{}` [{}]: {} ({})\n",
@@ -353,9 +397,14 @@ pub(crate) fn goldens_check_failure_message(
         let expected_text = read_text_lossy(Path::new(&entry.expected));
         let actual_text = read_text_lossy(Path::new(&entry.actual));
         if let (Ok(expected_text), Ok(actual_text)) = (expected_text, actual_text)
+            && let expected_text = normalize_golden_text(&expected_text)
             && let Some(hint) = first_line_difference(
-                &normalize_golden_text(&expected_text),
-                &normalize_golden_text(&actual_text),
+                &wording_migrations::in_current_wording(&entry.surface, &expected_text),
+                &row_ids::as_blessed(
+                    &entry.surface,
+                    &expected_text,
+                    &normalize_golden_text(&actual_text),
+                ),
             )
         {
             message.push_str(&format!("  first difference: {hint}\n"));
@@ -683,11 +732,11 @@ fn bless_report_body(
     for target in &applied.changed {
         updated_outputs.push_str(&format!("- `{}`\n", normalize_path(target)));
     }
-    if !applied.changed.is_empty() {
-        updated_outputs.push_str(&format!("- `{}`\n", normalize_path(&applied.changelog)));
+    if let Some(entry) = &applied.log_entry {
+        updated_outputs.push_str(&format!("- `{}`\n", normalize_path(entry)));
     }
     let outcome = if applied.changed.is_empty() {
-        no_change_outcome(&applied.changelog)
+        no_change_outcome()
     } else {
         String::new()
     };
@@ -698,7 +747,7 @@ fn bless_report_body(
 }
 
 /// One blessed output surface: the run-side file, the golden it writes to, and
-/// the name the CHANGELOG entry uses.
+/// the name the bless-log entry uses.
 struct BlessSurface {
     label: &'static str,
     source: PathBuf,
@@ -706,8 +755,10 @@ struct BlessSurface {
 }
 
 impl BlessSurface {
-    /// Share the gate's equivalence relation, retaining the canonical bytes of
-    /// an existing golden when only a platform projection or masked fact differs.
+    /// Share the gate's platform and masking equivalence, retaining the
+    /// canonical bytes of an existing golden when only a platform projection or
+    /// masked fact differs. Wording migrations stay canonical-byte differences
+    /// here so an explicit bless can drain retired wording.
     /// Read every source during planning, even if its target does not yet exist.
     fn differs(&self, fixture: &str, windows: bool) -> Result<bool, String> {
         fs::read(&self.source)
@@ -732,11 +783,71 @@ impl BlessSurface {
 
 /// The report line a bless carries when nothing changed (#14498), so a caller
 /// can tell a no-op from a rewrite without diffing the tree.
-fn no_change_outcome(changelog: &Path) -> String {
+fn no_change_outcome() -> String {
     format!(
-        "No change: every expected file already matched the gate comparison, so nothing was copied and `{}` was left untouched.\n",
-        normalize_path(changelog)
+        "No change: every expected file already matched the gate comparison, so nothing was copied and no `expected/{BLESS_LOG_DIR}/` entry was written.\n"
     )
+}
+
+/// Directory under a fixture's `expected/` that holds one file per bless
+/// (#20594).
+///
+/// Each bless that changes a golden writes its reason to its own file here,
+/// named by a digest of the reason and the blessed bytes. Two pull requests
+/// that re-bless the same fixture therefore add two different files instead
+/// of appending at the same line of one shared log. `expected/CHANGELOG.md`,
+/// where a fixture has one, is the frozen log of blesses made before this
+/// layout; a bless no longer writes to it.
+pub(crate) const BLESS_LOG_DIR: &str = "bless-log";
+
+/// True for a repository path that records why a fixture's goldens changed:
+/// a per-bless entry under `expected/bless-log/`, that directory itself, or
+/// the legacy `expected/CHANGELOG.md`.
+pub(crate) fn is_bless_record_path(path: &str) -> bool {
+    bless_record_fixture(path).is_some()
+}
+
+/// The fixture a bless record belongs to, for a path of the shape
+/// `fixtures/<fixture>/expected/CHANGELOG.md`,
+/// `fixtures/<fixture>/expected/bless-log/<entry>.md` or
+/// `fixtures/<fixture>/expected/bless-log/`.
+pub(crate) fn bless_record_fixture(path: &str) -> Option<&str> {
+    let rest = path.strip_prefix("fixtures/")?;
+    let (fixture, after_fixture) = rest.split_once('/')?;
+    let record = after_fixture.strip_prefix("expected/")?;
+    if record == "CHANGELOG.md" {
+        return Some(fixture);
+    }
+    let entry = record.strip_prefix(BLESS_LOG_DIR)?.strip_prefix('/')?;
+    // `git status` names an untracked directory, not its files: a fixture's
+    // first entry shows up as `expected/bless-log/` until it is staged.
+    if entry.is_empty() {
+        return Some(fixture);
+    }
+    let entry = entry.strip_suffix(".md")?;
+    (!entry.is_empty() && !entry.contains('/')).then_some(fixture)
+}
+
+/// File name of the bless-log entry for one bless: a digest of the reason,
+/// the changed surfaces and the bytes each one was blessed to.
+///
+/// The name depends only on what the bless recorded, so repeating a bless
+/// rewrites the same file, and two different blesses of one fixture never
+/// share a name.
+fn bless_log_entry_name(reason: &str, changed: &[(&str, Vec<u8>)]) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    let mut field = |bytes: &[u8]| {
+        hasher.update((bytes.len() as u64).to_le_bytes());
+        hasher.update(bytes);
+    };
+    field(reason.as_bytes());
+    for (label, bytes) in changed {
+        field(label.as_bytes());
+        field(bytes);
+    }
+    let digest = format!("{:x}", hasher.finalize());
+    format!("{}.md", &digest[..16])
 }
 
 /// The result of applying one bless run to `expected/`.
@@ -744,12 +855,14 @@ struct BlessedOutputs {
     /// Golden paths that were rewritten. Empty means the bless was a no-op.
     changed: Vec<PathBuf>,
     updated_human_full: bool,
-    changelog: PathBuf,
+    /// The `expected/bless-log/` entry this bless wrote. `None` for a no-op.
+    log_entry: Option<PathBuf>,
 }
 
-/// Copies only surfaces rejected by the gate comparison and records one pending
-/// CHANGELOG entry naming them. Equivalent output preserves the existing bytes;
-/// changed Windows output refuses before any golden or changelog write.
+/// Copies only surfaces rejected by the gate comparison and records one
+/// `expected/bless-log/` entry naming them. Equivalent output preserves the
+/// existing bytes; changed Windows output refuses before any golden or
+/// bless-log write.
 fn apply_bless_outputs(
     expected: &Path,
     run: &FixtureRun,
@@ -803,27 +916,31 @@ fn apply_bless_outputs_for_host(
             changed.push(surface);
         }
     }
-    let changelog = expected.join("CHANGELOG.md");
     if changed.is_empty() {
         return Ok(BlessedOutputs {
             changed: Vec::new(),
             updated_human_full,
-            changelog,
+            log_entry: None,
         });
     }
     // Projection is lossy: Windows manual guidance cannot be reversed into
     // canonical Bash actions. Refuse the complete plan before any golden or
-    // changelog write. A future canonical renderer can relax this guard.
+    // bless-log write. A future canonical renderer can relax this guard.
     if windows {
         return Err(format!(
-            "goldens bless refused for fixture `{name}` before writing expected files or CHANGELOG: changed Windows output cannot establish canonical Linux golden bytes. Run the reviewed bless from a Linux checkout (or WSL with LF inputs)."
+            "goldens bless refused for fixture `{name}` before writing expected files or a bless-log entry: changed Windows output cannot establish canonical Linux golden bytes. Run the reviewed bless from a Linux checkout (or WSL with LF inputs)."
         ));
     }
-    let mut text = if changelog.exists() {
-        read_text_lossy(&changelog)?
-    } else {
-        "# Golden Output Changes\n".to_string()
-    };
+    // Read every blessed byte before the first write: the entry name is a
+    // digest of them, and a source that vanished must fail before any copy.
+    let mut blessed = Vec::new();
+    for surface in &changed {
+        let bytes = fs::read(&surface.source)
+            .map_err(|err| format!("failed to read {}: {err}", normalize_path(&surface.source)))?;
+        blessed.push((surface.label, bytes));
+    }
+    let log_dir = expected.join(BLESS_LOG_DIR);
+    let log_entry = log_dir.join(bless_log_entry_name(reason, &blessed));
     fs::create_dir_all(expected)
         .map_err(|err| format!("failed to create {}: {err}", normalize_path(expected)))?;
     for surface in &changed {
@@ -836,55 +953,23 @@ fn apply_bless_outputs_for_host(
         })?;
     }
     let mut entry = format!(
-        "\n{}\n\nReason:\n{reason}\n\nCommand:\n`cargo xtask goldens bless {name} --reason \"...\"`\n\nUpdated:\n",
-        next_pending_heading(&text, name)
+        "# Golden output change: {name}\n\nReason:\n{reason}\n\nCommand:\n`cargo xtask goldens bless {name} --reason \"...\"`\n\nUpdated:\n"
     );
     for surface in &changed {
         entry.push_str(&format!("- `expected/{}`\n", surface.label));
     }
-    text.push_str(&entry);
-    fs::write(&changelog, text)
-        .map_err(|err| format!("failed to write {}: {err}", normalize_path(&changelog)))?;
+    fs::create_dir_all(&log_dir)
+        .map_err(|err| format!("failed to create {}: {err}", normalize_path(&log_dir)))?;
+    fs::write(&log_entry, entry)
+        .map_err(|err| format!("failed to write {}: {err}", normalize_path(&log_entry)))?;
     Ok(BlessedOutputs {
         changed: changed
             .into_iter()
             .map(|surface| surface.target.clone())
             .collect(),
         updated_human_full,
-        changelog,
+        log_entry: Some(log_entry),
     })
-}
-
-/// Unique heading for the next appended pending changelog entry.
-///
-/// MD024 (no-duplicate-heading) rejects repeated heading text, so each entry
-/// heading embeds the fixture name plus a sequence number computed from every
-/// pending heading already in the log — including legacy plain `## Pending`
-/// headings — so repeated blesses of the same fixture never collide.
-pub(crate) fn next_pending_heading(existing_log: &str, fixture_name: &str) -> String {
-    // Pick the first UNUSED number rather than count+1: a deleted or
-    // hand-edited entry must never cause a duplicate heading. A bare legacy
-    // `## Pending` heading implicitly reserved number 1.
-    let mut used: Vec<usize> = existing_log
-        .lines()
-        .filter(|line| line.starts_with("## Pending"))
-        .filter_map(|line| {
-            let open = line.rfind('(')?;
-            let close = line.rfind(')')?;
-            line[open + 1..close].trim().parse().ok()
-        })
-        .collect();
-    if existing_log
-        .lines()
-        .any(|line| line.trim_end() == "## Pending")
-    {
-        used.push(1);
-    }
-    let mut candidate = 1usize;
-    while used.contains(&candidate) {
-        candidate += 1;
-    }
-    format!("## Pending — {fixture_name} ({candidate})")
 }
 
 pub(crate) fn fixture_dirs() -> Result<Vec<PathBuf>, String> {
@@ -936,6 +1021,7 @@ pub(crate) fn is_manifest_only_fixture_dir(path: &Path) -> bool {
                     | "evidence-promotion-honesty-corpus"
                     | "executed-control-contract"
                     | "evidence-quality-benchmark"
+                    | "effect-corpus"
                     | "first_successful_pr"
                     | "finding-alignment-dogfood"
                     | "gap-decision-ledger"
@@ -945,6 +1031,7 @@ pub(crate) fn is_manifest_only_fixture_dir(path: &Path) -> bool {
                     | "issue_lifecycle_intake"
                     | "issue_lifecycle_real_rows"
                     | "incomplete_diff_corpus"
+                    | "go-judged-corpus"
                     | "github_unanalyzed_states"
                     | "orchestration_attempt_receipts"
                     | "packaged_repair_parity"
@@ -1131,6 +1218,16 @@ pub(crate) struct GoldenDriftSemantics {
     pub(crate) changed_recommendations: Vec<String>,
     pub(crate) static_language_terms: Vec<String>,
     pub(crate) changed_line_count: usize,
+    pub(crate) human_evidence: Option<HumanEvidenceDrift>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) enum HumanEvidenceDrift {
+    Unavailable,
+    Compared {
+        changed_stages: Vec<String>,
+        detail_window_changed: bool,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -1173,13 +1270,19 @@ pub(crate) fn run_fixture(path: &Path) -> Result<FixtureRun, String> {
     Ok(FixtureRun { comparisons, ..run })
 }
 
+/// The optional goldens compared only while their `expected/` file exists.
+/// `fixture_contracts::denominator_floor` names each present one, so deleting
+/// a golden cannot silently drop its comparison (#15925).
+pub(crate) const HUMAN_GOLDEN_SURFACES: [&str; 2] = ["human.txt", "human-full.txt"];
+pub(crate) const ANNOTATION_GOLDEN_SURFACES: [&str; 2] = ["sarif.json", "github.txt"];
+
 fn annotation_golden_comparisons(
     fixture: &str,
     expected: &Path,
     actual: &Path,
 ) -> Result<Vec<GoldenComparison>, String> {
     let mut comparisons = Vec::new();
-    for surface in ["sarif.json", "github.txt"] {
+    for surface in ANNOTATION_GOLDEN_SURFACES {
         let expected_surface = expected.join(surface);
         if expected_surface.exists() {
             comparisons.push(compare_golden(
@@ -1282,17 +1385,89 @@ pub(crate) fn fixture_cache_dir(name: &str) -> Result<PathBuf, String> {
 /// cannot distinguish "cleared" from "a lock or permission denied the clear" is
 /// the false-confidence surface #3054 is about.
 fn clear_fixture_cache(dir: &Path) -> Result<(), String> {
-    match fs::remove_dir_all(dir) {
-        Ok(()) => Ok(()),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(err) => Err(format!(
-            "failed to clear fixture fact cache {}: {err}",
-            normalize_path(dir)
-        )),
+    clear_fixture_cache_with(
+        dir,
+        |path| fs::remove_dir_all(path),
+        is_transient_windows_removal_error,
+        &CLEAR_RETRY_BACKOFF,
+        std::thread::sleep,
+    )
+}
+
+/// Waits between attempts to clear a fixture cache that a Windows host reports
+/// as momentarily in use (about 1.6s in total). Bounded on purpose: a holder
+/// that outlives it is a real second writer and is reported, not outwaited.
+const CLEAR_RETRY_BACKOFF: [std::time::Duration; 6] = [
+    std::time::Duration::from_millis(25),
+    std::time::Duration::from_millis(50),
+    std::time::Duration::from_millis(100),
+    std::time::Duration::from_millis(200),
+    std::time::Duration::from_millis(400),
+    std::time::Duration::from_millis(800),
+];
+
+/// #15018: the removal failures Windows reports while a handle opened without
+/// delete sharing, a delete-pending entry or a directory still draining is
+/// the only thing in the way: `ERROR_ACCESS_DENIED` (5),
+/// `ERROR_SHARING_VIOLATION` (32) and `ERROR_DIR_NOT_EMPTY` (145). Every other
+/// error, and every error on a non-Windows host, is genuine and is never
+/// retried.
+fn is_transient_windows_removal_error(err: &std::io::Error) -> bool {
+    cfg!(windows) && matches!(err.raw_os_error(), Some(5 | 32 | 145))
+}
+
+/// [`clear_fixture_cache`] with its effects injected so the retry contract is
+/// testable on any host: a transient failure is retried after each `backoff`
+/// step, and the final error names the attempts and the raw OS error so a
+/// persistent holder is diagnosable instead of hidden.
+fn clear_fixture_cache_with(
+    dir: &Path,
+    mut remove: impl FnMut(&Path) -> std::io::Result<()>,
+    transient: impl Fn(&std::io::Error) -> bool,
+    backoff: &[std::time::Duration],
+    mut sleep: impl FnMut(std::time::Duration),
+) -> Result<(), String> {
+    let mut attempts = 0usize;
+    loop {
+        attempts += 1;
+        match remove(dir) {
+            Ok(()) => return Ok(()),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(err) => match backoff.get(attempts - 1) {
+                Some(wait) if transient(&err) => sleep(*wait),
+                // An OS error's Display already names its raw code, as
+                // "(os error N)", so the report carries it without repeating it.
+                _ => {
+                    return Err(format!(
+                        "failed to clear fixture fact cache {} after {attempts} attempt(s): {err}",
+                        normalize_path(dir)
+                    ));
+                }
+            },
+        }
     }
 }
 
 pub(crate) fn run_fixture_outputs(path: &Path) -> Result<FixtureRun, String> {
+    // #16130: the checkout's root `ripr.toml` would become the policy of every
+    // corpus fixture without a configuration boundary of its own. Corpus
+    // fixtures are named by a normal relative path; run them from an owned
+    // copy under a `.git` boundary so `--root` and `--diff` keep their exact
+    // text. A caller's own scratch directory (absolute) runs where it is.
+    if !super::fixture_workspace::is_owned_copy_path(path) {
+        return run_fixture_outputs_in(path, None);
+    }
+    let mut workspace = super::fixture_workspace::FixtureWorkspace::create(path)?;
+    let result = run_fixture_outputs_in(path, Some(workspace.root()));
+    let cleanup = workspace.cleanup();
+    match (result, cleanup) {
+        (Ok(run), Ok(())) => Ok(run),
+        (Err(error), Ok(())) | (Ok(_), Err(error)) => Err(error),
+        (Err(error), Err(cleanup)) => Err(format!("{error}; {cleanup}")),
+    }
+}
+
+fn run_fixture_outputs_in(path: &Path, cwd: Option<&Path>) -> Result<FixtureRun, String> {
     let name = fixture_name(path)?;
     if name == observation_tail_return::FIXTURE {
         observation_tail_return::validate(path)?;
@@ -1333,7 +1508,8 @@ pub(crate) fn run_fixture_outputs(path: &Path) -> Result<FixtureRun, String> {
     let cache_dir = fixture_cache_dir(&name)?;
     clear_fixture_cache(&cache_dir)?;
 
-    let json = normalize_fixture_json_output(&run_fixture_check(
+    let json = normalize_fixture_json_output(&run_fixture_check_in(
+        cwd,
         &root,
         &diff_file,
         FixtureCheckFormat::Json,
@@ -1346,7 +1522,8 @@ pub(crate) fn run_fixture_outputs(path: &Path) -> Result<FixtureRun, String> {
         )
     })?;
 
-    let human = normalize_fixture_human_output(&run_fixture_check(
+    let human = normalize_fixture_human_output(&run_fixture_check_in(
+        cwd,
         &root,
         &diff_file,
         FixtureCheckFormat::Human,
@@ -1359,7 +1536,8 @@ pub(crate) fn run_fixture_outputs(path: &Path) -> Result<FixtureRun, String> {
         )
     })?;
 
-    let human_full = normalize_fixture_human_output(&run_fixture_check(
+    let human_full = normalize_fixture_human_output(&run_fixture_check_in(
+        cwd,
         &root,
         &diff_file,
         FixtureCheckFormat::HumanFull,
@@ -1379,7 +1557,7 @@ pub(crate) fn run_fixture_outputs(path: &Path) -> Result<FixtureRun, String> {
         ("github.txt", FixtureCheckFormat::Github),
     ] {
         if path.join("expected").join(surface).exists() {
-            let text = run_fixture_check(&root, &diff_file, format, Some(&cache_dir))?;
+            let text = run_fixture_check_in(cwd, &root, &diff_file, format, Some(&cache_dir))?;
             let text = if surface == "sarif.json" {
                 normalize_fixture_json_output(&text)
             } else {
@@ -1442,8 +1620,28 @@ pub(crate) fn ripr_fixture_binary_at(binary: PathBuf) -> Result<String, String> 
 }
 
 pub(crate) fn ripr_fixture_binary() -> Result<String, String> {
+    #[cfg(test)]
+    if let Some(binary) = crate::test_binary::packed_ripr_binary()? {
+        crate::tests::fixture_cache::build_contention_fixture()?;
+        return Ok(binary);
+    }
+    // Without CARGO_TARGET_DIR, Cargo builds into the workspace root's
+    // `target/` whatever the working directory, but Cargo runs xtask unit
+    // tests from `xtask/`; anchor that default before either branch makes it
+    // absolute (#16130 review). A set CARGO_TARGET_DIR, even a relative one,
+    // resolves against the working directory for the nested build too, so it
+    // is left as is.
+    let debug = ripr_debug_binary();
+    let debug = if std::env::var_os("CARGO_TARGET_DIR").is_none() && debug.is_relative() {
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .ok_or("missing workspace root above the xtask manifest")?
+            .join(debug)
+    } else {
+        debug
+    };
     if isolate_fixture_binary() {
-        let target = isolated_default_target_dir(&ripr_debug_binary())?;
+        let target = isolated_default_target_dir(&debug)?;
         let binary = ripr_debug_binary_in(Some(target.clone()));
         return ripr_fixture_binary_built_by(binary, &RIPR_ISOLATED_BINARY_BUILD, &|| {
             preparation::build_default_isolated(&target)
@@ -1451,7 +1649,7 @@ pub(crate) fn ripr_fixture_binary() -> Result<String, String> {
     }
     // ripr_debug_binary() honors CARGO_TARGET_DIR (#2176 review): the
     // routed CI jobs set it, so `cargo build` writes there.
-    ripr_fixture_binary_at(ripr_debug_binary())
+    ripr_fixture_binary_at(debug)
 }
 
 /// Set by a lane whose test run is itself built with a different feature set
@@ -1667,6 +1865,35 @@ pub(crate) fn run_fixture_check(
     format: FixtureCheckFormat,
     cache_dir: Option<&Path>,
 ) -> Result<String, String> {
+    // #16130: a corpus fixture named as `<fixture>/input` beside
+    // `<fixture>/diff.patch` runs from an owned copy, as
+    // [`run_fixture_outputs`] does, so the checkout's root `ripr.toml` does
+    // not become its policy. Any other shape runs where it is.
+    let Some(fixture) = Path::new(diff_file).parent().filter(|fixture| {
+        super::fixture_workspace::is_owned_copy_path(fixture)
+            && Path::new(root).starts_with(fixture)
+    }) else {
+        return run_fixture_check_in(None, root, diff_file, format, cache_dir);
+    };
+    let mut workspace = super::fixture_workspace::FixtureWorkspace::create(fixture)?;
+    let result = run_fixture_check_in(Some(workspace.root()), root, diff_file, format, cache_dir);
+    let cleanup = workspace.cleanup();
+    match (result, cleanup) {
+        (Ok(text), Ok(())) => Ok(text),
+        (Err(error), Ok(())) | (Ok(_), Err(error)) => Err(error),
+        (Err(error), Err(cleanup)) => Err(format!("{error}; {cleanup}")),
+    }
+}
+
+/// [`run_fixture_check`] with the child's working directory, so an owned
+/// fixture copy resolves the same relative `--root` and `--diff` text.
+fn run_fixture_check_in(
+    cwd: Option<&Path>,
+    root: &str,
+    diff_file: &str,
+    format: FixtureCheckFormat,
+    cache_dir: Option<&Path>,
+) -> Result<String, String> {
     let binary = ripr_fixture_binary()?;
     let mut args = vec![
         "check".to_string(),
@@ -1716,15 +1943,61 @@ pub(crate) fn run_fixture_check(
         .iter()
         .map(|(key, value)| (*key, value.as_str()))
         .collect::<Vec<_>>();
-    match cache_dir {
-        Some(dir) => {
-            let value = dir.to_string_lossy().into_owned();
-            envs.push((FIXTURE_CACHE_DIR_ENV, &value));
-            envs.push(("RAYON_NUM_THREADS", "1"));
-            run_output_owned_with_envs(&binary, &args, &envs)
-        }
-        None => run_output_owned_with_envs(&binary, &args, &envs),
+    let cache_value = cache_dir.map(|dir| dir.to_string_lossy().into_owned());
+    if let Some(value) = cache_value.as_deref() {
+        envs.push((FIXTURE_CACHE_DIR_ENV, value));
+        envs.push(("RAYON_NUM_THREADS", "1"));
     }
+    // In an owned copy the analysis must see the copy's repository, not one
+    // an inherited selector names.
+    let removed: &[&str] = if cwd.is_some() {
+        &super::fixture_workspace::GIT_REPOSITORY_SELECTORS
+    } else {
+        &[]
+    };
+    let output = crate::run::capture_process_output_in(&binary, &args, cwd, &[], removed, &envs)
+        .map_err(|error| error.message)?;
+    let text = String::from_utf8_lossy(&output).into_owned();
+    match cwd {
+        Some(workspace) => project_workspace_to_checkout(&text, workspace),
+        None => Ok(text),
+    }
+}
+
+/// Output rendered inside an owned fixture copy names the copy's absolute
+/// path where the in-place run named the checkout's (#16130). The copy keeps
+/// each fixture at its checkout-relative path, so swapping the one prefix
+/// for the other restores exactly what the checkout run rendered, before the
+/// golden projection turns the checkout prefix into `<cwd>/`. Each host
+/// spelling is swapped: plain, `/`-separated, and JSON-escaped.
+fn project_workspace_to_checkout(text: &str, workspace: &Path) -> Result<String, String> {
+    let checkout = std::env::current_dir()
+        .map_err(|error| format!("resolve fixture checkout directory: {error}"))?;
+    let mut spellings = vec![(workspace.to_path_buf(), checkout.clone())];
+    if let (Ok(workspace), Ok(checkout)) = (
+        std::fs::canonicalize(workspace),
+        std::fs::canonicalize(&checkout),
+    ) {
+        spellings.push((workspace, checkout));
+    }
+    let mut out = text.to_string();
+    for (workspace, checkout) in spellings {
+        let (workspace, checkout) = (
+            workspace.display().to_string(),
+            checkout.display().to_string(),
+        );
+        for (from, to) in [
+            (
+                workspace.replace('\\', "\\\\"),
+                checkout.replace('\\', "\\\\"),
+            ),
+            (workspace.clone(), checkout.clone()),
+            (workspace.replace('\\', "/"), checkout.replace('\\', "/")),
+        ] {
+            out = out.replace(&from, &to);
+        }
+    }
+    Ok(out)
 }
 
 fn fixture_golden_comparisons(
@@ -1742,42 +2015,58 @@ fn fixture_golden_comparisons(
         check_json,
     )?);
 
-    let expected_human = expected.join("human.txt");
-    if expected_human.exists() {
-        comparisons.push(compare_golden(
-            fixture,
-            "human.txt",
-            &expected_human,
-            human_txt,
-        )?);
-    }
-    let expected_human_full = expected.join("human-full.txt");
-    if expected_human_full.exists() {
-        comparisons.push(compare_golden(
-            fixture,
-            "human-full.txt",
-            &expected_human_full,
-            human_full_txt,
-        )?);
+    for (surface, actual) in HUMAN_GOLDEN_SURFACES
+        .into_iter()
+        .zip([human_txt, human_full_txt])
+    {
+        let expected_surface = expected.join(surface);
+        if expected_surface.exists() {
+            comparisons.push(compare_golden(fixture, surface, &expected_surface, actual)?);
+        }
     }
     Ok(comparisons)
 }
 
+/// The gate's comparison. Unlike bless planning, it compares the shared report
+/// lines in `shared_lines` by class (#18710, #18169).
 fn compare_golden(
     fixture: &str,
     surface: &'static str,
     expected: &Path,
     actual: &Path,
 ) -> Result<GoldenComparison, String> {
-    compare_golden_for_host(fixture, surface, expected, actual, cfg!(windows))
+    compare_golden_with(
+        fixture,
+        surface,
+        expected,
+        actual,
+        cfg!(windows),
+        true,
+        true,
+    )
 }
 
+/// Bless planning's comparison: shared report lines stay byte-exact and
+/// wording migrations are not equivalence, so a wording change still rewrites
+/// every golden that carries it.
 fn compare_golden_for_host(
     fixture: &str,
     surface: &'static str,
     expected: &Path,
     actual: &Path,
     windows: bool,
+) -> Result<GoldenComparison, String> {
+    compare_golden_with(fixture, surface, expected, actual, windows, false, false)
+}
+
+fn compare_golden_with(
+    fixture: &str,
+    surface: &'static str,
+    expected: &Path,
+    actual: &Path,
+    windows: bool,
+    shared_lines_by_class: bool,
+    allow_wording_migrations: bool,
 ) -> Result<GoldenComparison, String> {
     let expected_text = read_text_lossy(expected)?;
     let expected_text = if surface != "check.json" {
@@ -1797,6 +2086,15 @@ fn compare_golden_for_host(
             mask_test_file_citations(&mask_repair_refusal_reason(&actual_text)),
         )
     };
+    let (expected_text, actual_text) =
+        if shared_lines_by_class && HUMAN_GOLDEN_SURFACES.contains(&surface) {
+            (
+                shared_lines::mask_shared_report_lines(fixture, &expected_text),
+                shared_lines::mask_shared_report_lines(fixture, &actual_text),
+            )
+        } else {
+            (expected_text, actual_text)
+        };
     let normalized_expected = normalize_golden_text(&expected_text);
     let normalized_actual = normalize_golden_text(&actual_text);
     let aliased = surface != "check.json"
@@ -1806,58 +2104,116 @@ fn compare_golden_for_host(
             &normalized_expected,
             &normalized_actual,
         );
+    let without_ids = row_ids::as_blessed(surface, &normalized_expected, &normalized_actual);
     Ok(GoldenComparison {
         surface,
         expected: expected.to_path_buf(),
         actual: actual.to_path_buf(),
-        matches: aliased || normalized_expected == normalized_actual,
-        first_difference: first_line_difference(&normalized_expected, &normalized_actual),
+        matches: aliased
+            || normalized_expected == normalized_actual
+            || (allow_wording_migrations
+                && (normalized_expected == without_ids
+                    || undecided_preview_state::matches_after_migration(
+                        surface,
+                        &normalized_expected,
+                        &without_ids,
+                    ))),
+        first_difference: if allow_wording_migrations {
+            first_line_difference(
+                &wording_migrations::in_current_wording(surface, &normalized_expected),
+                &without_ids,
+            )
+        } else {
+            first_line_difference(&normalized_expected, &normalized_actual)
+        },
     })
 }
 
 /// Fixture goldens pin the Bash action. On Windows the product instead gives
 /// manual guidance; project only exact, simple fixture-owned actions, keeping
-/// the selected test token and requiring the expected fixture root.
+/// the selected test token and requiring the expected fixture root. The adjacent
+/// confidence line belongs to the Bash action and has no Windows manual counterpart.
 fn project_windows_python_verify_expected(fixture: &str, text: &str, windows: bool) -> String {
     if !windows {
         return text.to_string();
     }
     let root = format!("<cwd>/fixtures/{fixture}/input");
-    text.split_inclusive('\n')
-        .map(|line| {
-            let (body, newline) = line.strip_suffix('\n').map_or((line, ""), |s| (s, "\n"));
-            let (prefix, replacement) = if let Some(rest) =
-                body.strip_prefix("  Verify command (Bash): (cd -P -- ")
-            {
+    let retired_suffix_active = wording_migrations::VERIFY_CONFIDENCE_SPLIT_MIGRATIONS
+        .iter()
+        .any(|migration| migration.issue != 0);
+    let mut projected = String::new();
+    let mut lines = text.split_inclusive('\n').peekable();
+    while let Some(line) = lines.next() {
+        let (body, newline) = line.strip_suffix('\n').map_or((line, ""), |s| (s, "\n"));
+        let (prefix, replacement, confidence_prefix) =
+            if let Some(rest) = body.strip_prefix("  Verify command (Bash): (cd -P -- ") {
                 (
                     rest,
                     "  Suggested command (unverified; inspect and run from the selected root): ",
+                    "  Verify confidence: ",
                 )
             } else if let Some(rest) = body.strip_prefix("  verify (Bash): (cd -P -- ") {
                 (
                     rest,
                     "  suggested command (unverified; inspect and run from the selected root): ",
+                    "  verify confidence: ",
                 )
             } else {
-                return line.to_string();
+                projected.push_str(line);
+                continue;
             };
-            let Some((declared_root, selector)) = prefix.split_once(" && python -m pytest ") else {
-                return line.to_string();
-            };
-            let Some(selector) = selector.strip_suffix(") (high)") else {
-                return line.to_string();
-            };
-            if declared_root != root
-                || selector.is_empty()
-                || !selector
-                    .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '/' | ':' | '-'))
-            {
-                return line.to_string();
+        let Some((declared_root, selector)) = prefix.split_once(" && python -m pytest ") else {
+            projected.push_str(line);
+            continue;
+        };
+        let Some(selector) = selector.strip_suffix(')') else {
+            projected.push_str(line);
+            continue;
+        };
+        let mut retired_suffix = false;
+        let selector = if retired_suffix_active {
+            if let Some((selector, confidence)) = selector.rsplit_once(") (") {
+                if !matches!(confidence, "high" | "medium" | "low") {
+                    projected.push_str(line);
+                    continue;
+                }
+                retired_suffix = true;
+                selector
+            } else {
+                selector
             }
-            format!("{replacement}python -m pytest {selector}{newline}")
-        })
-        .collect()
+        } else {
+            selector
+        };
+        if declared_root != root
+            || selector.is_empty()
+            || !selector
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '/' | ':' | '-'))
+        {
+            projected.push_str(line);
+            continue;
+        }
+        if retired_suffix
+            && lines
+                .peek()
+                .is_some_and(|next| next.starts_with(confidence_prefix))
+        {
+            projected.push_str(line);
+            continue;
+        }
+        projected.push_str(&format!(
+            "{replacement}python -m pytest {selector}{newline}"
+        ));
+        if !retired_suffix
+            && lines
+                .peek()
+                .is_some_and(|next| next.starts_with(confidence_prefix))
+        {
+            lines.next();
+        }
+    }
+    projected
 }
 
 pub(crate) fn normalize_golden_text(value: &str) -> String {
@@ -2010,7 +2366,7 @@ const REPAIR_REFUSAL_RULES: &[RefusalRule] = &[
 ///
 /// Masking the whole tail of every refusal let wording regress with the gate
 /// green (#12003), so only an arm whose sentence embeds a language, file or
-/// command (`REPAIR_REFUSAL_RULES`) and the seam count keep a `<reason>` mask;
+/// command (`REPAIR_REFUSAL_RULES`) keep a `<reason>` mask and the seam count is masked alone;
 /// all other arms, including their evidence lists and advice, are compared
 /// verbatim. A repair start that flips to a refusal, or the refusal line
 /// disappearing, is also drift.
@@ -2085,7 +2441,8 @@ fn transitional_refusal_aliases_apply(
 }
 
 /// Replace the seam count of the untied-seams opening so the count (which
-/// moves with unrelated seams) is not golden-pinned.
+/// moves with unrelated seams) is not golden-pinned. The rest of the sentence,
+/// including its advice, is kept verbatim so rewording it is golden drift.
 fn normalize_seam_count(body: &str) -> Option<String> {
     let rest = body.strip_prefix("ripr found ")?;
     let digits = rest.chars().take_while(char::is_ascii_digit).count();
@@ -2098,10 +2455,11 @@ fn normalize_seam_count(body: &str) -> Option<String> {
         .or_else(|| after.strip_prefix(" spot"))
         .or_else(|| after.strip_prefix(" seams"))
         .or_else(|| after.strip_prefix(" seam"))?;
-    after.strip_prefix(
+    let tail = after.strip_prefix(
         " in this finding's file, but could not tie one to this finding's changed line",
     )?;
-    Some(format!("{SEAMS_UNTIED_OPENING}<reason>"))
+    // Only the count is masked; the advice tail stays compared verbatim (#17303).
+    Some(format!("{SEAMS_UNTIED_OPENING}{tail}"))
 }
 
 /// Opening of the `PreviewPacketNotComplete` sentence (#12086). It embeds the
@@ -2411,7 +2769,34 @@ fn project_renderer_cwd(text: &str) -> String {
         // comparison fails loudly instead of passing on machine paths.
         return text.to_string();
     };
-    project_cwd_prefix(text, &format!("{}/", normalize_path(&cwd)))
+    let root = normalize_path(&cwd);
+    project_bare_root(&project_cwd_prefix(text, &format!("{root}/")), &root)
+}
+
+/// Replace the checkout path itself, with no path after it, by `<cwd>`. A
+/// withheld repair start names the Git top-level a fixture's `input/` root
+/// sits in, which is the checkout (#16428), so the rendered line carries the
+/// bare path: `(… top-level (/w), … rerun `ripr check` from /w, …`. Only an
+/// occurrence followed by a character that cannot continue a path segment
+/// is projected, so `/w-other` or `/w/x` (already projected) stay as they are.
+fn project_bare_root(text: &str, root: &str) -> String {
+    if root.is_empty() {
+        return text.to_string();
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find(root) {
+        let after = &rest[at + root.len()..];
+        let ends_path = after
+            .chars()
+            .next()
+            .is_none_or(|c| !(c.is_alphanumeric() || matches!(c, '/' | '\\' | '-' | '_' | '.')));
+        out.push_str(&rest[..at]);
+        out.push_str(if ends_path { "<cwd>" } else { root });
+        rest = after;
+    }
+    out.push_str(rest);
+    out
 }
 
 /// Replace `prefix` with `<cwd>/`. A checkout path that needs shell quoting
@@ -2634,6 +3019,24 @@ pub(crate) fn golden_drift_type(semantics: &GoldenDriftSemantics) -> String {
             semantics.static_language_terms.join(", ")
         ));
     }
+    match &semantics.human_evidence {
+        Some(HumanEvidenceDrift::Unavailable) => parts.push("stage_states_unavailable".into()),
+        Some(HumanEvidenceDrift::Compared {
+            changed_stages,
+            detail_window_changed,
+        }) => {
+            if !changed_stages.is_empty() {
+                parts.push(format!(
+                    "stage_states_changed [{}]",
+                    changed_stages.join("; ")
+                ));
+            }
+            if *detail_window_changed {
+                parts.push("detail_window_changed".into());
+            }
+        }
+        None => {}
+    }
     if parts.is_empty() {
         parts.push(format!(
             "formatting_only ({} line(s))",
@@ -2649,11 +3052,9 @@ fn golden_drift_entries(
 ) -> Result<Vec<GoldenDriftEntry>, String> {
     let mut entries = Vec::new();
     for run in runs {
-        let changelog = Path::new("fixtures")
-            .join(&run.name)
-            .join("expected")
-            .join("CHANGELOG.md");
-        let blessing_reason_present = changed_paths.contains(&normalize_path(&changelog));
+        let blessing_reason_present = changed_paths
+            .iter()
+            .any(|path| bless_record_fixture(path) == Some(run.name.as_str()));
         for comparison in &run.comparisons {
             if comparison.matches {
                 continue;
@@ -2718,6 +3119,7 @@ pub(crate) fn golden_drift_semantics(
             ),
             static_language_terms,
             changed_line_count,
+            ..Default::default()
         }
     } else {
         let expected_recommendations = human_recommended_next_steps(expected);
@@ -2725,6 +3127,8 @@ pub(crate) fn golden_drift_semantics(
         let expected_stop_reasons = human_stop_reason_lines(expected);
         let actual_stop_reasons = human_stop_reason_lines(actual);
         GoldenDriftSemantics {
+            human_evidence: (surface == "human.txt")
+                .then(|| classify_human_evidence(expected, actual)),
             changed_stop_reasons: set_change_summary(&expected_stop_reasons, &actual_stop_reasons),
             changed_recommendations: set_change_summary(
                 &expected_recommendations,
@@ -2734,6 +3138,61 @@ pub(crate) fn golden_drift_semantics(
             changed_line_count,
             ..GoldenDriftSemantics::default()
         }
+    }
+}
+
+const HUMAN_STAGES: [&str; 5] = [
+    "reach",
+    "infection",
+    "propagation",
+    "observation",
+    "assertion",
+];
+
+fn human_evidence(text: &str) -> Option<([&str; 5], Vec<&str>)> {
+    let mut lines = text.lines();
+    let vector = lines
+        .find(|line| line.starts_with("  Evidence:"))?
+        .strip_prefix("  Evidence: ")?;
+    let mut fields = vector.split('·').map(str::trim);
+    let mut states = [""; 5];
+    for (index, stage) in HUMAN_STAGES.iter().enumerate() {
+        let (name, state) = fields.next()?.split_once(' ')?;
+        let valid = matches!(
+            state,
+            "yes" | "no" | "weak" | "unknown" | "opaque" | "not_applicable"
+        ) || (name == "assertion" && matches!(state, "missing" | "not established"));
+        if name != *stage || !valid {
+            return None;
+        }
+        states[index] = state;
+    }
+    if fields.next().is_some() || lines.clone().any(|line| line.starts_with("  Evidence:")) {
+        return None;
+    }
+    let details = lines
+        .take_while(|line| line.starts_with("    "))
+        .filter_map(|line| line.strip_prefix("    - "))
+        .filter(|detail| detail.contains(": "))
+        .collect();
+    Some((states, details))
+}
+
+fn classify_human_evidence(expected: &str, actual: &str) -> HumanEvidenceDrift {
+    let (Some((old, old_details)), Some((new, new_details))) =
+        (human_evidence(expected), human_evidence(actual))
+    else {
+        return HumanEvidenceDrift::Unavailable;
+    };
+    let mut changed_stages = Vec::new();
+    for ((stage, before), after) in HUMAN_STAGES.into_iter().zip(old).zip(new) {
+        if before != after {
+            changed_stages.push(format!("{stage}: {before} -> {after}"));
+        }
+    }
+    HumanEvidenceDrift::Compared {
+        changed_stages,
+        detail_window_changed: old == new && old_details != new_details,
     }
 }
 
@@ -2776,6 +3235,18 @@ fn golden_drift_markdown(
                 "- changed lines: {}\n",
                 entry.semantics.changed_line_count
             ));
+            if entry.surface == "human.txt" {
+                body.push_str(&format!(
+                    "- drift type: {}\n",
+                    golden_drift_type(&entry.semantics)
+                ));
+                if let Some(HumanEvidenceDrift::Compared { changed_stages, .. }) =
+                    &entry.semantics.human_evidence
+                {
+                    let unchanged = changed_stages.is_empty();
+                    body.push_str(&format!("- stage_states_unchanged: {unchanged}\n"));
+                }
+            }
             write_optional_list(
                 &mut body,
                 "added finding IDs",
@@ -2927,6 +3398,25 @@ fn golden_drift_json(
             "      \"blessing_reason_present\": {},\n",
             entry.blessing_reason_present
         ));
+        match &entry.semantics.human_evidence {
+            Some(HumanEvidenceDrift::Compared {
+                changed_stages,
+                detail_window_changed,
+            }) => {
+                body.push_str(&format!(
+                    "      \"stage_states_unchanged\": {},\n",
+                    changed_stages.is_empty()
+                ));
+                body.push_str(&format!(
+                    "      \"detail_window_changed\": {detail_window_changed},\n"
+                ));
+                write_json_field_array(&mut body, "changed_stages", changed_stages, true);
+            }
+            Some(HumanEvidenceDrift::Unavailable) => {
+                body.push_str("      \"stage_states_unchanged\": null,\n")
+            }
+            None => {}
+        }
         write_json_field_array(
             &mut body,
             "added_finding_ids",
@@ -3603,6 +4093,20 @@ mod tests {
         assert!(result.is_err());
     }
 
+    /// #15925: `cargo xtask fixtures` over an absent `fixtures/` exited 0.
+    #[test]
+    fn an_empty_fixture_selection_is_refused() {
+        let refused = refuse_empty_fixture_selection(&[]);
+        assert!(
+            refused.is_err_and(|error| error.contains("selected zero fixtures")),
+            "a run over no fixture must not pass"
+        );
+        assert_eq!(
+            refuse_empty_fixture_selection(&[PathBuf::from("fixtures/boundary_gap")]),
+            Ok(())
+        );
+    }
+
     #[test]
     fn goldens_clean_verdict_writes_only_for_the_joint_command() {
         let mut out = Vec::new();
@@ -3639,8 +4143,56 @@ mod tests {
     }
 
     #[test]
-    fn windows_python_golden_projection_keeps_fixture_and_selector_identity() {
+    fn windows_python_golden_projection_drops_the_separate_confidence_line() {
+        let bash = concat!(
+            "  Verify command (Bash): (cd -P -- <cwd>/fixtures/py/input && python -m pytest tests/test_a.py::test_one)\n",
+            "  Verify confidence: high\n"
+        );
+        let manual = "  Suggested command (unverified; inspect and run from the selected root): python -m pytest tests/test_a.py::test_one\n";
+        assert_eq!(
+            super::project_windows_python_verify_expected("py", bash, true),
+            manual
+        );
+        let full = bash
+            .replace("Verify command", "verify")
+            .replace("Verify confidence", "verify confidence");
+        assert_eq!(
+            super::project_windows_python_verify_expected("py", &full, true),
+            manual.replace("Suggested command", "suggested command")
+        );
+    }
+
+    #[test]
+    fn windows_python_golden_projection_accepts_the_retired_suffix_during_migration() {
         let bash = "  Verify command (Bash): (cd -P -- <cwd>/fixtures/py/input && python -m pytest tests/test_a.py::test_one) (high)\n";
+        let manual = "  Suggested command (unverified; inspect and run from the selected root): python -m pytest tests/test_a.py::test_one\n";
+        assert_eq!(
+            super::project_windows_python_verify_expected("py", bash, true),
+            manual
+        );
+        let full = bash.replace("Verify command (Bash)", "verify (Bash)");
+        assert_eq!(
+            super::project_windows_python_verify_expected("py", &full, true),
+            manual.replace("Suggested command", "suggested command")
+        );
+        let wrong_confidence = bash.replace("(high)", "(certain)");
+        assert_eq!(
+            super::project_windows_python_verify_expected("py", &wrong_confidence, true),
+            wrong_confidence
+        );
+        let hybrid = format!("{bash}  Verify confidence: high\n");
+        assert_eq!(
+            super::project_windows_python_verify_expected("py", &hybrid, true),
+            hybrid
+        );
+    }
+
+    #[test]
+    fn windows_python_golden_projection_keeps_fixture_and_selector_identity() {
+        let bash = concat!(
+            "  Verify command (Bash): (cd -P -- <cwd>/fixtures/py/input && python -m pytest tests/test_a.py::test_one)\n",
+            "  Verify confidence: high\n"
+        );
         let manual = "  Suggested command (unverified; inspect and run from the selected root): python -m pytest tests/test_a.py::test_one\n";
         assert_eq!(
             super::project_windows_python_verify_expected("py", bash, true),
@@ -3664,7 +4216,9 @@ mod tests {
             super::project_windows_python_verify_expected("py", &other, true),
             manual
         );
-        let full = bash.replace("Verify command (Bash)", "verify (Bash)");
+        let full = bash
+            .replace("Verify command (Bash)", "verify (Bash)")
+            .replace("Verify confidence", "verify confidence");
         assert_eq!(
             super::project_windows_python_verify_expected("py", &full, true),
             manual.replace("Suggested command", "suggested command")
@@ -3683,12 +4237,29 @@ mod tests {
             "docs/OUTPUT_SCHEMA.md",
             "policy/output_contracts.txt",
             "crates/ripr/src/lsp.rs",
+            // #19956: analysis-only diffs flipped fixtures already on main.
+            "crates/ripr/src/analysis/probe.rs",
+            "crates/ripr-contract/src/analysis/input_boundary.rs",
+            "crates/ripr/src/analysis/classify/flow.rs",
+            "crates/ripr/src/analysis/language/python/oracles.rs",
+            "crates/ripr/src/analysis/language/typescript/error_payload_guard/exact_message.rs",
         ] {
             let changed = paths(&["README.md", path]);
             assert_eq!(super::golden_staleness_trigger(&changed), Some(path));
         }
         for path in [
-            "crates/ripr/src/analysis/probe.rs",
+            // Analysis test modules cannot change what a fixture prints.
+            "crates/ripr/src/analysis/classify/flow/tests.rs",
+            "crates/ripr/src/analysis/language/python/dunder_helper_reach_tests.rs",
+            "crates/ripr/src/analysis/language/typescript/tests/direct_comparison_tests.rs",
+            "crates/ripr/src/analysis/classifier/tests.rs",
+            "crates/ripr-contract/src/analysis/input_boundary/tests.rs",
+            "crates/ripr-contract/src/analysis/language_outcome/boundary_tests.rs",
+            "crates/ripr-contract/src/analysis/tests/control.rs",
+            "crates/ripr-contract/src/analysis_outcome.rs",
+            "crates/ripr-contract/README.md",
+            "crates/ripr/src/analysis/README.md",
+            "crates/ripr/tests/analysis/flow.rs",
             "docs/ROADMAP.md",
             "docs/golden-guide.md",
             "xtask/src/main.rs",
@@ -3964,6 +4535,48 @@ mod tests {
     }
 
     #[test]
+    fn golden_drift_human_evidence_reports_preserve_unknown_and_multiword_states()
+    -> Result<(), serde_json::Error> {
+        let before = "  Evidence: reach weak · infection yes · propagation opaque · observation not_applicable · assertion not established";
+        let after = before
+            .replace("reach weak", "reach no")
+            .replace("not established", "missing");
+        let provenance = GoldenDriftProvenance {
+            binary: "ripr".into(),
+            ripr_version: "test".into(),
+            revision: "test".into(),
+        };
+        let entries = [&after[..], before, "missing vector"].map(|actual| GoldenDriftEntry {
+            fixture: "human-evidence".into(),
+            surface: "human.txt".into(),
+            expected: "expected".into(),
+            actual: "actual".into(),
+            blessing_reason_required: true,
+            blessing_reason_present: false,
+            semantics: golden_drift_semantics("human.txt", before, actual),
+        });
+        let json: serde_json::Value =
+            serde_json::from_str(&golden_drift_json(&entries, &[], &provenance))?;
+        let rows = &json["entries"];
+        assert_eq!(rows[0]["stage_states_unchanged"], false);
+        assert_eq!(
+            rows[0]["changed_stages"],
+            serde_json::json!(["reach: weak -> no", "assertion: not established -> missing"])
+        );
+        assert_eq!(rows[1]["stage_states_unchanged"], true);
+        assert_eq!(rows[1]["detail_window_changed"], false);
+        assert_eq!(
+            rows[2].get("stage_states_unchanged"),
+            Some(&serde_json::Value::Null)
+        );
+        let markdown = golden_drift_markdown(&entries, &[], &provenance);
+        assert!(markdown.contains("assertion: not established -> missing"));
+        assert!(markdown.contains("stage_states_unchanged: true"));
+        assert!(markdown.contains("stage_states_unavailable"));
+        Ok(())
+    }
+
+    #[test]
     fn cwd_projection_unquotes_a_spaced_checkout_and_keeps_needed_quotes() {
         let prefix = "/tmp/my checkout/";
         // A bare tail renders quoted only because of the prefix: golden form.
@@ -3997,6 +4610,19 @@ mod tests {
             ),
             "--root <cwd>/fixtures/x/input --diff d"
         );
+    }
+
+    #[test]
+    fn bare_root_projection_names_only_the_whole_checkout_path() {
+        let line = "not the exact Git top-level (/w/repo), rerun `ripr check` from /w/repo, then";
+        assert_eq!(
+            project_bare_root(line, "/w/repo"),
+            "not the exact Git top-level (<cwd>), rerun `ripr check` from <cwd>, then"
+        );
+        assert_eq!(project_bare_root("at /w/repo", "/w/repo"), "at <cwd>");
+        for kept in ["/w/repo-other", "/w/repo/x", "/w/repo.bak", "/w/repo_2"] {
+            assert_eq!(project_bare_root(kept, "/w/repo"), kept, "{kept}");
+        }
     }
 
     #[test]
@@ -4041,9 +4667,24 @@ mod tests {
 
     use super::*;
 
-    // #14498: a bless whose output is byte-identical must not append a
-    // `Pending` block, and a bless that does change a golden must still record
-    // exactly one block naming the changed file.
+    /// The `expected/bless-log/` entries of a synthetic fixture, sorted by name.
+    fn bless_log_entries(expected: &Path) -> Result<Vec<PathBuf>, String> {
+        let dir = expected.join(BLESS_LOG_DIR);
+        if !dir.exists() {
+            return Ok(Vec::new());
+        }
+        let mut entries = Vec::new();
+        for entry in fs::read_dir(&dir).map_err(|error| error.to_string())? {
+            entries.push(entry.map_err(|error| error.to_string())?.path());
+        }
+        entries.sort();
+        Ok(entries)
+    }
+
+    // #14498: a bless whose output is byte-identical must not record an entry,
+    // and a bless that does change a golden must still record exactly one
+    // entry naming the changed file. #20594: the entry is its own file; the
+    // legacy `CHANGELOG.md` is never rewritten.
     #[test]
     fn bless_with_identical_output_leaves_the_changelog_untouched() -> Result<(), String> {
         let dir = unique_temp_path("bless-noop");
@@ -4087,26 +4728,36 @@ mod tests {
         assert_eq!(
             read_bytes(expected.join("CHANGELOG.md"))?,
             before,
-            "a no-op bless must not append a Pending block"
+            "a no-op bless must not touch the legacy log"
         );
-        let outcome = super::no_change_outcome(&applied.changelog);
+        assert_eq!(applied.log_entry, None);
+        assert_eq!(bless_log_entries(&expected)?, Vec::<PathBuf>::new());
+        let outcome = super::no_change_outcome();
         assert!(outcome.starts_with("No change:"), "{outcome}");
         assert!(
-            outcome.contains("CHANGELOG.md` was left untouched"),
+            outcome.contains("no `expected/bless-log/` entry was written"),
             "{outcome}"
         );
         // The outcome must reach the report, not just the return value.
         let body = super::bless_report_body(&dir.join("fixture"), "no-op", &run, &applied);
         assert!(body.contains("No change:"), "{body}");
-        assert!(body.contains("was left untouched"), "{body}");
+        assert!(body.contains("entry was written"), "{body}");
 
-        // Negative control: a real change still records exactly one block.
+        // Negative control: a real change still records exactly one entry.
         write(actual.join("human.txt"), "# report\nchanged\n")?;
         let applied =
             super::apply_bless_outputs_for_host(&expected, &run, "synthetic", "change", false)?;
         assert_eq!(applied.changed, vec![expected.join("human.txt")]);
-        let after = read_text(expected.join("CHANGELOG.md"))?;
-        assert_eq!(after.matches("## Pending").count(), 1, "{after}");
+        assert_eq!(
+            read_bytes(expected.join("CHANGELOG.md"))?,
+            before,
+            "a bless must not append to the legacy log"
+        );
+        let entries = bless_log_entries(&expected)?;
+        assert_eq!(applied.log_entry.as_slice(), entries.as_slice());
+        let entry = entries.first().ok_or("one bless-log entry")?;
+        let after = read_text(entry.clone())?;
+        assert!(after.contains("\nReason:\nchange\n"), "{after}");
         assert!(after.contains("- `expected/human.txt`"), "{after}");
         assert!(
             !after.contains("- `expected/check.json`"),
@@ -4116,9 +4767,138 @@ mod tests {
         let body = super::bless_report_body(&dir.join("fixture"), "change", &run, &applied);
         assert!(!body.contains("No change:"), "{body}");
         assert!(body.contains("expected/human.txt"), "{body}");
-        assert!(body.contains("CHANGELOG.md"), "{body}");
+        assert!(body.contains("expected/bless-log/"), "{body}");
         let _ = std::fs::remove_dir_all(&dir);
         Ok(())
+    }
+
+    /// Writes a synthetic fixture whose `human.txt` golden is `golden`, and
+    /// blesses it to `actual` with `reason`. Returns the fixture directory and
+    /// the entry the bless wrote.
+    fn bless_one_line_change(
+        label: &str,
+        golden: &str,
+        actual: &str,
+        reason: &str,
+    ) -> Result<(PathBuf, PathBuf), String> {
+        let (dir, expected, run) = parity_bless_fixture(label)?;
+        fs::write(expected.join("human.txt"), golden).map_err(|error| error.to_string())?;
+        fs::write(run.actual_dir.join("human.txt"), actual).map_err(|error| error.to_string())?;
+        let applied = apply_bless_outputs_for_host(&expected, &run, "py", reason, false)?;
+        let entry = applied
+            .log_entry
+            .ok_or("a changed golden records an entry")?;
+        Ok((dir, entry))
+    }
+
+    // #20594: two pull requests that re-bless one fixture must not write the
+    // same path, or the second one conflicts with the first. The entry name
+    // is a digest of the reason and the blessed bytes: a different reason or
+    // different bytes gives a different file, the same bless gives the same
+    // file, and the legacy log is never the place a bless writes.
+    #[test]
+    fn two_blesses_of_one_fixture_record_separate_files() -> Result<(), String> {
+        let golden = "first\nsecond\n";
+        let (dir_a, entry_a) =
+            bless_one_line_change("bless-log-a", golden, "FIRST\nsecond\n", "reword line one")?;
+        let (dir_b, entry_b) =
+            bless_one_line_change("bless-log-b", golden, "first\nSECOND\n", "reword line two")?;
+        let (dir_c, entry_c) =
+            bless_one_line_change("bless-log-c", golden, "FIRST\nsecond\n", "reword line one")?;
+        let (dir_d, entry_d) =
+            bless_one_line_change("bless-log-d", golden, "first\nSECOND\n", "reword line one")?;
+        let name = |path: &Path| path.file_name().map(|name| name.to_os_string());
+        assert_ne!(name(&entry_a), name(&entry_b), "different blesses");
+        assert_ne!(name(&entry_a), name(&entry_d), "same reason, other bytes");
+        assert_eq!(name(&entry_a), name(&entry_c), "the same bless");
+        assert_eq!(
+            fs::read(&entry_a).map_err(|error| error.to_string())?,
+            fs::read(&entry_c).map_err(|error| error.to_string())?,
+            "the same bless writes the same bytes"
+        );
+        for entry in [&entry_a, &entry_b] {
+            let relative = entry
+                .strip_prefix(entry.ancestors().nth(3).ok_or("fixture root")?)
+                .map_err(|error| error.to_string())?;
+            let path = format!("fixtures/py/{}", normalize_path(relative));
+            assert_eq!(bless_record_fixture(&path), Some("py"), "{path}");
+        }
+        for dir in [dir_a, dir_b, dir_c, dir_d] {
+            fs::remove_dir_all(dir).map_err(|error| error.to_string())?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn bless_record_paths_are_the_legacy_log_and_bless_log_entries() {
+        for (path, fixture) in [
+            ("fixtures/a/expected/CHANGELOG.md", Some("a")),
+            ("fixtures/a/expected/bless-log/0123abcd.md", Some("a")),
+            ("fixtures/a/expected/bless-log/", Some("a")),
+            ("fixtures/a/expected/bless-log", None),
+            ("fixtures/a/expected/bless-log/.md", None),
+            ("fixtures/a/expected/bless-log/x/y.md", None),
+            ("fixtures/a/expected/bless-log/entry.txt", None),
+            ("fixtures/a/expected/bless-logs/entry.md", None),
+            ("fixtures/a/expected/human.txt", None),
+            ("fixtures/a/input/expected/CHANGELOG.md", None),
+            ("docs/expected/CHANGELOG.md", None),
+        ] {
+            assert_eq!(bless_record_fixture(path), fixture, "{path}");
+            assert_eq!(is_bless_record_path(path), fixture.is_some(), "{path}");
+        }
+    }
+
+    #[test]
+    fn bless_rewrites_a_verify_confidence_migration_instead_of_nooping() -> Result<(), String> {
+        let (dir, expected, run) = parity_bless_fixture("bless-verify-confidence-migration")?;
+        let retired = "  Verify command (Bash): (cd -P -- <cwd>/fixtures/py/input && python -m pytest tests/test_a.py::test_one) (high)\n";
+        let current = concat!(
+            "  Verify command (Bash): (cd -P -- <cwd>/fixtures/py/input && python -m pytest tests/test_a.py::test_one)\n",
+            "  Verify confidence: high\n"
+        );
+        fs::write(expected.join("human.txt"), retired).map_err(|error| error.to_string())?;
+        fs::write(run.actual_dir.join("human.txt"), current).map_err(|error| error.to_string())?;
+        assert!(
+            compare_golden_with(
+                "py",
+                "human.txt",
+                &expected.join("human.txt"),
+                &run.actual_dir.join("human.txt"),
+                false,
+                true,
+                true,
+            )?
+            .matches,
+            "the gate accepts the retired wording through the active migration"
+        );
+        assert!(
+            !compare_golden_with(
+                "py",
+                "human.txt",
+                &expected.join("human.txt"),
+                &run.actual_dir.join("human.txt"),
+                false,
+                false,
+                false,
+            )?
+            .matches,
+            "bless planning must still see the canonical-byte change"
+        );
+
+        let applied =
+            apply_bless_outputs_for_host(&expected, &run, &run.name, "verify confidence", false)?;
+        assert_eq!(applied.changed, vec![expected.join("human.txt")]);
+        assert_eq!(
+            fs::read_to_string(expected.join("human.txt")).map_err(|error| error.to_string())?,
+            current
+        );
+        let entry = applied
+            .log_entry
+            .ok_or("a changed golden records an entry")?;
+        let changelog = fs::read_to_string(entry).map_err(|error| error.to_string())?;
+        assert!(changelog.contains("- `expected/human.txt`"), "{changelog}");
+        fs::remove_dir_all(dir).map_err(|error| error.to_string())
     }
 
     // Both host branches execute on every host; this is not native Windows
@@ -4170,18 +4950,69 @@ mod tests {
         ]
         .iter()
         .map(|surface| fs::read(expected.join(surface)).map_err(|error| error.to_string()))
+        .chain(std::iter::once(bless_log_listing(expected)))
         .collect()
+    }
+
+    /// The names of a fixture's bless-log entries, one per line, as the last
+    /// element of [`parity_expected_bytes`]: a refused or failed bless that
+    /// still wrote an entry changes it.
+    fn bless_log_listing(expected: &Path) -> Result<Vec<u8>, String> {
+        let mut listing = Vec::new();
+        for entry in bless_log_entries(expected)? {
+            listing.extend_from_slice(normalize_path(&entry).as_bytes());
+            listing.push(b'\n');
+        }
+        Ok(listing)
+    }
+
+    #[test]
+    fn bless_copies_a_sarif_only_change() -> Result<(), String> {
+        let (dir, expected, run) = parity_bless_fixture("bless-sarif-only")?;
+        let unchanged = ["check.json", "human.txt", "human-full.txt", "github.txt"];
+        let read = |surface: &str| fs::read(expected.join(surface)).map_err(|err| err.to_string());
+        let before = unchanged
+            .iter()
+            .map(|name| read(name))
+            .collect::<Result<Vec<_>, _>>()?;
+        let sarif = br#"{"version":"2.1.0","runs":[]}"#;
+        fs::write(run.actual_dir.join("sarif.json"), sarif).map_err(|err| err.to_string())?;
+
+        let applied =
+            apply_bless_outputs_for_host(&expected, &run, &run.name, "SARIF change", false)?;
+        assert_eq!(read("sarif.json")?, sarif);
+        assert_eq!(applied.changed, [expected.join("sarif.json")]);
+        for (surface, original) in unchanged.iter().zip(before) {
+            assert_eq!(read(surface)?, original, "{surface}");
+        }
+        let entry = applied
+            .log_entry
+            .clone()
+            .ok_or("a changed golden records an entry")?;
+        assert_eq!(bless_log_entries(&expected)?, std::slice::from_ref(&entry));
+        let changelog = fs::read_to_string(entry).map_err(|err| err.to_string())?;
+        assert_eq!(
+            changelog.split_once("\nUpdated:\n").map(|(_, files)| files),
+            Some("- `expected/sarif.json`\n")
+        );
+        let report = bless_report_body(&dir, "SARIF change", &run, &applied);
+        assert!(!report.contains("No change:"), "{report}");
+        fs::remove_dir_all(dir).map_err(|err| err.to_string())
     }
 
     #[test]
     fn bless_gate_equivalent_windows_output_preserves_canonical_bytes() -> Result<(), String> {
         let (dir, expected, run) = parity_bless_fixture("parity-windows-noop")?;
-        let bash = "  Verify command (Bash): (cd -P -- <cwd>/fixtures/py/input && python -m pytest tests/test_a.py::test_one) (high)\n";
+        let bash = concat!(
+            "  Verify command (Bash): (cd -P -- <cwd>/fixtures/py/input && python -m pytest tests/test_a.py::test_one)\n",
+            "  Verify confidence: high\n"
+        );
         let manual = "  Suggested command (unverified; inspect and run from the selected root): python -m pytest tests/test_a.py::test_one\n";
         for surface in ["human.txt", "human-full.txt", "github.txt"] {
             let (golden, emitted) = if surface == "human-full.txt" {
                 (
-                    bash.replace("Verify command", "verify"),
+                    bash.replace("Verify command", "verify")
+                        .replace("Verify confidence", "verify confidence"),
                     manual.replace("Suggested command", "suggested command"),
                 )
             } else {
@@ -4232,7 +5063,10 @@ mod tests {
         // Refusing late would partially update check.json and lose canonical bytes.
         fs::write(&run.check_json, "{\"findings\":[{\"new\":true}]}")
             .map_err(|error| error.to_string())?;
-        let bash = "  verify (Bash): (cd -P -- <cwd>/fixtures/py/input && python -m pytest tests/test_a.py::test_one) (high)\n";
+        let bash = concat!(
+            "  verify (Bash): (cd -P -- <cwd>/fixtures/py/input && python -m pytest tests/test_a.py::test_one)\n",
+            "  verify confidence: high\n"
+        );
         let manual = "  suggested command (unverified; inspect and run from the selected root): python -m pytest tests/test_a.py::test_one\n";
         fs::write(expected.join("human-full.txt"), bash).map_err(|error| error.to_string())?;
         fs::write(&run.human_full_txt, manual).map_err(|error| error.to_string())?;
@@ -4280,9 +5114,10 @@ mod tests {
             applied.changed,
             vec![expected.join("sarif.json"), expected.join("github.txt")]
         );
-        let changelog =
-            fs::read_to_string(expected.join("CHANGELOG.md")).map_err(|error| error.to_string())?;
-        assert_eq!(changelog.matches("## Pending").count(), 1);
+        let entries = bless_log_entries(&expected)?;
+        assert_eq!(applied.log_entry.as_slice(), entries.as_slice());
+        let entry = entries.first().ok_or("one bless-log entry")?;
+        let changelog = fs::read_to_string(entry).map_err(|error| error.to_string())?;
         assert!(
             changelog.contains("expected/sarif.json") && changelog.contains("expected/github.txt")
         );
@@ -4294,8 +5129,9 @@ mod tests {
                 .changed
                 .is_empty()
         );
+        assert_eq!(bless_log_entries(&expected)?, entries, "a repeat adds none");
         assert_eq!(
-            fs::read_to_string(expected.join("CHANGELOG.md")).map_err(|error| error.to_string())?,
+            fs::read_to_string(entry).map_err(|error| error.to_string())?,
             changelog
         );
         fs::remove_dir_all(dir).map_err(|error| error.to_string())
@@ -4304,7 +5140,10 @@ mod tests {
     #[test]
     fn bless_windows_projection_rejects_wrong_selector_and_root() -> Result<(), String> {
         let (dir, expected, run) = parity_bless_fixture("parity-identity")?;
-        let bash = "  Verify command (Bash): (cd -P -- <cwd>/fixtures/py/input && python -m pytest tests/test_a.py::test_one) (high)\n";
+        let bash = concat!(
+            "  Verify command (Bash): (cd -P -- <cwd>/fixtures/py/input && python -m pytest tests/test_a.py::test_one)\n",
+            "  Verify confidence: high\n"
+        );
         let manual = "  Suggested command (unverified; inspect and run from the selected root): python -m pytest tests/test_a.py::test_one\n";
         for (golden, actual) in [
             (bash.to_string(), manual.replace("test_one", "test_two")),
@@ -4361,6 +5200,7 @@ mod tests {
             fs::read(expected.join("CHANGELOG.md")).map_err(|error| error.to_string())?,
             before[5]
         );
+        assert_eq!(bless_log_listing(&expected)?, before[6], "no entry written");
         fs::remove_dir(expected.join("github.txt")).map_err(|error| error.to_string())?;
         // Both target and source missing still fails during planning, not copying.
         fs::remove_file(run.actual_dir.join("human.txt")).map_err(|error| error.to_string())?;
@@ -4376,6 +5216,7 @@ mod tests {
             fs::read(expected.join("CHANGELOG.md")).map_err(|error| error.to_string())?,
             before[5]
         );
+        assert_eq!(bless_log_listing(&expected)?, before[6], "no entry written");
         fs::remove_dir_all(dir).map_err(|error| error.to_string())
     }
 
@@ -4737,6 +5578,38 @@ mod tests {
             ),
             "  no repair start offered: classifying the finding's seams failed<reason>"
         );
+    }
+
+    /// #17303: only the untied-seams count is masked; the advice tail is pinned.
+    #[test]
+    fn untied_seams_mask_hides_only_the_count() {
+        let wrap = |body: &str| format!("  {REPAIR_REFUSAL_MARKER}{body}\n");
+        let sentence = |count: &str, noun: &str, tail: &str| {
+            format!(
+                "ripr found {count} {noun} in this finding's file, but could not tie one to this finding's changed line{tail}"
+            )
+        };
+        let tail = ", so it cannot pick one for you; `ripr pilot` lists them, or follow the Next step above";
+        let masked = |count: &str, noun: &str, tail: &str| {
+            mask_repair_refusal_reason(&wrap(&sentence(count, noun, tail)))
+        };
+        // The count (and its plural) varies: equal.
+        assert_eq!(masked("3", "spots", tail), masked("12", "spots", tail));
+        assert_eq!(masked("1", "spot", tail), masked("7", "spots", tail));
+        // The masked line keeps the advice tail verbatim.
+        assert!(masked("3", "spots", tail).ends_with(&format!("{tail}\n")));
+        // Negative experiment: advice reworded, truncated or dropped is drift.
+        for changed in [
+            ", so it cannot pick one for you; run `ripr pilot`",
+            ", so it cannot pick one for you",
+            "",
+        ] {
+            assert_ne!(
+                masked("3", "spots", tail),
+                masked("3", "spots", changed),
+                "tail `{changed}` must be drift"
+            );
+        }
     }
 
     #[test]
@@ -5270,6 +6143,158 @@ mod tests {
         fs::remove_file(&path).map_err(|err| format!("cleanup {}: {err}", path.display()))
     }
 
+    /// #15018: a transient Windows removal failure is retried with the bounded
+    /// backoff and then succeeds; the waits are exactly the leading backoff steps.
+    #[test]
+    fn clear_fixture_cache_retries_a_transient_failure_then_succeeds() -> Result<(), String> {
+        use std::time::Duration;
+        let backoff = [
+            Duration::from_millis(1),
+            Duration::from_millis(2),
+            Duration::from_millis(3),
+        ];
+        let mut calls = 0usize;
+        let mut waits = Vec::new();
+        clear_fixture_cache_with(
+            Path::new("target/ripr/fixture-cache/x"),
+            |_| {
+                calls += 1;
+                if calls < 3 {
+                    Err(std::io::Error::from_raw_os_error(32))
+                } else {
+                    Ok(())
+                }
+            },
+            |err| err.raw_os_error() == Some(32),
+            &backoff,
+            |wait| waits.push(wait),
+        )?;
+        assert_eq!(calls, 3, "two transient failures then one success");
+        assert_eq!(
+            waits,
+            backoff[..2].to_vec(),
+            "one wait per transient failure"
+        );
+        Ok(())
+    }
+
+    /// A holder that outlives the bounded backoff is reported with the attempt
+    /// count and raw OS error, never swallowed; a non-transient failure is not
+    /// retried at all.
+    #[test]
+    fn clear_fixture_cache_reports_a_persistent_or_non_transient_failure() -> Result<(), String> {
+        use std::time::Duration;
+        let backoff = [Duration::ZERO, Duration::ZERO];
+        let mut calls = 0usize;
+        let Err(persistent) = clear_fixture_cache_with(
+            Path::new("target/ripr/fixture-cache/x"),
+            |_| {
+                calls += 1;
+                Err(std::io::Error::from_raw_os_error(32))
+            },
+            |err| err.raw_os_error() == Some(32),
+            &backoff,
+            |_| {},
+        ) else {
+            return Err("a persistent holder must be reported".to_string());
+        };
+        assert_eq!(calls, 3, "the initial attempt plus one per backoff step");
+        assert!(
+            persistent.contains("failed to clear fixture fact cache")
+                && persistent.contains("after 3 attempt(s)")
+                && persistent.contains("os error 32"),
+            "the report must keep the contract text and name attempts and raw error: {persistent}"
+        );
+
+        let mut calls = 0usize;
+        let mut waited = 0usize;
+        let Err(genuine) = clear_fixture_cache_with(
+            Path::new("target/ripr/fixture-cache/x"),
+            |_| {
+                calls += 1;
+                Err(std::io::Error::from_raw_os_error(13))
+            },
+            |err| err.raw_os_error() == Some(32),
+            &backoff,
+            |_| waited += 1,
+        ) else {
+            return Err("a genuine failure must be reported".to_string());
+        };
+        assert_eq!(calls, 1, "a non-transient failure is attempted once");
+        assert_eq!(waited, 0, "a non-transient failure must not wait");
+        assert!(genuine.contains("after 1 attempt(s)"), "{genuine}");
+        Ok(())
+    }
+
+    /// The Windows classification is platform-gated: the same raw codes are
+    /// unrelated errors on every other host and must never be retried there.
+    #[test]
+    fn transient_removal_classification_is_windows_only() {
+        for code in [5, 32, 145] {
+            assert_eq!(
+                is_transient_windows_removal_error(&std::io::Error::from_raw_os_error(code)),
+                cfg!(windows),
+                "os error {code}"
+            );
+        }
+        assert!(!is_transient_windows_removal_error(
+            &std::io::Error::from_raw_os_error(2)
+        ));
+    }
+
+    /// #15018: the batch path clears many per-fixture caches from rayon workers
+    /// at once. Every worker's first removal is refused as transiently held and
+    /// only a later attempt reaches the real filesystem, so each worker must go
+    /// through the retry path concurrently and still leave its directory
+    /// removed with no cross-talk between workers.
+    #[test]
+    fn concurrent_clears_of_distinct_fixture_caches_all_recover() -> Result<(), String> {
+        use rayon::prelude::*;
+        use std::time::Duration;
+        let root = unique_temp_path("concurrent-clear");
+        let dirs: Vec<PathBuf> = (0..32).map(|n| root.join(format!("fixture-{n}"))).collect();
+        for dir in &dirs {
+            let entry = dir.join("repo-file-facts").join("0.2").join("stale.json");
+            let parent = entry
+                .parent()
+                .ok_or_else(|| "seeded cache entry should have a parent".to_string())?;
+            fs::create_dir_all(parent)
+                .map_err(|err| format!("create {}: {err}", parent.display()))?;
+            fs::write(&entry, b"{}").map_err(|err| format!("write {}: {err}", entry.display()))?;
+        }
+        let results: Vec<Result<usize, String>> = dirs
+            .par_iter()
+            .map(|dir| {
+                let mut calls = 0usize;
+                clear_fixture_cache_with(
+                    dir,
+                    |path| {
+                        calls += 1;
+                        if calls == 1 {
+                            Err(std::io::Error::from_raw_os_error(32))
+                        } else {
+                            fs::remove_dir_all(path)
+                        }
+                    },
+                    |err| err.raw_os_error() == Some(32),
+                    &[Duration::from_millis(1), Duration::from_millis(1)],
+                    std::thread::sleep,
+                )
+                .map(|()| calls)
+            })
+            .collect();
+        let survivors: Vec<_> = dirs.iter().filter(|dir| dir.exists()).collect();
+        let cleanup = fs::remove_dir_all(&root);
+        for result in results {
+            assert_eq!(result?, 2, "each worker retried exactly once");
+        }
+        assert!(
+            survivors.is_empty(),
+            "every cache must be cleared: {survivors:?}"
+        );
+        cleanup.map_err(|err| format!("cleanup {}: {err}", root.display()))
+    }
+
     /// The pin only works if it names the variable `ripr` resolves its cache base
     /// from (`CACHE_DIR_ENV` in `crates/ripr/src/analysis/seam_cache.rs`).
     #[test]
@@ -5286,9 +6311,9 @@ mod tests {
         let gripped = line(&format!("{} but", transitional::SEAM_GRIPPED));
         let untied_list = transitional::NO_SEAM_UNTIED_SURFACES;
         let gripped_list = transitional::NO_SEAM_GRIPPED_SURFACES;
-        if untied_list.len() != 44 || gripped_list.len() != 94 {
+        if untied_list.len() != 44 || gripped_list.len() != 93 {
             return Err(format!(
-                "expected 44 untied and 94 gripped surfaces, got {} and {}",
+                "expected 44 untied and 93 gripped surfaces, got {} and {}",
                 untied_list.len(),
                 gripped_list.len()
             ));

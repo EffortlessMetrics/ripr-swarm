@@ -1,6 +1,8 @@
 use super::omission_tests::{document_report, drained_parity_backend, result_id, workspace_report};
 use super::*;
-use crate::lsp::diagnostic_catalog::DIAGNOSTIC_ANALYSIS_PENDING_CODE;
+use crate::lsp::diagnostic_catalog::{
+    DIAGNOSTIC_ANALYSIS_FAILED_CODE, DIAGNOSTIC_ANALYSIS_PENDING_CODE,
+};
 use tower_lsp_server::ls_types::PreviousResultId;
 
 const ANALYSIS_PENDING_RESULT_ID: &str = "ripr:analysis-pending:save_or_refresh";
@@ -35,9 +37,12 @@ fn assert_pending_marker_with_recovery(
         ));
     }
     let marker = &items[0];
-    if marker["severity"] != 3 {
+    // A running first analysis needs nothing from the user, so only that
+    // state is a Hint.
+    let severity = if recovery == "analysis_running" { 4 } else { 3 };
+    if marker["severity"] != severity {
         return Err(format!(
-            "marker must be Information (3), got {}",
+            "{recovery}: marker severity must be {severity}, got {}",
             marker["severity"]
         ));
     }
@@ -142,6 +147,136 @@ fn analysis_pending_marker_names_a_running_attempt_instead_of_asking_to_start_on
     assert_pending_marker(&report["items"])
 }
 
+/// A failed attempt with no snapshot names its recorded failure and fix
+/// instead of the cold-start route: a bare save/refresh fails the same way
+/// (for example outside a Git work tree). A different failure gets a
+/// different result id so the client never holds stale reason text, and a
+/// `failed` state with no recorded failure keeps the start route.
+#[test]
+fn analysis_pending_marker_names_the_recorded_failure_after_a_failed_attempt() -> Result<(), String>
+{
+    let harness = drained_parity_backend()?;
+    select_root(&harness);
+    let uri = parity_uri("pending.rs")?;
+    let not_git = "workspace analysis failed: This root is not inside a Git work tree (the analysis did not run). Run from inside a repository.";
+    harness
+        .service
+        .inner()
+        .set_analysis_attempt_failure_for_test(AnalysisFailureKind::AnalysisError, not_git);
+    let report = document_report(&harness, &uri, None)?;
+    let failed_id = result_id(&report)?;
+    if !failed_id.starts_with("ripr:analysis-pending:fix_failure_then_refresh:") {
+        return Err(format!(
+            "failed attempt must carry its own result id: {failed_id}"
+        ));
+    }
+    let marker = report["items"]
+        .as_array()
+        .and_then(|items| items.first())
+        .ok_or_else(|| format!("marker missing: {report}"))?;
+    // #17006: a failed attempt has its own code, distinct from pending.
+    if marker["code"] != DIAGNOSTIC_ANALYSIS_FAILED_CODE
+        || marker["data"]["state"] != "no_snapshot"
+        || marker["data"]["recovery"] != "fix_failure_then_refresh"
+        || marker["data"]["failure_kind"] != "analysis_error"
+    {
+        return Err(format!("failed-attempt marker shape drifted: {marker}"));
+    }
+    let message = marker["message"].as_str().unwrap_or_default();
+    for needle in [
+        "not inside a Git work tree",
+        "Run from inside a repository",
+        "not evidence of a clean workspace",
+        "Fix that cause",
+    ] {
+        if !message.contains(needle) {
+            return Err(format!("marker must contain {needle:?}: {message}"));
+        }
+    }
+    if message.contains("has not analyzed this workspace yet")
+        || message.contains("to start analysis")
+    {
+        return Err(format!(
+            "a failed attempt must not read as cold start: {message}"
+        ));
+    }
+    if result_id(&document_report(&harness, &uri, Some(failed_id.clone()))?)? != failed_id {
+        return Err("the same failure must keep its result id".to_string());
+    }
+    // Same kind, different detail: the result id folds the detail too, so
+    // two distinct analysis errors never share a cached marker.
+    harness
+        .service
+        .inner()
+        .set_analysis_attempt_failure_for_test(
+            AnalysisFailureKind::AnalysisError,
+            "workspace analysis failed: could not read the Git index.",
+        );
+    let same_kind = document_report(&harness, &uri, Some(failed_id.clone()))?;
+    let same_kind_id = result_id(&same_kind)?;
+    if same_kind_id == failed_id
+        || !same_kind["items"][0]["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("could not read the Git index")
+    {
+        return Err(format!(
+            "a same-kind failure with new detail must re-render: {same_kind}"
+        ));
+    }
+    harness
+        .service
+        .inner()
+        .set_analysis_attempt_failure_for_test(
+            AnalysisFailureKind::BaseUnresolvable,
+            "could not resolve a default base. This repository has no commits yet; commit once.",
+        );
+    let other = document_report(&harness, &uri, Some(failed_id.clone()))?;
+    let other_id = result_id(&other)?;
+    if other_id == failed_id || other["items"][0]["data"]["failure_kind"] != "base_unresolvable" {
+        return Err(format!("a different failure must re-render: {other}"));
+    }
+    harness
+        .service
+        .inner()
+        .set_analysis_attempt_state_for_test(AnalysisAttemptState::Running);
+    let running = document_report(&harness, &uri, None)?;
+    assert_eq!(
+        result_id(&running)?,
+        "ripr:analysis-pending:analysis_running"
+    );
+    Ok(())
+}
+
+/// #15461 review: a push-client save that starts a retry after a failed
+/// attempt re-sends "running", not the failure's "fix that cause" route,
+/// while a blocked route still wins and nothing changes when no attempt is
+/// starting.
+#[test]
+fn push_marker_recovery_shows_running_when_a_retry_starts_after_a_failure() {
+    let failed = AnalysisPendingRecovery::AnalysisFailed {
+        kind: AnalysisFailureKind::AnalysisError,
+        detail: "workspace analysis failed: not a Git work tree.".to_string(),
+        next_step: None,
+    };
+    assert_eq!(
+        Backend::push_marker_recovery(failed.clone(), true),
+        AnalysisPendingRecovery::AnalysisRunning
+    );
+    assert_eq!(Backend::push_marker_recovery(failed.clone(), false), failed);
+    assert_eq!(
+        Backend::push_marker_recovery(AnalysisPendingRecovery::SaveOrRefresh, true),
+        AnalysisPendingRecovery::AnalysisRunning
+    );
+    assert_eq!(
+        Backend::push_marker_recovery(
+            AnalysisPendingRecovery::FixConfiguration { detail: None },
+            true
+        ),
+        AnalysisPendingRecovery::FixConfiguration { detail: None }
+    );
+}
+
 /// #14447 review: a queued or running attempt never hides a blocked route.
 /// While the root authority or a latched configuration failure blocks the
 /// next refresh, the marker keeps naming that block, not "in progress".
@@ -173,10 +308,7 @@ fn analysis_pending_blocked_routes_win_over_a_running_attempt() -> Result<(), St
         .inner()
         .set_configuration_failure("changed ripr.toml input is invalid");
     let report = document_report(&harness, &uri, None)?;
-    assert_eq!(
-        result_id(&report)?,
-        "ripr:analysis-pending:fix_configuration"
-    );
+    assert!(result_id(&report)?.starts_with("ripr:analysis-pending:fix_configuration:"));
     Ok(())
 }
 
@@ -333,8 +465,16 @@ fn analysis_pending_blocked_root_names_its_own_recovery_route() -> Result<(), St
     assert_pending_marker(&restored["items"])
 }
 
-const WITHDRAWN_FIX_CONFIGURATION_RESULT_ID: &str =
-    "ripr:analysis-pending:fix_configuration:withdrawn";
+/// The withdrawal identity for the configuration error these tests latch.
+fn withdrawn_configuration_id() -> String {
+    let recovery = AnalysisPendingRecovery::FixConfiguration {
+        detail: Some("changed ripr.toml input is invalid".to_string()),
+    };
+    format!(
+        "ripr:analysis-pending:{}:withdrawn",
+        recovery.payload_identity()
+    )
+}
 
 /// The #8731 withdrawal marker: a configuration failure latched after a
 /// snapshot committed must serve a typed marker that names the pause, not
@@ -416,7 +556,7 @@ fn analysis_pending_document_pull_withdraws_committed_snapshot_when_configuratio
     )?;
     let served = document_report(&harness, &uri, None)?;
     let served_id = result_id(&served)?;
-    if served_id == WITHDRAWN_FIX_CONFIGURATION_RESULT_ID {
+    if served_id == withdrawn_configuration_id() {
         return Err(format!(
             "pre-failure serving must not use the pending identity: {served_id}"
         ));
@@ -427,20 +567,14 @@ fn analysis_pending_document_pull_withdraws_committed_snapshot_when_configuratio
         .inner()
         .set_configuration_failure("changed ripr.toml input is invalid");
     let withdrawn = document_report(&harness, &uri, None)?;
-    assert_eq!(
-        result_id(&withdrawn)?,
-        WITHDRAWN_FIX_CONFIGURATION_RESULT_ID
-    );
+    assert_eq!(result_id(&withdrawn)?, withdrawn_configuration_id());
     assert_withdrawal_marker(&withdrawn["items"])?;
     // The stale served identity must not answer `unchanged` behind the
     // withdrawal: the client re-renders the marker instead of keeping the
     // pre-failure payload.
     let transitioned = document_report(&harness, &uri, Some(served_id))?;
     assert_eq!(transitioned["kind"], "full");
-    assert_eq!(
-        result_id(&transitioned)?,
-        WITHDRAWN_FIX_CONFIGURATION_RESULT_ID
-    );
+    assert_eq!(result_id(&transitioned)?, withdrawn_configuration_id());
     Ok(())
 }
 
@@ -484,7 +618,7 @@ fn analysis_pending_workspace_pull_withdraws_committed_snapshot_when_configurati
     }
     assert_eq!(
         items[0]["resultId"],
-        serde_json::json!(WITHDRAWN_FIX_CONFIGURATION_RESULT_ID)
+        serde_json::json!(withdrawn_configuration_id())
     );
     assert_withdrawal_marker(&items[0]["items"])?;
 
@@ -492,7 +626,7 @@ fn analysis_pending_workspace_pull_withdraws_committed_snapshot_when_configurati
         &harness,
         vec![PreviousResultId {
             uri: uri.clone(),
-            value: WITHDRAWN_FIX_CONFIGURATION_RESULT_ID.to_string(),
+            value: withdrawn_configuration_id(),
         }],
     )?;
     let cached_items = cached["items"]
@@ -502,5 +636,188 @@ fn analysis_pending_workspace_pull_withdraws_committed_snapshot_when_configurati
         return Err(format!("expected one unchanged item, got {cached}"));
     }
     assert_eq!(cached_items[0]["kind"], "unchanged");
+    Ok(())
+}
+
+/// #21100: the notice names the configuration error itself, without the
+/// parser's source excerpt or the path, and another error is another payload.
+#[test]
+fn a_configuration_failure_notice_names_the_error() -> Result<(), String> {
+    let harness = drained_parity_backend()?;
+    select_root(&harness);
+    let uri = parity_uri("pending.rs")?;
+    let misspelled = "/work/app/ripr.toml: invalid ripr.toml: TOML parse error at line 2, column 1\n  |\n2 | modee = \"draft\"\n  | ^^^^^\nunknown field `modee`, expected one of `mode`, `include_unchanged_tests`, `base_ref`, `production_like_targets`, `test_harnesses`\n\ndid you mean `mode`?\n";
+    harness
+        .service
+        .inner()
+        .set_configuration_failure(misspelled);
+    let first = document_report(&harness, &uri, None)?;
+    let message = first["items"][0]["message"]
+        .as_str()
+        .ok_or_else(|| format!("no message: {first}"))?;
+    for wanted in [
+        "invalid ripr.toml: TOML parse error at line 2, column 1; unknown key, expected one of `mode`",
+        "did you mean `mode`?",
+        "`ripr doctor` prints it in full",
+    ] {
+        if !message.contains(wanted) {
+            return Err(format!("expected `{wanted}` in: {message}"));
+        }
+    }
+    for refused in ["modee =", "draft", "/work", "<path>", "^^^"] {
+        if message.contains(refused) {
+            return Err(format!("did not expect `{refused}` in: {message}"));
+        }
+    }
+
+    harness.service.inner().set_configuration_failure(
+        "/work/app/ripr.toml: invalid ripr.toml: TOML parse error at line 9, column 4\n",
+    );
+    let second = document_report(&harness, &uri, Some(result_id(&first)?))?;
+    assert_eq!(second["kind"], "full");
+    if result_id(&second)? == result_id(&first)? {
+        return Err("another error must not keep the served identity".to_string());
+    }
+    Ok(())
+}
+
+/// #15312: a refresh that fails because the requested base does not resolve
+/// withdraws the retained snapshot on both pull paths. Its findings answer an
+/// earlier base, so serving them unmarked would read as the current answer.
+/// Any other failure keeps the retained snapshot in service. The withdrawal
+/// holds while a retry runs and ends when an attempt publishes or fails for
+/// another reason.
+#[test]
+fn unresolvable_base_failure_withdraws_the_retained_snapshot_and_other_failures_do_not()
+-> Result<(), String> {
+    let harness = drained_parity_backend()?;
+    select_root(&harness);
+    let uri = parity_uri("committed.rs")?;
+    commit(
+        harness.service.inner(),
+        parity_workspace_diagnostics(vec![(
+            uri.clone(),
+            vec![parity_diagnostic("gap:committed", true)],
+        )]),
+    )?;
+    let served = document_report(&harness, &uri, None)?;
+    let served_id = result_id(&served)?;
+
+    // Discriminating negative: a failure that leaves the question unchanged
+    // (same base, older save) keeps the committed payload.
+    harness
+        .service
+        .inner()
+        .set_analysis_attempt_failure_for_test(
+            AnalysisFailureKind::AnalysisError,
+            "workspace analysis failed: could not read the Git index.",
+        );
+    let retained = document_report(&harness, &uri, None)?;
+    if result_id(&retained)? != served_id || retained["items"] != served["items"] {
+        return Err(format!(
+            "a non-base failure must keep the retained snapshot in service: {retained}"
+        ));
+    }
+
+    let detail = "workspace analysis failed: the base `no-such-ref` does not resolve to a commit (the analysis did not run).";
+    harness
+        .service
+        .inner()
+        .set_analysis_attempt_failure_for_test(AnalysisFailureKind::BaseUnresolvable, detail);
+    let withdrawn = document_report(&harness, &uri, Some(served_id.clone()))?;
+    assert_eq!(withdrawn["kind"], "full");
+    let withdrawn_id = result_id(&withdrawn)?;
+    if !withdrawn_id.starts_with("ripr:analysis-pending:fix_failure_then_refresh:")
+        || !withdrawn_id.ends_with(":withdrawn")
+    {
+        return Err(format!(
+            "withdrawal must carry its own result id: {withdrawn_id}"
+        ));
+    }
+    let items = withdrawn["items"]
+        .as_array()
+        .ok_or_else(|| format!("items missing: {withdrawn}"))?;
+    let [marker] = items.as_slice() else {
+        return Err(format!("exactly one withdrawal marker expected: {items:?}"));
+    };
+    if marker["code"] != DIAGNOSTIC_ANALYSIS_FAILED_CODE
+        || marker["severity"] != 3
+        || marker["data"]["kind"] != "delivery_limitation"
+        || marker["data"]["state"] != "withdrawn_analysis_failure"
+        || marker["data"]["recovery"] != "fix_failure_then_refresh"
+        || marker["data"]["failure_kind"] != "base_unresolvable"
+        || marker["data"]["diagnostic_id"].is_string()
+    {
+        return Err(format!("withdrawal marker shape drifted: {marker}"));
+    }
+    let message = marker["message"].as_str().unwrap_or_default();
+    for needle in [
+        "previously reported findings are withdrawn",
+        "not evidence of a clean workspace",
+        "the base `no-such-ref` does not resolve",
+        "Fix that cause",
+    ] {
+        if !message.contains(needle) {
+            return Err(format!("marker must contain {needle:?}: {message}"));
+        }
+    }
+    if message.contains("analysis is paused") || message.contains("no findings are reported") {
+        return Err(format!(
+            "the marker must not read as a configuration pause or a cold start: {message}"
+        ));
+    }
+
+    // The workspace pull serves the same marker for the tracked URI.
+    let report = workspace_report(
+        &harness,
+        vec![PreviousResultId {
+            uri: uri.clone(),
+            value: served_id.clone(),
+        }],
+    )?;
+    let workspace_items = report["items"]
+        .as_array()
+        .ok_or_else(|| format!("workspace items missing: {report}"))?;
+    let [item] = workspace_items.as_slice() else {
+        return Err(format!("expected one withdrawal item, got {report}"));
+    };
+    if item["resultId"] != serde_json::json!(withdrawn_id)
+        || item["items"][0]["data"]["state"] != "withdrawn_analysis_failure"
+    {
+        return Err(format!(
+            "workspace pull must serve the withdrawal marker: {report}"
+        ));
+    }
+
+    // A retry in progress keeps the withdrawal latched: the retained
+    // findings must not reappear between two failures, and pull must agree
+    // with a push client that still shows the marker.
+    harness
+        .service
+        .inner()
+        .set_analysis_attempt_state_for_test(AnalysisAttemptState::Running);
+    let retrying = document_report(&harness, &uri, Some(withdrawn_id.clone()))?;
+    if retrying["kind"] != "unchanged" || result_id(&retrying)? != withdrawn_id {
+        return Err(format!(
+            "a running retry must keep the withdrawal marker: {retrying}"
+        ));
+    }
+
+    // An attempt that ends with another failure kind releases the latch: the
+    // base resolved, so the retained snapshot is in service again.
+    harness
+        .service
+        .inner()
+        .set_analysis_attempt_failure_for_test(
+            AnalysisFailureKind::AnalysisError,
+            "workspace analysis failed: could not read the Git index.",
+        );
+    let released = document_report(&harness, &uri, Some(withdrawn_id))?;
+    assert_eq!(released["kind"], "full");
+    if result_id(&released)? != served_id {
+        return Err(format!(
+            "a later non-base failure must release the withdrawal: {released}"
+        ));
+    }
     Ok(())
 }

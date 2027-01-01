@@ -20,29 +20,64 @@
 //! Rust fact extraction behind this trait, and add the preview adapters
 //! per RIPR-SPEC-0027 and RIPR-SPEC-0028.
 
+#[cfg(feature = "lang-go")]
+mod go;
+
 pub(crate) mod adapter;
+#[cfg(any(feature = "lang-python", feature = "lang-typescript"))]
+mod first_test;
+#[cfg(any(feature = "lang-python", feature = "lang-typescript"))]
+mod first_test_admission;
+#[cfg(feature = "lang-python")]
+mod first_test_pytest_hints;
+#[cfg(any(feature = "lang-python", feature = "lang-typescript"))]
+mod first_test_workspace;
 mod id;
 #[cfg(feature = "lang-perl")]
 mod perl;
+#[cfg(any(feature = "lang-python", feature = "lang-typescript"))]
+mod private_rename;
 #[cfg(feature = "lang-python")]
 mod python;
 #[cfg(any(feature = "lang-python", feature = "lang-typescript"))]
-mod read_limit_disclosure;
-mod router;
+use ripr_contract::analysis::read_limit_disclosure;
+pub(crate) mod registered_edge_evidence;
+pub(crate) use registered_edge_evidence::registered_edge_evidence_values;
+use ripr_contract::analysis::router;
 mod rust;
+pub(in crate::analysis) use rust::is_test_support_path;
+pub(in crate::analysis) use rust::oracles::PropertyMacroMentionIndex;
 pub(in crate::analysis) use rust::oracles::apply_complete_proximity_macro_limit;
-pub(crate) use rust::{producer_gap_names_seam_shape, rust_gap_id_for_seam_shape};
+pub(crate) use rust::{
+    RUST_LEXICAL_TEST_INDEX_PARTIAL, producer_gap_names_seam_shape,
+    rust_check_gap_file_agnostic_key, rust_check_gap_location, rust_gap_id_for_seam_shape,
+    rust_gap_qualified_owner_for_function,
+};
 #[cfg(feature = "lang-typescript")]
 mod typescript;
+#[cfg(any(feature = "lang-python", feature = "lang-typescript"))]
+mod unparsed_test_files;
+#[cfg(all(test, feature = "lang-typescript"))]
+pub(crate) use typescript::committed_snapshot_strengths;
+#[cfg(all(test, feature = "lang-typescript"))]
+pub(crate) use typescript::{
+    BUN_ARRAY_BUFFER_COPY_TO_UNSHARED_BRIDGE_PROFILE, BUN_BLOB_ARRAY_BUFFER_BRIDGE_PROFILE,
+    TypeScriptBunBridgeConfidence, TypeScriptBunBridgeHint,
+    build_registered_edge_evidence_line_for_profile,
+};
 #[cfg(feature = "lang-typescript")]
-pub(crate) use typescript::TypeScriptFileFactStore;
+pub(crate) use typescript::{
+    NestedOwnerIdentity, TypeScriptFileFactStore, nested_owner_call, snapshot_repository_boundary,
+};
+
+#[cfg(any(feature = "lang-python", feature = "lang-typescript"))]
+mod read_order;
 
 pub(crate) use adapter::{
     LanguageAdapter, LanguageDiffResult, LanguageRepoResult, PreviewFactCacheStats,
-    RepoFileAccounting,
 };
 #[cfg(any(test, feature = "lang-python", feature = "lang-typescript"))]
-pub(crate) use adapter::{RepoCapFired, RepoLimitingStage};
+pub(crate) use adapter::{RepoCapFired, RepoFileAccounting, RepoLimitingStage};
 pub(crate) use id::LanguageId;
 #[cfg(all(test, feature = "lang-perl"))]
 pub(crate) use perl::{
@@ -53,7 +88,8 @@ pub(crate) use perl::{
 pub(crate) use perl::{PERL_PRODUCER_FAILURE_REASON_PREFIX, PerlAdapter};
 #[cfg(feature = "lang-python")]
 pub(crate) use python::{
-    PythonAdapter, PythonFileFactStore, detect_python_test_framework, detect_python_test_frameworks,
+    PythonAdapter, PythonDoctestInputs, PythonFileFactStore, def_line_has_parameter_default,
+    detect_python_test_framework, detect_python_test_frameworks, src_layout_import_unestablished,
 };
 #[cfg(all(test, feature = "lang-python"))]
 pub(crate) use python::{
@@ -70,85 +106,30 @@ pub(crate) use router::{
 };
 #[cfg(test)]
 pub(crate) use rust::with_forced_diff_limit_env;
+pub(in crate::analysis) use rust::withhold_unreached_tests;
 pub(crate) use rust::{
-    DIFF_CHANGED_RUST_LINE_LIMIT_ENV, DIFF_SCOPE_OVERSIZED_PREFIX, GeneratedRustSources,
-    RustAdapter, changed_let_binding, diff_changed_rust_line_limit, diff_limit_env,
-    is_diff_scope_oversized, is_generated_rust_file_with_patterns, mask_rust_char_literals,
-    mask_rust_comments_and_strings, positive_limit_from_env, select_partial_diff_scope,
+    DiffCoverage, GeneratedRustSources, RustAdapter, changed_let_binding,
+    diff_changed_rust_line_limit, diff_limit_env, is_generated_rust_file_with_patterns,
+    mask_rust_char_literals, mask_rust_comments, mask_rust_comments_and_strings,
+    positive_limit_from_env, select_partial_diff_scope,
 };
 pub use rust::{
     OverLimitFile, PARTIAL_DIFF_LANGUAGE_TIER_VERSION, PARTIAL_DIFF_SELECTION_VERSION,
     PartialDiffScope, PartialDiffStopReason,
 };
 #[cfg(feature = "lang-typescript")]
-pub(crate) use typescript::TypeScriptAdapter;
+pub(crate) use typescript::{TypeScriptAdapter, presence_input};
+/// Only TypeScript readings ask for a file by its name alone.
+#[cfg(not(feature = "lang-typescript"))]
+pub(crate) fn presence_input(_name: &str) -> bool {
+    false
+}
 #[cfg(feature = "lang-typescript")]
 pub(crate) use typescript::{
-    TsPackageConfidence, detect_framework_for_root, is_test_file, resolve_package_discovery,
-    verify_command_for_discovery,
+    PnpmRootVitest, TestRunnerImport, TsPackageConfidence, WorkspaceVitest,
+    detect_framework_for_root, file_has_direct_vitest, file_has_node_test_registration,
+    file_names_node_test, is_test_file, resolve_package_discovery, verify_command_for_test_file,
 };
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use std::path::Path;
-
-    #[test]
-    fn rust_adapter_accepts_rs_extension_only() {
-        let adapter = RustAdapter;
-        assert!(adapter.accepts_path(Path::new("src/lib.rs")));
-        assert!(adapter.accepts_path(Path::new("crates/ripr/src/main.rs")));
-        assert!(!adapter.accepts_path(Path::new("README.md")));
-        assert!(!adapter.accepts_path(Path::new("src/index.ts")));
-        assert!(!adapter.accepts_path(Path::new("src/index.tsx")));
-        assert!(!adapter.accepts_path(Path::new("scripts/run.py")));
-        assert!(!adapter.accepts_path(Path::new("no-extension")));
-    }
-
-    #[test]
-    fn router_dispatches_known_extensions() {
-        assert_eq!(route(Path::new("src/lib.rs")), Some(LanguageId::Rust));
-        assert_eq!(
-            route(Path::new("src/index.ts")),
-            Some(LanguageId::TypeScript)
-        );
-        assert_eq!(
-            route(Path::new("src/index.tsx")),
-            Some(LanguageId::TypeScript)
-        );
-        assert_eq!(
-            route(Path::new("src/index.js")),
-            Some(LanguageId::TypeScript)
-        );
-        assert_eq!(
-            route(Path::new("src/index.jsx")),
-            Some(LanguageId::TypeScript)
-        );
-        // Modern ESM/CJS extensions route to the TypeScript adapter.
-        assert_eq!(
-            route(Path::new("src/index.mts")),
-            Some(LanguageId::TypeScript)
-        );
-        assert_eq!(
-            route(Path::new("src/index.cts")),
-            Some(LanguageId::TypeScript)
-        );
-        assert_eq!(
-            route(Path::new("src/index.mjs")),
-            Some(LanguageId::TypeScript)
-        );
-        assert_eq!(
-            route(Path::new("src/index.cjs")),
-            Some(LanguageId::TypeScript)
-        );
-        assert_eq!(route(Path::new("scripts/run.py")), Some(LanguageId::Python));
-    }
-
-    #[test]
-    fn router_returns_none_for_unhandled_paths() {
-        assert!(route(Path::new("docs/README.md")).is_none());
-        assert!(route(Path::new("Cargo.toml")).is_none());
-        assert!(route(Path::new("no-extension")).is_none());
-        assert!(route(Path::new("src/lib.Rs")).is_none());
-    }
-}
+mod tests;

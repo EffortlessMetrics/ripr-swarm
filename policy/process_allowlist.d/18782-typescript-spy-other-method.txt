@@ -1,0 +1,1 @@
+crates/ripr/tests/typescript_spy_other_method.rs|Command::new|1|typescript-preview|#18782: integration test runs the worktree-built ripr binary against isolated temporary TypeScript fixtures to compare a deleted call observed by a spy on another method with one observed by a spy on the same method; no shell, network, or user-repository mutation.

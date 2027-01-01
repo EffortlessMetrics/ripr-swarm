@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 //! A literal zero-argument `patch` keeps its credit only when the edit cannot
 //! hide behind it (RIPR-SPEC-0238 rule 8, `literal_patch.rs`).
 
@@ -54,6 +55,14 @@ fn limit_in(
             .iter()
             .filter(|file| !super::source_utils::is_test_file(file)),
     );
+    // A listed `pyproject.toml` marks a nested project (#13675).
+    super::related_tests::apply_project_module_names(
+        &mut owners,
+        files
+            .iter()
+            .filter(|file| !super::source_utils::is_test_file(file)),
+        |path| files.iter().any(|file| file == path),
+    );
     super::related_tests::apply_test_local_shadows(&mut owners, files.iter());
     let owner = owners.iter().find(|owner| owner.name == "stamp");
     assert!(owner.is_some(), "owner stamp in {owner_source}");
@@ -75,6 +84,7 @@ fn limit_in(
         owner,
         super::approx_band::PythonBandSource {
             text: &owner_source,
+            old_text: None,
             sole_line_replacement: false,
         },
         &candidates,
@@ -167,6 +177,38 @@ fn a_shadowed_patch_target_module_keeps_the_limit() {
     assert_eq!(case(rival, &[owner, rival]), None);
     assert_eq!(
         case(rival, &[owner, "svc/b/src/clock.py", rival]),
+        Some(StaticLimitKind::MockedModule)
+    );
+}
+
+/// #14035: a patch target may name the owner's module by its project-relative
+/// name (#13675), `patch("clock.time.time")` for `svc/a/clock.py` in the
+/// project `svc/a`, only for a test inside that project.
+#[test]
+fn a_project_relative_patch_target_keeps_its_credit_inside_the_project() {
+    let new = "    return f\"{prefix}_{int(time.time())}\"";
+    let test = "from unittest.mock import patch\n\nfrom svc.a.clock import stamp\n\n\ndef test_stamp_uses_the_patched_clock():\n    with patch(\"clock.time.time\", return_value=1700000000):\n        assert stamp(\"a\") == \"a-1700000000\"\n";
+    let owner = "svc/a/clock.py";
+    let case =
+        |test_file: &str, workspace: &[&str]| limit_in(new, OLD, test, owner, test_file, workspace);
+    let local = "svc/a/tests/test_clock.py";
+    let marker = "svc/a/pyproject.toml";
+    assert_eq!(case(local, &[marker, owner, local]), None);
+    // Control: without the project marker `clock` names no module of the
+    // owner, so the substitution keeps the limit.
+    assert_eq!(
+        case(local, &[owner, local]),
+        Some(StaticLimitKind::MockedModule)
+    );
+    // A test outside the project, or beside a test-local `clock.py`, may not
+    // take the project-relative name.
+    let outside = "tests/test_clock.py";
+    assert_eq!(
+        case(outside, &[marker, owner, outside]),
+        Some(StaticLimitKind::MockedModule)
+    );
+    assert_eq!(
+        case(local, &[marker, owner, "svc/a/tests/clock.py", local]),
         Some(StaticLimitKind::MockedModule)
     );
 }
@@ -526,4 +568,13 @@ fn a_test_body_that_can_rebind_the_owner_keeps_the_limit() {
         limit(new, OLD, &shadowed),
         Some(StaticLimitKind::MockedModule)
     );
+}
+
+/// #17514: a longer name that ends in the callee does not end the search,
+/// also when the callee's first letter is wider than one byte.
+#[test]
+fn a_callee_with_a_wide_first_letter_is_replaced_after_a_longer_name() {
+    let calls = ["étage()".to_string()];
+    let line = super::literal_patch::without_calls("xétage() + étage()", &calls);
+    assert_eq!(line, "xétage() + 0");
 }

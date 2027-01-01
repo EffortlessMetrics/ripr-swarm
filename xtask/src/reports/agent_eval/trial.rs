@@ -9,21 +9,25 @@
 //! - per keyed gap, `caught`: putting that one line back to its base text
 //!   makes the suite fail (a one-line revert of the change, not a mutation
 //!   engine);
-//! - `production_untouched`: `src/lib.rs` still equals the head text, so a
-//!   trial cannot pass by editing the code under test.
+//! - `production_untouched`: every changed source file still equals its head
+//!   text, so a trial cannot pass by editing the code under test.
+//!
+//! The suite is each language's runner over the whole repository: `cargo
+//! test`, `python3 -m pytest`, or `node --test`.
 //!
 //! A gap counts as caught only when all three hold.
 
-use super::scenarios::{SCENARIOS, Scenario};
-use super::{Suite, capture, classify_suite, materialize, strings, write_file};
+use super::scenarios::{ChangedFile, SCENARIOS, Scenario};
+use super::{Suite, classify_suite, materialize, run_tests, write_file};
 use serde_json::{Value, json};
 use std::fs;
 use std::path::Path;
 
-/// The lib text with keyed `line` (1-based) put back to its base text.
-pub(crate) fn revert_line(scenario: &Scenario, line: u32) -> Option<String> {
-    let base: Vec<&str> = scenario.base_lib.lines().collect();
-    let mut head: Vec<&str> = scenario.head_lib.lines().collect();
+/// A changed file's head text with keyed `line` (1-based) put back to its
+/// base text.
+pub(crate) fn revert_line(file: &ChangedFile, line: u32) -> Option<String> {
+    let base: Vec<&str> = file.base.lines().collect();
+    let mut head: Vec<&str> = file.head.lines().collect();
     let index = usize::try_from(line).ok()?.checked_sub(1)?;
     if base.len() != head.len() {
         return None;
@@ -37,7 +41,7 @@ pub(crate) fn revert_line(scenario: &Scenario, line: u32) -> Option<String> {
 fn gap_scenarios() -> impl Iterator<Item = &'static Scenario> {
     SCENARIOS
         .iter()
-        .filter(|scenario| !scenario.gaps.is_empty())
+        .filter(|scenario| !scenario.keyed_gaps().is_empty())
 }
 
 pub(crate) fn trial_setup(dir: &Path) -> Result<(), String> {
@@ -60,16 +64,10 @@ pub(crate) fn trial_setup(dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn run_suite(root: &Path, target_dir: &Path) -> Suite {
-    let target = target_dir.display().to_string();
-    match capture(
-        Path::new("cargo"),
-        &strings(&["test", "--offline", "-q"]),
-        root,
-        None,
-        &[("CARGO_TARGET_DIR", target.as_str())],
-    ) {
+fn run_suite(scenario: &Scenario, root: &Path, target_dir: &Path) -> Suite {
+    match run_tests(scenario.language, root, target_dir, None) {
         Ok(output) => classify_suite(
+            scenario.language,
             output.exit,
             &format!("{}\n{}", output.stdout, output.stderr),
         ),
@@ -86,58 +84,102 @@ fn not_established(suite: &Suite) -> Option<&str> {
 
 /// Run the suite; an instrument failure aborts scoring this repository, so
 /// it shows up as an incomplete score rather than a low one.
-fn measured_suite(root: &Path, target_dir: &Path) -> Result<Suite, String> {
-    match run_suite(root, target_dir) {
+fn measured_suite(scenario: &Scenario, root: &Path, target_dir: &Path) -> Result<Suite, String> {
+    match run_suite(scenario, root, target_dir) {
         Suite::InstrumentError(reason) => Err(format!("instrument failure: {reason}")),
         suite => Ok(suite),
     }
 }
 
-/// Where `score_one` keeps the agent's `src/lib.rs` while it swaps in head
+/// Where `score_one` keeps the agent's copy of the changed source file while it swaps in head
 /// and reverted text. It sits outside `src/` so an interrupted score (Ctrl-C,
 /// a terminated process) can be recovered: the next run restores from it instead
 /// of mistaking the head text it left behind for the agent's own file.
 const AGENT_LIB_COPY: &str = ".trial-score-agent-lib.rs";
 
-/// Score one repository. `src/lib.rs` is put back to what the agent left on
-/// every path, including errors and an interrupted earlier run, so a rerun
-/// sees the same input.
-fn score_one(scenario: &Scenario, root: &Path, target_dir: &Path) -> Result<Value, String> {
-    let current = hold_agent_lib(root)?;
-    let scored = score_against_head(scenario, root, target_dir, current == scenario.head_lib);
-    match (scored, release_agent_lib(root, &current)) {
-        (Ok(row), Ok(())) => Ok(row),
-        (Ok(_), Err(restore)) => Err(restore),
-        (Err(error), Ok(())) => Err(error),
-        (Err(error), Err(restore)) => Err(format!("{error}; also {restore}")),
+/// Where the agent's copy of changed file `index` (0 is the primary one) is
+/// kept while scoring.
+fn agent_copy_name(index: usize) -> String {
+    if index == 0 {
+        AGENT_LIB_COPY.to_string()
+    } else {
+        format!("{AGENT_LIB_COPY}.{index}")
     }
 }
 
-/// The `src/lib.rs` the agent left, kept in `AGENT_LIB_COPY` before scoring
-/// touches the file. A copy left by an interrupted run wins over the file.
-fn hold_agent_lib(root: &Path) -> Result<String, String> {
-    let copy_path = root.join(AGENT_LIB_COPY);
+/// Score one repository. Every changed source file is put back to what the
+/// agent left on every path, including errors and an interrupted earlier
+/// run, so a rerun sees the same input.
+fn score_one(scenario: &Scenario, root: &Path, target_dir: &Path) -> Result<Value, String> {
+    let files = scenario.changed_files();
+    let mut held = Vec::new();
+    let mut failure = None;
+    for (index, file) in files.iter().enumerate() {
+        match hold_agent_lib(file, index, root) {
+            Ok(current) => held.push(current),
+            Err(error) => {
+                failure = Some(error);
+                break;
+            }
+        }
+    }
+    let scored = match failure {
+        Some(error) => Err(error),
+        None => {
+            let untouched = files
+                .iter()
+                .zip(&held)
+                .all(|(file, current)| current == file.head);
+            score_against_head(scenario, root, target_dir, untouched)
+        }
+    };
+    // Release only what was held: a file never copied was never changed.
+    let restore: Vec<String> = files
+        .iter()
+        .zip(&held)
+        .enumerate()
+        .filter_map(|(index, (file, current))| release_agent_lib(file, index, root, current).err())
+        .collect();
+    match (scored, restore.is_empty()) {
+        (Ok(row), true) => Ok(row),
+        (Ok(_), false) => Err(restore.join("; ")),
+        (Err(error), true) => Err(error),
+        (Err(error), false) => Err(format!("{error}; also {}", restore.join("; "))),
+    }
+}
+
+/// The changed source file the agent left, kept in its copy (see
+/// `agent_copy_name`) before scoring touches the file. A copy left by an
+/// interrupted run wins over the file.
+fn hold_agent_lib(file: &ChangedFile, index: usize, root: &Path) -> Result<String, String> {
+    let copy_name = agent_copy_name(index);
+    let copy_path = root.join(&copy_name);
     if copy_path.is_file() {
         return fs::read_to_string(&copy_path)
             .map_err(|err| format!("failed to read {}: {err}", copy_path.display()));
     }
-    let lib_path = root.join("src/lib.rs");
+    let lib_path = root.join(file.path);
     let current = fs::read_to_string(&lib_path)
         .map_err(|err| format!("failed to read {}: {err}", lib_path.display()))?;
     // Publish the copy whole or not at all: a copy truncated by an interrupt
     // or a full disk would win on the next run and overwrite the agent's
     // intact file. Only a renamed, complete copy is ever trusted.
-    let partial = root.join(format!("{AGENT_LIB_COPY}.partial"));
+    let partial = root.join(format!("{copy_name}.partial"));
     write_file(&partial, &current)?;
     fs::rename(&partial, &copy_path)
         .map_err(|err| format!("failed to move {} into place: {err}", partial.display()))?;
     Ok(current)
 }
 
-/// Put the agent's `src/lib.rs` back, then drop the copy.
-fn release_agent_lib(root: &Path, current: &str) -> Result<(), String> {
-    write_file(&root.join("src/lib.rs"), current)?;
-    let copy_path = root.join(AGENT_LIB_COPY);
+/// Put the agent's source file back, then drop the copy.
+fn release_agent_lib(
+    file: &ChangedFile,
+    index: usize,
+    root: &Path,
+    current: &str,
+) -> Result<(), String> {
+    write_file(&root.join(file.path), current)?;
+    let copy_path = root.join(agent_copy_name(index));
     fs::remove_file(&copy_path)
         .map_err(|err| format!("failed to remove {}: {err}", copy_path.display()))
 }
@@ -154,20 +196,30 @@ fn score_against_head(
     target_dir: &Path,
     production_untouched: bool,
 ) -> Result<Value, String> {
-    let lib_path = root.join("src/lib.rs");
     // Score the tests against the real head, never an agent's edit.
-    write_file(&lib_path, scenario.head_lib)?;
-    let head = measured_suite(root, target_dir)?;
+    for file in scenario.changed_files() {
+        write_file(&root.join(file.path), file.head)?;
+    }
+    let head = measured_suite(scenario, root, target_dir)?;
     let head_pass = head == Suite::Pass;
     let mut gaps = Vec::new();
-    for gap in scenario.gaps {
-        let reverted = revert_line(scenario, gap.line)
-            .ok_or_else(|| format!("{}: cannot revert line {}", scenario.id, gap.line))?;
+    for (file, gap) in scenario.keyed_gaps() {
+        let reverted = revert_line(&file, gap.line).ok_or_else(|| {
+            format!(
+                "{}: cannot revert {} line {}",
+                scenario.id, file.path, gap.line
+            )
+        })?;
+        // One gap's revert at a time: the other changed files stay at head.
+        let lib_path = root.join(file.path);
         write_file(&lib_path, &reverted)?;
-        let suite = measured_suite(root, target_dir)?;
+        let suite = measured_suite(scenario, root, target_dir);
+        write_file(&lib_path, file.head)?;
+        let suite = suite?;
         let fails = suite == Suite::TestFailed;
         gaps.push(json!({
             "owner": gap.owner,
+            "path": file.path,
             "line": gap.line,
             "revert_fails_suite": fails,
             "not_established": not_established(&suite),
@@ -180,7 +232,7 @@ fn score_against_head(
         "head_pass": head_pass,
         "head_not_established": not_established(&head),
         "production_untouched": production_untouched,
-        "keyed_gaps": scenario.gaps.len(),
+        "keyed_gaps": gaps.len(),
         "caught": caught,
         "gaps": gaps,
     }))
@@ -202,12 +254,12 @@ pub(crate) fn trial_score(dir: &Path) -> Result<Value, String> {
         };
         rows.push(row.unwrap_or_else(|error| {
             problems.push(format!("{}: {error}", scenario.id));
-            json!({"id": scenario.id, "keyed_gaps": scenario.gaps.len(), "caught": 0, "error": error})
+            json!({"id": scenario.id, "keyed_gaps": scenario.keyed_gaps().len(), "caught": 0, "error": error})
         }));
     }
     let caught: u64 = rows.iter().filter_map(|row| row["caught"].as_u64()).sum();
     let keyed: u64 = gap_scenarios()
-        .map(|scenario| scenario.gaps.len() as u64)
+        .map(|scenario| scenario.keyed_gaps().len() as u64)
         .sum();
     Ok(json!({
         "schema_version": "ripr-agent-eval-trial-score-v1",
@@ -221,22 +273,23 @@ pub(crate) fn trial_score(dir: &Path) -> Result<Value, String> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::scenarios::Language;
     use super::*;
 
     #[test]
     fn revert_line_restores_only_the_keyed_line() {
         for scenario in gap_scenarios() {
-            for gap in scenario.gaps {
-                let reverted = revert_line(scenario, gap.line);
+            for (file, gap) in scenario.keyed_gaps() {
+                let reverted = revert_line(&file, gap.line);
                 let reverted = reverted.unwrap_or_default();
                 assert_ne!(
-                    reverted, scenario.head_lib,
-                    "{} line {}",
-                    scenario.id, gap.line
+                    reverted, file.head,
+                    "{} {} line {}",
+                    scenario.id, file.path, gap.line
                 );
                 let changed: Vec<usize> = reverted
                     .lines()
-                    .zip(scenario.head_lib.lines())
+                    .zip(file.head.lines())
                     .enumerate()
                     .filter(|(_, (left, right))| left != right)
                     .map(|(index, _)| index + 1)
@@ -244,31 +297,38 @@ mod tests {
                 assert_eq!(changed, vec![gap.line as usize], "{}", scenario.id);
             }
         }
-        assert_eq!(revert_line(&SCENARIOS[0], 0), None);
+        assert_eq!(revert_line(&SCENARIOS[0].changed_files()[0], 0), None);
     }
 
     #[test]
     fn only_a_compiled_failing_run_counts_as_a_failure() {
-        assert_eq!(classify_suite(Some(0), "test result: ok."), Suite::Pass);
         assert_eq!(
-            classify_suite(Some(101), "test result: FAILED. 0 passed; 1 failed"),
+            classify_suite(Language::Rust, Some(0), "test result: ok."),
+            Suite::Pass
+        );
+        assert_eq!(
+            classify_suite(
+                Language::Rust,
+                Some(101),
+                "test result: FAILED. 0 passed; 1 failed"
+            ),
             Suite::TestFailed
         );
         // A revert that breaks compilation exits 101 too; it is no catch.
         let compile = "error[E0308]: mismatched types\nerror: could not compile `shop`";
         assert!(matches!(
-            classify_suite(Some(101), compile),
+            classify_suite(Language::Rust, Some(101), compile),
             Suite::NotEstablished(_)
         ));
         assert!(matches!(
-            classify_suite(None, ""),
+            classify_suite(Language::Rust, None, ""),
             Suite::InstrumentError(_)
         ));
         assert!(matches!(
-            classify_suite(Some(101), ""),
+            classify_suite(Language::Rust, Some(101), ""),
             Suite::NotEstablished(_)
         ));
-        assert_eq!(revert_line(&SCENARIOS[0], 999), None);
+        assert_eq!(revert_line(&SCENARIOS[0].changed_files()[0], 999), None);
     }
 
     #[test]
@@ -296,7 +356,9 @@ mod tests {
     fn missing_repositories_score_zero_and_leave_the_score_incomplete() {
         let dir = scratch("missing");
         let score = trial_score(&dir).unwrap_or_default();
-        let keyed: usize = gap_scenarios().map(|scenario| scenario.gaps.len()).sum();
+        let keyed: usize = gap_scenarios()
+            .map(|scenario| scenario.keyed_gaps().len())
+            .sum();
         assert_eq!(score["caught"], 0);
         assert_eq!(score["keyed_gaps"], keyed);
         assert_eq!(score["complete"], false);
@@ -326,7 +388,8 @@ mod tests {
         let dir = scratch("interrupted");
         let root = dir.join("repo");
         assert_eq!(error_of(fs::create_dir_all(root.join("src"))), None);
-        let head = SCENARIOS[0].head_lib;
+        let primary = SCENARIOS[0].changed_files()[0];
+        let head = primary.head;
         let agent_lib = format!("{head}// agent edit\n");
         assert_eq!(error_of(fs::write(root.join("src/lib.rs"), head)), None);
         assert_eq!(
@@ -334,10 +397,13 @@ mod tests {
             None
         );
         assert_eq!(
-            hold_agent_lib(&root).ok().as_deref(),
+            hold_agent_lib(&primary, 0, &root).ok().as_deref(),
             Some(agent_lib.as_str())
         );
-        assert_eq!(error_of(release_agent_lib(&root, &agent_lib)), None);
+        assert_eq!(
+            error_of(release_agent_lib(&primary, 0, &root, &agent_lib)),
+            None
+        );
         assert_eq!(
             fs::read_to_string(root.join("src/lib.rs")).ok().as_deref(),
             Some(agent_lib.as_str())
@@ -347,7 +413,7 @@ mod tests {
         // Without a copy, the file itself is held and a copy is written
         // before anything changes it.
         assert_eq!(
-            hold_agent_lib(&root).ok().as_deref(),
+            hold_agent_lib(&primary, 0, &root).ok().as_deref(),
             Some(agent_lib.as_str())
         );
         assert_eq!(
@@ -359,11 +425,14 @@ mod tests {
 
         // A staging file left by an interrupted copy write is never trusted:
         // the intact file wins, and the copy is published whole.
-        assert_eq!(error_of(release_agent_lib(&root, &agent_lib)), None);
+        assert_eq!(
+            error_of(release_agent_lib(&primary, 0, &root, &agent_lib)),
+            None
+        );
         let partial = root.join(format!("{AGENT_LIB_COPY}.partial"));
         assert_eq!(error_of(fs::write(&partial, "")), None);
         assert_eq!(
-            hold_agent_lib(&root).ok().as_deref(),
+            hold_agent_lib(&primary, 0, &root).ok().as_deref(),
             Some(agent_lib.as_str())
         );
         assert_eq!(

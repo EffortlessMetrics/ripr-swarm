@@ -1,0 +1,20 @@
+{
+  "id": "javascript_module_scope_branch_beside_callback",
+  "language": "javascript",
+  "tier": "pure",
+  "source_fixture": "fixtures/javascript_module_scope_branch_beside_callback",
+  "vector": "module_scope_branch_edit_beside_callback_must_disclose_partial_analysis",
+  "assertions": [
+    {
+      "type": "expected_partial_analysis",
+      "limitation_kind": "language_scope_unsupported",
+      "producer_stage": "language_adapter",
+      "path": "index.js",
+      "affected_items": 1,
+      "detail_contains": "typescript_owner_extraction_partial: module-scope loop or branch"
+    },
+    { "type": "must_not_report_clean" },
+    { "type": "expected_finding_count", "count": 0 },
+    { "type": "must_not_promote" }
+  ]
+}

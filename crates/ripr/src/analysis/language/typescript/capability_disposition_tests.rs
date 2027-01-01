@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::typescript"))]
 //! Admission gate: every test framework package discovery can report carries
 //! an explicit disposition against the language capability table.
 //!
@@ -29,7 +30,7 @@ enum Disposition {
 
 /// Hand-kept variant count. It must equal the length of `ALL_FRAMEWORKS` and
 /// the ordinal range of its entries; nothing ties it to the enum itself.
-const FRAMEWORK_COUNT: usize = 6;
+const FRAMEWORK_COUNT: usize = 7;
 
 const ALL_FRAMEWORKS: [TsFramework; FRAMEWORK_COUNT] = [
     TsFramework::Jest,
@@ -38,6 +39,7 @@ const ALL_FRAMEWORKS: [TsFramework; FRAMEWORK_COUNT] = [
     TsFramework::Mocha,
     TsFramework::NodeTest,
     TsFramework::Ava,
+    TsFramework::VitePlus,
 ];
 
 fn ordinal(framework: TsFramework) -> usize {
@@ -48,6 +50,7 @@ fn ordinal(framework: TsFramework) -> usize {
         TsFramework::Mocha => 3,
         TsFramework::NodeTest => 4,
         TsFramework::Ava => 5,
+        TsFramework::VitePlus => 6,
     }
 }
 
@@ -58,7 +61,8 @@ fn disposition(framework: TsFramework) -> Disposition {
         | TsFramework::Bun
         | TsFramework::Mocha
         | TsFramework::NodeTest
-        | TsFramework::Ava => Disposition::LanguageWide,
+        | TsFramework::Ava
+        | TsFramework::VitePlus => Disposition::LanguageWide,
     }
 }
 

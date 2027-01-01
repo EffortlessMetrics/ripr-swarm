@@ -11,15 +11,16 @@
 //!   again in the text that follows (a closure that is never referenced is
 //!   never called);
 //! - the statements after an unconditional `return`, `panic!`,
-//!   `unreachable!`, `todo!`, `unimplemented!` or `std::process::exit(..)`
-//!   statement, up to the end of the same block or the first item
+//!   `unreachable!`, `todo!`, `unimplemented!`, `std::process::exit(..)` or
+//!   `std::process::abort()` statement, up to the end of the same block or the first item
 //!   declaration (a nested `fn` stays callable from earlier code);
 //! - the statements after a statement that always diverges on a constant
 //!   (#14968): a `let`-`else` whose single-variant pattern can never match
 //!   its literal value (`let Some(x) = None else { .. };`, `Ok` against
 //!   `Err(..)`, `Err` against `Ok(..)`, `None` against `Some(..)`, each
 //!   optionally with a turbofish), or a statement that starts with a literal
-//!   `Err(..)?` or `None?`. A `return` at the root of that `else` block is
+//!   `Err(..)?` or `None?`, also spelled `Result::Err(..)?` or `Option::None?`
+//!   (#15005). A `return` at the root of that `else` block is
 //!   one execution admission reads, so it governs like a plain `return`.
 //!
 //! Unbalanced delimiters, and regions inside a macro invocation's input,
@@ -32,7 +33,8 @@
 //! assertion's owner pin and names why ("not credited"), so removing it here
 //! would only hide that explanation and could let a weaker sibling oracle
 //! read as the test's evidence. After `panic!`, `unreachable!`, `todo!`,
-//! `unimplemented!` or `process::exit(..)` that admission sees no exit, so
+//! `unimplemented!`, `process::exit(..)` or `process::abort()` that admission
+//! sees no exit, so
 //! every oracle there is dropped.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -50,8 +52,9 @@ pub(crate) enum Unreached {
     /// Inside a literal-false block, an uncalled closure or after a
     /// `return`: an admission-governed assertion stays for that refusal.
     AdmissionRefused,
-    /// Some code byte is unreached only after a diverging macro or
-    /// `process::exit(..)`, which that admission does not read.
+    /// Some code byte is unreached only after a diverging macro,
+    /// `process::exit(..)` or `process::abort()`, which that admission does
+    /// not read.
     Unrefused,
 }
 
@@ -194,12 +197,16 @@ struct Groups {
     /// Groups that are a macro invocation's input (`name!(..)`, `name! {..}`,
     /// `macro_rules! name {..}`).
     macro_inputs: Vec<(usize, usize)>,
+    /// An unadorned local value item's name and the block in which it is visible,
+    /// including uses before its declaration.
+    variant_items: Vec<(Option<usize>, &'static str)>,
 }
 
 impl Groups {
     fn new(bytes: &[u8]) -> Option<Self> {
         let mut close = std::collections::HashMap::new();
         let mut macro_inputs = Vec::new();
+        let mut variant_items = Vec::new();
         let mut stack: Vec<(u8, usize)> = Vec::new();
         for (index, &byte) in bytes.iter().enumerate() {
             match byte {
@@ -219,17 +226,79 @@ impl Groups {
                         macro_inputs.push((open, index));
                     }
                 }
+                b'c' | b'f' if index == 0 || !is_ident_byte(bytes[index - 1]) => {
+                    let end = ident_end(bytes, index);
+                    // An attributed item may be compiled out (e.g. #[cfg(any())]).
+                    if matches!(&bytes[index..end], b"const" | b"fn")
+                        && last_code_byte_before(bytes, index)
+                            .is_none_or(|at| matches!(bytes[at], b'{' | b';' | b'}'))
+                    {
+                        let name = skip_whitespace(bytes, end);
+                        if let Some(variant) = variant_name(&bytes[name..ident_end(bytes, name)]) {
+                            let scope = stack.last().map(|&(_, open)| open);
+                            variant_items.push((scope, variant));
+                        }
+                    }
+                }
                 _ => {}
             }
         }
         stack.is_empty().then_some(Self {
             close,
             macro_inputs,
+            variant_items,
         })
     }
 
     fn close_of(&self, open: usize) -> Option<usize> {
         self.close.get(&open).copied()
+    }
+
+    /// Only claim a bare item in the very block that declares it. An
+    /// associated item in an enclosing impl is not a method-local binding.
+    fn local_variant_item(&self, masked: &str, at: usize, variant: &str) -> bool {
+        if self.variant_items.is_empty() {
+            return false;
+        }
+        let scope = self
+            .close
+            .iter()
+            .filter_map(|(&open, &close)| (open < at && at < close).then_some(open))
+            .max();
+        if !self
+            .variant_items
+            .iter()
+            .any(|&(owner, name)| owner == scope && name == variant)
+        {
+            return false;
+        }
+        // A completed let in this block can rebind a function name, even
+        // when the item declaration appears later. Skip nested blocks and
+        // look only at the binding pattern, never the initializer.
+        let bytes = masked.as_bytes();
+        let mut pos = scope.map_or(0, |open| open + 1);
+        while pos < at {
+            if let Some(close) = self.close_of(pos) {
+                pos = close + 1;
+            } else if (pos == 0 || !is_ident_byte(bytes[pos - 1]))
+                && let Some(end) = word_end(bytes, pos, "let")
+            {
+                if let Some(semi) = statement_semicolon(bytes, end, self)
+                    && semi < at
+                {
+                    let pattern_end = top_level_assignment(bytes, end, semi, self).unwrap_or(semi);
+                    if names_word(&masked[end..pattern_end], variant) {
+                        return false;
+                    }
+                    pos = semi + 1;
+                } else {
+                    pos = end;
+                }
+            } else {
+                pos += 1;
+            }
+        }
+        true
     }
 
     fn inside_macro_input(&self, start: usize, end: usize) -> bool {
@@ -391,13 +460,69 @@ fn block_has_root_return(masked: &str, open: usize, groups: &Groups) -> Option<b
 }
 
 /// At a statement start: the end of a literal `Err(..)?` or `None?` head
-/// (optionally with a turbofish), which always returns early (#14968).
+/// (optionally with a turbofish), which always returns early (#14968). The
+/// variant may be spelled through its type, `Result::Err(..)?` or
+/// `Option::None?`, with an optional turbofish on the type (#15005).
 fn constant_try_head_end(masked: &str, start: usize, groups: &Groups) -> Option<usize> {
     let bytes = masked.as_bytes();
-    let (variant, end) = variant_head(masked, start, groups)?;
+    let (variant, end) = match qualified_variant_start(masked, start, groups) {
+        Some((type_name, variant_start)) => {
+            let (variant, end) = qualified_variant_head(masked, variant_start, groups)?;
+            let pairs = matches!((type_name, variant), ("Result", "Err") | ("Option", "None"));
+            pairs.then_some((variant, end))?
+        }
+        None => variant_head(masked, start, groups)?,
+    };
     let question = skip_whitespace(bytes, end);
     (matches!(variant, "Err" | "None") && bytes.get(question) == Some(&b'?'))
         .then_some(question + 1)
+}
+
+/// At `start`: a `Result::` or `Option::` type prefix (optionally
+/// `Result::<..>::`), and the start of the variant name after it.
+fn qualified_variant_start<'a>(
+    masked: &'a str,
+    start: usize,
+    groups: &Groups,
+) -> Option<(&'a str, usize)> {
+    let bytes = masked.as_bytes();
+    let name_end = ident_end(bytes, start);
+    let type_name = &masked[start..name_end];
+    if !matches!(type_name, "Result" | "Option") {
+        return None;
+    }
+    let mut at = name_end;
+    if masked[at..].starts_with("::<") {
+        at = turbofish_end(bytes, at + 2, groups)?;
+    }
+    masked[at..]
+        .starts_with("::")
+        .then_some((type_name, at + 2))
+        .filter(|(_, variant)| bytes.get(*variant).copied().is_some_and(is_ident_start))
+}
+
+/// A variant expression named through its type: unlike a bare `Err`, a
+/// local `fn Err` or `const None` cannot rebind `Result::Err`, so no local
+/// item check applies.
+fn qualified_variant_head(
+    masked: &str,
+    start: usize,
+    groups: &Groups,
+) -> Option<(&'static str, usize)> {
+    let bytes = masked.as_bytes();
+    let name_end = ident_end(bytes, start);
+    let variant = variant_name(&bytes[start..name_end])?;
+    if variant == "None" {
+        return bytes
+            .get(name_end)
+            .is_none_or(|byte| !is_ident_byte(*byte))
+            .then_some((variant, name_end));
+    }
+    let open = skip_whitespace(bytes, name_end);
+    if bytes.get(open) != Some(&b'(') {
+        return None;
+    }
+    Some((variant, groups.close_of(open)? + 1))
 }
 
 /// The variant when `masked[start..end]`, trimmed, is exactly one literal
@@ -413,6 +538,16 @@ fn whole_variant(masked: &str, start: usize, end: usize, groups: &Groups) -> Opt
     (head_end == trimmed_end).then_some(variant)
 }
 
+fn variant_name(word: &[u8]) -> Option<&'static str> {
+    match word {
+        b"None" => Some("None"),
+        b"Some" => Some("Some"),
+        b"Ok" => Some("Ok"),
+        b"Err" => Some("Err"),
+        _ => None,
+    }
+}
+
 /// At `start`: a `None`, `Some(..)`, `Ok(..)` or `Err(..)` variant
 /// expression or pattern, optionally with a turbofish, and its end.
 fn variant_head(masked: &str, start: usize, groups: &Groups) -> Option<(&'static str, usize)> {
@@ -421,13 +556,10 @@ fn variant_head(masked: &str, start: usize, groups: &Groups) -> Option<(&'static
         return None;
     }
     let name_end = ident_end(bytes, start);
-    let variant = match &masked[start..name_end] {
-        "None" => "None",
-        "Some" => "Some",
-        "Ok" => "Ok",
-        "Err" => "Err",
-        _ => return None,
-    };
+    let variant = variant_name(&bytes[start..name_end])?;
+    if groups.local_variant_item(masked, start, variant) {
+        return None;
+    }
     let mut at = name_end;
     if masked[at..].starts_with("::<") {
         at = turbofish_end(bytes, at + 2, groups)?;
@@ -513,7 +645,8 @@ fn top_level_else(masked: &str, from: usize, to: usize, groups: &Groups) -> Opti
 
 /// The end of a diverging statement's head: `return`, a diverging macro
 /// name with its `!` (optionally `std::` / `core::` qualified) followed by
-/// its delimiter, or `std::process::exit` / `process::exit` followed by `(`.
+/// its delimiter, or `std::process::exit` / `process::exit` /
+/// `std::process::abort` / `process::abort` followed by `(` (#15005).
 fn diverging_head_end(masked: &str, start: usize) -> Option<usize> {
     let bytes = masked.as_bytes();
     let mut segments = Vec::new();
@@ -547,7 +680,7 @@ fn diverging_head_end(masked: &str, start: usize) -> Option<usize> {
     }
     let exits = matches!(
         segments.as_slice(),
-        ["std", "process", "exit"] | ["process", "exit"]
+        ["std", "process", "exit" | "abort"] | ["process", "exit" | "abort"]
     );
     let open = skip_whitespace(bytes, at);
     (exits && bytes.get(open) == Some(&b'(')).then_some(open)
@@ -692,7 +825,7 @@ fn word_end(bytes: &[u8], at: usize, word: &str) -> Option<usize> {
     .then_some(end)
 }
 
-fn names_word(text: &str, word: &str) -> bool {
+pub(super) fn names_word(text: &str, word: &str) -> bool {
     let bytes = text.as_bytes();
     let mut from = 0usize;
     while let Some(relative) = text[from..].find(word) {
@@ -703,7 +836,7 @@ fn names_word(text: &str, word: &str) -> bool {
         {
             return true;
         }
-        from = at + 1;
+        from = at + word.chars().next().map_or(1, char::len_utf8);
     }
     false
 }
@@ -717,9 +850,9 @@ fn ident_end(bytes: &[u8], start: usize) -> usize {
 }
 
 fn is_ident_start(byte: u8) -> bool {
-    byte.is_ascii_alphabetic() || byte == b'_'
+    (byte.is_ascii_alphabetic() || !byte.is_ascii()) || byte == b'_'
 }
 
 fn is_ident_byte(byte: u8) -> bool {
-    byte.is_ascii_alphanumeric() || byte == b'_'
+    (byte.is_ascii_alphanumeric() || !byte.is_ascii()) || byte == b'_'
 }

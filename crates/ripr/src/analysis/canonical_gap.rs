@@ -7,7 +7,7 @@
 
 use super::ClassifiedSeam;
 use super::language::{producer_gap_names_seam_shape, rust_gap_id_for_seam_shape};
-use super::seams::{RequiredDiscriminator, SeamId, SeamKind};
+use super::seams::{ExpectedSink, RequiredDiscriminator, SeamId, SeamKind};
 use std::collections::BTreeMap;
 
 pub(crate) const CANONICAL_GAP_REASON: &str =
@@ -141,6 +141,13 @@ pub(crate) fn probe_id_names_seam(
     } else {
         return false;
     };
+    // Whether `candidate` re-mints `id` at `rank`, from any source text its
+    // producer may have minted it from.
+    let mints = |candidate: &ClassifiedSeam, rank: u32, id: &str| {
+        probe_texts(candidate, prefix, seams).iter().any(|text| {
+            reminted_probe_id_from(candidate, prefix, text, rank).as_deref() == Some(id)
+        })
+    };
     let explicit_ordinal = item
         .rsplit_once(':')
         .and_then(|(_, fp)| fp.rsplit_once('.'))
@@ -148,25 +155,18 @@ pub(crate) fn probe_id_names_seam(
     let Some(ordinal) = explicit_ordinal else {
         // No ordinal: the bare base ID names every seam re-minting it;
         // the caller owns the resulting ambiguity.
-        if reminted_probe_id(entry, prefix, 1).as_deref() != Some(item) {
-            return false;
-        }
-        let Some(base) = reminted_probe_id(entry, prefix, 1) else {
-            return false;
-        };
-        return seams
-            .iter()
-            .any(|candidate| reminted_probe_id(candidate, prefix, 1).as_deref() == Some(&*base));
+        return mints(entry, 1, item);
     };
-    if reminted_probe_id(entry, prefix, ordinal).as_deref() != Some(item) {
-        return false;
-    }
-    let Some(base) = reminted_probe_id(entry, prefix, 1) else {
+    let Some(base) = probe_texts(entry, prefix, seams)
+        .iter()
+        .find(|text| reminted_probe_id_from(entry, prefix, text, ordinal).as_deref() == Some(item))
+        .and_then(|text| reminted_probe_id_from(entry, prefix, text, 1))
+    else {
         return false;
     };
     let sharing = seams
         .iter()
-        .filter(|candidate| reminted_probe_id(candidate, prefix, 1).as_deref() == Some(&*base))
+        .filter(|candidate| mints(candidate, 1, &base))
         .count();
     match prefix {
         // `repo-probe:` ordinals CAN be rank-bound: the repo producer's
@@ -176,7 +176,7 @@ pub(crate) fn probe_id_names_seam(
         "repo-probe" => {
             let mut rank = 0u32;
             for candidate in seams {
-                if reminted_probe_id(candidate, prefix, 1).as_deref() == Some(&*base) {
+                if mints(candidate, 1, &base) {
                     rank += 1;
                     if candidate.seam.id() == entry.seam.id() {
                         return rank == ordinal;
@@ -245,9 +245,55 @@ pub(crate) fn probe_id_carries_ordinal(item: &str) -> bool {
             .is_some_and(|(_, fingerprint)| fingerprint.contains('.'))
 }
 
+/// The source texts `prefix`'s producer may have minted this seam's probe
+/// from, normally the seam's own expression alone.
+///
+/// #20497: the diff producer mints an error-path probe on a `return Err(..)`
+/// statement from the whole statement, while the `error_variant` seam carries
+/// only the operand. Inside a closure, an `async` block or a nested `fn` it
+/// mints from the operand instead. The inventory records a `return_value`
+/// sibling in both places and does not say which one this is, so a returned
+/// error answers to both texts. When a tail `Err(..)` of the same function
+/// has the same operand, the operand ID then names both seams and the caller
+/// refuses it as ambiguous instead of picking one the diff may not touch.
+fn probe_texts(entry: &ClassifiedSeam, prefix: &str, seams: &[ClassifiedSeam]) -> Vec<String> {
+    let mut texts = vec![entry.seam.expression().to_string()];
+    if prefix == "probe" && entry.seam.kind() == SeamKind::ErrorVariant {
+        texts.extend(return_statement_of(entry, seams));
+    }
+    texts
+}
+
+/// The `return <operand>` statement whose operand is this seam, as the
+/// sibling `return_value` seam spells it.
+fn return_statement_of(entry: &ClassifiedSeam, seams: &[ClassifiedSeam]) -> Option<String> {
+    let operand = super::normalize_rust_expression(entry.seam.expression());
+    let statement = format!("return {operand}");
+    seams
+        .iter()
+        .find(|sibling| {
+            sibling.seam.kind() == SeamKind::ReturnValue
+                && sibling.seam.file() == entry.seam.file()
+                && sibling.seam.owner() == entry.seam.owner()
+                && sibling.seam.display_line() == entry.seam.display_line()
+                && super::normalize_rust_expression(sibling.seam.expression()) == statement
+        })
+        .map(|sibling| sibling.seam.expression().to_string())
+}
+
 /// Re-mint the probe ID for one seam at `ordinal`, or `None` when the
 /// seam's kind names no probe family.
 fn reminted_probe_id(entry: &ClassifiedSeam, prefix: &str, ordinal: u32) -> Option<String> {
+    reminted_probe_id_from(entry, prefix, entry.seam.expression(), ordinal)
+}
+
+/// [`reminted_probe_id`] over the source text the producer minted from.
+fn reminted_probe_id_from(
+    entry: &ClassifiedSeam,
+    prefix: &str,
+    expression: &str,
+    ordinal: u32,
+) -> Option<String> {
     const FAMILIES: [crate::domain::ProbeFamily; 8] = [
         crate::domain::ProbeFamily::Predicate,
         crate::domain::ProbeFamily::ReturnValue,
@@ -267,7 +313,7 @@ fn reminted_probe_id(entry: &ClassifiedSeam, prefix: &str, ordinal: u32) -> Opti
                 &sanitized,
                 family.as_str(),
                 &owner.0,
-                &super::normalize_rust_expression(entry.seam.expression()),
+                &super::normalize_rust_expression(expression),
                 ordinal,
             )
             .0
@@ -288,6 +334,62 @@ pub(crate) fn producer_gap_id_names_seam(item: &str, entry: &ClassifiedSeam) -> 
         entry.seam.kind(),
         entry.seam.expression(),
     )
+}
+
+/// The gap id `ripr check` prints for a Rust seam, from the seam facts a review
+/// card carries. `None` for another language or an unknown seam kind.
+pub(crate) fn check_gap_id_for_seam(
+    file: &str,
+    owner: &str,
+    kind: &str,
+    expression: &str,
+) -> Option<String> {
+    if !file.ends_with(".rs") {
+        return None;
+    }
+    rust_gap_id_for_seam_shape(file, owner, SeamKind::from_str(kind)?, expression)
+}
+
+/// The canonical id a gap would have with `other_owner` in place of its own
+/// owner, from the facts a review card carries (#20369).
+///
+/// A card does not say which sink the id was minted with. The facts count only
+/// when they reproduce the gap's own `id`, which also settles the sink.
+pub(crate) fn gap_id_under_owner(
+    id: &str,
+    owner: &str,
+    missing_discriminator: &str,
+    other_owner: &str,
+) -> Option<String> {
+    const KINDS: [SeamKind; 7] = [
+        SeamKind::PredicateBoundary,
+        SeamKind::ErrorVariant,
+        SeamKind::ReturnValue,
+        SeamKind::FieldConstruction,
+        SeamKind::SideEffect,
+        SeamKind::MatchArm,
+        SeamKind::CallPresence,
+    ];
+    const SINKS: [ExpectedSink; 4] = [
+        ExpectedSink::ReturnValue,
+        ExpectedSink::OutputField,
+        ExpectedSink::ErrorChannel,
+        ExpectedSink::SideEffect,
+    ];
+    KINDS.iter().find_map(|kind| {
+        SINKS.iter().find_map(|sink| {
+            let minted = |owner| {
+                compute_canonical_gap_id([
+                    owner,
+                    kind.as_str(),
+                    sink.as_str(),
+                    missing_discriminator,
+                    assertion_shape_kind_for(*kind),
+                ])
+            };
+            (minted(owner) == id).then(|| minted(other_owner))
+        })
+    })
 }
 
 fn missing_discriminator_key(entry: &ClassifiedSeam) -> String {
@@ -347,495 +449,4 @@ fn compute_canonical_gap_id<'a>(parts: impl IntoIterator<Item = &'a str>) -> Str
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::analysis::seams::{ExpectedSink, RepoSeam, SeamGripClass};
-    use crate::analysis::test_grip_evidence::TestGripEvidence;
-    use crate::domain::{
-        Confidence, DiscriminatorShape, MissingDiscriminatorFact, StageEvidence, StageState,
-    };
-
-    fn stage(state: StageState) -> StageEvidence {
-        StageEvidence::new(state, Confidence::Medium, "test stage")
-    }
-
-    fn classified_gap(owner: &str, line: usize, missing: &str) -> ClassifiedSeam {
-        classified_gap_with_expression(owner, line, "amount >= threshold", missing)
-    }
-
-    fn classified_gap_with_expression(
-        owner: &str,
-        line: usize,
-        expression: &str,
-        missing: &str,
-    ) -> ClassifiedSeam {
-        let seam = RepoSeam::new(
-            "src/pricing.rs",
-            owner,
-            SeamKind::PredicateBoundary,
-            line * 10,
-            line,
-            expression,
-            RequiredDiscriminator::BoundaryValue {
-                description: "amount >= threshold".to_string(),
-            },
-            ExpectedSink::ReturnValue,
-        );
-        let evidence = TestGripEvidence {
-            seam_id: seam.id().clone(),
-            related_tests: Vec::new(),
-            reach: stage(StageState::Yes),
-            activate: stage(StageState::Yes),
-            propagate: stage(StageState::Yes),
-            observe: stage(StageState::Yes),
-            discriminate: stage(StageState::Weak),
-            observed_values: Vec::new(),
-            missing_discriminators: vec![MissingDiscriminatorFact::equality_spelled(
-                missing.to_string(),
-                "missing equality boundary".to_string(),
-                None,
-            )],
-            new_test_target: None,
-            statically_contradicted_related_tests: 0,
-        };
-        ClassifiedSeam {
-            seam,
-            evidence,
-            class: SeamGripClass::WeaklyGripped,
-        }
-    }
-
-    fn classified_match_arm_gap(owner: &str, line: usize, arm: &str) -> ClassifiedSeam {
-        let seam = RepoSeam::new(
-            "src/parser.rs",
-            owner,
-            SeamKind::MatchArm,
-            line * 10,
-            line,
-            arm,
-            RequiredDiscriminator::MatchArmTaken {
-                arm: arm.to_string(),
-            },
-            ExpectedSink::ReturnValue,
-        );
-        let evidence = TestGripEvidence {
-            seam_id: seam.id().clone(),
-            related_tests: Vec::new(),
-            reach: stage(StageState::Yes),
-            activate: stage(StageState::Unknown),
-            propagate: stage(StageState::Yes),
-            observe: stage(StageState::Yes),
-            discriminate: stage(StageState::Yes),
-            observed_values: Vec::new(),
-            missing_discriminators: Vec::new(),
-            statically_contradicted_related_tests: 0,
-            new_test_target: None,
-        };
-        ClassifiedSeam {
-            seam,
-            evidence,
-            class: SeamGripClass::ActivationUnknown,
-        }
-    }
-
-    #[test]
-    fn canonical_gap_id_is_stable_across_line_movement() -> Result<(), String> {
-        let before = classified_gap("pricing::discounted_total", 88, "amount == threshold");
-        let after = classified_gap("pricing::discounted_total", 118, "amount == threshold");
-
-        assert_ne!(before.seam.id(), after.seam.id());
-        let before_gap =
-            canonical_gap_identity(&before).ok_or_else(|| "missing before gap".to_string())?;
-        let after_gap =
-            canonical_gap_identity(&after).ok_or_else(|| "missing after gap".to_string())?;
-        assert_eq!(before_gap.id, after_gap.id);
-        assert_eq!(before_gap.owner, "pricing::discounted_total");
-        assert_eq!(before_gap.flow_sink, "return_value");
-        assert_eq!(before_gap.assertion_shape, "exact_return_value");
-        Ok(())
-    }
-
-    #[test]
-    fn canonical_gap_id_ignores_expression_locator_text() -> Result<(), String> {
-        let before = classified_gap_with_expression(
-            "pricing::discounted_total",
-            88,
-            "amount >= threshold",
-            "amount == threshold",
-        );
-        let after = classified_gap_with_expression(
-            "pricing::discounted_total",
-            118,
-            "(amount) >= threshold",
-            "amount == threshold",
-        );
-
-        assert_ne!(before.seam.id(), after.seam.id());
-        let before_gap =
-            canonical_gap_identity(&before).ok_or_else(|| "missing before gap".to_string())?;
-        let after_gap =
-            canonical_gap_identity(&after).ok_or_else(|| "missing after gap".to_string())?;
-        assert_eq!(before_gap.id, after_gap.id);
-        Ok(())
-    }
-
-    #[test]
-    fn canonical_gap_id_changes_when_missing_discriminator_changes() -> Result<(), String> {
-        let equality = classified_gap("pricing::discounted_total", 88, "amount == threshold");
-        let payload = classified_gap("pricing::discounted_total", 89, "exact discount payload");
-        let equality_gap =
-            canonical_gap_identity(&equality).ok_or_else(|| "missing equality gap".to_string())?;
-        let payload_gap =
-            canonical_gap_identity(&payload).ok_or_else(|| "missing payload gap".to_string())?;
-        assert_ne!(equality_gap.id, payload_gap.id);
-        Ok(())
-    }
-
-    #[test]
-    fn canonical_gap_id_sorts_multiple_missing_discriminators() -> Result<(), String> {
-        let mut first = classified_gap("pricing::discounted_total", 88, "amount == threshold");
-        first.evidence.missing_discriminators = vec![
-            MissingDiscriminatorFact {
-                value: "exact discount payload".to_string(),
-                reason: "missing payload".to_string(),
-                flow_sink: None,
-                shape: DiscriminatorShape::Other,
-                drafted_boundary: None,
-            },
-            MissingDiscriminatorFact {
-                value: "amount == threshold".to_string(),
-                reason: "missing equality boundary".to_string(),
-                flow_sink: None,
-                shape: DiscriminatorShape::Boundary,
-                drafted_boundary: None,
-            },
-        ];
-        let mut second = classified_gap("pricing::discounted_total", 118, "amount == threshold");
-        second.evidence.missing_discriminators = vec![
-            MissingDiscriminatorFact {
-                value: "amount == threshold".to_string(),
-                reason: "missing equality boundary".to_string(),
-                flow_sink: None,
-                shape: DiscriminatorShape::Boundary,
-                drafted_boundary: None,
-            },
-            MissingDiscriminatorFact {
-                value: "exact discount payload".to_string(),
-                reason: "missing payload".to_string(),
-                flow_sink: None,
-                shape: DiscriminatorShape::Other,
-                drafted_boundary: None,
-            },
-        ];
-
-        let first_gap =
-            canonical_gap_identity(&first).ok_or_else(|| "missing first gap".to_string())?;
-        let second_gap =
-            canonical_gap_identity(&second).ok_or_else(|| "missing second gap".to_string())?;
-
-        assert_eq!(first_gap.id, second_gap.id);
-        assert_eq!(
-            first_gap.missing_discriminator,
-            "amount == threshold | exact discount payload"
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn canonical_gap_id_uses_required_discriminator_when_missing_fact_is_absent()
-    -> Result<(), String> {
-        let mut entry = classified_gap("pricing::discounted_total", 88, "amount == threshold");
-        entry.evidence.missing_discriminators.clear();
-
-        let gap = canonical_gap_identity(&entry).ok_or_else(|| "missing gap".to_string())?;
-
-        assert_eq!(gap.missing_discriminator, "amount >= threshold");
-        Ok(())
-    }
-
-    #[test]
-    fn canonical_gap_id_distinguishes_same_function_name_in_different_modules() -> Result<(), String>
-    {
-        let pricing = classified_gap("pricing::discount", 88, "amount == threshold");
-        let billing = classified_gap("billing::discount", 88, "amount == threshold");
-        let pricing_gap =
-            canonical_gap_identity(&pricing).ok_or_else(|| "missing pricing gap".to_string())?;
-        let billing_gap =
-            canonical_gap_identity(&billing).ok_or_else(|| "missing billing gap".to_string())?;
-        assert_ne!(pricing_gap.id, billing_gap.id);
-        Ok(())
-    }
-
-    #[test]
-    fn canonical_gap_id_distinguishes_different_match_arm_discriminators() -> Result<(), String> {
-        let zero = classified_match_arm_gap("parser::parse_format", 42, "OutputFormat::Json =>");
-        let markdown = classified_match_arm_gap("parser::parse_format", 43, "OutputFormat::Md =>");
-
-        let zero_gap =
-            canonical_gap_identity(&zero).ok_or_else(|| "missing zero gap".to_string())?;
-        let markdown_gap =
-            canonical_gap_identity(&markdown).ok_or_else(|| "missing markdown gap".to_string())?;
-
-        assert_ne!(zero_gap.id, markdown_gap.id);
-        assert_eq!(zero_gap.missing_discriminator, "OutputFormat::Json =>");
-        assert_eq!(markdown_gap.missing_discriminator, "OutputFormat::Md =>");
-        assert_eq!(zero_gap.assertion_shape, "match_result");
-        Ok(())
-    }
-
-    #[test]
-    fn canonical_gap_id_groups_same_match_arm_across_line_movement() -> Result<(), String> {
-        let before = classified_match_arm_gap("parser::parse_format", 42, "OutputFormat::Json =>");
-        let after = classified_match_arm_gap("parser::parse_format", 88, "OutputFormat::Json =>");
-
-        assert_ne!(before.seam.id(), after.seam.id());
-        let before_gap =
-            canonical_gap_identity(&before).ok_or_else(|| "missing before gap".to_string())?;
-        let after_gap =
-            canonical_gap_identity(&after).ok_or_else(|| "missing after gap".to_string())?;
-
-        assert_eq!(before_gap.id, after_gap.id);
-        assert_eq!(before_gap.seam_kind, "match_arm");
-        assert_eq!(before_gap.flow_sink, "return_value");
-        Ok(())
-    }
-
-    #[test]
-    fn canonical_gap_identities_report_group_size_for_equivalent_gaps() -> Result<(), String> {
-        let first = classified_gap("pricing::discounted_total", 88, "amount == threshold");
-        let second = classified_gap("pricing::discounted_total", 118, "amount == threshold");
-        let identities = canonical_gap_identities(&[first.clone(), second.clone()]);
-        let first_gap = identities
-            .get(first.seam.id())
-            .ok_or_else(|| "missing first gap".to_string())?;
-        let second_gap = identities
-            .get(second.seam.id())
-            .ok_or_else(|| "missing second gap".to_string())?;
-        assert_eq!(first_gap.id, second_gap.id);
-        assert_eq!(first_gap.group_size, 2);
-        assert_eq!(second_gap.group_size, 2);
-        assert_eq!(first_gap.reason, CANONICAL_GAP_REASON);
-        Ok(())
-    }
-
-    /// #8166 residual: the `probe:` ID `ripr check` prints re-mints from the
-    /// seam it names (file, family-from-kind, owner, seam expression), and
-    /// from no other seam. Two seams sharing those fields share the ID; the
-    /// resolver caller owns that ambiguity.
-    #[test]
-    fn probe_id_names_only_the_seam_it_was_minted_from() {
-        let entry = classified_gap("src/pricing.rs::pricing::discounted_total", 88, "x");
-        // Mint the ID exactly as the diff probe producer does: the
-        // content-addressed fingerprint over sanitized path, family, owner
-        // and normalized expression.
-        let id = crate::analysis::fingerprint_probe_id(
-            "probe",
-            &crate::analysis::sanitize_path(entry.seam.file()),
-            "predicate",
-            entry.seam.owner(),
-            &crate::analysis::normalize_rust_expression(entry.seam.expression()),
-            1,
-        )
-        .0;
-        assert!(
-            probe_id_names_seam(&id, &entry, std::slice::from_ref(&entry)),
-            "own probe ID must name its seam: {id}"
-        );
-        // A fingerprint over a different expression names no seam here.
-        let other = classified_gap_with_expression(
-            "src/pricing.rs::pricing::discounted_total",
-            88,
-            "amount < threshold",
-            "x",
-        );
-        assert!(!probe_id_names_seam(
-            &id,
-            &other,
-            std::slice::from_ref(&other)
-        ));
-        // A stale fingerprint (no seam carries it) names nothing.
-        assert!(!probe_id_names_seam(
-            "probe:src_pricing.rs:predicate:00000000",
-            &entry,
-            std::slice::from_ref(&entry)
-        ));
-        // The duplicate-expression twin shares the re-minted ID: the matcher
-        // credits both, so the resolver must refuse as ambiguous.
-        let twin = classified_gap("src/pricing.rs::pricing::discounted_total", 99, "x");
-        let seams = [entry.clone(), twin.clone()];
-        assert!(probe_id_names_seam(&id, &twin, &seams));
-    }
-
-    #[test]
-    fn line_comment_terminators_do_not_reverse_to_the_other_value() {
-        let commented = classified_gap_with_expression(
-            "src/pricing.rs::equal",
-            88,
-            "x == concat!(\"a\", // \"b\",\n        \"c\")",
-            "concat value",
-        );
-        let active = classified_gap_with_expression(
-            "src/pricing.rs::equal",
-            88,
-            "x == concat!(\"a\", //\n        \"b\", \"c\")",
-            "concat value",
-        );
-        // Fixed expected payload hashes use this fixture's path and owner;
-        // the old flat payload was shared by both source expressions.
-        for prefix in ["probe", "repo-probe"] {
-            let old = format!("{prefix}:src_pricing.rs:predicate:e4b79a1b");
-            let commented_id = format!("{prefix}:src_pricing.rs:predicate:60ee2017");
-            let active_id = format!("{prefix}:src_pricing.rs:predicate:1862f384");
-            for (entry, own, other) in [
-                (&commented, &commented_id, &active_id),
-                (&active, &active_id, &commented_id),
-            ] {
-                let sole = std::slice::from_ref(entry);
-                assert!(
-                    !probe_id_names_seam(&old, entry, sole),
-                    "ambiguous old ID must be stale"
-                );
-                assert!(probe_id_names_seam(own, entry, sole));
-                assert!(!probe_id_names_seam(other, entry, sole));
-            }
-        }
-    }
-
-    /// #8166 review: a sole sharing seam plus an explicit ordinal names
-    /// nothing for either family. An invented `.999` is stale, and a real
-    /// `.2` whose second occurrence was seam-filtered (so only the first
-    /// seam remains) must not resolve to that first seam.
-    #[test]
-    fn probe_id_ordinal_must_be_assignable_to_the_seam_set() {
-        let entry = classified_gap("src/pricing.rs::pricing::discounted_total", 88, "x");
-        let mint = |prefix: &str, ordinal: u32| {
-            crate::analysis::fingerprint_probe_id(
-                prefix,
-                &crate::analysis::sanitize_path(entry.seam.file()),
-                "predicate",
-                entry.seam.owner(),
-                &crate::analysis::normalize_rust_expression(entry.seam.expression()),
-                ordinal,
-            )
-            .0
-        };
-        let sole = std::slice::from_ref(&entry);
-        for prefix in ["probe", "repo-probe"] {
-            assert!(probe_id_names_seam(&mint(prefix, 1), &entry, sole));
-            assert!(
-                !probe_id_names_seam(&mint(prefix, 999), &entry, sole),
-                "an invented .999 ordinal must be refused as stale ({prefix})"
-            );
-            assert!(
-                !probe_id_names_seam(&mint(prefix, 2), &entry, sole),
-                "a .2 whose second occurrence is seam-filtered must not name the sole remaining seam ({prefix})"
-            );
-        }
-        // Without an ordinal the bare ID still names both seams of a pair,
-        // so the resolver refuses it as ambiguous.
-        let twin = classified_gap("src/pricing.rs::pricing::discounted_total", 99, "x");
-        let pair = [entry.clone(), twin.clone()];
-        for prefix in ["probe", "repo-probe"] {
-            assert!(probe_id_names_seam(&mint(prefix, 1), &entry, &pair));
-            assert!(probe_id_names_seam(&mint(prefix, 1), &twin, &pair));
-        }
-    }
-
-    /// #8166 round 3: the two ID families handle explicit ordinals
-    /// differently. A `repo-probe:` `.2` rank-binds to exactly the second
-    /// seam (its mint set is the seam set) and `.3` exceeds the set. A
-    /// diff `probe:` `.2` instead names every sharing seam, so the
-    /// resolver refuses it as ambiguous rather than rank-binding it to a
-    /// possibly unchanged seam.
-    #[test]
-    fn probe_id_second_ordinal_resolves_to_the_second_seam() {
-        let first = classified_gap("src/pricing.rs::pricing::discounted_total", 88, "x");
-        let second = classified_gap("src/pricing.rs::pricing::discounted_total", 99, "x");
-        let pair = [first.clone(), second.clone()];
-        let mint = |prefix: &str, ordinal: u32| {
-            crate::analysis::fingerprint_probe_id(
-                prefix,
-                &crate::analysis::sanitize_path(first.seam.file()),
-                "predicate",
-                first.seam.owner(),
-                &crate::analysis::normalize_rust_expression(first.seam.expression()),
-                ordinal,
-            )
-            .0
-        };
-        let repo_resolved: Vec<&ClassifiedSeam> = pair
-            .iter()
-            .filter(|entry| probe_id_names_seam(&mint("repo-probe", 2), entry, &pair))
-            .collect();
-        assert_eq!(
-            repo_resolved.len(),
-            1,
-            "repo-probe .2 must resolve to exactly one seam"
-        );
-        assert_eq!(repo_resolved[0].seam.id(), second.seam.id());
-        assert!(!probe_id_names_seam(&mint("repo-probe", 3), &first, &pair));
-        assert!(!probe_id_names_seam(&mint("repo-probe", 3), &second, &pair));
-        // Diff `probe:`: `.2` (and any explicit ordinal) names the whole
-        // shared-base set, never just the inventory-rank-2 seam.
-        for ordinal in [2, 3, 999] {
-            let diff_resolved: Vec<&ClassifiedSeam> = pair
-                .iter()
-                .filter(|entry| probe_id_names_seam(&mint("probe", ordinal), entry, &pair))
-                .collect();
-            assert_eq!(
-                diff_resolved.len(),
-                2,
-                "diff probe .{ordinal} must name both sharing seams (ambiguous), not rank-bind"
-            );
-        }
-    }
-
-    /// #8166 round 3 (reviewer's concrete case): three identical
-    /// predicates, a diff touching only occurrences 1 and 3, so the
-    /// second changed probe is `.2`. That `.2` must not bind occurrence
-    /// 2's (unchanged) seam: the diff matcher names all three sharing
-    /// seams so the caller refuses as ambiguous, while `repo-probe:`
-    /// `.2` still rank-binds to exactly occurrence 2.
-    #[test]
-    fn diff_probe_second_ordinal_does_not_bind_the_middle_of_three_seams() {
-        let seams = [
-            classified_gap("src/pricing.rs::pricing::discounted_total", 2, "x"),
-            classified_gap("src/pricing.rs::pricing::discounted_total", 3, "x"),
-            classified_gap("src/pricing.rs::pricing::discounted_total", 4, "x"),
-        ];
-        let mint = |prefix: &str, ordinal: u32| {
-            crate::analysis::fingerprint_probe_id(
-                prefix,
-                &crate::analysis::sanitize_path(seams[0].seam.file()),
-                "predicate",
-                seams[0].seam.owner(),
-                &crate::analysis::normalize_rust_expression(seams[0].seam.expression()),
-                ordinal,
-            )
-            .0
-        };
-        let diff_resolved: Vec<&ClassifiedSeam> = seams
-            .iter()
-            .filter(|entry| probe_id_names_seam(&mint("probe", 2), entry, &seams))
-            .collect();
-        assert_eq!(
-            diff_resolved.len(),
-            3,
-            "diff probe .2 must name all sharing seams (ambiguous), not bind occurrence 2"
-        );
-        let repo_resolved: Vec<&ClassifiedSeam> = seams
-            .iter()
-            .filter(|entry| probe_id_names_seam(&mint("repo-probe", 2), entry, &seams))
-            .collect();
-        assert_eq!(repo_resolved.len(), 1);
-        assert_eq!(repo_resolved[0].seam.id(), seams[1].seam.id());
-    }
-
-    #[test]
-    fn strongly_gripped_seams_do_not_get_canonical_gap_identities() {
-        let mut entry = classified_gap("pricing::discounted_total", 88, "amount == threshold");
-        entry.class = SeamGripClass::StronglyGripped;
-        assert!(canonical_gap_identity(&entry).is_none());
-        assert!(canonical_gap_identities(&[entry]).is_empty());
-    }
-}
+mod tests;

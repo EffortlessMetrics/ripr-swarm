@@ -140,6 +140,10 @@ fn input_identity() -> Result<String, String> {
             Err(e) => return Err(format!("policy input identity: {name}: {e}")),
         }
     }
+    // Bind the pointer bytes and presence of competing paths, including an empty skills tree.
+    let gemini = serde_json::to_vec(&crate::agent_skills::gemini_route_inputs()?)
+        .map_err(|error| format!("Gemini route identity: {error}"))?;
+    hash.update(gemini);
     Ok(format!("{:x}", hash.finalize()))
 }
 
@@ -153,6 +157,14 @@ pub fn preflight() -> Result<(), String> {
     let before = input_identity()?;
     crate::check_workflows_impl()?;
     crate::agent_skills::check()?;
+    // Neither the changelog nor ripr sources are bound by the two-check
+    // receipt. Always check the whole preview here. The queue's xtask
+    // still checks its own composition, including duplicates introduced by
+    // combining otherwise valid fragments (#22519).
+    crate::changelog_fragments::check_changelog_fragments()?;
+    if Path::new("crates/ripr/Cargo.toml").is_file() {
+        crate::test_file_layout::check()?;
+    }
     let after = input_identity()?;
     if before != after {
         return Err("policy inputs changed during preflight".into());

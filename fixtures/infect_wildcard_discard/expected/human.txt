@@ -6,41 +6,48 @@ Summary: 1 changed behavior checked: 0 appear noticed by tests, 0 partly noticed
 
 Analysis outcome: findings below (analysis complete)
   Counts: 1 changed file(s), 3 changed line(s), 1 candidate line(s), 1 changed behavior(s) checked, 1 finding(s)
-
-Start here:
-  State: ripr cannot tell from reading the code whether tests would notice this
-  Safe next action: look at the reason below before adding a test
-  File: ./src/lib.rs:2
-  Static exposure: unknown (severity: note, confidence 0.50)
-  Why unknown: the analysis could not determine a static exposure state
-  Gap ID (for scripts): gap:rust:src/lib.rs:process:static_unknown:static_unknown:let__=compute_fee_amount*9
-  Changed behavior: let _ = compute_fee(amount * 9);
-  Analyzer limit: No strong assertion was detected
-  Related test: tests/process_tests.rs:4 process_returns_amount_unchanged
-  Next step: Inspect the changed behavior and its existing tests; ripr has not established a test
-    gap. Add or tighten a test only if this finds a gap; compare old and new code with the project's
-    configured test runner (`cargo test` for ordinary Cargo tests). The static class may remain
-    unknown
-  Evidence: reach yes · infection unknown · propagation unknown · observation yes · assertion unknown
+  Evidence terms:
     Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
       propagation = changed effect reaches output; observation = related test/assertion evidence;
       assertion = a test assertion tells intended from wrong behavior
     States: yes = evidence found; weak = partial evidence; no = evidence not found; unknown/opaque = analysis limited;
       missing = a needed test input or assertion is absent; not established = assertion unconfirmed; not applicable = stage unused
     Summary terms: changed behavior = one change point ripr checked; appear noticed by tests = a test appears to notice the change;
-      partly noticed = tests appear to notice it only partly; reached but not noticed = tests reach it but nothing appears to notice;
+      partly noticed = tests appear to notice it only partly; reached but not noticed = linked to a test, but nothing appears to notice;
+      both can rest on a test link ripr could not confirm; the reach stage says which;
       no test path = no test path found; unclear = analysis limited, not a verdict;
       found = listed for review; suppressed by your settings = hidden by your suppression policy;
       base-side = evidence from the old code, not an edit target; candidate line = changed line ripr considers
+
+Start here:
+  State: ripr cannot tell from reading the code whether tests would notice this
+  Safe next action: look at the reason below before adding a test
+  File: ./src/lib.rs:2
+  Static exposure: unknown (severity: warning, confidence 0.66)
+  Why unknown: ripr could not tell which inputs would trigger the change, and could not follow it to something a test can check
+  Gap ID (for scripts): gap:rust:src/lib.rs:process:call_deletion:call_deletion:let__=compute_fee_amount*9
+  Changed behavior: let _ = compute_fee(amount * 9);
+  Missing check (1 of 2): Changed value is bound to a discard pattern; it cannot infect a sink
+  Related test: tests/process_tests.rs:4 process_returns_amount_unchanged
+  Next step: Open the related test, check whether it reaches the changed code, and inspect other
+    existing tests. Trace their inputs through the local or computed operand (including default and
+    empty cases) to see whether the call runs and what it does or changes that a test could observe,
+    then name an input for which that observable effect would differ between the original and
+    changed code. ripr.toml does not support fixture/builder value mappings. Add or tighten a test
+    only if this finds a gap; compare old and new code with the project's configured test runner
+    (`cargo test` for ordinary Cargo tests). The static class may remain unknown
+  Evidence: reach yes · infection unknown · propagation unknown · observation yes · assertion weak
     - reach yes: Related tests appear to reach process: process_returns_amount_unchanged
-    - infection unknown: Changed syntax is not mapped to a high-confidence change type
-    - 7 more detail line(s) in --format human-full
+    - propagation unknown: Propagation is not statically obvious from syntax-first analysis
+    - 6 more detail line(s) in --format human-full
 
 Next: drill into the top finding:
   (finding id, for explain/context)
-  ripr explain --root <cwd>/fixtures/infect_wildcard_discard/input --diff <cwd>/fixtures/infect_wildcard_discard/diff.patch --mode fast probe:src_lib.rs:static_unknown:49492955
-  ripr context --root <cwd>/fixtures/infect_wildcard_discard/input --diff <cwd>/fixtures/infect_wildcard_discard/diff.patch --mode fast --at probe:src_lib.rs:static_unknown:49492955
-  no repair start offered: ripr found 3 spots in this finding's file, but could not tie one to this finding's changed line, so it cannot pick one for you; `ripr pilot` lists them, or follow the Next step above
+  ripr explain --root <cwd>/fixtures/infect_wildcard_discard/input --diff <cwd>/fixtures/infect_wildcard_discard/diff.patch --mode fast probe:src_lib.rs:call_deletion:50f5e636
+  ripr context --root <cwd>/fixtures/infect_wildcard_discard/input --diff <cwd>/fixtures/infect_wildcard_discard/diff.patch --mode fast --at probe:src_lib.rs:call_deletion:50f5e636
+  no repair start offered: ripr cannot build a repair packet for this finding yet because it is still missing: a way to follow the changed value to something a test can check; follow the Next step above, then rerun `ripr check`
+No test stub here: the change shows up as a side effect or call, which needs an observer or mock ripr cannot write
+Write this test by hand: call the function, then assert the visible change the changed call makes (a changed value, state, or output); then rerun `ripr check`.
 
 More:
   Full evidence: rerun with --format human-full

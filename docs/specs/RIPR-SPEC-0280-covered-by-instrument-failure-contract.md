@@ -23,12 +23,14 @@ Linked issues:
 - #8956 (this spec and its traceability)
 - #8793 (the lock-wait instrument failure and `precommit` deferral)
 - #8939 (the lock-wait wall-clock ceiling)
+- #8198 (eliminate repeated policy preparation)
 - #13705 (local `precommit` skips enumeration for an unaffected change set)
 
 Linked PRs:
 
 - #8905 (lock-wait retry and the `covered_by_lock_wait_timeout` class)
 - #8941 (90-minute ceiling and the `precommit-v2` composition tests)
+- #13481 (reuse successful combined preparation within one invocation)
 - #14185 (rule 6, the local skip for an unaffected change set)
 
 Support-tier impact:
@@ -41,10 +43,14 @@ Policy impact:
 
 - Register this spec in `policy/doc-artifacts.toml` and
   `.ripr/traceability.toml`.
-- Rules 1 to 5 state the contract that #8905 and #8941 implemented and map
-  it to its tests and code, with no behavior change. Rule 6 is the one
-  behavior this spec added later (#14185). The spec does not bolt onto
-  RIPR-SPEC-0191, which governs host-scoped `covered_by` selection only.
+- Rules 1 to 5 state the contract implemented by #8905 and #8941. Rule 6
+  specifies the local skip for an unaffected change set added by #14185. The
+  preparation-reuse subsection specifies the boundary added by #13481, with
+  its test mapping in `.ripr/traceability.d/8198-combined-preparation.toml`.
+  Rule 9 specifies the per-package skip added by #14201. Rule 8's exception
+  for small integration-test builds has its test mapping in
+  `.ripr/traceability.d/14201-small-integration-test-jobs.toml`.
+  RIPR-SPEC-0191 continues to govern host-scoped `covered_by` selection.
 
 ## Problem
 
@@ -57,6 +63,11 @@ unresolved pointer sends the author to repair a correct pointer. Passing it
 silently hides a pointer that was never checked. Before this contract the
 behavior (retry bound, ceiling, classification, deferral) was implemented but
 governed by no spec, so it sat outside the spec-test-code chain.
+
+The producer also prepares test targets before enumeration. Repeating a
+successful combined build for each of its members adds Cargo invocations.
+Reusing that preparation must preserve the distinction between preparing a
+target and obtaining native evidence that the selected test exists.
 
 ## Behavior
 
@@ -136,6 +147,50 @@ failure kind `infrastructure`.
 - Exhausted retries or an exhausted ceiling stay failures; they are never
   converted to a pass or to an unresolved-pointer finding.
 
+### Invocation-local preparation reuse
+
+Combined preparation retains the existing exact package-set groups. A group
+is attempted only when at least two applicable selectors use the supported
+shape: `cargo test`, explicit `-p`/`--package` values, `--lib`, `--bin` or
+`--test` targets, `--locked`/`--offline` flags, and test-name positionals.
+Feature, profile, platform and other unsupported options stay outside these
+groups. Different package sets are not combined: selecting `ripr` tests and
+`xtask` together previously changed dependency features and forced repeated
+Windows executable builds (#12245).
+
+Only a selector with an explicit `--lib`, `--bin` or `--test` target covered
+by the group's union may reuse its successful preparation. A targetless
+selector can select Cargo's broader default target set and keeps its normal
+individual preparation, as does a selector outside the supported shape.
+Documentation-test selectors keep their existing single enumeration under
+the build budget; they never acquire a `--no-run` preparation.
+
+Preparation is reusable only within the current validator invocation. Its
+identity includes the member's normal preparation arguments, current working
+directory and complete process environment. Only one unambiguous test-name
+filter may be removed from that argument identity; option values remain
+significant, and unknown or ambiguous forms retain exact argument identity.
+The combined build snapshots each member's identity before launch, admits it
+only if the same identity is available after successful completion, and
+compares it again before skipping the member's individual build. A missing
+snapshot or changed context prevents that reuse.
+
+A combined build seeds preparation only when capture succeeds, the process
+has a successful exit status and it did not time out. A failed exit, missing
+status, timeout or capture error seeds no members; their normal individual
+preparation remains available. Skipping preparation never supplies a selected
+test result. Original native listing arguments, host scope and selected-test
+validation remain authoritative, including the existing reuse of successful
+list output by exact arguments. A missing selected test still fails.
+
+This changes neither the 30-minute build budget nor the five-minute ordinary
+listing budget, and preserves the lock-wait rules above. A matching
+preparation identity is not a guarantee that Cargo's outputs remain fresh:
+Cargo still performs its own freshness checks during each native listing.
+The validator stores no reusable success or executable across invocations
+or jobs. Fewer preparation calls alone establish no compilation, memory or
+whole-lane timing reduction.
+
 ### Rule 6: local `precommit` skips enumeration for an unaffected change set
 
 Enumeration builds test binaries, and the `ripr` library test build alone
@@ -146,13 +201,13 @@ The local `precommit-v2` composition skips enumeration only when all of these
 hold:
 
 - the composition is not `ci-policy`;
-- the change set is complete;
+- the change set is complete and holds at most 512 paths;
 - the impact plan names no package and no workspace widening;
 - no changed path, including the old path of a rename, is a Rust source, a
   `Cargo.toml` or a `build.rs`, or lies under `policy/`.
 
-Every other run enumerates. Hosted `ci-policy` and the standalone
-`cargo xtask check-file-policy` always enumerate.
+After source validation succeeds, every other run enumerates, including hosted
+`ci-policy` and the standalone `cargo xtask check-file-policy`.
 
 A skipped run still parses the selectors, so a malformed declaration fails. It
 starts no Cargo build, claims no coverage and retains no coverage subject
@@ -180,8 +235,13 @@ nothing else) against source:
   hints, standard derives), and there is no file module (`mod deeper;`) or
   macro invocation or definition. A `cfg_attr`, `#[path]`, attribute macro,
   non-standard derive or other test attribute (such as `#[tokio::test]`)
-  could change which tests exist, so it refuses the whole selector. The same
-  attribute rule applies to the modules along the path.
+  could change which tests exist, so it refuses the whole selector. The one
+  accepted `cfg_attr` is lint-only: its condition is one the resolver
+  evaluates, and every attribute it applies is a lint level with arguments
+  (`allow`, `expect`, `warn`, `deny` or `forbid`), such as the library root's
+  `#![cfg_attr(not(test), deny(missing_docs))]`. A lint level never changes
+  which items are built. The same attribute rule applies to the modules along
+  the path, including the library root.
   A test or module whose `cfg` is false on this host is left out, as the
   build on this host leaves it out.
   Inner attributes (`#![cfg(..)]`) of a module file or inline module are
@@ -197,8 +257,8 @@ path, so a stale pointer is never accepted by source resolution. Every other
 selector kind is built and listed as before.
 
 Source resolution compiles nothing, so it is weaker than a listing. Hosted
-`ci-policy` and the standalone `cargo xtask check-file-policy` always build
-and list every applicable selector.
+`ci-policy` and the standalone `cargo xtask check-file-policy` build
+and list every applicable selector after source validation succeeds.
 
 ### Rule 8: local `precommit` caps build jobs on a memory-constrained host
 
@@ -206,18 +266,318 @@ On a 4-core, 15 GB host, whole-workspace Clippy checks the `ripr` library
 test (about 9.8 GB) beside an `xtask` unit. At Cargo's default job count that
 run was stopped by the memory limit; at two jobs it passed once (12.8 GB) and
 was stopped once (13.6 GB). Local `precommit` sets `CARGO_BUILD_JOBS=1` for
-the Clippy and enumeration children it starts when all of these hold:
+the Clippy, enumeration and contract-test children it starts when all of
+these hold:
 
 - `CARGO_BUILD_JOBS` is not already set;
-- the smallest readable memory bound is below 24 GiB: `MemTotal`, and the
-  cgroup limit of this process's own cgroup and every ancestor named in
-  `/proc/self/cgroup` (v2 `memory.max`, v1 `memory.limit_in_bytes`), so a
-  nested child limit below an unlimited root counts;
+- the smallest readable memory bound is below 24 GiB:
+  - on Linux: `MemTotal`, and the cgroup limit of this process's own cgroup
+    and every ancestor named in `/proc/self/cgroup` (v2 `memory.max`, v1
+    `memory.limit_in_bytes`), so a nested child limit below an unlimited root
+    counts;
+  - on Windows: a bounded (5-second), `OnceLock`-cached PowerShell probe chain
+    spawned without a nested Job Object wrapper (`pwsh` `.NET`
+    `GC.GetGCMemoryInfo().TotalAvailableMemoryBytes`, falling back to Windows
+    PowerShell 5.1 `ComputerInfo.TotalPhysicalMemory` and
+    `Win32_OperatingSystem.TotalVisibleMemorySize`), so physical RAM and the
+    process's immediate Job Object limit are observed without `unsafe` FFI;
 - the host reports more than one CPU.
 
 A host whose memory or CPU count cannot be read is left alone. The run says
 on stderr that the cap applies. Hosted `ci-policy` and the standalone
 `cargo xtask check-file-policy` never apply it.
+
+One kind of enumeration child is not held to one job (#14201). The cap exists
+to keep two large units apart, and a `covered_by` build or listing that
+selects only small integration tests of `ripr` has one: the `ripr` library.
+The test programs depend on it, so they start only once its metadata is
+written and compile beside its code generation, not beside its analysis. Such
+a child runs with `CARGO_BUILD_JOBS` set to the CPU count, at most 4 (the
+widest count measured). The decision is made from the host's memory and the
+child's arguments, and keeps the one-job cap unless all of these hold:
+
+- the host has at least 12 GiB of memory (the exception was measured on a
+  15 GB host, and the four-job build peaked 1.2 GB above the one-job build);
+- the arguments are `test`, exactly one `-p`/`--package` naming `ripr`, one
+  or more `--test NAME`, and otherwise only `--no-run`, `--locked`,
+  `--offline` and test-name filters before `--`;
+- every `NAME` is a plain identifier whose program source is readable and
+  at most 2 MiB: the root `crates/ripr/tests/NAME.rs` plus every file the
+  root mounts, one level deep, by a `#[path = "…"]` attribute or a
+  `mod name;` item that starts a line. A mount that cannot be read, a
+  `cfg_attr` that names `path` or does not end on its line, and a line that
+  starts with `include!` keep one job.
+
+So `--lib`, `--bin`, `--bins`, `--tests`, `--benches`, `--examples`,
+`--all-targets`, `--doc`, a selection with no `--test` (Cargo's default
+targets include the library unit tests), any other flag and any `xtask`
+selection keep one job. The mounts are read as text, line by line. Files that
+the mounted files mount themselves, a `mod` item a macro writes and the
+directory an inline module gives its children are not followed. The size limit is a guard,
+not a memory bound: the largest program in the measured build is `mcp_stdio`
+(0.46 MB with its mounts), and `cli_smoke` (3.1 MB with its mounts; 1.17 GB
+and 20 s to build alone at one job) is over the limit and keeps one job.
+
+Measured on a 4-core, 15 GB host after an edit under `crates/ripr/src`, for
+the nine-target build `cargo test --no-run -p ripr --test …`
+(`causal_delta_fixture`, `cross_crate_reach`, `kani_report_cli`, `mcp_stdio`,
+`npm_consumer`, `portable_consumer_packet`, `related_window_near_owner`,
+`starter_examples`, `uncertain_delivery_helper`):
+
+| Build | Jobs | Wall | Largest process | Container peak |
+| --- | --- | --- | --- | --- |
+| `CARGO_INCREMENTAL=0` | 1 | 252 s | 8.04 GB | 8.89 GB |
+| `CARGO_INCREMENTAL=0` | 4 | 193 s | 9.38 GB | 10.09 GB |
+| incremental, comment-only edit | 1 | 52 s | 6.34 GB | 11.81 GB |
+| incremental, comment-only edit | 4 | 46 s | 6.11 GB | 8.65 GB |
+
+The largest process is the `ripr` library `rustc` in every row. It is larger
+at four jobs because its own code generation runs in parallel, not because
+another unit ran beside it. That is also where the time goes: at one job the
+same rebuild with `mcp_stdio` as the only target took 249 s, so the nine test
+programs cost seconds and the saving is the library's own. The container
+figure includes page cache. A build with a cold `target/`, where dependencies
+also compile side by side, was not measured. One run per row; the saving is about a quarter of
+a full rebuild and little for an incremental one. The preparation key of each
+child carries the job count that child is started with.
+
+### Rule 9: local `precommit` skips selectors of packages the change cannot reach
+
+A run that Rule 6 does not skip would still build every package's test
+targets just to list their names. On a 4-core, 15.7 GB host with one Cargo
+job (main `4125af6e`, #14201), a one-line edit in `crates/ripr/src` spent
+21 s, 236 s and 569 s building the `repo-policy`, `ripr` and `xtask` test
+targets for enumeration. The `xtask` and `repo-policy` names cannot change
+from that edit.
+
+A test listing comes from the files a package compiles: those under its own
+directory, and any file it pulls in from elsewhere with `#[path = ".."]` or
+`include!("..")`, followed through the files those reach. Local `precommit`
+computes, for each workspace package, whether a changed path (including the
+old path of a rename) lies under its directory or under the directory of
+such a pulled-in file. It does so only when all of these hold:
+
+- the composition is not `ci-policy` and Rule 6 did not skip;
+- the change set is complete and holds at most 512 paths;
+- the impact plan does not widen to the workspace, and no workspace-wide Rust
+  control file changed;
+- no changed path lies under `policy/`, and no `Cargo.toml` changed (a
+  member manifest can change the features a dependent compiles with);
+- no workspace package is a procedural-macro crate; no reached package holds
+  an attribute naming `macro_export` in a file outside its `tests`, `benches`
+  and `examples` directories (only a library exports one to dependents); no
+  changed file (`include!` can splice in any extension) does so in the
+  working tree or at the merge base; no changed `.rs` file is unreadable in
+  both, or present at the merge base but unreadable there; and no change lies
+  inside a package the scan cannot read (a dependent's tests could expand
+  such a macro);
+- the workspace package graph is known.
+
+A selector with exactly one `-p`/`--package` value naming an unreached
+package, applicable on this host, is not built or listed. Its report row
+reads `applicable; not_enumerated; package_unreached_by_local_change;
+not_listed` and carries none of the tokens that mean a listing ran. The
+packet-coverage check does not demand that row's subjects, the run retains no
+coverage subject sidecar, and the `precommit-v2` report names the unreached
+packages under `skipped`. A selector of any other shape (`--manifest-path`,
+`--workspace`, several packages, a joined `-pNAME` or `--package=NAME`) is
+validated as before, and so is every selector of a reached package.
+
+The reach is read from Rust code with a small lexer, so comments and string
+contents do not count. It over-approximates: each place a `#[path]` or
+`include!` may resolve to counts, existing or not; a pulled-in file that
+may declare an out-of-line child module (any `mod` without an inline body,
+including `mod $name;` in a macro) brings in its whole directory, whose Rust
+files are scanned in turn; a `#[path]` (plain, raw-string or inside `cfg_attr`) is resolved from
+every inline-module nesting depth, and a package is reached when one of its
+files cannot be read or holds an `include!` or `#[path]` whose argument is not
+a plain string literal (`include!(concat!(..))`, a macro metavariable, an
+escaped literal), or when a line outside its manifest's dependency, `patch`,
+`replace` and `metadata` tables holds `..` or a backslash, or names `path =`
+or `build =` with an absolute value (a target or build-script path may leave
+the package; read without parsing quotes). A `target` or hidden directory
+directly in a package root is not scanned; a symbolic link inside a package
+makes it reached. `include_str!` and `include_bytes!` with a literal argument
+count as reach too, since a macro can turn data into test names. Over-reaching only costs a
+build. Hosted `ci-policy` and the standalone `cargo xtask check-file-policy`
+build and list every applicable selector.
+
+### Rule 10 — Complementary native inventories in Linux qualification
+
+This rule applies when the packed route is selected. Until its activation,
+the installed workflow continues to run the full standalone policy.
+
+`ci-policy-native gate` runs the hosted policy composition. Before Cargo
+enumeration it validates every selector declaration and the ordinary source
+and path rules. It enumerates all entries except the applicable explicit
+`cargo test -p ripr` library and integration selectors supported by the
+packed reader. Other packages, forms such as doctests and host exclusions
+retain their normal treatment. The gate checks the common packet subjects,
+reports `full_proof_pending` and withholds the retained coverage sidecar.
+Environment settings cannot select this mode for `ci-policy`,
+`check-file-policy` or local `precommit`.
+
+The packed producer clears `RIPR_LIB_TEST_AREAS` before its build. On the
+same runner, verify the packed producer and runtime closure before invoking
+`target/debug/xtask ci-policy-native ripr`. This command repeats the ledger
+partition, checks the producer's subject and executable digests and uses
+Cargo's original package, target and filter arguments for every distinct
+native listing. Cargo reports JSON compiler events from that very listing.
+The compiler wrapper admits toolchain queries only. A dirty unit, a different
+recursive feature set, profile, package or executable, an ambiguous selector
+or a failed listing stops qualification. The native packet subjects remain
+mandatory. One successful exact listing may serve repeated declarations.
+Every declaration retains its ledger line and host, including Linux.
+
+Each command has a 1,170 second work budget and preserves the existing
+child timeout and bounded lock retries within it. Cleanup errors propagate.
+The commands publish separate `file-policy-native-{gate,ripr}.json` reports
+under `target/ripr/reports`, using exclusive temporary files, and write
+`native_inventory` to the step output only after validation. The protected
+result requires both current successful jobs, matching ordered declaration
+digests and counts, ledger, lockfile, repository, checkout, tree, run,
+attempt and plan digest. The packed summary also binds the producer digest.
+For each compatible selector, Result filters the complete Nextest list in
+the same partition-one upload the verifier used. For other applicable
+selectors it reads the original libtest output retained by the gate. Both
+inventories must match their filters and agree on overlapping selections
+for each target. Receipt version 3 requires these comparisons.
+Standalone diagnostic receipts and previous-attempt listings carry no
+authority here. Test execution, shard verification and doctests remain
+separate requirements. Rollback restores the complete `ci-policy` command
+and removes the complementary result requirement in the same change.
+
+### Rule 11: local `precommit` lints the `ripr` lib tests in passes on a memory-constrained host
+
+Rule 8's cap keeps two large units apart. It does not make one unit smaller:
+on a 4-core, 15 GB host (main `8d8c9cb1`, #14201) the `clippy-driver` that
+checks the `ripr` lib-test unit for `clippy -p ripr --all-targets` reached
+13.0 GB and was stopped by the memory limit, 1,920 s into a `precommit` run
+for a one-line edit. The lib test module files carry area gates (#17707):
+with `ripr_lib_test_skip = "<area>"` set, that area's files leave the unit.
+Linted with no gated area the unit peaked at 9.1 GB; with a quarter of the
+gated source, 10.0 to 10.6 GB.
+
+When the smallest readable memory bound (Rule 8) is below 24 GiB,
+`RIPR_PRECOMMIT_WHOLE_CLIPPY` is not set, and the impact plan lints `ripr` as
+a package, local `precommit` replaces `clippy -p ripr --all-targets` with:
+
+1. `clippy -p ripr --lib --bins --examples` with one literal `--test NAME`
+   per enabled integration target from Cargo metadata, followed by
+   `clippy -p ripr --bins --profile test`. This includes suites and
+   standalone tests. Suite members declared with `test = false` remain
+   available by name. A wildcard would select them again as separate
+   programs, and `--tests` would also select the whole lib-test unit.
+2. `clippy -p ripr --lib --profile test --message-format=json` once per area
+   group, each pass skipping the other groups' areas through Clippy's own
+   `--cfg` arguments. The gated areas are split into four groups of similar
+   source size. A gated file and the modules below it are linted in exactly
+   one pass and every other file in all of them. `ripr_lib_tests` stays
+   unset, so no lint is switched off.
+
+All calls keep `-D warnings`. A pass does not hold the other groups' tests,
+so `dead_code`, `unused_imports` and `unused_macros` can fire there for an
+item only those tests use. The whole unit uses an item exactly when some pass
+uses it. A finding of one of these three lints is therefore set aside only
+when another pass shows the flagged place in use: that pass held the file,
+reports nothing of the same lint on that place, and flags nothing that holds
+the place. rustc reports an unused item once and stays silent about what it
+holds: the fields and variants of a type, the items of a trait, anything
+declared inside a function or constant body. So a pass shows nothing about a
+place, and the finding stays, when the pass flags an item whose source extent
+(read from the file's syntax tree) encloses the place, an item the finding's
+own diagnostic marks beside it, or an item an `impl` header beside it names;
+an extent that cannot be read counts as enclosing. A finding on an item
+declared inside a function, constant or closure body always stays: such an
+item can be used only there, and rustc is silent about it under an unused
+owner. So does a finding on code made by a macro call that sits inside a
+body or inside another macro call's tokens, and a finding below an item whose
+name starts with `_`, which rustc does not report itself. A pass that flags
+an item inside the macro call that made a place shows nothing about the
+place either: a macro can name the owner by an argument. Code a macro made counts
+only for the passes that hold the files of the macro calls that made it. File names are compared with `.` and `..`
+resolved, because a `#[path]` keeps its spelling in diagnostics and
+dependency files. Each flagged place of a diagnostic is judged on its own,
+and the part of its range that no pass shows in use fails the run.
+
+Which files a pass held is the unit's dependency file, written after a mark
+file made when the pass started (in `debug/deps`, or
+`debug/build/ripr/<hash>/out` from Cargo 1.100), less the gated files of the
+areas the pass skips and less everything in those files' module directories:
+rustc lists a file it opened and then left out by the file's own gate, and
+a file something only read with `include_str!`. On main `972b00d5` plus this rule, the four passes reported
+2,656 places for the three lints and none remained after judging, as the
+whole-unit lint is clean there.
+
+Everything else fails the run: any other error of any pass; a failed pass
+that is not shown to have finished, which needs Cargo's closing
+`could not compile ... due to N previous errors` line with N equal to the
+error diagnostics read and no `process didn't exit successfully` or signal
+text after Cargo's last JSON line (a compiler stopped from outside may
+already have printed some findings, and Cargo still names a count for it);
+truncated or unparseable output; a usage finding
+without a primary range or in a file its own pass did not compile; and, when
+any usage finding exists, any pass, passing ones included, whose dependency
+file cannot be identified. The failure shows the findings that were read and
+names `RIPR_PRECOMMIT_WHOLE_CLIPPY`.
+
+Staging is not used, and the single `--all-targets` call runs as before,
+when `cargo metadata` cannot be read, when `CARGO_BUILD_TARGET` or
+`RIPR_LIB_TEST_AREAS` is set, when
+a file under `crates/ripr/src` sets `ripr_lib_test_skip` in any form other
+than the one-line file gate (it could leave a file out unseen), when
+`RIPR_PRECOMMIT_WHOLE_CLIPPY` is set to anything but `0`, when the `ripr`
+package has a target the two calls of step 1 do not cover (a bench, a
+test or example with `bench = true`, an example built as a test, a binary
+or library without unit tests, a target with required features or multiple
+kinds), when the library, binaries or enabled integration tests are absent,
+when the manifest and metadata disagree on integration tests or a name
+cannot be passed literally, when fewer than two groups exist, for a plan that widens to
+workspace Clippy, and for every other package. Hosted lint is unchanged.
+
+The set-aside rule rests on how rustc reports the three lints; three reviews
+each corrected it, so it is a local shift-left check and not the authority.
+Hosted qualification lints the whole unit and decides. Known not covered: a
+lint or error that fires only when test files of two different groups are in
+one unit, such as an `#[expect]` of a usage lint that every pass fulfils and
+the whole unit does not; one ungated file mounted both below a gated module
+and elsewhere; and a module below a gated file that a `#[path]` places
+outside the gated file's module directory, when something else reads it with
+`include_str!`.
+
+The rule errs toward failing. Two shapes are known to fail on a tree the
+whole unit accepts: a Cargo configuration file that sets `build.target`
+(the pass file lists are then not found), and a method whose `impl` names a
+type that shares its name with an unrelated type another pass flags. Both
+failures name `RIPR_PRECOMMIT_WHOLE_CLIPPY=1`. A finding about code one macro
+call made is confirmed only by a finding about the same call.
+
+### Rule 12: the hosted gates job leaves test selectors to the test shards
+
+This rule applies to a hosted run whose required tests run in
+`rust-test-shards.yml`. Building the `ripr` and `xtask` test programs again in
+the gates job, only to list their tests, took 21 minutes per run (#20418).
+
+- `ci-policy --covered-by-in-test-shards` leaves an applicable selector to the
+  shards when it has exactly the form `cargo test -p <package>` with one of
+  `--lib`, `--bin <name>`, `--test <name>` or `--example <name>`, at most one
+  name filter and `--locked` and `--offline` at most once each. Package and
+  target names are plain: ASCII letters, digits, `-` and `_`. A pattern, a
+  package spec or an operand such as `--test bin/xtask` is not one, because its
+  text could match a target of another kind. It builds and lists every other
+  selector as before. Each row it leaves says `left_to_test_shards`, the
+  report names the remaining check, and the run retains no coverage subject.
+- `verify-test-shards --check-covered-by` decides with the same function on the
+  same checkout. Each selector must match at least one test that the shards
+  listed and ran in the named program. The packet subjects stay mandatory.
+  A selector without a match, or a ledger that leaves none, fails the run.
+- The workflow passes the first option only when shards run, and the shard
+  verifier always gets the second. A contract test binds the pair. Standalone
+  `ci-policy`, `check-file-policy` and local `precommit` never use this mode.
+
+The check is stricter than a Cargo listing in two ways: an ignored test does not
+count, and a target that the workspace does not test on its own (`test = false`)
+does not count, because neither runs in the required tests.
 
 ## Decisions
 
@@ -231,21 +591,45 @@ on stderr that the cap applies. Hosted `ci-policy` and the standalone
 3. **Defer, do not skip.** Adopted: run the remaining stages so one lock wait
    does not hide later findings, then fail. Rejected: passing, or stopping at
    the lock wait.
+4. **Reuse preparation, retain native acceptance.** Only successful, explicit
+   members in the same launch context may omit their redundant build. The
+   native listing and each selector's validation still decide acceptance.
 
-4. **Skip by change-set premise, disclosed.** Adopted: the premise that
+5. **Skip by change-set premise, disclosed.** Adopted: the premise that
    already skips local Clippy, with the skip written into both reports.
    Rejected: enumerating on every local run (the build does not fit a 15 GB
    container), and skipping silently or on an incomplete change set.
-5. **Resolve library selectors in source locally, disclosed.** Adopted: a
+6. **Resolve library selectors in source locally, disclosed.** Adopted: a
    narrow grammar with a fall back to the build for anything else, and a row
    that cannot be read as a listing. Rejected: dropping the selector from
    local runs (a renamed module would pass), and moving the tests to an
    integration target (they exercise private items).
-6. **Cap jobs from host memory, overridable.** Adopted: an environment
+7. **Cap jobs from host memory, overridable.** Adopted: an environment
    variable on the children, so recorded commands are unchanged and an
    explicit `CARGO_BUILD_JOBS` wins. One job, because two jobs was
    measured to pass once and fail once. Rejected: relying on each session to
-   remember the variable, and two jobs.
+   remember the variable, and two jobs. A build of only small `ripr`
+   integration tests has one large unit and is exempt (#14201). Rejected:
+   exempting `xtask` integration tests (they build the large `xtask` binary
+   and were not measured), and exempting by package alone with no bound on
+   the size of a test program.
+8. **Skip unreached packages by the same premise, disclosed.** Adopted:
+   Rule 6's premise per package, with `#[path]`/`include!` reach followed and
+   read conservatively as text. Rejected: skipping by the Cargo dependency
+   graph alone (a dependent's names do not change with its dependency's
+   source, but a `#[path]` into it can), and resolving every binary and
+   integration-test selector in source (a substring filter over a whole
+   target needs the complete module tree, which macros hide).
+9. **Require package-native compatibility.** The same named test can occur
+   in a workspace unit with different dependency features. Cargo must select
+   the prepared unit in the package-specific invocation without a build.
+10. **Lint the lib tests in passes, judged together.** Adopted: the existing
+   area gates, set through Clippy's arguments so no other unit is rebuilt,
+   with the three usage lints kept on and judged across passes. Rejected:
+   `RIPR_LIB_TEST_AREAS` (it reruns the build script, which rechecks the
+   library and its 660 dependents on every pass, and it allows the three
+   lints), reporting the lib-test lint as not run on a small host, and
+   relying on each session to add swap.
 
 ## Required Evidence
 
@@ -263,6 +647,14 @@ on stderr that the cap applies. Hosted `ci-policy` and the standalone
   `infrastructure_failure` after the diff checks and selected Clippy run, and a
   real policy failure alongside as `source_or_policy_failure` with no later
   stage.
+- Preparation-reuse tests pin explicit library, binary and integration-test
+  membership; unchanged native listing arguments; targetless, unsupported and
+  foreign-host boundaries; every unsuccessful combined-build outcome; and
+  missing or changed launch context before seeding or sibling reuse.
+- Native preparation evidence must identify its package and target coverage.
+  Single-package fixtures do not establish freshness after cross-package
+  builds or headroom within the listing deadline. Performance claims require
+  measured compilation or elapsed time for the claimed scope.
 
 - The skip decision is pinned as a table in both directions, including a
   rename away from a Rust or policy path, an incomplete change set and
@@ -284,8 +676,16 @@ on stderr that the cap applies. Hosted `ci-policy` and the standalone
   selectors are, and that the resolved row cannot be read as a listing.
 - The job-cap decision is pinned as a table (explicit count, the memory
   boundary, unreadable memory or CPU count, one CPU), the memory parsers
-  on exact and malformed inputs, and the cgroup walk (v2 and v1, child limited
-  under an unlimited root, parent limited, a sibling's limit ignored).
+  on exact and malformed inputs (Linux `/proc/meminfo`, cgroup limits, and
+  Windows positive-integer byte/KiB outputs including UTF-8 BOM handling),
+  the Linux cgroup walk (v2 and v1, child limited under an unlimited root,
+  parent limited, a sibling's limit ignored), and the Windows probe fallback
+  chain and live native Windows detection.
+
+A source path that violates file policy fails the check before Cargo prepares or
+lists selectors. The report names the violating paths, discloses that enumeration
+did not run, and withholds the retained coverage subject. After path validation
+succeeds, the existing enumeration mode and packet acceptance checks apply.
 
 ## Non-Goals
 
@@ -315,28 +715,113 @@ on stderr that the cap applies. Hosted `ci-policy` and the standalone
 6. The same with a failing later policy gate: `source_or_policy_failure`, not
    infrastructure. A later diff-check or Clippy failure instead carries its own
    kind, with the instrument text only in limitations.
+7. A successful combined library/binary/integration-test build in a stable
+   context: its explicit members omit their individual builds, but all three
+   original native listings remain. A targetless or feature-changing selector
+   still receives its normal preparation.
+8. The combined build fails, times out or has no status, or its launch context
+   cannot be matched: affected members retain their individual preparation.
+   A later missing selected test still fails even if preparation succeeded.
 
-7. Local `precommit` with only `docs/guide.md` changed: no test binary is
+9. Local `precommit` with only `docs/guide.md` changed: no test binary is
    built, `file-policy.md` has the `not_enumerated;` row, the run can pass.
    With `crates/a/src/lib.rs` or `policy/non-rust-allowlist.toml` changed, or
-   under `ci-policy`, enumeration runs.
-8. Local `precommit` with `xtask/src/main.rs` changed: the `ripr` library
+   under `ci-policy`, enumeration runs after source validation succeeds.
+10. Local `precommit` with `xtask/src/main.rs` changed: the `ripr` library
    selector is resolved in source and its row says `not_listed`; the other
    selectors are built and listed. If the named module were renamed, the
    selector would go to the build-and-list path and fail there.
-9. Local `precommit` on a 4-core host with 16 GB: Cargo children run with
+11. Local `precommit` on a 4-core host with 16 GB: Cargo children run with
    `CARGO_BUILD_JOBS=1`. With `CARGO_BUILD_JOBS=4` set, or on a 32 GB host,
-   nothing is imposed.
+   nothing is imposed. On the 16 GB host the combined build
+   `cargo test --no-run -p ripr --test mcp_stdio --test npm_consumer` and
+   the listings of those two selectors run with `CARGO_BUILD_JOBS=4`;
+   adding `--lib` to the selection, or a test whose source with its
+   mounted files is over 2 MiB, puts it back to 1. On an 8 GB host all of them run with 1.
+12. Local `precommit` with only `crates/ripr/src/analysis/sort.rs` changed:
+   the `xtask` and `repo-policy` selectors are not built and their rows say
+   `package_unreached_by_local_change`; the `ripr` selectors are built and
+   listed. With `crates/ripr/src/agent/loop_commands.rs` changed instead,
+   `xtask` (which compiles that file through `#[path]`) is listed too.
+13. In hosted qualification, a Linux declaration and two Unix declarations
+    with the same command retain three independent ledger identities. A
+    Windows-only declaration remains inapplicable. A reused executable with
+    a changed transitive feature, stale run or narrowed library is refused.
+14. Local `precommit` on a 4-core host with 15 GB and
+   `crates/ripr/src/analysis/sort.rs` changed: `ripr` is linted by two
+   other-target calls and four lib-test passes; no call names
+   `--all-targets` for `ripr`. A helper only one group's tests use is
+   reported by three passes and not by the fourth, and the run passes. An
+   unused import in a gated test file is reported by its one pass, and the
+   run fails with that finding. A field that the one pass building its
+   struct never reads is reported there while the other passes report the
+   struct, and the run fails with the field's finding. A pass whose compiler
+   is stopped after printing a finding fails the run. A function declared
+   inside a helper that only one group uses is reported by that group's pass
+   while the others report the helper, and the run fails with the inner
+   function's finding. With `RIPR_PRECOMMIT_WHOLE_CLIPPY=1`, or on
+   a 32 GB host, the single `--all-targets` call runs.
+
+Source resolution precedes combined preparation: only the native remainder may
+reuse preparation, source-resolved rows remain explicitly not listed, and the
+combined observations retain declaration order. Local Cargo job caps remain in
+effect and form part of the effective preparation context.
+
+11. **Read the shards' lists instead of a second build.** Adopted: the lists
+   whose tests the verifier has already matched to complete JUnit reports.
+   Rejected: a receipt from the gates job naming what it left, because both
+   sides derive the same split from the same checkout.
 
 ## Test Mapping
+
+- `xtask/src/policy/file_policy_test_lists_tests.rs`: rule 12's selector
+  grammar, the split between both jobs, refused selectors and packet subjects.
+- `xtask/tests/rust_gate_workflow_contract.rs::covered_by_selectors_are_left_only_to_a_verifier_that_checks_them`:
+  the workflow side of rule 12.
+
+- `xtask/src/policy/file_policy_native_receipt_tests.rs` checks Rule 10
+  across the current ledger, host applicability, packet subjects, deadlines
+  and publication failure.
+- `xtask/src/policy/file_policy_prepared.rs` checks the compiler stream,
+  producer context, target and executable identities for Rule 10.
+
+- `xtask/tests/file_policy_packet_acceptance.rs`: invalid source removes stale
+  inventory evidence and starts no Cargo child; the repaired fixture enumerates.
 
 - `xtask/src/policy/file_policy.rs`: rules 1 to 3 and the validator side of
   rule 5.
 - `xtask/src/precommit_v2.rs`: rules 4 and 5, and the decision and
   composition side of rule 6.
+- `xtask/src/policy/file_policy.rs::tests::successful_combined_preparation_replaces_only_member_builds`:
+  successful member reuse, failed exit, timeout, missing status and capture
+  error, with both native listings retained.
+- `xtask/src/policy/file_policy.rs::tests::successful_combined_preparation_reuses_lib_and_keeps_uncovered_builds`:
+  explicit library/binary/integration targets, targetless and feature-changing
+  fallback, foreign-host exclusion and unchanged ordered listing arguments.
+- `xtask/src/policy/file_policy.rs::tests::successful_combined_preparation_requires_unchanged_launch_context`:
+  working-directory and environment changes, missing snapshots, and a context
+  change between the first listing and sibling reuse.
 - `xtask/src/policy/file_policy.rs`: the policy side of rules 6 and 7.
 - `xtask/src/policy/library_selector.rs`: the resolver side of rule 7.
-- `xtask/src/cargo_job_cap.rs`: rule 8.
+- `xtask/src/cargo_job_cap.rs`: rule 8, including
+  `only_integration_test_selections_of_ripr_are_recognized`,
+  `a_test_program_is_sized_with_the_files_its_root_mounts`,
+  `the_measured_targets_are_sized_on_the_real_tree`,
+  `a_large_or_unreadable_integration_test_keeps_the_cap` and
+  `job_envs_pair_the_cap_with_a_bounded_small_test_count` for its exception.
+- `xtask/src/policy/file_policy.rs::tests::covered_by_children_keep_the_job_cap_except_for_small_integration_tests`:
+  the environment each `covered_by` child is started with under rule 8.
+- `xtask/src/covered_by_reach.rs`: the reach side of rule 9.
+- `xtask/src/precommit_v2.rs::tests::unreached_packages_are_computed_only_for_a_bounded_local_change_set`
+  and `composition_passes_unreached_packages_to_policy_and_discloses_them`:
+  the decision and composition side of rule 9.
+- `xtask/src/policy/file_policy.rs::tests::selectors_of_unreached_packages_are_not_built_and_never_read_as_listed`:
+  the policy side of rule 9, including the packet check with and without the
+  mark.
+
+- `xtask/src/policy/file_policy.rs::tests::source_resolution_precedes_native_preparation_reuse`:
+  mixed source/native selectors, shared native preparation, retained listings,
+  declaration order and explicit non-native coverage status.
 
 ## Implementation Mapping
 
@@ -344,6 +829,11 @@ on stderr that the cap applies. Hosted `ci-policy` and the standalone
   `LOCK_WAIT_CEILING`, `lock_wait_note`, `capture_past_lock_wait`,
   `enumeration_result`, `validate_test_covered_by_with`,
   `is_covered_by_instrument_failure`.
+- `xtask/src/policy/file_policy.rs`: `combined_preparation_plans`,
+  `validate_test_covered_by_combined_with`,
+  `validate_test_covered_by_warmed_with`, `PreparationKey`,
+  `preparation_key`, `preparation_args_identity`, `enumeration_spawns`,
+  `build_args_before_list` implement the preparation-reuse boundary.
 - `xtask/src/main.rs`: `check_file_policy_deferring`,
   `finish_precommit_policy`, `PRECOMMIT_INSTRUMENT_PREFIX`.
 - `xtask/src/precommit_v2.rs`: the deferred-instrument handling in
@@ -353,8 +843,17 @@ on stderr that the cap applies. Hosted `ci-policy` and the standalone
   `coverage_disclosure_items` (rule 6); `partition_resolved_in_source`
   (rule 7).
 - `xtask/src/policy/library_selector.rs`: `resolve_in_source` (rule 7).
-- `xtask/src/cargo_job_cap.rs`: `capped_jobs`, `local_precommit_envs`
-  (rule 8).
+- `xtask/src/cargo_job_cap.rs`: `capped_jobs`, `local_precommit_envs`,
+  `job_envs`, `JobEnvs::for_cargo_args`,
+  `selects_only_small_integration_tests`, `test_program_source_bytes`;
+  `xtask/src/policy/file_policy.rs`: `covered_by_child_envs` (rule 8).
+- `xtask/src/covered_by_reach.rs`: `unreached_packages`;
+  `xtask/src/precommit_v2.rs`: `unreached_coverage_packages`;
+  `xtask/src/policy/file_policy.rs`: `CoverageEnumeration::EnumerateReachedPackages`,
+  `partition_unreached_packages`, `selector_package` (rule 9).
+
+- `xtask/src/policy/file_policy_test_lists.rs`: `selection`,
+  `partition_left_to_test_shards`, `check_selectors_in_test_lists` (rule 12).
 
 ## Metrics
 

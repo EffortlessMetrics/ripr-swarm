@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::classify::activation"))]
 //! The one-pass rebinding scan (#11738) answers exactly what the
 //! per-occurrence scans it replaced answered, and one call stays linear in
 //! the owner body.
@@ -43,10 +44,10 @@ fn reference_owner_rebinds_operand(
     let is_identifier = operand
         .chars()
         .next()
-        .is_some_and(|first| first.is_ascii_alphabetic() || first == '_')
+        .is_some_and(|first| first.is_alphabetic() || first == '_')
         && operand
             .chars()
-            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_');
+            .all(|ch| crate::analysis::name_letter::is_settled_name_letter(ch) || ch == '_');
     if !is_identifier {
         return false;
     }
@@ -61,7 +62,7 @@ fn reference_owner_rebinds_operand(
     let Some((signature, body)) = through_predicate.split_once('{') else {
         return false;
     };
-    let is_word = |ch: char| ch.is_ascii_alphanumeric() || ch == '_';
+    let is_word = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
     // Only a `mut` parameter can be changed in place by a receiver call
     // (`x.add_assign(5)`); an immutable one cannot, so `x.abs()` stays a read.
     let mut_parameter = signature.match_indices("mut").any(|(start, _)| {
@@ -174,7 +175,7 @@ fn reference_owner_rebinds_operand(
 
 fn reference_in_match_arm_pattern(before: &str) -> bool {
     let chars: Vec<char> = before.chars().collect();
-    let is_word = |ch: char| ch.is_ascii_alphanumeric() || ch == '_';
+    let is_word = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
     let mut i = chars.len();
     // After a `,` or a skipped `{}` block at this level the text read back is
     // the previous arm's result (or a tuple's earlier elements), which may be

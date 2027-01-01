@@ -3,5 +3,5 @@
 [[extend]]
 id = "RIPR-SPEC-0197"
 tests = [
-  "crates/ripr/src/analysis/classify/owner_pin/short_circuit.rs::tests::reads_plain_string_equality_chains_and_refuses_the_rest",
+  "crates/ripr/src/analysis/classify/owner_pin/short_circuit/tests.rs::reads_plain_string_equality_chains_and_refuses_the_rest",
 ]

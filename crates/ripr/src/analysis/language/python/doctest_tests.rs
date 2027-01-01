@@ -48,8 +48,16 @@ use super::doctest_eval::{Function, Value, literal};
 use super::module_constants::mentions_identifier;
 use super::source_facts::{extract_source_facts, parse_module_result};
 use super::source_utils::SourceText;
+use crate::analysis::committed_source::{committed_text_at, exists_at};
 use rustpython_parser::ast::{self, Constant, Expr, Mod, Ranged, Stmt};
 use std::path::{Component, Path, PathBuf};
+
+mod glob;
+pub(super) use glob::GlobDoctests;
+pub(crate) use glob::PythonDoctestInputs;
+
+/// The unknown custom helper an undecided example's comparison is written as.
+pub(super) const OPAQUE_DOCTEST_HELPER: &str = "assert_doctest_output_matches(";
 
 /// The most examples read from one module, so a generated file of thousands of
 /// docstrings cannot dominate the run.
@@ -211,6 +219,38 @@ struct PytestSection {
 
 impl PytestSection {
     fn collects(&self, file: &Path) -> bool {
+        self.addopts
+            .iter()
+            .any(|token| token == "--doctest-modules")
+            && !self.refuses("")
+            && self.under_testpaths(file)
+    }
+
+    /// The `--doctest-glob` patterns of `addopts`, when a bare `pytest` run
+    /// collects the text files they match (#17649): nothing else in the
+    /// section selects, skips or reshapes collection.
+    fn doctest_globs(&self) -> Vec<String> {
+        if self.refuses("--doctest-glob") {
+            return Vec::new();
+        }
+        let mut globs = Vec::new();
+        let mut tokens = self.addopts.iter();
+        while let Some(token) = tokens.next() {
+            if token == "--doctest-glob" {
+                match tokens.next() {
+                    Some(value) => globs.push(value.clone()),
+                    None => return Vec::new(),
+                }
+            } else if let Some(value) = token.strip_prefix("--doctest-glob=") {
+                globs.push(value.to_string());
+            }
+        }
+        globs
+    }
+
+    /// Whether an option selects, skips or reshapes what a bare run collects.
+    /// `allowed` names the one refused flag the caller reads itself.
+    fn refuses(&self, allowed: &str) -> bool {
         const REFUSED_FLAGS: [&str; 18] = [
             "--ignore",
             "--ignore-glob",
@@ -232,9 +272,16 @@ impl PytestSection {
             "-p",
         ];
         // A positional token names a collection target, so a bare `pytest` run
-        // collects that target and not the whole tree.
-        if self.reshapes
-            || self.addopts.iter().any(|token| !token.starts_with('-'))
+        // collects that target and not the whole tree. The value of an allowed
+        // flag given as a separate token is not a target.
+        let mut previous_allowed = false;
+        let positional = self.addopts.iter().any(|token| {
+            let value_of_allowed = previous_allowed;
+            previous_allowed = !allowed.is_empty() && token == allowed;
+            !token.starts_with('-') && !value_of_allowed
+        });
+        self.reshapes
+            || positional
             || self.addopts.iter().any(|token| {
                 ["-k", "-m", "-o", "-c", "-p"]
                     .iter()
@@ -251,21 +298,21 @@ impl PytestSection {
                             | "--new-first"
                     )
             })
-            || !self
-                .addopts
-                .iter()
-                .any(|token| token == "--doctest-modules")
             || self.addopts.iter().any(|token| {
-                REFUSED_FLAGS.iter().any(|flag| {
-                    token == flag
-                        || token
-                            .strip_prefix(flag)
-                            .is_some_and(|rest| rest.starts_with('='))
-                }) || token.contains("no:doctest")
+                REFUSED_FLAGS
+                    .iter()
+                    .filter(|flag| **flag != allowed)
+                    .any(|flag| {
+                        token == flag
+                            || token
+                                .strip_prefix(flag)
+                                .is_some_and(|rest| rest.starts_with('='))
+                    })
+                    || token.contains("no:doctest")
             })
-        {
-            return false;
-        }
+    }
+
+    fn under_testpaths(&self, file: &Path) -> bool {
         match &self.testpaths {
             None => true,
             Some(paths) => {
@@ -281,6 +328,9 @@ impl PytestSection {
 
 fn read_bounded(path: &Path) -> Option<String> {
     use std::io::Read;
+    if let Some(committed) = committed_text_at(path, MAX_CONFIG_BYTES) {
+        return committed.ok();
+    }
     let metadata = std::fs::symlink_metadata(path).ok()?;
     if !metadata.file_type().is_file() || metadata.len() > MAX_CONFIG_BYTES {
         return None;
@@ -302,11 +352,11 @@ fn pytest_section(root: &Path) -> Option<PytestSection> {
     // are not modeled, so their presence leaves collection unknown.
     if [".pytest.ini", "pytest.toml", ".pytest.toml"]
         .iter()
-        .any(|name| root.join(name).exists())
+        .any(|name| exists_at(&root.join(name)))
     {
         return None;
     }
-    if root.join("pytest.ini").exists() {
+    if exists_at(&root.join("pytest.ini")) {
         return section_of(&read_bounded(&root.join("pytest.ini"))?, "[pytest]", false);
     }
     if let Some(text) = read_bounded(&root.join("pyproject.toml"))
@@ -489,7 +539,7 @@ fn conftests_allow_collection(root: &Path, file: &Path) -> bool {
     const MAX_SIBLING_DIRECTORIES: usize = 256;
     let clean = |directory: &Path, refused: &[&str]| {
         let conftest = root.join(directory).join("conftest.py");
-        !conftest.exists()
+        !exists_at(&conftest)
             || read_bounded(&conftest)
                 .is_some_and(|text| !refused.iter().any(|word| text.contains(word)))
     };
@@ -503,7 +553,7 @@ fn conftests_allow_collection(root: &Path, file: &Path) -> bool {
             return false;
         }
     }
-    let Ok(entries) = std::fs::read_dir(root) else {
+    let Ok(entries) = crate::analysis::committed_source::read_dir_at(root) else {
         return true;
     };
     // Directory order is arbitrary, so a cap that stopped early would pick
@@ -661,13 +711,15 @@ fn example_test(
 
 /// Extract the one test of `synthetic`, placed at the example's line.
 fn synthetic_test(file: &Path, example: &Example, synthetic: &str) -> Option<PythonTest> {
-    let path = synthetic_path(file, example.line);
-    let mut tests = extract_source_facts(&path, synthetic).tests;
+    // Extraction admits ordinary test modules. Its input exists only in
+    // memory; public test identity belongs to the file containing the prompt.
+    let mut tests = extract_source_facts(Path::new("tests/test_doctest.py"), synthetic).tests;
     if tests.len() != 1 {
         return None;
     }
     let mut test = tests.remove(0);
-    test.file = path;
+    test.file = file.to_path_buf();
+    test.doctest_example = true;
     test.line = example.line;
     for assertion in &mut test.assertions {
         assertion.line = example.line;
@@ -706,18 +758,6 @@ fn python_string_literal(text: &str) -> Option<String> {
     text.chars()
         .all(|ch| ch == ' ' || !(ch.is_control() || ch.is_whitespace() || ch == '\\'))
         .then(|| format!("\"{}\"", text.replace('"', "\\\"")))
-}
-
-/// A path no file has, under a `tests` directory so the test-file predicate
-/// admits it.
-fn synthetic_path(file: &Path, line: usize) -> PathBuf {
-    let stem = file
-        .file_stem()
-        .and_then(|stem| stem.to_str())
-        .unwrap_or("module");
-    Path::new("tests")
-        .join("__doctest__")
-        .join(format!("test_{stem}_line_{line}.py"))
 }
 
 /// `idioms/texts.py` as `idioms.texts`, or `None` when a component is not an

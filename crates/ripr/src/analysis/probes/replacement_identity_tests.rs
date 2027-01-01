@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::probes"))]
 //! #7807: an exact replacement consumes only the old subject it represents.
 
 use super::SeededProbe;
@@ -201,6 +202,51 @@ fn short_constructor_replacement_keeps_its_exact_before_after_identity() -> Resu
     assert_eq!(seed.probe.before.as_deref(), Some("Some(1)"));
     assert_eq!(seed.probe.after.as_deref(), Some("Some(2)"));
     assert_eq!(seed.parser_span.map(|span| span.start_byte), Some(31));
+    Ok(())
+}
+
+/// #23132: `100` is three characters long, but it is not a name that can pair
+/// the old line with the new one.
+#[test]
+fn a_long_number_beside_a_short_name_keeps_one_subject() -> Result<(), String> {
+    for (old, new, family) in [
+        ("n >= 100", "n >= 200", ProbeFamily::Predicate),
+        ("n < 100", "n < 1_500", ProbeFamily::Predicate),
+        ("id > 0xFF", "id >= 256", ProbeFamily::Predicate),
+        ("n >= 10", "n >= 12", ProbeFamily::Predicate),
+        ("n >= 100", "n > 100", ProbeFamily::Predicate),
+        ("Some(100)", "Some(200)", ProbeFamily::ReturnValue),
+    ] {
+        let source = |line: &str| match family {
+            ProbeFamily::Predicate => format!(
+                "pub fn f(n: u32, id: u32) -> u32 {{\n    if {line} {{\n        n + id\n    }} else {{\n        n\n    }}\n}}\n"
+            ),
+            _ => format!("pub fn f() -> Option<u32> {{\n    {line}\n}}\n"),
+        };
+        let probes = git_probes(&source(old), &source(new))?;
+        let case = format!("{old} -> {new}: {probes:?}");
+        assert!(historical(&probes, family.clone()).is_empty(), "{case}");
+        let current = probes
+            .iter()
+            .filter(|seed| seed.probe.family == family)
+            .map(|seed| (seed.probe.before.as_deref(), seed.probe.after.as_deref()))
+            .collect::<Vec<_>>();
+        assert_eq!(current, vec![(Some(old), Some(new))], "{case}");
+    }
+    Ok(())
+}
+
+/// A condition that was removed, not replaced, stays a finding of its own.
+#[test]
+fn a_removed_condition_with_a_long_number_stays() -> Result<(), String> {
+    let probes = git_probes(
+        "pub fn f(n: u32) -> u32 {\n    if n >= 100 {\n        return 1;\n    }\n    if n >= 300 {\n        return 2;\n    }\n    n\n}\n",
+        "pub fn f(n: u32) -> u32 {\n    if n >= 200 {\n        return 2;\n    }\n    n\n}\n",
+    )?;
+    assert!(
+        !historical(&probes, ProbeFamily::Predicate).is_empty(),
+        "{probes:?}"
+    );
     Ok(())
 }
 
@@ -727,6 +773,46 @@ fn pure_short_conjunct_edits_keep_exact_current_and_historical_identities() -> R
                 currentness: "base_deleted",
             },
         ]
+    );
+    Ok(())
+}
+
+/// #17226: seeding a file of N replaced bare literals builds the file's
+/// pairing map a fixed number of times, not once per added line per removed
+/// literal. Each replaced tail literal is still judged by its replacement's
+/// probe alone (#14325).
+#[test]
+fn replaced_literals_do_not_rebuild_the_pairing_map_per_line() -> Result<(), String> {
+    let owners = |count: usize, value: u8| -> String {
+        (0..count)
+            .map(|index| format!("pub fn f{index}() -> u8 {{\n    {value}\n}}\n"))
+            .collect()
+    };
+    let mut builds = Vec::new();
+    for count in [4usize, 16] {
+        let before = ChangedFile::replacement_run_builds();
+        let probes = git_probes(&owners(count, 0), &owners(count, 1))?;
+        builds.push(ChangedFile::replacement_run_builds() - before);
+        let paired = probes
+            .iter()
+            .filter(|seeded| {
+                seeded.probe.family != ProbeFamily::StaticUnknown
+                    && seeded.probe.before.as_deref() == Some("0")
+            })
+            .count();
+        assert_eq!(paired, count, "one modeled probe per replaced literal");
+        assert!(
+            probes
+                .iter()
+                .all(|seeded| seeded.probe.family != ProbeFamily::StaticUnknown),
+            "no removed-side twin: {probes:?}"
+        );
+    }
+    assert_eq!(builds.len(), 2);
+    assert_eq!(
+        builds.first(),
+        builds.last(),
+        "pairing-map builds must not grow with the number of replaced literals"
     );
     Ok(())
 }

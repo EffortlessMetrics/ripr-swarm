@@ -1,5 +1,5 @@
 fn tier(total: u64) -> u64 {
-    if total >= 100 { 20 } else { 0 }
+    if !(total < 100) { 20 } else { 0 }
 }
 
 fn route(total: u64) -> u64 {

@@ -1,0 +1,8 @@
+[package]
+name = "rival_method_trait_method_by_value_fixture"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+name = "rival_method_trait_method_by_value_fixture"
+path = "src/lib.rs"

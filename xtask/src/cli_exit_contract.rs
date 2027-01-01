@@ -6,10 +6,14 @@ use std::path::Path;
 use crate::{FixKind, PolicyReportSpec, finish_policy_report, read_text_lossy, tracked_files};
 
 const ALLOWLIST_PATH: &str = "policy/cli_exit_literal_allowlist.toml";
+// A scanned file's owner-local directory (`git/`, `atomic_file/`) is scanned
+// too, so its out-of-line test modules (#15193) keep their pinned exits.
 const SCAN_PATH_PREFIXES: &[&str] = &[
     "crates/ripr/src/main.rs",
     "crates/ripr/src/git.rs",
+    "crates/ripr/src/git/",
     "crates/ripr/src/atomic_file.rs",
+    "crates/ripr/src/atomic_file/",
     "crates/ripr/src/cli/",
 ];
 

@@ -1,0 +1,21 @@
+{
+  "subject_id": "authored-18002-rstest-case-table",
+  "origin": "authored",
+  "version_label": "authored 2026-12-10 for rstest case rows crossed with a constant-row for table, and correlated case columns (#18002); labeled against rstest 0.23.0 from crates.io (not vendored)",
+  "license": "MIT OR Apache-2.0",
+  "shared_corpus": null,
+  "retained_files": [
+    {
+      "path": "Cargo.lock",
+      "sha256": "7897b57ee86168bfb604499f9719569e4c51c1f7f4cb017ba096ea652f7bae2d"
+    },
+    {
+      "path": "Cargo.toml",
+      "sha256": "7440e1a60829b02542a17681b3d596581c5afce45a00f6896e47dff30ddeb0a0"
+    },
+    {
+      "path": "src/lib.rs",
+      "sha256": "f4a7a94e0f33dfd79ba0ac05b6b9179ee4b12c1f7a9155e42f3f855e3040492f"
+    }
+  ]
+}

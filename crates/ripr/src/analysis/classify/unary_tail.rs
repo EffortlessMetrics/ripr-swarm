@@ -27,6 +27,7 @@
 //!
 //! Every other shape is `None` and keeps today's reading.
 
+use super::activation::UnreadItems;
 use super::owner_pin::{OwnerPinSyntax, builtin_type_unshadowed};
 use crate::analysis::diff::{ChangedFile, ModuleDeclarations};
 use crate::analysis::facts::{FunctionImplContext, FunctionSummary};
@@ -88,46 +89,13 @@ pub(in crate::analysis) fn unary_tail_change(
         return None;
     }
     let line = probe.location.line;
-    let span = owner.start_line..=owner.end_line;
-    if !span.contains(&line) {
-        return None;
-    }
-    // Inside the owner the diff adds exactly the tail line and removes
-    // exactly the one line it replaced. A removed line anywhere else in the
-    // span (an old early return, a deleted statement) makes the base-side
-    // owner something this reading does not see.
-    let mut added = changed
-        .added_lines
-        .iter()
-        .filter(|added| span.contains(&added.new_side_line));
-    let (Some(added), None) = (added.next(), added.next()) else {
-        return None;
-    };
-    let mut removed = changed
-        .removed_lines
-        .iter()
-        .filter(|removed| span.contains(&removed.new_side_line));
-    let (Some(removed), None) = (removed.next(), removed.next()) else {
-        return None;
-    };
-    if added.new_side_line != line
-        || changed
-            .replaced_line_counterpart(line)
-            .is_none_or(|counterpart| counterpart != removed)
-    {
-        return None;
-    }
-    let offset = line.checked_sub(owner.start_line)?;
-    let lines: Vec<&str> = owner.body.as_str().split('\n').collect();
-    let current_line = lines.get(offset)?.trim_end_matches('\r');
-    if current_line != added.text.trim_end_matches('\r') {
-        return None;
-    }
-    let old_line = removed.text.trim_end_matches('\r');
-    let (operator, inserted) = one_prefix_operator_apart(old_line, current_line)?;
-    let mut baseline_lines: Vec<String> = lines.iter().map(|line| (*line).to_string()).collect();
-    *baseline_lines.get_mut(offset)? = old_line.to_string();
-    let baseline = baseline_lines.join("\n");
+    let SoleReplacedLine {
+        offset,
+        current: current_line,
+        old: old_line,
+        baseline,
+    } = sole_replaced_line(owner, changed, line)?;
+    let (operator, inserted) = one_prefix_operator_apart(&old_line, &current_line)?;
 
     if !base_item_is_the_restored_owner(
         owner,
@@ -135,8 +103,8 @@ pub(in crate::analysis) fn unary_tail_change(
         index,
         modules,
         line,
-        current_line,
-        old_line,
+        (&current_line, &old_line),
+        UnreadItems::Refuse,
     ) {
         return None;
     }
@@ -162,7 +130,7 @@ pub(in crate::analysis) fn unary_tail_change(
     {
         return None;
     }
-    if another_definition_may_answer_the_name(owner, index) {
+    if another_definition_may_answer_the_name(owner, index, UnreadItems::Refuse) {
         return None;
     }
     Some(UnaryTailChange {
@@ -174,6 +142,69 @@ pub(in crate::analysis) fn unary_tail_change(
     })
 }
 
+/// The one line of an owner the diff replaces, with the base-side owner text.
+pub(super) struct SoleReplacedLine {
+    /// The line's offset inside the owner's text.
+    pub(super) offset: usize,
+    /// The line's current text.
+    pub(super) current: String,
+    /// The text the diff replaced.
+    pub(super) old: String,
+    /// The owner's text with the old line restored.
+    pub(super) baseline: String,
+}
+
+/// The replaced `line` when, inside `owner`'s span, the diff adds exactly
+/// that line and removes exactly the one line it pairs with it. A removed
+/// line anywhere else in the span (an old early return, a deleted statement)
+/// makes the base-side owner something these readings do not see.
+pub(super) fn sole_replaced_line(
+    owner: &FunctionSummary,
+    changed: &ChangedFile,
+    line: usize,
+) -> Option<SoleReplacedLine> {
+    let span = owner.start_line..=owner.end_line;
+    if !span.contains(&line) {
+        return None;
+    }
+    let mut added = changed
+        .added_lines
+        .iter()
+        .filter(|added| span.contains(&added.new_side_line));
+    let (Some(added), None) = (added.next(), added.next()) else {
+        return None;
+    };
+    let mut removed = changed
+        .removed_lines
+        .iter()
+        .filter(|removed| span.contains(&removed.new_side_line));
+    let (Some(removed), None) = (removed.next(), removed.next()) else {
+        return None;
+    };
+    if added.new_side_line != line
+        || changed
+            .replaced_line_counterpart(line)
+            .is_none_or(|counterpart| !std::ptr::eq(counterpart, removed))
+    {
+        return None;
+    }
+    let offset = line.checked_sub(owner.start_line)?;
+    let lines: Vec<&str> = owner.body.as_str().split('\n').collect();
+    let current = lines.get(offset)?.trim_end_matches('\r');
+    if current != added.text.trim_end_matches('\r') {
+        return None;
+    }
+    let old = removed.text.trim_end_matches('\r');
+    let mut baseline_lines: Vec<String> = lines.iter().map(|line| (*line).to_string()).collect();
+    *baseline_lines.get_mut(offset)? = old.to_string();
+    Some(SoleReplacedLine {
+        offset,
+        current: current.to_string(),
+        old: old.to_string(),
+        baseline: baseline_lines.join("\n"),
+    })
+}
+
 /// The base-side owner is the same item (#14815 review F1). The line pairing
 /// inside the owner's span says nothing about which function the removed
 /// line belonged to: swapping two same-name functions between modules, or
@@ -182,19 +213,25 @@ pub(in crate::analysis) fn unary_tail_change(
 /// [`crate::analysis::diff::verified_base_owner`] establishes the base-side
 /// item (same qualified path and attributes, unique under it, no changed
 /// header, no changed `mod` or `#[path]` declaration on its module chain); a
-/// gated item (a `cfg` on the function, an enclosing item, the file or a
-/// `mod` declaration on its chain, or any `#[path]` declaration) refuses,
+/// gated item (a `cfg` on the function, an inner attribute of its body, an
+/// enclosing item, the file or a `mod` declaration on its chain, any
+/// `#[path]` declaration, or a gate outside `mod` declarations: see
+/// [`crate::analysis::diff::ModuleDeclarations`], #15003, #14952) refuses,
 /// since a test may run a twin compiled in its place. The verified base item
 /// must then be exactly the current item with the one replaced tail line
 /// restored.
-fn base_item_is_the_restored_owner(
+///
+/// #16197: with [`UnreadItems::LookPast`] an `include!` whose file its tokens
+/// do not spell is no such gate, as in
+/// [`another_definition_may_answer_the_name`].
+pub(super) fn base_item_is_the_restored_owner(
     owner: &FunctionSummary,
     changed: &ChangedFile,
     index: &RustIndex,
     modules: &ModuleDeclarations,
     line: usize,
-    current_line: &str,
-    old_line: &str,
+    (current_line, old_line): (&str, &str),
+    unread: UnreadItems,
 ) -> bool {
     let Some(facts) = crate::analysis::rust_index::find_file_facts(index, &owner.file) else {
         return false;
@@ -210,7 +247,7 @@ fn base_item_is_the_restored_owner(
     ) else {
         return false;
     };
-    if base.cfg_gated {
+    if base.cfg_gated && !(unread == UnreadItems::LookPast && base.gated_by_unread_include_alone) {
         return false;
     }
     let Some(offset) = line.checked_sub(base.new_first_line) else {
@@ -235,7 +272,15 @@ fn base_item_is_the_restored_owner(
 /// a `macro_rules!` whose body emits a `mod`, a `fn $name` or a `fn` of the
 /// owner's name. A file that matches the lexical prefilter but does not parse
 /// refuses too.
-fn another_definition_may_answer_the_name(owner: &FunctionSummary, index: &RustIndex) -> bool {
+///
+/// #16197: with [`UnreadItems::LookPast`] an `include!` does not refuse. Only
+/// a reading that can do no more than withhold credit may ask it that way,
+/// where the owner-value pin already looks past the same `include!`.
+pub(super) fn another_definition_may_answer_the_name(
+    owner: &FunctionSummary,
+    index: &RustIndex,
+    unread: UnreadItems,
+) -> bool {
     let name = owner.name.as_str();
     let mut same_name = index
         .functions()
@@ -263,11 +308,12 @@ fn another_definition_may_answer_the_name(owner: &FunctionSummary, index: &RustI
                 return macro_body_may_emit(&rules, name);
             }
             if let Some(call) = ast::MacroCall::cast(node.clone()) {
-                return call
-                    .path()
-                    .and_then(|path| path.segment())
-                    .and_then(|segment| segment.name_ref())
-                    .is_some_and(|macro_name| macro_name.text() == "include");
+                return unread == UnreadItems::Refuse
+                    && call
+                        .path()
+                        .and_then(|path| path.segment())
+                        .and_then(|segment| segment.name_ref())
+                        .is_some_and(|macro_name| macro_name.text() == "include");
             }
             ast::Rename::cast(node)
                 .is_some_and(|rename| rename.name().is_some_and(|renamed| renamed.text() == name))
@@ -328,13 +374,15 @@ fn one_prefix_operator_apart(old: &str, new: &str) -> Option<(UnaryOperator, boo
     let starts_name = long
         .as_bytes()
         .get(at + 1)
-        .is_some_and(|byte| byte.is_ascii_alphabetic() || *byte == b'_');
+        .is_some_and(|byte| (byte.is_ascii_alphabetic() || !byte.is_ascii()) || *byte == b'_');
     let after_operand = long
         .get(..at)?
         .trim_end()
         .bytes()
         .next_back()
-        .is_some_and(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b')' | b']'));
+        .is_some_and(|byte| {
+            (byte.is_ascii_alphanumeric() || !byte.is_ascii()) || matches!(byte, b'_' | b')' | b']')
+        });
     (starts_name && !after_operand).then_some((operator, inserted))
 }
 
@@ -446,78 +494,4 @@ fn compact(text: &str) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn pairs_only_one_prefix_operator_before_a_name() {
-        assert_eq!(
-            one_prefix_operator_apart("    -a", "    a"),
-            Some((UnaryOperator::Neg, false))
-        );
-        assert_eq!(
-            one_prefix_operator_apart("    a", "    !a"),
-            Some((UnaryOperator::Not, true))
-        );
-        // A binary operator, a suffix, a digit operand or a wider edit is
-        // not a prefix deletion on a name.
-        for (old, new) in [
-            ("    a-b", "    ab"),
-            ("    a!", "    a"),
-            ("    -1", "    1"),
-            ("    -a", "    b"),
-            ("    -ab", "    a"),
-            ("    +a", "    a"),
-        ] {
-            assert_eq!(one_prefix_operator_apart(old, new), None, "{old} -> {new}");
-        }
-    }
-
-    #[test]
-    fn reads_a_statement_free_one_line_parameter_tail() {
-        let read = |text: &str, offset: usize| {
-            OwnerTail::read(text, offset)
-                .map(|tail| (tail.operator, tail.operand, tail.parameter_type, tail.tail))
-        };
-        assert_eq!(
-            read("pub fn f(a: i32) -> i32 {\n    -a\n}", 1),
-            Some((
-                Some(UnaryOperator::Neg),
-                "a".to_string(),
-                "i32".to_string(),
-                "-a".to_string()
-            ))
-        );
-        assert_eq!(
-            read("pub fn f(a: bool) -> bool {\n    a\n}", 1),
-            Some((None, "a".to_string(), "bool".to_string(), "a".to_string()))
-        );
-        for (text, offset) in [
-            // The tail is not on the probe's line.
-            ("pub fn f(a: i32) -> i32 {\n    -a\n}", 0),
-            // A statement before the tail (an early return, a shadow).
-            (
-                "pub fn f(a: i32) -> i32 {\n    if a == 5 { return 5; }\n    -a\n}",
-                2,
-            ),
-            ("pub fn f(a: i32) -> i32 {\n    let a = 0;\n    -a\n}", 2),
-            // A double prefix, a non-parameter name, a field, a method.
-            ("pub fn f(a: i32) -> i32 {\n    --a\n}", 1),
-            ("pub fn f(a: i32) -> i32 {\n    -B\n}", 1),
-            ("pub fn f(p: P) -> i32 {\n    -p.x\n}", 1),
-            ("pub fn f(&self) -> i32 {\n    -self\n}", 1),
-            // An attribute in the body: an inner one on the block, an outer
-            // one on the tail.
-            (
-                "pub fn f(a: i32) -> i32 {\n    #![cfg(any())]\n    -a\n}",
-                2,
-            ),
-            ("pub fn f(a: i32) -> i32 {\n    #[cfg(any())]\n    -a\n}", 2),
-            // A generic or async owner.
-            ("pub fn f<T>(a: i32) -> i32 {\n    -a\n}", 1),
-            ("pub async fn f(a: i32) -> i32 {\n    -a\n}", 1),
-        ] {
-            assert_eq!(read(text, offset), None, "{text}");
-        }
-    }
-}
+mod tests;

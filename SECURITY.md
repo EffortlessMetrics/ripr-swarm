@@ -28,7 +28,11 @@ repository's own configuration names. A `git clone` never copies
 checkout can carry one. Every `ripr` git call therefore:
 
 - disables `core.fsmonitor`, points `core.hooksPath` at the null device and
-  takes no optional index lock, so no file-system monitor or hook runs;
+  takes no optional index lock, so no file-system monitor or hook file runs;
+- switches off every hook that Git configuration defines by name
+  (`hook.<name>.command`, Git 2.54 and later), your own included. `ripr`
+  refuses to run git where such a name contains `=`, because it cannot be
+  switched off;
 - passes `--no-ext-diff --no-textconv` on the diffs it parses, so no external
   diff or text-conversion program runs;
 - sets `log.showSignature=false`, so `gpg.program` is not run to verify
@@ -40,13 +44,38 @@ checkout can carry one. Every `ripr` git call therefore:
   keeps working. A driver defined only in the repository, such as one from
   `git lfs install --local`, does not run during `ripr` reads, so files it
   filters can show as modified to `ripr`. A repository-defined driver whose
-  name contains `=` cannot be reset, and `ripr` refuses to run git there.
+  name contains `=` cannot be reset, and `ripr` refuses to run git there;
+- passes `--ignore-submodules=dirty` on every diff and status call, so git
+  compares a populated submodule's checked-out commit with the recorded
+  pointer but never examines that submodule's working tree. No git process
+  runs inside a submodule, so programs that the submodule's own configuration
+  names (such as its filter drivers) do not run. Uncommitted edits inside a
+  submodule are therefore not reported; a moved submodule commit still is;
+- limits the transports a partial clone's on-demand fetch of a missing
+  object may use to `https`, `http` and `ssh` (`GIT_ALLOW_PROTOCOL`, unless
+  you exported your own), so a repository-configured `file://` remote's
+  `uploadpack` program, an `ext::` command or a `git://` proxy never runs.
+  The repository's own `core.sshCommand`, `core.askPass` and credential
+  helpers are reset like filter drivers: your system or global values, and
+  an exported `GIT_SSH`, keep working, so a partial clone over `https` or
+  `ssh` still fetches. Calls that
+  never need a missing object (such as `rev-parse` and `merge-base`) do not
+  fetch at all.
 
-Not covered: a populated submodule is examined by its own `git status`
-child, which reads that submodule's configuration, and its repository-defined
-filter drivers are not reset. Programs that the analyzed project's own build
-or test tooling runs when you ask `ripr` to execute tests are also outside
-these pins. Treat a tree from an untrusted source accordingly.
+`ripr` also asks Cargo for resolved workspace metadata when it checks the
+identity of a few audited dependencies (such as `serde_json` or `anyhow`).
+That makes Cargo run `rustc`, which Cargo configures from `.cargo/config.toml`
+files found in or above the analyzed tree. Before running Cargo, `ripr` refuses
+the check, and runs nothing, when such a file (other than your own Cargo home
+configuration) sets `build.rustc`, `build.rustc-wrapper`,
+`build.rustc-workspace-wrapper`, `build.rustflags`, `target.*.rustflags`,
+`include`, `unstable` or `host`, or an `[env]` key other than `TEMP`, `TMP`,
+`TMPDIR`, `RUST_BACKTRACE`, `RUST_LOG`, `RUST_MIN_STACK` or `RUST_TEST_THREADS`.
+A refusal only withholds credit that depends on that identity.
+
+Not covered: programs that the analyzed project's own build or test tooling
+runs when you ask `ripr` to execute tests are outside these pins. Treat a
+tree from an untrusted source accordingly.
 
 ## Reporting A Vulnerability
 

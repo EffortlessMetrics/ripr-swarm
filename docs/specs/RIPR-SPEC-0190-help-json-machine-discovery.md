@@ -52,8 +52,8 @@ document carries:
   the catalog identity — id, path, class, discovery posture, replacement or
   retirement relation (canonical, `alias_of` with its canonical target, or
   `retired` with an optional replacement), aliases, summary, task label,
-  workflow tags, operation, cost, all six side-effect flags, primary inputs,
-  output roles, state target, `accepts_json_flag` (the exact spelling that prints JSON on stdout, or null), `writes_json_artifacts` (the command writes JSON artifact files, independent of any flag and not exclusive of `accepts_json_flag`), a `flags` inventory parsed from the help body (name, `takes_value`, closed `values`, `required`, `repeatable`, `env`) with `flags_scope` (`own_help_body`; `leaf_section` for one subcommand of a shared-body family (`reports`, `policy`, `baseline`, `pr-comments`, `assistant-loop`), whose flags are only its own usage line and options section (#14314); `shared_help_body` where one body documents several subcommands and no per-leaf section is mapped; `no_help_body` where the command has none, so empty `flags` is not evidence of no flags), example, next routes, stop
+  sorted workflow IDs for required and optional steps that use the command, operation, cost, all six side-effect flags, primary inputs,
+  output roles, state target, `accepts_json_flag` (the exact spelling that prints JSON on stdout, or null), `writes_json_artifacts` (the command writes JSON artifact files, independent of any flag and not exclusive of `accepts_json_flag`), a `flags` inventory parsed from the help body (name, `takes_value`, closed `values`, `required` (named outside `[...]` and outside a `(A|B)` choice in every usage form of that command), `repeatable`, `env`) with `flags_scope` (`own_help_body`; `leaf_section` for one subcommand of a shared-body family (`reports`, `policy`, `baseline`, `pr-comments`, `assistant-loop`), whose flags are only its own usage line and options section (#14314), and for each gate invocation, whose section may reference shared option definitions (bare `gate` with flags selects evaluate); `shared_help_body` where one body documents several subcommands and no per-leaf section is mapped; `no_help_body` where the command has none, so empty `flags` is not evidence of no flags), example, next routes, stop
   states, a typed `exit` object (closed `kind` plus the implemented 0/2/3
   codes, and stdout-on-refusal disclosure where a command can exit 3),
   limitations, and the not-applicable reason;
@@ -154,10 +154,11 @@ command or workflow claim.
 ## Required Evidence
 
 Limits of the evidence: `accepts_json_flag` is checked against each own-body
-help row (shared-body rows and the documented gaps `help`, `context`,
-`outcome` and `calibrate cargo-mutants`, whose help bodies omit the flag or
-its typed value set, are exempt and rest on the metadata table, which was
-derived by probing the prior binary). `writes_json_artifacts` has no
+help row (shared-body rows and the rows for `help`, `context` and
+`calibrate cargo-mutants` are exempt and rest on the metadata table, which
+was derived by probing the prior binary). For `outcome --format`, a CLI
+test compares the catalog values with the help usage and exercises each
+spelling through argument parsing. `writes_json_artifacts` has no
 independent runtime oracle; it is a hand-maintained metadata fact.
 
 - Production document integrity is empty of violations and the document is
@@ -232,7 +233,9 @@ independent runtime oracle; it is a hand-maintained metadata fact.
 
 - `crates/ripr/tests/cli_smoke/closed_stderr.rs` pins unknown card, unknown
   stub and resolved async-owner stub JSON refusals with a preclosed stderr
-  pipe, plus ready-stub, operational-failure and human-refusal controls.
+  pipe, plus ready-stub, operational-failure and human-refusal controls,
+  and (Linux) a full stdout on `--version` and `help` keeping exit `2` with a
+  named write failure instead of an internal-error report (#15369).
 - `crates/ripr/src/cli/help_json.rs` unit tests cover production document
   validity, byte stability and explicit ordering, source-reorder
   normalization, duplicate-identity and zero-row fail-closed behavior,

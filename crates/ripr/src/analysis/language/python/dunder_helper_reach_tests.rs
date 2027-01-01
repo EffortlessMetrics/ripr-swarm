@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 //! A helper that only a dunder of its own class calls through `self.` may be
 //! reached by a test that references the class through an import and uses
 //! that dunder's protocol syntax somewhere in its body (#13776). cachetools:
@@ -80,12 +81,15 @@ fn finding_at_path(
 fn assert_reached_without_credit(finding: &Finding) {
     assert_ne!(finding.class, ExposureClass::NoStaticPath, "{finding:?}");
     assert_ne!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    // #17855: a reach-only row may show its test's assertion, but never
+    // grades it.
     assert!(
-        finding
-            .related_tests
-            .iter()
-            .all(|row| row.oracle.is_none() && row.oracle_strength == OracleStrength::Unknown),
-        "transitive reach must not carry an oracle: {:?}",
+        finding.related_tests.iter().all(|row| {
+            row.oracle_strength == OracleStrength::Unknown
+                && (row.oracle.is_none()
+                    || row.miss == Some(crate::domain::RelatedTestMiss::ObservationUnconfirmed))
+        }),
+        "transitive reach must not carry a graded oracle: {:?}",
         finding.related_tests
     );
 }
@@ -107,14 +111,14 @@ fn given_subscript_assignment_when_static_helper_changes_then_reached_not_expose
 }
 
 #[test]
-fn given_explicit_dunder_call_when_static_helper_changes_then_weakly_exposed_without_oracle()
+fn given_explicit_dunder_call_when_static_helper_changes_then_reached_without_a_gap_without_oracle()
 -> Result<(), String> {
     let tests = "from cachetools import Cache\n\n\ndef test_setitem():\n    cache = Cache(maxsize=2)\n    cache.__setitem__(1, 1)\n    assert cache is not None\n";
 
     let finding = finding_at(CACHE_PY, tests, "return 1")?;
 
     assert_reached_without_credit(&finding);
-    assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
+    assert_eq!(finding.class, ExposureClass::StaticUnknown, "{finding:?}");
     assert_eq!(finding.related_tests.len(), 1, "{finding:?}");
     assert!(
         finding
@@ -358,8 +362,90 @@ fn given_cross_module_factory_when_dunder_reaches_helper_then_weak_link_exists()
         &test[0].assertions[0].gate_text,
         &test[0],
         dunder,
-        std::slice::from_ref(&factory.name),
+        Some(std::slice::from_ref(&factory.name)),
     ));
+    Ok(())
+}
+
+/// Links from `fquotmod` to a one-test module that imports `Duration`.
+fn table_link_count(test_body: &str) -> Result<usize, String> {
+    factory_helper_link_count(
+        &[],
+        &format!("import pytest\nfrom isodate.duration import Duration\n\n{test_body}"),
+    )
+}
+
+#[test]
+fn given_parametrize_table_builds_the_class_when_dunder_reaches_helper_then_weak_link_exists()
+-> Result<(), String> {
+    let cases = [
+        (
+            "inline rows",
+            "@pytest.mark.parametrize(\"a, b\", [(1, 2), (Duration(1), Duration(2))])\ndef test_add(a, b):\n    assert a + b == 3\n",
+        ),
+        (
+            "module list",
+            "CASES = [(Duration(1), Duration(2))]\n\n@pytest.mark.parametrize(\"a, b\", CASES)\ndef test_add(a, b):\n    assert a + b == 3\n",
+        ),
+        (
+            "annotated module list",
+            "CASES: list[tuple[Duration, Duration]] = [(Duration(1), Duration(2))]\n\n@pytest.mark.parametrize(\"a, b\", CASES)\ndef test_add(a: Duration, b: Duration):\n    assert a + b == 3\n",
+        ),
+        (
+            "pytest.param row",
+            "@pytest.mark.parametrize(\"a, b\", [pytest.param(Duration(1), Duration(2), id=\"x\")])\ndef test_add(a, b):\n    assert a + b == 3\n",
+        ),
+        (
+            "stacked marks",
+            "@pytest.mark.parametrize(\"a\", [Duration(1)])\n@pytest.mark.parametrize(\"b\", [Duration(2)])\ndef test_add(a, b):\n    assert a + b == 3\n",
+        ),
+    ];
+    for (label, test) in cases {
+        assert_eq!(table_link_count(test)?, 1, "{label} must reach the helper");
+    }
+    Ok(())
+}
+
+#[test]
+fn given_table_object_never_reaches_the_operator_when_dunder_calls_helper_then_no_link_exists()
+-> Result<(), String> {
+    let cases = [
+        (
+            "another class",
+            "@pytest.mark.parametrize(\"a, b\", [(date(1), date(2))])\ndef test_add(a, b):\n    assert a + b == 3\n",
+        ),
+        (
+            "rebound in the body",
+            "@pytest.mark.parametrize(\"a, b\", [(Duration(1), Duration(2))])\ndef test_add(a, b):\n    a = 1\n    b = 2\n    assert a + b == 3\n",
+        ),
+        (
+            "routed to fixtures",
+            "@pytest.mark.parametrize(\"a, b\", [(Duration(1), Duration(2))], indirect=True)\ndef test_add(a, b):\n    assert a + b == 3\n",
+        ),
+        (
+            "skipped row",
+            "@pytest.mark.parametrize(\"a, b\", [(1, 2), pytest.param(Duration(1), Duration(2), marks=pytest.mark.skip)])\ndef test_add(a, b):\n    assert a + b == 3\n",
+        ),
+        (
+            "another argname",
+            "@pytest.mark.parametrize(\"a, b, want\", [(1, 2, Duration(3))])\ndef test_add(a, b, want):\n    assert a + b == want\n",
+        ),
+        (
+            "another operator",
+            "@pytest.mark.parametrize(\"a, b\", [(Duration(1), Duration(2))])\ndef test_add(a, b):\n    assert a * b == 3\n",
+        ),
+        (
+            "class name rebound by the test module",
+            "Duration = int\n\n@pytest.mark.parametrize(\"a, b\", [(Duration(1), Duration(2))])\ndef test_add(a, b):\n    assert a + b == 3\n",
+        ),
+    ];
+    for (label, test) in cases {
+        assert_eq!(
+            table_link_count(test)?,
+            0,
+            "{label} must not reach the helper"
+        );
+    }
     Ok(())
 }
 
@@ -531,7 +617,8 @@ def parse_duration(value):
 ";
 
 #[test]
-fn given_operator_reaches_module_helper_from_dunder_then_weakly_reached() -> Result<(), String> {
+fn given_operator_reaches_module_helper_from_dunder_then_reached_without_a_gap()
+-> Result<(), String> {
     // isodate's shape: test_add imports Duration, constructs through the
     // module's parser, then invokes __add__ with `duration1 + duration2`.
     let tests = "from isodate import Duration\n\n@pytest.mark.parametrize(\"dur1, dur2, resadd\", [(\"P1D\", \"P2D\", \"P3D\")])\ndef test_add(dur1, dur2, resadd):\n    duration1 = parse_duration(dur1)\n    duration2 = parse_duration(dur2)\n    result_add = parse_duration(resadd)\n    assert duration1 + duration2 == result_add\n";
@@ -544,7 +631,7 @@ fn given_operator_reaches_module_helper_from_dunder_then_weakly_reached() -> Res
         "a, b = val - low, high - low",
     )?;
 
-    assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
+    assert_eq!(finding.class, ExposureClass::StaticUnknown, "{finding:?}");
     assert_reached_without_credit(&finding);
     assert!(
         finding
@@ -647,11 +734,12 @@ const INIT_HELPER_PY: &str = "class Cache:
 ";
 
 #[test]
-fn given_helper_called_only_from_init_when_class_constructed_then_reading_unchanged()
+fn given_helper_called_only_from_init_when_class_constructed_then_related_through_init()
 -> Result<(), String> {
     // Constructor dunders start no dunder search: `_check` has no reaching
-    // dunder, so construction alone neither relates it through a
-    // `helper_owner_call` row nor withdraws the same-class limitation.
+    // dunder. Construction runs `__init__`, which calls `self._check`, so the
+    // same-class caller relation (#18332) relates the test through
+    // `Cache.__init__`: weak reach, no oracle, never `exposed`.
     let mut owners = extract_owners(Path::new("src/cachetools/__init__.py"), INIT_HELPER_PY);
     apply_class_facts(&mut owners);
     let check = owners
@@ -663,13 +751,13 @@ fn given_helper_called_only_from_init_when_class_constructed_then_reading_unchan
 
     let finding = finding_at(INIT_HELPER_PY, tests, "if m < 0:")?;
 
-    assert_ne!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
-    assert_ne!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    assert_reached_without_credit(&finding);
+    assert_eq!(finding.class, ExposureClass::StaticUnknown, "{finding:?}");
     assert!(
-        !finding
+        finding
             .evidence
             .iter()
-            .any(|line| line.starts_with("helper_owner_call:")),
+            .any(|line| line.starts_with("helper_owner_call: Cache.__init__ calls")),
         "{:?}",
         finding.evidence
     );
@@ -678,7 +766,6 @@ fn given_helper_called_only_from_init_when_class_constructed_then_reading_unchan
         Some(StaticLimitKind::DynamicDispatch),
         "{finding:?}"
     );
-    assert_eq!(finding.class, ExposureClass::NoStaticPath, "{finding:?}");
     Ok(())
 }
 
@@ -774,5 +861,309 @@ fn given_no_dunder_use_when_repo_mode_then_helper_stays_no_static_path() -> Resu
 
     assert_eq!(diff.class, ExposureClass::NoStaticPath, "{diff:?}");
     assert_eq!(repo.class, diff.class, "{repo:?}");
+    Ok(())
+}
+
+/// python-semver's shape (#17472): `Version(1) < Version(2)` runs `__lt__`,
+/// which calls `self.compare`, which bare-calls the module helper `_cmp`.
+const SEMVER_HELPER_PY: &str = "def _cmp(a, b):
+    return (a < b) - (a > b)
+
+
+class Version:
+    def __init__(self, major):
+        self.major = major
+
+    def compare(self, other):
+        return _cmp(self.major, other.major)
+
+    def __lt__(self, other):
+        return self.compare(other) < 0
+";
+
+#[test]
+fn given_operator_reaches_module_helper_through_a_method_then_reached_without_a_gap()
+-> Result<(), String> {
+    let tests =
+        "from semver import Version\n\n\ndef test_lt():\n    assert Version(1) < Version(2)\n";
+    let finding = finding_at_path(
+        Path::new("src/semver/__init__.py"),
+        "tests/test_compare.py",
+        SEMVER_HELPER_PY,
+        tests,
+        "return (a < b) - (a > b)",
+    )?;
+    assert_eq!(finding.class, ExposureClass::StaticUnknown, "{finding:?}");
+    assert_reached_without_credit(&finding);
+    assert!(
+        finding
+            .evidence
+            .iter()
+            // #17855: the reach names the method between the operator and
+            // the helper.
+            .any(|line| line
+                .starts_with("helper_owner_call: Version.__lt__ calls _cmp through compare (")),
+        "{:?}",
+        finding.evidence
+    );
+    Ok(())
+}
+
+/// Negative controls (#17472): an operator the class does not route to the
+/// calling method, a method that does not call the helper, and a test that
+/// never names the class keep `no_static_path`.
+#[test]
+fn given_operator_that_does_not_reach_the_calling_method_then_no_static_path() -> Result<(), String>
+{
+    let other_operator = "from semver import Version\n\n\ndef test_add():\n    assert Version(1) + Version(2) is not None\n";
+    let unrelated_dunder = SEMVER_HELPER_PY.replace(
+        "        return self.compare(other) < 0\n",
+        "        return self.major < other.major\n",
+    );
+    let no_class = "def test_ints():\n    assert 1 < 2\n";
+    for (source, tests) in [
+        (SEMVER_HELPER_PY, other_operator),
+        (
+            unrelated_dunder.as_str(),
+            "from semver import Version\n\n\ndef test_lt():\n    assert Version(1) < Version(2)\n",
+        ),
+        (SEMVER_HELPER_PY, no_class),
+    ] {
+        let finding = finding_at_path(
+            Path::new("src/semver/__init__.py"),
+            "tests/test_compare.py",
+            source,
+            tests,
+            "return (a < b) - (a > b)",
+        )?;
+        assert_eq!(
+            finding.class,
+            ExposureClass::NoStaticPath,
+            "{tests}\n{finding:?}"
+        );
+    }
+    Ok(())
+}
+
+/// Minimal #19921 repro: tests call `parse(...)` and use `+` without naming
+/// `Duration`.
+const ISSUE_19921_PY: &str = "def max_days(year, month):
+    if month in (1, 3, 5, 7, 8, 10, 12):
+        return 31
+    return 30
+
+class Duration:
+    def __init__(self, months):
+        self.months = months
+
+    def __add__(self, other):
+        return max_days(other, self.months) + 1
+
+def parse(text):
+    return Duration(int(text))
+";
+
+const ISSUE_19921_INTERMEDIATE_METHOD_PY: &str = "def max_days(year, month):
+    if month in (1, 3, 5, 7, 8, 10, 12):
+        return 31
+    return 30
+
+class Duration:
+    def __init__(self, months):
+        self.months = months
+
+    def days(self, other):
+        return max_days(other, self.months)
+
+    def __add__(self, other):
+        return self.days(other) + 1
+
+def parse(text):
+    return Duration(int(text))
+";
+
+const ISSUE_19921_UNCALLED_NESTED_PY: &str = "def max_days(year, month):
+    if month in (1, 3, 5, 7, 8, 10, 12):
+        return 31
+    return 30
+
+class Duration:
+    def __init__(self, months):
+        self.months = months
+
+    def __add__(self, other):
+        def unused():
+            return max_days(other, self.months)
+
+        return other + 1
+
+def parse(text):
+    return Duration(int(text))
+";
+
+const ISSUE_19921_TRANSITIVE_PY: &str = "def helper_b(a, b):
+    return a + b
+
+def helper_a(x, y):
+    return helper_b(x, y)
+
+class Duration:
+    def __init__(self, months):
+        self.months = months
+
+    def __add__(self, other):
+        return helper_a(other, self.months) + 1
+
+def parse(text):
+    return Duration(int(text))
+";
+
+fn issue_19921_finding(source: &str, tests: &str, needle: &str) -> Result<Finding, String> {
+    finding_at_path(
+        Path::new("src/dur.py"),
+        "tests/test_dur.py",
+        source,
+        tests,
+        needle,
+    )
+}
+
+#[test]
+fn given_factory_operator_without_class_name_when_module_helper_changes_then_dynamic_dispatch_limit()
+-> Result<(), String> {
+    let tests =
+        "from src.dur import parse\n\n\ndef test_add():\n    assert parse(\"1\") + 2000 == 32\n";
+    let finding = issue_19921_finding(ISSUE_19921_PY, tests, "return 31")?;
+    assert_eq!(finding.class, ExposureClass::StaticUnknown, "{finding:?}");
+    assert_eq!(
+        finding.static_limit_kind,
+        Some(StaticLimitKind::DynamicDispatch),
+        "{finding:?}"
+    );
+    assert!(finding.related_tests.is_empty(), "{finding:?}");
+    assert_eq!(finding.ripr.reach.state, StageState::Unknown, "{finding:?}");
+    let missing = format!("{:?}", finding.missing);
+    assert!(
+        missing.contains("Duration.__add__"),
+        "must name the dunder caller: {missing}"
+    );
+    Ok(())
+}
+
+#[test]
+fn given_dunder_reaches_helper_through_same_class_method_when_helper_changes_then_dynamic_dispatch_limit()
+-> Result<(), String> {
+    let tests =
+        "from src.dur import parse\n\n\ndef test_add():\n    assert parse(\"1\") + 2000 == 32\n";
+    let finding = issue_19921_finding(ISSUE_19921_INTERMEDIATE_METHOD_PY, tests, "return 31")?;
+    assert_eq!(finding.class, ExposureClass::StaticUnknown, "{finding:?}");
+    assert_eq!(
+        finding.static_limit_kind,
+        Some(StaticLimitKind::DynamicDispatch),
+        "{finding:?}"
+    );
+    assert!(finding.related_tests.is_empty(), "{finding:?}");
+    assert_eq!(finding.ripr.reach.state, StageState::Unknown, "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn given_helper_only_called_in_uncalled_nested_def_under_dunder_when_it_changes_then_no_static_path()
+-> Result<(), String> {
+    let tests =
+        "from src.dur import parse\n\n\ndef test_add():\n    assert parse(\"1\") + 2000 == 32\n";
+    let finding = issue_19921_finding(ISSUE_19921_UNCALLED_NESTED_PY, tests, "return 31")?;
+    assert_eq!(finding.class, ExposureClass::NoStaticPath, "{finding:?}");
+    assert!(finding.static_limit_kind.is_none(), "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn given_transitive_chain_from_dunder_when_leaf_helper_changes_then_dynamic_dispatch_limit()
+-> Result<(), String> {
+    let tests =
+        "from src.dur import parse\n\n\ndef test_add():\n    assert parse(\"1\") + 2000 == 32\n";
+    let finding = issue_19921_finding(ISSUE_19921_TRANSITIVE_PY, tests, "return a + b")?;
+    assert_eq!(finding.class, ExposureClass::StaticUnknown, "{finding:?}");
+    assert_eq!(
+        finding.static_limit_kind,
+        Some(StaticLimitKind::DynamicDispatch),
+        "{finding:?}"
+    );
+    assert!(finding.related_tests.is_empty(), "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn given_module_helper_with_no_callers_when_it_changes_then_no_static_path() -> Result<(), String> {
+    let source = "def max_days(year, month):\n    if month in (1, 3, 5, 7, 8, 10, 12):\n        return 31\n    return 30\n";
+    let tests = "def test_other():\n    assert True\n";
+    let finding = issue_19921_finding(source, tests, "return 31")?;
+    assert_eq!(finding.class, ExposureClass::NoStaticPath, "{finding:?}");
+    assert!(finding.static_limit_kind.is_none(), "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn given_plain_unreached_caller_only_when_module_helper_changes_then_no_static_path()
+-> Result<(), String> {
+    let source = "def max_days(year, month):\n    if month in (1, 3, 5, 7, 8, 10, 12):\n        return 31\n    return 30\n\ndef caller():\n    return max_days(1, 1)\n";
+    let tests = "def test_other():\n    assert True\n";
+    let finding = issue_19921_finding(source, tests, "return 31")?;
+    assert_eq!(finding.class, ExposureClass::NoStaticPath, "{finding:?}");
+    assert!(finding.static_limit_kind.is_none(), "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn given_explicit_class_construction_when_module_helper_changes_then_reached_without_a_gap()
+-> Result<(), String> {
+    let tests =
+        "from src.dur import Duration\n\n\ndef test_add():\n    assert Duration(1) + 2000 == 32\n";
+    let finding = issue_19921_finding(ISSUE_19921_PY, tests, "return 31")?;
+    assert_eq!(finding.class, ExposureClass::StaticUnknown, "{finding:?}");
+    assert!(
+        !finding.related_tests.is_empty(),
+        "explicit class construction must keep a related test: {finding:?}"
+    );
+    assert_eq!(
+        finding.static_limit_kind,
+        Some(StaticLimitKind::PythonTransitiveReachUnresolved),
+        "{finding:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn given_a_method_that_calls_the_helper_in_a_nested_scope_when_it_changes_then_the_relation_stays()
+-> Result<(), String> {
+    // The own-scope reading supports only the dunder limit. A test that names
+    // the class keeps its relation to a helper the method calls inside a
+    // `lambda` beside another own-scope call.
+    let source = "def max_days(year, month):
+    if month in (1, 3, 5, 7, 8, 10, 12):
+        return 31
+    return 30
+
+def total(values):
+    return sum(values)
+
+class Duration:
+    def __init__(self, months):
+        self.months = months
+
+    def __add__(self, other):
+        return total(map(lambda month: max_days(other, month), [self.months]))
+";
+    let tests =
+        "from src.dur import Duration\n\n\ndef test_add():\n    assert Duration(1) + 2000 == 31\n";
+    let finding = issue_19921_finding(source, tests, "return 31")?;
+    assert_eq!(finding.class, ExposureClass::StaticUnknown, "{finding:?}");
+    assert!(!finding.related_tests.is_empty(), "{finding:?}");
+    assert_eq!(
+        finding.static_limit_kind,
+        Some(StaticLimitKind::PythonTransitiveReachUnresolved),
+        "{finding:?}"
+    );
     Ok(())
 }

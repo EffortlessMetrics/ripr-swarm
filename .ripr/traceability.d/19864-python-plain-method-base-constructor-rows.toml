@@ -1,0 +1,13 @@
+# A base class of plain, unmentioned methods keeps the constructor rows (#19864 review follow-up).
+[[extend]]
+id = "RIPR-SPEC-0028"
+tests = [
+  "crates/ripr/src/analysis/language/python/verdict_corpus_tests.rs::constructor_calls_place_inputs_at_a_constructor_boundary",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/boundary/constructor_rows.rs",
+]
+fixtures = [
+  "fixtures/python_constructor_base_class_on_boundary_exposed",
+  "fixtures/python_constructor_base_default_hook_no_credit",
+]

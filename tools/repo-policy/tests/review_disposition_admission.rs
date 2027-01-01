@@ -3,6 +3,11 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
 
+#[path = "review_disposition_admission/main_merge_carry.rs"]
+mod main_merge_carry;
+#[path = "review_disposition_admission/queue_preflight.rs"]
+mod queue_preflight;
+
 const SCRIPT: &str = ".github/actions/pr-candidate-admission/review_disposition.py";
 const REFUSED: &str = "source review attestation refused";
 
@@ -314,11 +319,15 @@ fn issue_14578_positive_carriers_cannot_bypass_unresolved_negatives() -> Result<
     )
 }
 
+fn isolated_python(path: &std::path::Path) -> Command {
+    let mut command = Command::new("python3");
+    command.arg("-I").arg(path);
+    command
+}
+
 #[test]
 fn review_disposition_self_test_passes() -> Result<(), String> {
-    let output = Command::new("python3")
-        .arg("-I")
-        .arg(script()?)
+    let output = isolated_python(&script()?)
         .arg("--self-test")
         .output()
         .map_err(|e| format!("python3 must be available for admission policy tests: {e}"))?;
@@ -488,7 +497,7 @@ fn issue_8157_narrative_false_positive_controls() -> Result<(), String> {
 fn issue_14355_negated_change_phrase_is_not_a_blocker() -> Result<(), String> {
     let head = "a".repeat(40);
     let at = "2026-11-11T11:00:28Z";
-    let cases: [(&str, bool); 67] = [
+    let cases: [(&str, bool); 74] = [
         // The strip-exercising control: this admits only because the strip ran.
         ("REVIEW_READY\nResolved with no code change needed.", true),
         (
@@ -524,6 +533,23 @@ fn issue_14355_negated_change_phrase_is_not_a_blocker() -> Result<(), String> {
         ("REVIEW_READY\nA change is needed.", false),
         ("REVIEW_READY\nChanges required.", false),
         ("REVIEW_READY\nRepairs required.", false),
+        // #16193: a subject word from the widened closed set is still filler.
+        (
+            "REVIEW_READY\nThe key is the same, so no cache version change is needed.",
+            true,
+        ),
+        ("REVIEW_READY\nNo test changes needed.", true),
+        ("REVIEW_READY\nNo schema change is required.", true),
+        ("REVIEW_READY\nCache version change is needed.", false),
+        (
+            "REVIEW_READY\nNo cache version change needed. The build is red.",
+            false,
+        ),
+        ("REVIEW_READY\nNo findings and schema change needed.", false),
+        (
+            "SOURCE_REVIEW_READY\nNo cache version change is needed. REPAIR_REQUIRED.",
+            false,
+        ),
         (
             "REVIEW_READY\nNo code change needed, but repairs required.",
             false,
@@ -712,6 +738,809 @@ fn issue_14355_negated_change_phrase_is_not_a_blocker() -> Result<(), String> {
     for (body, admit) in cases {
         let reviews = serde_json::json!([review("author", "COMMENTED", &head, at, body)]);
         expect_outcome(&check_reviews(&reviews, &head)?, admit, body)?;
+    }
+    Ok(())
+}
+
+/// #15980: a negated blocker phrase reports a resolved finding, not a blocker.
+/// The witness is the #15525 body; the controls are the genuine blocker forms.
+#[test]
+fn issue_15980_negated_blocker_phrase_is_not_a_blocker() -> Result<(), String> {
+    let head = "a".repeat(40);
+    let at = "2026-11-21T21:52:20Z";
+    let cases: [(&str, bool); 210] = [
+        // The strip-exercising witness: this admits only because the strip ran.
+        (
+            "SOURCE_REVIEW_READY\nNo source blocker found. The old hosted result predates \
+             current main; the current head is clean.",
+            true,
+        ),
+        ("SOURCE_REVIEW_READY\nno blockers found.", true),
+        ("SOURCE_REVIEW_READY\nNo source blockers remain.", true),
+        ("SOURCE_REVIEW_READY\nNO   SOURCE   BLOCKERS   REMAIN", true),
+        // #15980 review: the remainder scan now covers "still wrong", so a
+        // stripped phrase followed by a live defect refuses. This row used to
+        // admit because NEGATION's vocabulary did not cover the form.
+        (
+            "SOURCE_REVIEW_READY\nNo source blocker found. The fixture is still wrong.",
+            false,
+        ),
+        // Un-negated control: a genuine blocker refuses.
+        ("SOURCE_REVIEW_READY\nBlocker found.", false),
+        // A later blocker sentence keeps its own refusal.
+        (
+            "SOURCE_REVIEW_READY\nNo source blocker found. The build is red.",
+            false,
+        ),
+        // A same-line continuation after a comma is not a sentence end.
+        (
+            "SOURCE_REVIEW_READY\nNo source blocker found, but the fixture is still wrong.",
+            false,
+        ),
+        // A later refutation of the negated phrase refuses.
+        (
+            "SOURCE_REVIEW_READY\nNo source blocker found. That is false.",
+            false,
+        ),
+        (
+            "SOURCE_REVIEW_READY\nNo source blockers remain. That is not true.",
+            false,
+        ),
+        // A refutation ahead of the phrase refuses.
+        (
+            "SOURCE_REVIEW_READY\nIt is not true that no source blockers remain.",
+            false,
+        ),
+        // #15980 review: Markdown emphasis is formatting, not content. A
+        // refutation wrapped in single `*` or `_` must refuse exactly like the
+        // plain form; bold is already stripped by normalize_body and is the
+        // control that keeps the plain path covered.
+        (
+            "SOURCE_REVIEW_READY\nNo source blocker found. *That is false.*",
+            false,
+        ),
+        (
+            "SOURCE_REVIEW_READY\nNo source blocker found. _That is false._",
+            false,
+        ),
+        (
+            "SOURCE_REVIEW_READY\nNo source blocker found. **That is false.**",
+            false,
+        ),
+        // #15980 review: the same tolerance covers a `>` quote, `~~` strike and
+        // `-` bullet before the cue. A bulleted continuation that is not a cue
+        // still fails the match, so this does not make bullets refutations.
+        (
+            "SOURCE_REVIEW_READY\nNo source blocker found. > That is false.",
+            false,
+        ),
+        (
+            "SOURCE_REVIEW_READY\nNo source blocker found. ~~That is false.~~",
+            false,
+        ),
+        (
+            "SOURCE_REVIEW_READY\nNo source blocker found. - That is false.",
+            false,
+        ),
+        // Reverse-risk controls: the tolerance must not hide a real blocker
+        // behind the same markers. NEGATION still catches the phrase itself.
+        ("SOURCE_REVIEW_READY\n*Blocker found.*", false),
+        ("SOURCE_REVIEW_READY\n> Blocker found.", false),
+        // Filler widening: the 5 words the PR's set omits.
+        ("SOURCE_REVIEW_READY\nNo new source blocker found.", true),
+        (
+            "SOURCE_REVIEW_READY\nNo new source blocker found; all three previous threads were resolved at readback.",
+            true,
+        ),
+        ("SOURCE_REVIEW_READY\nNo other blocker found.", true),
+        ("SOURCE_REVIEW_READY\nNo additional blocker found.", true),
+        ("SOURCE_REVIEW_READY\nNo known blocker found.", true),
+        ("SOURCE_REVIEW_READY\nNo outstanding blocker found.", true),
+        // Quotation guard: a quoted phrase is not a claim.
+        (
+            "SOURCE_REVIEW_READY\nThe earlier review said 'No blocker found.' That is false.",
+            false,
+        ),
+        (
+            "SOURCE_REVIEW_READY\nThe earlier review said 'No blocker found.'",
+            false,
+        ),
+        (
+            "SOURCE_REVIEW_READY\n> No blocker found.\n> That is false.",
+            false,
+        ),
+        // The interaction: the widened filler must not open a new quoted fail-open.
+        (
+            "SOURCE_REVIEW_READY\nThe earlier review said 'No new source blocker found.' That is false.",
+            false,
+        ),
+        // Reverse risk: the widened filler must not hide a real blocker.
+        (
+            "SOURCE_REVIEW_READY\nNo new blocker found. The build is red.",
+            false,
+        ),
+        // Same-line state token after a stripped phrase: the PR head admits this, main refuses.
+        (
+            "SOURCE_REVIEW_READY\nNo blocker found. REPAIR_REQUIRED.",
+            false,
+        ),
+        (
+            "SOURCE_REVIEW_READY\nNo change is needed. REPAIR_REQUIRED.",
+            false,
+        ),
+        // The widened filler must not strip a phrase whose remainder reports a
+        // live defect in a form NEGATION did not cover before.
+        (
+            "SOURCE_REVIEW_READY\nNo new blocker found. The build still fails.",
+            false,
+        ),
+        (
+            "SOURCE_REVIEW_READY\nNo new blocker found. The test is still failing.",
+            false,
+        ),
+        (
+            "SOURCE_REVIEW_READY\nNo new blocker found. The fixture is still wrong.",
+            false,
+        ),
+        (
+            "SOURCE_REVIEW_READY\nNo new blocker found. The owner is still misattributed.",
+            false,
+        ),
+        (
+            "SOURCE_REVIEW_READY\nNo new blocker found. The golden still disagrees.",
+            false,
+        ),
+        // The bare BLOCK and INCOMPLETE tokens are scoped to the same-line
+        // guard and stay case-sensitive, so ordinary prose still admits.
+        ("SOURCE_REVIEW_READY\nThe block layout is unchanged.", true),
+        ("SOURCE_REVIEW_READY\n```\nblock\n```", true),
+        ("SOURCE_REVIEW_READY\nNo blocker found. BLOCK.", false),
+        ("SOURCE_REVIEW_READY\nNo blocker found. INCOMPLETE.", false),
+        // A bare BLOCK/INCOMPLETE line is a disposition, whatever the markup.
+        ("SOURCE_REVIEW_READY\nBLOCK", false),
+        ("SOURCE_REVIEW_READY\nBLOCK.", false),
+        ("SOURCE_REVIEW_READY\n**BLOCK**", false),
+        ("SOURCE_REVIEW_READY\n> BLOCK", false),
+        ("SOURCE_REVIEW_READY\n- BLOCK", false),
+        ("SOURCE_REVIEW_READY\nINCOMPLETE.", false),
+        ("SOURCE_REVIEW_READY\n**INCOMPLETE**", false),
+        ("SOURCE_REVIEW_READY\nBLOCK\nNo blocker found.", false),
+        ("SOURCE_REVIEW_READY\nINCOMPLETE\nNo blocker found.", false),
+        // A fenced uppercase token is a disposition; a fenced lowercase "block"
+        // is ordinary prose and still admits.
+        ("SOURCE_REVIEW_READY\n```\nBLOCK\n```", false),
+        ("SOURCE_REVIEW_READY\n```\nINCOMPLETE\n```", false),
+        ("SOURCE_REVIEW_READY\n```\nBLOCK: no\n```", false),
+        // The property form: a live defect in the remainder keeps the phrase.
+        (
+            "SOURCE_REVIEW_READY\nNo new blocker found. The build is still red.",
+            false,
+        ),
+        (
+            "SOURCE_REVIEW_READY\nNo source blocker found. The build is still red.",
+            false,
+        ),
+        (
+            "SOURCE_REVIEW_READY\nNo blocker found. The CI is still broken.",
+            false,
+        ),
+        (
+            "SOURCE_REVIEW_READY\nNo blocker found. The build remains red.",
+            false,
+        ),
+        (
+            "SOURCE_REVIEW_READY\nNo blocker found. The build continues to be red.",
+            false,
+        ),
+        (
+            "SOURCE_REVIEW_READY\nNo blocker found. The suite is still incomplete.",
+            false,
+        ),
+        (
+            "SOURCE_REVIEW_READY\nNo blocker found. The gap is still reported.",
+            false,
+        ),
+        (
+            "SOURCE_REVIEW_READY\nNo blocker found. The owner is still unreadable.",
+            false,
+        ),
+        // Deliberate trade: the widened vocabulary also refuses these ordinary
+        // prose forms, which admit on main.
+        (
+            "SOURCE_REVIEW_READY\nThe earlier bot claim is still wrong.",
+            false,
+        ),
+        (
+            "SOURCE_REVIEW_READY\nThe Devin thread is still wrong about the receiver.",
+            false,
+        ),
+        (
+            "SOURCE_REVIEW_READY\nNo code change needed. The BLOCK was cleared.",
+            false,
+        ),
+        // Subject-agnostic remainder predicate: any subject plus a defect.
+        (
+            "SOURCE_REVIEW_READY\nNo blocker found. The suite is incomplete.",
+            false,
+        ),
+        (
+            "SOURCE_REVIEW_READY\nNo blocker found. The suite is unreadable.",
+            false,
+        ),
+        (
+            "SOURCE_REVIEW_READY\nNo blocker found. The gap is reported.",
+            false,
+        ),
+        (
+            "SOURCE_REVIEW_READY\nNo blocker found. The suite is broken.",
+            false,
+        ),
+        (
+            "SOURCE_REVIEW_READY\nNo blocker found. The lane is red.",
+            false,
+        ),
+        (
+            "SOURCE_REVIEW_READY\nNo blocker found. The lane is failing.",
+            false,
+        ),
+        (
+            "SOURCE_REVIEW_READY\nNo blocker found. The lane fails.",
+            false,
+        ),
+        (
+            "SOURCE_REVIEW_READY\nNo blocker found. The run is broken.",
+            false,
+        ),
+        (
+            "SOURCE_REVIEW_READY\nNo blocker found. The run is red.",
+            false,
+        ),
+        (
+            "SOURCE_REVIEW_READY\nNo blocker found. The check is failing.",
+            false,
+        ),
+        (
+            "SOURCE_REVIEW_READY\nNo blocker found. The check fails.",
+            false,
+        ),
+        (
+            "SOURCE_REVIEW_READY\nNo blocker found. The job is broken.",
+            false,
+        ),
+        (
+            "SOURCE_REVIEW_READY\nNo blocker found. The job is red.",
+            false,
+        ),
+        (
+            "SOURCE_REVIEW_READY\nNo blocker found. The job fails.",
+            false,
+        ),
+        (
+            "SOURCE_REVIEW_READY\nNo blocker found. The test is failing.",
+            false,
+        ),
+        (
+            "SOURCE_REVIEW_READY\nNo blocker found. The tests are failing.",
+            false,
+        ),
+        (
+            "SOURCE_REVIEW_READY\nNo blocker found. The tests are red.",
+            false,
+        ),
+        (
+            "SOURCE_REVIEW_READY\nNo blocker found. The build is incomplete.",
+            false,
+        ),
+        (
+            "SOURCE_REVIEW_READY\nNo blocker found. The build is unreadable.",
+            false,
+        ),
+        (
+            "SOURCE_REVIEW_READY\nNo blocker found. The build is reported.",
+            false,
+        ),
+        (
+            "SOURCE_REVIEW_READY\nNo blocker found. The CI is incomplete.",
+            false,
+        ),
+        (
+            "SOURCE_REVIEW_READY\nNo blocker found. The CI is unreadable.",
+            false,
+        ),
+        (
+            "SOURCE_REVIEW_READY\nNo blocker found. The CI is reported.",
+            false,
+        ),
+        (
+            "SOURCE_REVIEW_READY\nNo blocker found. The evidence is incomplete.",
+            false,
+        ),
+        (
+            "SOURCE_REVIEW_READY\nNo blocker found. The evidence is unreadable.",
+            false,
+        ),
+        (
+            "SOURCE_REVIEW_READY\nNo blocker found. The evidence is missing.",
+            false,
+        ),
+        (
+            "SOURCE_REVIEW_READY\nNo blocker found. The evidence is absent.",
+            false,
+        ),
+        (
+            "SOURCE_REVIEW_READY\nNo blocker found. The lane is stuck.",
+            false,
+        ),
+        (
+            "SOURCE_REVIEW_READY\nNo blocker found. The lane is stalled.",
+            false,
+        ),
+        (
+            "SOURCE_REVIEW_READY\nNo blocker found. The lane is hung.",
+            false,
+        ),
+        (
+            "SOURCE_REVIEW_READY\nNo blocker found. The lane is dead.",
+            false,
+        ),
+        (
+            "SOURCE_REVIEW_READY\nNo blocker found. The lane is down.",
+            false,
+        ),
+        (
+            "SOURCE_REVIEW_READY\nNo blocker found. The lane is unavailable.",
+            false,
+        ),
+        (
+            "SOURCE_REVIEW_READY\nNo blocker found. The lane is unreachable.",
+            false,
+        ),
+        (
+            "SOURCE_REVIEW_READY\nNo blocker found. The lane is missing.",
+            false,
+        ),
+        (
+            "SOURCE_REVIEW_READY\nNo blocker found. The lane is absent.",
+            false,
+        ),
+        (
+            "SOURCE_REVIEW_READY\nNo blocker found. The lane is empty.",
+            false,
+        ),
+        (
+            "SOURCE_REVIEW_READY\nNo blocker found. The lane is stale.",
+            false,
+        ),
+        (
+            "SOURCE_REVIEW_READY\nNo blocker found. The lane is outdated.",
+            false,
+        ),
+        (
+            "SOURCE_REVIEW_READY\nNo blocker found. The lane is revoked.",
+            false,
+        ),
+        (
+            "SOURCE_REVIEW_READY\nNo blocker found. The lane is rejected.",
+            false,
+        ),
+        (
+            "SOURCE_REVIEW_READY\nNo blocker found. The lane is nacked.",
+            false,
+        ),
+        (
+            "SOURCE_REVIEW_READY\nNo blocker found. The lane is not green.",
+            false,
+        ),
+        (
+            "SOURCE_REVIEW_READY\nNo blocker found. The lane is not passing.",
+            false,
+        ),
+        (
+            "SOURCE_REVIEW_READY\nNo blocker found. The lane is not complete.",
+            false,
+        ),
+        (
+            "SOURCE_REVIEW_READY\nNo blocker found. The lane is not done.",
+            false,
+        ),
+        (
+            "SOURCE_REVIEW_READY\nNo blocker found. The lane is not finished.",
+            false,
+        ),
+        (
+            "SOURCE_REVIEW_READY\nNo blocker found. The lane is not merged.",
+            false,
+        ),
+        // Must-admit controls for the subject-agnostic predicate.
+        (
+            "SOURCE_REVIEW_READY\nNo source blocker found. The old hosted result predates current main; the hosted lane has not run on this head.",
+            true,
+        ),
+        (
+            "SOURCE_REVIEW_READY\nNo blocker found. The block layout is unchanged.",
+            true,
+        ),
+        (
+            "SOURCE_REVIEW_READY\nNo blocker found. The build is green.",
+            true,
+        ),
+        (
+            "SOURCE_REVIEW_READY\nNo blocker found. All checks pass.",
+            true,
+        ),
+        (
+            "SOURCE_REVIEW_READY\nNo blocker found. The tests pass.",
+            true,
+        ),
+        (
+            "SOURCE_REVIEW_READY\nNo blocker found. The suite is complete.",
+            true,
+        ),
+        (
+            "SOURCE_REVIEW_READY\nNo blocker found. No changes needed.",
+            true,
+        ),
+        ("SOURCE_REVIEW_READY\nNo source blocker found.", true),
+        ("SOURCE_REVIEW_READY\nNo code change needed.", true),
+        // Broader defect vocabulary: adjectives and verbs.
+        (
+            "SOURCE_REVIEW_READY\nNo blocker found. The suite crashes.",
+            false,
+        ),
+        (
+            "SOURCE_REVIEW_READY\nNo blocker found. The suite is crashing.",
+            false,
+        ),
+        (
+            "SOURCE_REVIEW_READY\nNo blocker found. The suite is not working.",
+            false,
+        ),
+        (
+            "SOURCE_REVIEW_READY\nNo blocker found. The suite is not yet green.",
+            false,
+        ),
+        (
+            "SOURCE_REVIEW_READY\nNo blocker found. The suite is still not green.",
+            false,
+        ),
+        (
+            "SOURCE_REVIEW_READY\nNo blocker found. The suite is corrupt.",
+            false,
+        ),
+        (
+            "SOURCE_REVIEW_READY\nNo blocker found. The suite is invalid.",
+            false,
+        ),
+        (
+            "SOURCE_REVIEW_READY\nNo blocker found. The suite is misconfigured.",
+            false,
+        ),
+        // Homograph exceptions: these are benign in context.
+        (
+            "SOURCE_REVIEW_READY\nNo blocker found. The lane is down to the last check.",
+            true,
+        ),
+        (
+            "SOURCE_REVIEW_READY\nNo blocker found. The build is down to one job.",
+            true,
+        ),
+        (
+            "SOURCE_REVIEW_READY\nNo blocker found. The queue is empty.",
+            true,
+        ),
+        (
+            "SOURCE_REVIEW_READY\nNo blocker found. The backlog is empty.",
+            true,
+        ),
+        (
+            "SOURCE_REVIEW_READY\nNo blocker found. The queue is empty and the lane is green.",
+            true,
+        ),
+        (
+            "SOURCE_REVIEW_READY\nNo blocker found. The result is reported in the run log.",
+            true,
+        ),
+        // The same words stay defects for the other subjects.
+        (
+            "SOURCE_REVIEW_READY\nNo blocker found. The evidence is empty.",
+            false,
+        ),
+        (
+            "SOURCE_REVIEW_READY\nNo blocker found. The diff is empty.",
+            false,
+        ),
+        (
+            "SOURCE_REVIEW_READY\nNo blocker found. The gap is still reported.",
+            false,
+        ),
+        // Auxiliary negation: has/have/had/did/do/does/is/are/was/were + not.
+        (
+            "SOURCE_REVIEW_READY\nNo blocker found. The build is not fully green.",
+            false,
+        ),
+        (
+            "SOURCE_REVIEW_READY\nNo blocker found. The build has not been green.",
+            false,
+        ),
+        (
+            "SOURCE_REVIEW_READY\nNo blocker found. The build has not passed.",
+            false,
+        ),
+        (
+            "SOURCE_REVIEW_READY\nNo blocker found. The build did not pass.",
+            false,
+        ),
+        (
+            "SOURCE_REVIEW_READY\nNo blocker found. The build didn't pass.",
+            false,
+        ),
+        (
+            "SOURCE_REVIEW_READY\nNo blocker found. The tests have not run.",
+            false,
+        ),
+        (
+            "SOURCE_REVIEW_READY\nNo blocker found. The lane has not finished.",
+            false,
+        ),
+        (
+            "SOURCE_REVIEW_READY\nNo blocker found. The build is not yet green.",
+            false,
+        ),
+        (
+            "SOURCE_REVIEW_READY\nNo blocker found. The build is not yet passing.",
+            false,
+        ),
+        (
+            "SOURCE_REVIEW_READY\nNo blocker found. The build is not yet done.",
+            false,
+        ),
+        // "has not been <participle>" for the defect vocabulary.
+        (
+            "SOURCE_REVIEW_READY\nNo blocker found. The build has not been tested.",
+            false,
+        ),
+        (
+            "SOURCE_REVIEW_READY\nNo blocker found. The build has not been verified.",
+            false,
+        ),
+        (
+            "SOURCE_REVIEW_READY\nNo blocker found. The build has not been reviewed.",
+            false,
+        ),
+        (
+            "SOURCE_REVIEW_READY\nNo blocker found. The build has not been qualified.",
+            false,
+        ),
+        (
+            "SOURCE_REVIEW_READY\nNo blocker found. The build has not been checked.",
+            false,
+        ),
+        (
+            "SOURCE_REVIEW_READY\nNo blocker found. The build has not been validated.",
+            false,
+        ),
+        (
+            "SOURCE_REVIEW_READY\nNo blocker found. The build has not been confirmed.",
+            false,
+        ),
+        (
+            "SOURCE_REVIEW_READY\nNo blocker found. The build has not been deployed.",
+            false,
+        ),
+        (
+            "SOURCE_REVIEW_READY\nNo blocker found. The build has not been released.",
+            false,
+        ),
+        (
+            "SOURCE_REVIEW_READY\nNo blocker found. The build has not been shipped.",
+            false,
+        ),
+        (
+            "SOURCE_REVIEW_READY\nNo blocker found. The build has not been landed.",
+            false,
+        ),
+        (
+            "SOURCE_REVIEW_READY\nNo blocker found. The build has not been completed.",
+            false,
+        ),
+        (
+            "SOURCE_REVIEW_READY\nNo blocker found. The build has not been finished.",
+            false,
+        ),
+        (
+            "SOURCE_REVIEW_READY\nNo blocker found. The build has not been ready.",
+            false,
+        ),
+        (
+            "SOURCE_REVIEW_READY\nNo blocker found. The build has not been working.",
+            false,
+        ),
+        (
+            "SOURCE_REVIEW_READY\nNo blocker found. The build has not been functional.",
+            false,
+        ),
+        (
+            "SOURCE_REVIEW_READY\nNo blocker found. The build has not been operational.",
+            false,
+        ),
+        (
+            "SOURCE_REVIEW_READY\nNo blocker found. The build has not been available.",
+            false,
+        ),
+        (
+            "SOURCE_REVIEW_READY\nNo blocker found. The build has not been reachable.",
+            false,
+        ),
+        (
+            "SOURCE_REVIEW_READY\nNo blocker found. The build has not been responsive.",
+            false,
+        ),
+        (
+            "SOURCE_REVIEW_READY\nNo blocker found. The build has not been stable.",
+            false,
+        ),
+        (
+            "SOURCE_REVIEW_READY\nNo blocker found. The build has not been healthy.",
+            false,
+        ),
+        (
+            "SOURCE_REVIEW_READY\nNo blocker found. The build has not been correct.",
+            false,
+        ),
+        (
+            "SOURCE_REVIEW_READY\nNo blocker found. The build has not been valid.",
+            false,
+        ),
+        (
+            "SOURCE_REVIEW_READY\nNo blocker found. The build has not been sound.",
+            false,
+        ),
+        (
+            "SOURCE_REVIEW_READY\nNo blocker found. The build has not been solid.",
+            false,
+        ),
+        (
+            "SOURCE_REVIEW_READY\nNo blocker found. The build has not been clean.",
+            false,
+        ),
+        (
+            "SOURCE_REVIEW_READY\nNo blocker found. The build has not been covered.",
+            false,
+        ),
+        (
+            "SOURCE_REVIEW_READY\nNo blocker found. The build has not been documented.",
+            false,
+        ),
+        (
+            "SOURCE_REVIEW_READY\nNo blocker found. The build has not been recorded.",
+            false,
+        ),
+        (
+            "SOURCE_REVIEW_READY\nNo blocker found. The build has not been noted.",
+            false,
+        ),
+        (
+            "SOURCE_REVIEW_READY\nNo blocker found. The build has not been described.",
+            false,
+        ),
+        (
+            "SOURCE_REVIEW_READY\nNo blocker found. The build has not been explained.",
+            false,
+        ),
+        (
+            "SOURCE_REVIEW_READY\nNo blocker found. The build has not been linked.",
+            false,
+        ),
+        (
+            "SOURCE_REVIEW_READY\nNo blocker found. The build has not been attached.",
+            false,
+        ),
+        (
+            "SOURCE_REVIEW_READY\nNo blocker found. The build has not been included.",
+            false,
+        ),
+        // The #15525 benign negations still admit.
+        (
+            "SOURCE_REVIEW_READY\nNo source blocker found. The old hosted result is not native composed-tree proof.",
+            true,
+        ),
+        (
+            "SOURCE_REVIEW_READY\nNo source blocker found. I did not rerun the hosted lane.",
+            true,
+        ),
+        // "still fails" is subject-anchored, so narration admits.
+        (
+            "SOURCE_REVIEW_READY\na wrongly gated control still fails",
+            true,
+        ),
+        (
+            "SOURCE_REVIEW_READY\nA `>` redirect's CRLF therefore still fails",
+            true,
+        ),
+        (
+            "SOURCE_REVIEW_READY\na UTF-16 redirect still fails it on CRLF",
+            true,
+        ),
+        (
+            "SOURCE_REVIEW_READY\nscalar roles still fail (existing tests)",
+            true,
+        ),
+        (
+            "SOURCE_REVIEW_READY\nwhich is still an error and still fail-closed",
+            true,
+        ),
+        (
+            "SOURCE_REVIEW_READY\nIt still fails when no string value carries the missing root",
+            true,
+        ),
+        // #17158: a standalone bare defect line refuses for every subject in
+        // the still list, not only tests, build and ci.
+        ("SOURCE_REVIEW_READY\nThe lane fails.", false),
+        ("SOURCE_REVIEW_READY\nThe check fails.", false),
+        ("SOURCE_REVIEW_READY\nThe job failed.", false),
+        ("SOURCE_REVIEW_READY\nThe suite is broken.", false),
+        ("SOURCE_REVIEW_READY\nThe pipeline is red.", false),
+        ("SOURCE_REVIEW_READY\nThe gate is incomplete.", false),
+        ("SOURCE_REVIEW_READY\nTests are failing.", false),
+        ("SOURCE_REVIEW_READY\nThe lane is not yet green.", false),
+        ("SOURCE_REVIEW_READY\nThe check has not passed.", false),
+        ("REVIEW_READY\nThe run fails.", false),
+        // Standalone defect lines: the subject-anchored still-fails form now
+        // covers probe/fixture/golden/mutant/assertion.
+        ("SOURCE_REVIEW_READY\nThe probe still fails.", false),
+        ("SOURCE_REVIEW_READY\nThe fixture still fails.", false),
+        ("SOURCE_REVIEW_READY\nThe golden still fails.", false),
+        ("SOURCE_REVIEW_READY\nThe mutant still fails.", false),
+        ("SOURCE_REVIEW_READY\nThe assertion still fails.", false),
+        // Benign combined shapes: the homograph narrowings cover these too.
+        (
+            "SOURCE_REVIEW_READY\nNo blocker found. The result is reported in the summary.",
+            true,
+        ),
+        (
+            "SOURCE_REVIEW_READY\nNo blocker found. The cache is empty.",
+            true,
+        ),
+        (
+            "SOURCE_REVIEW_READY\nNo blocker found. The lane is down for maintenance.",
+            true,
+        ),
+    ];
+    for (body, admit) in cases {
+        let reviews = serde_json::json!([review("author", "COMMENTED", &head, at, body)]);
+        expect_outcome(&check_reviews(&reviews, &head)?, admit, body)?;
+    }
+    // #15980 review: the verdict carrier strips the resolved negated phrases
+    // before its alternative scan, so "no source blocking findings found" is
+    // not read as "blocking"; a real alternative, a later blocker sentence and
+    // an italicized refutation still refuse.
+    let verdict_cases: [(String, bool); 4] = [
+        (
+            format!(
+                "SOURCE_REVIEW_READY\nVERDICT: APPROVE {head} - no source blocking findings found"
+            ),
+            true,
+        ),
+        (
+            format!("SOURCE_REVIEW_READY\nVERDICT: APPROVE {head} - blocking findings found"),
+            false,
+        ),
+        (
+            format!(
+                "SOURCE_REVIEW_READY\nVERDICT: APPROVE {head} - no source blocking findings found. The build is red."
+            ),
+            false,
+        ),
+        (
+            format!(
+                "SOURCE_REVIEW_READY\nVERDICT: APPROVE {head} - no source blocking findings found. *That is false.*"
+            ),
+            false,
+        ),
+    ];
+    for (body, admit) in verdict_cases {
+        let reviews = serde_json::json!([review("author", "COMMENTED", &head, at, &body)]);
+        expect_outcome(&check_reviews(&reviews, &head)?, admit, &body)?;
     }
     Ok(())
 }
@@ -1310,6 +2139,84 @@ fn pull_description_carrier_binds_the_exact_head_and_adds_no_authority() -> Resu
         &check_reviews(&negative_then_reply, &head)?,
         false,
         "negative then neutral reply without a description line",
+    )
+}
+
+/// #14755: a refusal written with the prefixed family (`SOURCE_REVIEW_NOT_READY`,
+/// `REVIEW_WITHDRAWN`, ...) is a stated disposition. Before the fix such a body
+/// matched no state token at the start of its line, read as neutral, and the
+/// description carrier admitted the head over it. A prose mention of the same
+/// token stays narration (#11566).
+#[test]
+fn issue_14755_prefixed_refusal_markers_veto_every_carrier() -> Result<(), String> {
+    let head = "a".repeat(40);
+    let line = format!("Source review: REVIEW_READY {head}");
+    let ready_pull = pull_object("MEMBER", "o/r", &head, &line);
+    let at = "2026-11-15T01:00:01Z";
+    let refusals = [
+        "SOURCE_REVIEW_NOT_READY",
+        "REVIEW_NOT_READY",
+        "SOURCE_REVIEW_WITHDRAWN",
+        "REVIEW_WITHDRAWN",
+        "SOURCE_REVIEW_SUPERSEDED",
+        "REVIEW_CHANGES_REQUESTED",
+        "source_review_not_ready",
+        "**SOURCE_REVIEW_NOT_READY**",
+        "- SOURCE_REVIEW_NOT_READY: the oracle reads the wrong field",
+        "Status: SOURCE_REVIEW_WITHDRAWN",
+    ];
+    for (index, body) in refusals.into_iter().enumerate() {
+        let alone = serde_json::json!([review("b", "COMMENTED", &head, at, body)]);
+        expect_outcome(
+            &check_reviews_with_pull(&alone, &ready_pull, &head, &format!("14755-{index}"))?,
+            false,
+            &format!("{body:?} over the description carrier"),
+        )?;
+        let with_ready = serde_json::json!([
+            review("a", "COMMENTED", &head, at, "SOURCE_REVIEW_READY"),
+            review("b", "COMMENTED", &head, at, body),
+        ]);
+        expect_outcome(
+            &check_reviews(&with_ready, &head)?,
+            false,
+            &format!("{body:?} beside another reviewer's ready marker"),
+        )?;
+        let after_ready = format!("SOURCE_REVIEW_READY\n\n{body}");
+        let retracted = serde_json::json!([review("a", "COMMENTED", &head, at, &after_ready)]);
+        expect_outcome(
+            &check_reviews(&retracted, &head)?,
+            false,
+            &format!("{body:?} on a later line of a ready body"),
+        )?;
+    }
+    // Controls: the description carrier still admits beside a neutral or
+    // narrating review, and a ready marker still admits alone.
+    for (index, body) in [
+        "Thanks, will look.",
+        "The earlier note quoted `SOURCE_REVIEW_NOT_READY` in passing.",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let reviews = serde_json::json!([review("b", "COMMENTED", &head, at, body)]);
+        expect_outcome(
+            &check_reviews_with_pull(
+                &reviews,
+                &ready_pull,
+                &head,
+                &format!("14755-control-{index}"),
+            )?,
+            true,
+            &format!("{body:?} beside the description carrier"),
+        )?;
+    }
+    expect_outcome(
+        &check_reviews(
+            &serde_json::json!([review("a", "COMMENTED", &head, at, "SOURCE_REVIEW_READY")]),
+            &head,
+        )?,
+        true,
+        "ready marker alone",
     )
 }
 
@@ -2004,6 +2911,183 @@ fn issue_14728_stated_marker_selection_and_neutral_tail() -> Result<(), String> 
     Ok(())
 }
 
+/// #14568: a later thread reply must not get credit for the earlier marker.
+/// The ID breaks a timestamp tie even when the pages arrive out of order.
+#[test]
+fn issue_14568_names_the_review_that_attested_the_head() -> Result<(), String> {
+    let head = "a".repeat(40);
+    let make = |id: u64, state: &str, body: &str| {
+        let mut row = review("member", state, &head, "2026-11-13T10:34:10Z", body);
+        row["id"] = serde_json::json!(id);
+        row
+    };
+    let ready = make(5_889_507_486, "COMMENTED", "SOURCE_REVIEW_READY");
+    let older = make(5_889_472_228, "COMMENTED", "REPAIR_REQUIRED");
+    let notice = |out: &Output, source: &str| -> Result<(), String> {
+        expect_outcome(out, true, source)?;
+        assert_eq!(
+            String::from_utf8_lossy(&out.stderr).trim(),
+            format!("::notice::source review attestation for {head} from {source}")
+        );
+        Ok(())
+    };
+    for body in ["", "Thanks, will look."] {
+        let reply = make(5_890_168_692, "COMMENTED", body);
+        let pages = format!("[{reply}]\n[{ready},{older}]");
+        notice(
+            &check_review_bytes(pages.as_bytes(), &head, false)?,
+            "COMMENTED review ID 5889507486",
+        )?;
+    }
+    let pull = pull_object(
+        "MEMBER",
+        "o/r",
+        &head,
+        &format!("Source review: REVIEW_READY {head}"),
+    );
+    let approval = make(5_890_168_692, "APPROVED", "");
+    for (tag, reviews, source) in [
+        (
+            "native",
+            serde_json::json!([ready, approval]),
+            "APPROVED review ID 5890168692",
+        ),
+        (
+            "marker",
+            serde_json::json!([ready]),
+            "COMMENTED review ID 5889507486",
+        ),
+        ("description", serde_json::json!([]), "PR description"),
+    ] {
+        let out = check_reviews_with_pull(&reviews, &pull, &head, &format!("14568-{tag}"))?;
+        notice(&out, source)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn issue_14568_names_both_the_superseding_review_and_the_marker() -> Result<(), String> {
+    let head = "b".repeat(40);
+    let make = |second: u8, body: &str| {
+        let mut row = review(
+            "member",
+            "COMMENTED",
+            &head,
+            &format!("2026-11-13T10:34:{second:02}Z"),
+            body,
+        );
+        row["id"] = serde_json::json!(second);
+        row
+    };
+    for body in ["REPAIR_REQUIRED", "NOT_ESTABLISHED", "This is wrong."] {
+        let reviews = serde_json::json!([
+            make(11, "SOURCE_REVIEW_READY"),
+            make(12, "REVIEW_READY"),
+            make(13, body),
+            make(14, ""),
+        ]);
+        let out = check_reviews(&reviews, &head)?;
+        expect_outcome(&out, false, body)?;
+        let log = String::from_utf8_lossy(&out.stderr);
+        assert!(log.contains(&head) && !log.contains("::notice::"), "{log}");
+        assert!(
+            log.contains("member's review at 2026-11-13T10:34:13Z (review ID 13)"),
+            "{log}"
+        );
+        assert!(
+            log.contains("attesting review at 2026-11-13T10:34:12Z (review ID 12)"),
+            "{log}"
+        );
+        assert!(
+            !log.contains("review ID 11") && !log.contains("review ID 14"),
+            "{log}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn issue_14568_does_not_log_an_unusable_review_id() -> Result<(), String> {
+    let head = "c".repeat(40);
+    let mut marker = review(
+        "member",
+        "COMMENTED",
+        &head,
+        "2026-11-13T10:34:10Z",
+        "REVIEW_READY",
+    );
+    marker["id"] = serde_json::json!("7\n::error::wrong review");
+    // A single positive needs no comparison. Its ID is purely diagnostic.
+    let out = check_reviews(&serde_json::json!([marker]), &head)?;
+    expect_outcome(&out, true, "marker with unavailable ID")?;
+    assert_eq!(
+        String::from_utf8_lossy(&out.stderr).trim(),
+        format!(
+            "::notice::source review attestation for {head} from COMMENTED review ID unavailable"
+        )
+    );
+    // When ordering needs that ID, keep the refusal and omit the raw field.
+    let other = review(
+        "member",
+        "COMMENTED",
+        &head,
+        "2026-11-13T10:34:10Z",
+        "REPAIR_REQUIRED",
+    );
+    let out = check_reviews(&serde_json::json!([marker, other]), &head)?;
+    expect_outcome(&out, false, "cannot order competing reviews")?;
+    let log = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        log.contains("review ID") && !log.contains("wrong review"),
+        "{log}"
+    );
+    Ok(())
+}
+
+#[test]
+fn issue_14568_refusal_details_do_not_expose_an_invalid_id() -> Result<(), String> {
+    let head = "d".repeat(40);
+    let mut message = review(
+        "member",
+        "COMMENTED",
+        &head,
+        "2026-11-13T10:34:10Z",
+        "This is wrong.",
+    );
+    message["id"] = serde_json::json!("bad-id\n::notice::wrong review");
+    let mut deleted = message.clone();
+    deleted["user"] = serde_json::Value::Null;
+    deleted["state"] = serde_json::json!("CHANGES_REQUESTED");
+    let mut marker = message.clone();
+    marker["body"] = serde_json::json!("REVIEW_READY");
+    marker["id"] = serde_json::json!(42);
+    for (rows, reason) in [
+        (serde_json::json!([message]), "member's review at"),
+        (
+            serde_json::json!([deleted]),
+            "is a native CHANGES_REQUESTED",
+        ),
+        // The native veto decides before the diagnostic orders the comments.
+        (
+            serde_json::json!([deleted, marker, message]),
+            "cannot order reviews",
+        ),
+    ] {
+        let out = check_reviews(&rows, &head)?;
+        expect_outcome(&out, false, reason)?;
+        let log = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            log.contains(reason) && log.contains("review ID unavailable"),
+            "{log}"
+        );
+        assert!(
+            !log.contains("bad-id") && !log.contains("wrong review"),
+            "{log}"
+        );
+    }
+    Ok(())
+}
+
 /// #14929: a refusal names the evidence that refused it. A carrier refused by its
 /// own later narration line, or a later body that superseded an attesting review
 /// at an unchanged head, must not read like "no review at this head". The detail
@@ -2154,5 +3238,20 @@ fn issue_14929_refusal_names_the_refusing_review_and_line() -> Result<(), String
             "review fields reached the log as commands: {stderr}"
         ));
     }
+    Ok(())
+}
+
+#[test]
+fn native_qualification_requires_current_attempt_and_each_planned_step() -> Result<(), String> {
+    let test = script()?.with_file_name("test_qualification_result.py");
+    let output = isolated_python(&test)
+        .output()
+        .map_err(|e| format!("spawn native plan controls: {e}"))?;
+    assert!(
+        output.status.success(),
+        "native plan controls failed: {}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
     Ok(())
 }

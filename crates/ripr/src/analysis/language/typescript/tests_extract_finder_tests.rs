@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::typescript"))]
 //! Finder contract for withheld shadowed-`undefined` registrations (#6631).
 //!
 //! The extractor already withholds a `skip`/`todo`/`fails`/`expectFailure`
@@ -15,11 +16,11 @@ fn shadowed_undefined_skip_option_is_not_a_partial_extraction_gap() {
     let tests = extract_tests(file, source);
     assert!(
         tests.is_empty(),
-        "extractor withholds the shadowed skip: {tests:?}"
+        "shadowed undefined does not register: {tests:?}"
     );
     assert!(
         detect_partial_test_extraction(file, source, &tests).is_none(),
-        "withheld shadowed-undefined skip is not a dropped active test"
+        "withheld shadowed registration is not a dropped active test"
     );
 }
 
@@ -44,11 +45,11 @@ fn nested_describe_callback_shadow_is_not_a_partial_extraction_gap() {
     let tests = extract_tests(file, source);
     assert!(
         tests.is_empty(),
-        "nested-scope shadow withholds the test: {tests:?}"
+        "nested-scope shadow does not register: {tests:?}"
     );
     assert!(
         detect_partial_test_extraction(file, source, &tests).is_none(),
-        "nested-scope shadow is not a dropped active test"
+        "withheld nested shadow registration is not a dropped active test"
     );
 }
 
@@ -143,6 +144,30 @@ fn vitest_it_for_registration_is_indexed() {
 }
 
 #[test]
+fn vitest_describe_import_alias_empty_each_is_not_a_dropped_registration() {
+    let file = Path::new("tests/alias-suite.test.ts");
+    let source = "import { describe as cases, it as vIt } from 'vitest';\ncases.each([])('unused', () => { vIt('never', () => {}); });\n";
+    let tests = extract_tests(file, source);
+    assert!(tests.is_empty());
+    assert!(
+        detect_partial_test_extraction(file, source, &tests).is_none(),
+        "an empty aliased describe.each must not read as dropped registration"
+    );
+}
+
+#[test]
+fn vitest_describe_import_alias_shadowed_by_local_does_not_use_empty_each_fence() {
+    let file = Path::new("tests/shadow-alias-suite.test.ts");
+    let source = "import { describe as cases, it as vIt } from 'vitest';\n{ const cases = { each: (_rows: unknown[]) => (_title: string, fn: () => void) => fn() }; cases.each([])('unused', () => { vIt('inner', () => {}); }); }\n";
+    let tests = extract_tests(file, source);
+    assert!(tests.is_empty());
+    assert!(
+        detect_partial_test_extraction(file, source, &tests).is_some(),
+        "a shadowed alias must fall through to ordinary disclosure, not the empty-table fence"
+    );
+}
+
+#[test]
 fn vitest_test_for_empty_table_is_not_a_dropped_active_registration() {
     let file = Path::new("tests/tier.test.ts");
     let source = "import { test, expect } from 'vitest';\ntest.for([])(\"dead\", () => {\n  expect(1).toBe(1);\n});\n";
@@ -227,4 +252,58 @@ fn a_call_on_a_callee_with_a_combining_mark_is_not_a_rebinding() {
         .map(|range| &masked[range])
         .collect();
     assert_eq!(bodies, vec!["{ t.skip(); "]);
+}
+
+/// superstruct `test/typings/*.ts` (#18335): a title-less call of a `test`
+/// helper a relative import binds is a type check no runner collects, not a
+/// dropped registration, so it does not mark the run partial.
+#[test]
+fn title_less_call_of_a_relatively_imported_helper_is_not_a_partial_extraction_gap() {
+    let file = Path::new("test/typings/any.ts");
+    for source in [
+        "import { assert, any } from '../../src'\nimport { test } from '..'\n\ntest<any>((x) => {\n  assert(x, any())\n  return x\n})\n",
+        "import { test } from '../helpers'\ntest<number>(function (x: number) { return x })\n",
+        "import test from './check'\ntest<number>((x: number) => x)\n",
+        "const { it } = require('./local')\nit<number>(() => 1)\n",
+    ] {
+        let tests = extract_tests(file, source);
+        assert!(tests.is_empty(), "no runner test is registered: {tests:?}");
+        assert!(
+            detect_partial_test_extraction(file, source, &tests).is_none(),
+            "a local helper call is not a dropped registration: {source}"
+        );
+    }
+}
+
+/// The exemption is narrow: a title-less call of a runner's or the global
+/// `test`, a titled call of the relative helper, a namespace import, a
+/// non-relative path alias, a re-export-only spelling and a call without
+/// type arguments keep the disclosure.
+#[test]
+fn title_less_runner_or_titled_helper_calls_stay_partial_extraction_gaps() {
+    let file = Path::new("test/typings/any.ts");
+    for source in [
+        // Global runner, no import.
+        "test<number>((x) => {\n  return x\n})\n",
+        // Runner import.
+        "import { test } from 'node:test'\ntest<number>(() => {\n  return 1\n})\n",
+        // Titled call of the relative helper inside an unwalked loop.
+        "import { test } from '..'\nfor (const r of rows) {\n  test('row', () => {})\n}\n",
+        // A namespace import binds a module object, not the helper.
+        "import * as test from './h'\ntest<number>(() => {\n  return 1\n})\n",
+        // A relative module may re-export a title-optional runner
+        // (`export { test } from 'node:test'`); without type arguments the
+        // call is not a type-level check.
+        "import { test } from './runner'\ntest(() => {\n  return 1\n})\n",
+        // A graph-only re-export binds nothing; the call is the global runner.
+        "export { helper as test } from './helper'\ntest<number>(() => {\n  return 1\n})\n",
+        // An unresolved path alias is not provably relative.
+        "import { test } from '~/helpers'\ntest<number>(() => {\n  return 1\n})\n",
+    ] {
+        let tests = extract_tests(file, source);
+        assert!(
+            detect_partial_test_extraction(file, source, &tests).is_some(),
+            "the registration stays disclosed: {source}"
+        );
+    }
 }

@@ -13,17 +13,19 @@
 //!   (the changed function itself), so none runs the changed code. It reads as
 //!   reached-but-unrevealed, never as a credited discriminator.
 //!
-//! A non-substituting related test beside mock-patched siblings (#13633) is
-//! read independently of them: [`drop_substituting_siblings`] sets the siblings
-//! aside, and the caller keeps the original limit unless the independent tests
-//! alone earn `exposed`.
+//! A non-substituting related test beside mock-patched siblings (#13633), or
+//! beside property-based siblings whose generated inputs earn the
+//! `property_based_test` limit (#17646), is read independently of them:
+//! [`drop_limited_siblings`] sets the siblings aside, and the caller keeps the
+//! original limit unless the independent tests alone earn `exposed`.
 
+use super::assertion_selection::PythonAssertionFocus;
 use super::literal_patch::{literal_patch_calls, literal_patch_targets, mentions_substitution};
 use super::related_tests::{
     PythonRelatedCandidate, is_python_identifier_char, module_name_identifies_owner_for,
     owner_module_paths,
 };
-use super::static_limits::test_has_mocked_module;
+use super::static_limits::{property_inputs_limit, test_has_mocked_module};
 use super::{PythonOwner, PythonTest};
 
 /// Identifier-like tokens of `text`, in order, with the byte offset of each.
@@ -71,7 +73,6 @@ fn data_names(line: &str) -> Vec<&str> {
 
 /// Whether `line` calls anything but a safe builtin, or reads an attribute.
 fn line_reaches_beyond_names(line: &str) -> bool {
-    let bytes = line.as_bytes();
     for (start, token) in tokens(line) {
         if !is_plain_name(token) {
             continue;
@@ -86,10 +87,9 @@ fn line_reaches_beyond_names(line: &str) -> bool {
         if ch != '.' {
             return false;
         }
-        let Some(before) = index.checked_sub(1).and_then(|prev| bytes.get(prev)) else {
+        let Some(before) = line[..index].chars().next_back() else {
             return false;
         };
-        let before = char::from(*before);
         if matches!(before, ')' | ']') {
             return true;
         }
@@ -815,6 +815,23 @@ fn test_patches_owner(test: &PythonTest, owner: &PythonOwner) -> bool {
     found
 }
 
+/// Whether a substituting sibling's stand-in may still apply after its test
+/// or directory scope ends, so setting it aside would miscredit another test.
+fn substitution_may_outlive_test(test: &PythonTest) -> bool {
+    if test.body_text.contains(".start(") {
+        return true;
+    }
+    // A top-level `conftest.py` attribute store is not restored; pytest may
+    // import that conftest while collecting other folders (#22187). Per-test
+    // `monkeypatch` in the sibling does not undo that store, so this check is
+    // not gated on `test_has_mocked_module`.
+    test.constant_rebinding
+        .around_stores
+        .plain
+        .iter()
+        .any(|(file, _)| file.file_name().and_then(|name| name.to_str()) == Some("conftest.py"))
+}
+
 /// Whether there is at least one related test and every one of them replaces
 /// the owner itself.
 pub(super) fn owner_patched_by_every_test(
@@ -827,27 +844,42 @@ pub(super) fn owner_patched_by_every_test(
             .all(|candidate| test_patches_owner(candidate.test, owner))
 }
 
-/// Set aside the oracle-eligible related tests that substitute behavior when
-/// an oracle-eligible test with no substitution at all also reaches the owner.
-/// Returns whether anything was dropped. A sibling that leaves a patch running
-/// (`.start(`) is never set aside, since the patch may outlive its test.
-pub(super) fn drop_substituting_siblings(
+/// Set aside the oracle-eligible related tests that substitute behavior, or
+/// whose generated inputs earn the `property_based_test` limit (#17646), when
+/// an oracle-eligible test with neither also reaches the owner. Returns
+/// whether anything was dropped. A sibling whose substitution may outlive its
+/// test (`.start(`, or an unrestored top-level `conftest.py` attribute store)
+/// is never set aside.
+pub(super) fn drop_limited_siblings(
     candidates: &mut Vec<PythonRelatedCandidate<'_>>,
     owner: &PythonOwner,
     owner_source: &str,
+    old_source: Option<&str>,
     old_line: Option<&str>,
     new_line: &str,
+    focus: &PythonAssertionFocus,
 ) -> bool {
     let substitutes = |test: &PythonTest| {
-        test_has_mocked_module(test) || test.constant_rebinding.fixture_substitution
+        // A patch of a name the owner cannot reach substitutes nothing
+        // for this owner (#9098), so such a test is not set aside.
+        (test_has_mocked_module(test)
+            && !super::unrelated_patch::unrelated_literal_patch(
+                test,
+                owner,
+                owner_source,
+                old_source,
+            ))
+            || test.constant_rebinding.fixture_substitution
     };
-    let independent = candidates
-        .iter()
-        .any(|candidate| candidate.relation.uses_oracle() && !substitutes(candidate.test));
+    let independent = candidates.iter().any(|candidate| {
+        candidate.relation.uses_oracle()
+            && !substitutes(candidate.test)
+            && !property_inputs_limit(candidate.test, focus)
+    });
     if !independent {
         return false;
     }
-    let droppable = |candidate: &PythonRelatedCandidate<'_>| {
+    let substituting = |candidate: &PythonRelatedCandidate<'_>| {
         candidate.relation.uses_oracle()
             && substitutes(candidate.test)
             && literal_patch_calls(candidate.test, owner, owner_source, old_line, new_line)
@@ -855,10 +887,14 @@ pub(super) fn drop_substituting_siblings(
     };
     if candidates
         .iter()
-        .any(|candidate| droppable(candidate) && candidate.test.body_text.contains(".start("))
+        .any(|candidate| substituting(candidate) && substitution_may_outlive_test(candidate.test))
     {
         return false;
     }
+    let droppable = |candidate: &PythonRelatedCandidate<'_>| {
+        substituting(candidate)
+            || (candidate.relation.uses_oracle() && property_inputs_limit(candidate.test, focus))
+    };
     let before = candidates.len();
     candidates.retain(|candidate| !droppable(candidate));
     candidates.len() != before

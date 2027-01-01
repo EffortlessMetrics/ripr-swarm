@@ -1,0 +1,9 @@
+# Registers the #17462 controls: a `#[should_panic(expected = "..")]` test
+# whose expected text only the old panic message on the changed line held is
+# a panic-outcome limit, not a missing assertion (RIPR-SPEC-0240).
+[[extend]]
+id = "RIPR-SPEC-0240"
+tests = [
+  "crates/ripr/tests/should_panic_limit.rs::an_expected_message_the_change_removes_reads_as_static_unknown",
+  "crates/ripr/tests/should_panic_limit.rs::a_message_edit_the_test_does_not_expect_keeps_the_gap",
+]

@@ -1,6 +1,6 @@
 use super::super::gap_decision_ledger::GapRepairRoute;
 use crate::domain::{CanonicalDelta, DeltaAttribution};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -70,6 +70,18 @@ pub(crate) struct GateEvaluateInput {
     pub(crate) acknowledgements: Option<PathBuf>,
 }
 
+/// Which command wrote the `--pr-guidance` document.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) enum GuidanceOrigin {
+    /// An earlier command, so the file may describe another commit.
+    EarlierCommand,
+    /// This `gate check` run, for the head the caller named.
+    ThisRun,
+    /// This `gate check` run, which failed for the given reason and left no
+    /// document.
+    ThisRunFailed(String),
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct GateDecisionReport {
     pub(super) status: String,
@@ -97,6 +109,9 @@ pub(crate) struct GateDecisionReport {
     /// actually evaluated (issue #9301 F2). `None` when the source carried
     /// no scope disclosure; consumers then fail closed.
     pub(super) analysis_scope: Option<serde_json::Value>,
+    /// Entries added to the baseline since the base revision, or why that
+    /// could not be checked (#21193). `None` when there is nothing to say.
+    pub(super) baseline_change: Option<super::baseline_change::BaselineChange>,
 }
 
 /// Canonical downstream-thresholding receipt field.
@@ -185,6 +200,10 @@ pub(super) struct GateProducerSubject {
     pub(super) base_sha: String,
     pub(super) head_sha: String,
     pub(super) reusable_cache_identity: Option<String>,
+    /// Set when the receipt says the files it read are not, or were not shown
+    /// to be, the `head_sha` commit (#19107). The shas still name the diff
+    /// range; this says the evidence is not bound to the head commit.
+    pub(super) worktree_limitation: Option<crate::output::review_comments_receipt::HeadUnbound>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -220,6 +239,9 @@ pub(super) struct GateDecision {
     pub(super) gap_id: Option<String>,
     pub(super) gap_kind: Option<String>,
     pub(super) canonical_gap_id: Option<String>,
+    /// See [`GateCandidate::check_gap_id`]. Rendered so `ripr baseline diff`
+    /// and `update` join the same entries the gate did.
+    pub(super) check_gap_id: Option<String>,
     pub(super) seam_id: Option<String>,
     pub(super) gap_state: Option<String>,
     pub(super) source_id: String,
@@ -244,6 +266,9 @@ pub(super) struct GateDecision {
     /// canonical identity matches and for baseline-new candidates. Rendered
     /// only when `Some`, so non-fallback decisions stay byte-identical.
     pub(super) baseline_match_kind: Option<String>,
+    /// The baseline entry's own gap id when the gap's function moved here from
+    /// another file (#20369). Rendered only when `Some`.
+    pub(super) moved_from_gap_id: Option<String>,
     pub(super) delta_attribution: Option<DeltaAttribution>,
     pub(super) causal_delta: Option<CanonicalDelta>,
 }
@@ -350,6 +375,9 @@ pub(super) struct GateCandidate {
     pub(super) gap_id: Option<String>,
     pub(super) gap_kind: Option<String>,
     pub(super) canonical_gap_id: Option<String>,
+    /// The id `ripr check` prints for this Rust gap, when the review card
+    /// carries the seam it is minted from (#20363).
+    pub(super) check_gap_id: Option<String>,
     pub(super) seam_id: Option<String>,
     pub(super) gap_state: Option<String>,
     pub(super) static_class: Option<String>,
@@ -366,6 +394,9 @@ pub(super) struct GateCandidate {
     pub(super) suppressed: bool,
     pub(super) configured_off: bool,
     pub(super) suppression_reason: Option<String>,
+    /// The guidance sentence naming the policy file and entry that suppressed
+    /// this item (#21201). `None` for any other suppression.
+    pub(super) suppression_detail: Option<String>,
     /// Producer-assigned reason why this item was placed in `summary_only` instead
     /// of an inline comment slot.  Closed vocabulary: `inline_comment_cap_reached`,
     /// `no_safe_changed_line_placement`, `navigation_only_cross_language_target`.
@@ -398,6 +429,9 @@ pub(super) struct GateRouteFacts {
     pub(super) verify_command: Option<String>,
     pub(super) receipt_command: Option<String>,
     pub(super) inspection_command: Option<String>,
+    /// The review card's boundary was read against its diff (#20561), so it
+    /// names a verify command that reads the diff and no receipt command.
+    pub(super) read_against_diff: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -405,7 +439,7 @@ pub(super) struct GateReasonContext<'a> {
     pub(super) mode: GateMode,
     pub(super) decision: &'a str,
     pub(super) eligible: bool,
-    pub(super) is_baseline_new: bool,
+    pub(super) baseline_match: &'a super::baseline_match::BaselineMatch,
     pub(super) recommendation_calibration: &'a CalibrationEvidence,
     pub(super) mutation_calibration: &'a CalibrationEvidence,
     pub(super) acknowledgement_label: Option<&'a str>,
@@ -418,16 +452,4 @@ pub(super) struct GateReasonContext<'a> {
 pub(super) struct CalibrationIndex {
     pub(super) by_source_id: BTreeMap<String, CalibrationEvidence>,
     pub(super) by_seam_id: BTreeMap<String, CalibrationEvidence>,
-}
-
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
-pub(super) struct BaselineIndex {
-    pub(super) identities: BTreeSet<String>,
-    /// Fallback `path:line:class` selectors of entries that also carry a
-    /// canonical gap id, mapped to those canonical ids (issue #1964). A
-    /// fallback join through one of these is accepted only when the shared
-    /// divergence rule (`baseline_delta::canonical_identity_divergence`)
-    /// finds no canonical disagreement. Entries without a canonical id keep
-    /// their fallback in `identities` (legacy compatibility window).
-    pub(super) fallback_canonical: BTreeMap<String, BTreeSet<String>>,
 }

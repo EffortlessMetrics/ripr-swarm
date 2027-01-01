@@ -181,7 +181,11 @@ authority without pretending to re-run or re-open that host evidence.
 
 Publication stages and validates all three packets, publishes one immutable
 content-addressed generation, then advances `portable/current.json` last under
-an exclusive writer lock. A partial or concurrent attempt is non-authoritative.
+an exclusive writer lock. A generation directory is named by the first 16 hex
+digits of its content digest, which keeps retained paths short enough for a
+Windows `cargo install --git` checkout (#17379); the index still binds every
+full file digest. Superseded generations may be removed from the tree; Git
+history retains them. A partial or concurrent attempt is non-authoritative.
 Judgment remains explicitly null and runtime calibration remains `not_run`.
 
 ## Release-challenge selection

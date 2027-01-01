@@ -1,0 +1,72 @@
+ripr static RIPR exposure analysis
+mode: fast
+root: fixtures/rust_free_fn_out_param_nonempty_assert_weak/input
+
+Summary: 2 changed behavior(s) checked: 0 exposed, 2 weakly_exposed, 0 reachable_unrevealed, 0 no_static_path, 0 infection_unknown, 0 propagation_unknown, 0 static_unknown; 2 of 2 finding(s) unsuppressed
+Terms: exposed = tests appear to notice the change; weakly_exposed = linked to a test, but checked
+  only loosely; reachable_unrevealed = linked to a test, but nothing appears to notice a change
+  (both can rest on a test link ripr could not confirm; the reach stage says which); no_static_path
+  = no test path found; infection_unknown, propagation_unknown, static_unknown = ripr could not tell
+  from the code (analysis limited, not a verdict); finding = one reported gap; unsuppressed = not
+  hidden by your suppression policy
+
+Analysis outcome: findings below (analysis complete; complete_with_findings)
+  Counts: 1 changed file(s), 2 changed line(s), 1 candidate line(s), 2 changed behavior(s) checked, 2 finding(s)
+
+Shared evidence and guidance
+  E1 [findings 1, 2]: reach yes: Related tests appear to reach fill: pushes_successor
+  E2 [findings 1, 2]: infection yes: Reachable tests can plausibly activate this changed behavior
+  E3 [findings 1, 2]: propagation yes: Complete propagation witness reaches state write: out.push(n + 2)
+  E4 [findings 1, 2]: observation yes: A related test observes a value or effect near the changed behavior
+  E5 [findings 1, 2]: discriminator weak: Discriminator unconfirmed: no assertion text references the changed expression
+  E6 [findings 1, 2]: local flow reaches state write: out.push(n + 2) (line 2)
+  E7 [findings 1, 2]: related test src/lib.rs:10 pushes_successor uses weak relational check oracle: assert!(!v.is_empty()); misses: assertion too weak to tell the old behavior from the new
+  E8 [findings 1, 2]: source function argument value n = 4 at line 12
+
+Finding 1: WARNING ./src/lib.rs:2
+  id: probe:src_lib.rs:call_deletion:6b4a38ac
+Changed
+  before: out.push(n + 1)
+  after:  out.push(n + 2)
+Change type
+  a line that makes a call changed
+  family: call_deletion
+  delta:  effect (changes a side effect)
+  owner:  src/lib.rs::fill
+  gap id (for scripts): gap:rust:src/lib.rs:fill:call_deletion:call_deletion:out.push_n+2
+Static exposure
+  weakly_exposed (warning, confidence 0.92)
+Evidence
+  shared evidence: E1, E2, E3, E4, E5, E6, E7, E8
+Weakness
+  - No strong discriminator was detected
+Next step
+  - Strengthen the related assertion so it discriminates the changed behavior
+Drill in:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/rust_free_fn_out_param_nonempty_assert_weak/input --diff <cwd>/fixtures/rust_free_fn_out_param_nonempty_assert_weak/diff.patch --mode fast probe:src_lib.rs:call_deletion:6b4a38ac
+  ripr context --root <cwd>/fixtures/rust_free_fn_out_param_nonempty_assert_weak/input --diff <cwd>/fixtures/rust_free_fn_out_param_nonempty_assert_weak/diff.patch --mode fast --at probe:src_lib.rs:call_deletion:6b4a38ac
+
+Finding 2: WARNING ./src/lib.rs:2
+  id: probe:src_lib.rs:side_effect:9560ed1d
+Changed
+  before: out.push(n + 1)
+  after:  out.push(n + 2)
+Change type
+  a side effect changed
+  family: side_effect
+  delta:  effect (changes a side effect)
+  owner:  src/lib.rs::fill
+  gap id (for scripts): gap:rust:src/lib.rs:fill:side_effect:side_effect:out.push_n+2
+Static exposure
+  weakly_exposed (warning, confidence 0.92)
+Evidence
+  shared evidence: E1, E2, E3, E4, E5, E6, E7, E8
+Weakness
+  - No strong discriminator was detected
+Next step
+  - Add a mock expectation, event receiver assertion, persisted-state check, or metric assertion for the changed effect
+Drill in:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/rust_free_fn_out_param_nonempty_assert_weak/input --diff <cwd>/fixtures/rust_free_fn_out_param_nonempty_assert_weak/diff.patch --mode fast probe:src_lib.rs:side_effect:9560ed1d
+  ripr context --root <cwd>/fixtures/rust_free_fn_out_param_nonempty_assert_weak/input --diff <cwd>/fixtures/rust_free_fn_out_param_nonempty_assert_weak/diff.patch --mode fast --at probe:src_lib.rs:side_effect:9560ed1d

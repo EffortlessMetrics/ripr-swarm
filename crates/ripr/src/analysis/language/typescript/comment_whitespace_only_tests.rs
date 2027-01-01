@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::typescript"))]
 use super::comment_whitespace_only::{
     is_trailing_comment_or_whitespace_only_change, multiline_construct_lines,
     reconstruct_old_source,

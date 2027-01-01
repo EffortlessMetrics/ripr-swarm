@@ -1,0 +1,21 @@
+{
+  "id": "typescript_case_call_dropped_changed_input",
+  "language": "typescript",
+  "tier": "pure",
+  "source_fixture": "fixtures/typescript_case_call_dropped_changed_input",
+  "vector": "string_input_the_dropped_call_changes",
+  "control": "must_stay_exposed",
+  "assertions": [
+    {
+      "type": "must_promote"
+    },
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "expected_class",
+      "class": "exposed"
+    }
+  ]
+}

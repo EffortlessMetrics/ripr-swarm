@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::typescript"))]
 //! Issue #7813: the one-hop alias initializer must not credit a member
 //! segment as an observation of a bare-call owner.
 //!

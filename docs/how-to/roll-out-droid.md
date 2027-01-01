@@ -150,7 +150,7 @@ Do not set `reasoning_effort` for this custom model.
 Use these pinned action refs until there is a deliberate update process:
 
 ```yaml
-actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
+actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
 EffortlessMetrics/droid-action-safe@7c1377ccbacddc95560d1570547a5baa51de01ec # based on Factory-AI/droid-action v5; raw debug artifact upload disabled
 ```
 
@@ -238,6 +238,10 @@ Also state:
 Start with three to five low-risk repositories that already use GitHub Actions,
 have enough PR traffic to test the setup, do not have unusual fork workflows,
 and are not release-critical that week.
+
+Steps 2 to 6 used the mention workflow (`droid.yml`), which is retired and no
+longer in this repository, so `@droid review` and `@droid security` comments do
+nothing today. Only step 7 can still be run.
 
 After merging each pilot rollout:
 

@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language_outcome"))]
 //! Repo-mode outcomes and the shared language aggregate (#6470).
 
 use super::*;

@@ -1,0 +1,9 @@
+[[extend]]
+id = "RIPR-SPEC-0238"
+tests = ["crates/ripr/src/analysis/language/python/static_limits/tests.rs::pytest_collection_controls_keep_their_own_diagnosis"]
+fixtures = ["fixtures/python_dunder_truthiness_pytest_config"]
+outputs = ["fixtures/python_dunder_truthiness_pytest_config/expected/human-full.txt"]
+code = [
+  "crates/ripr/src/analysis/language/python/static_limits.rs",
+  "crates/ripr/src/output/human/sections.rs",
+]

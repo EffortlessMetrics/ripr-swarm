@@ -127,7 +127,7 @@ pub(super) fn setup_receivers(
 }
 
 fn is_dotted_identifier_char(ch: char) -> bool {
-    ch == '_' || ch == '.' || ch.is_ascii_alphanumeric()
+    ch == '_' || ch == '.' || crate::analysis::is_name_letter(ch)
 }
 
 /// Whether `text` rebinds `path` on any line: a plain, augmented, annotated or
@@ -176,11 +176,11 @@ fn occurrences<'a>(text: &'a str, path: &'a str) -> impl Iterator<Item = usize> 
         let before_ok = text[..idx]
             .chars()
             .next_back()
-            .is_none_or(|ch| !(ch == '_' || ch == '.' || ch.is_ascii_alphanumeric()));
+            .is_none_or(|ch| !(ch == '_' || ch == '.' || crate::analysis::is_name_letter(ch)));
         let after_ok = text[idx + path.len()..]
             .chars()
             .next()
-            .is_none_or(|ch| !(ch == '_' || ch.is_ascii_alphanumeric()));
+            .is_none_or(|ch| !(ch == '_' || crate::analysis::is_name_letter(ch)));
         (before_ok && after_ok).then_some(idx)
     })
 }
@@ -222,31 +222,4 @@ fn assignment_eq(code: &str) -> Option<usize> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn assignment_forms_rebind_and_comparisons_do_not() {
-        let path = "self.stock";
-        for line in [
-            "self.stock = Stock(1)",
-            "self.stock += 1",
-            "self.stock: Stock = Stock(1)",
-            "self.stock, other = pair",
-            "for self.stock in items:",
-            "(self.stock := make())",
-        ] {
-            assert!(line_assigns_path(line, path), "{line}");
-        }
-        for line in [
-            "assert self.stock == 3",
-            "assert self.stock >= 3",
-            "self.assertEqual(self.stock.take(2), 3)",
-            "self.stock_other = 4",
-            "make(self.stock, n=1)",
-            "# self.stock = 1",
-        ] {
-            assert!(!line_assigns_path(line, path), "{line}");
-        }
-    }
-}
+mod tests;

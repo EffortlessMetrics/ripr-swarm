@@ -51,6 +51,7 @@
 use super::model::{ModulePathTarget, RustIndex};
 use crate::analysis::committed_source::{self, CommittedSourceRead};
 use crate::analysis::extract::mask_comments_and_strings;
+use rayon::prelude::*;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -132,13 +133,23 @@ impl<'index> InvisibleOwners<'index> {
             _ => return false,
         };
         let index = self.index;
-        for file in files {
+        // Only a file that spells the module name or the child's file name
+        // can hold a declaration to count. That substring test reads every
+        // source of the package for each asked child, so it runs on the
+        // rayon pool; the verdict is `true` only when every file passes, so
+        // the order the survivors are judged in cannot change it (#19064).
+        let spelling: Vec<PathBuf> = files
+            .into_par_iter()
+            .filter(|file| {
+                index.files.get(file).is_none_or(|facts| {
+                    facts.source.contains(name) || facts.source.contains(child_file_name)
+                })
+            })
+            .collect();
+        for file in spelling {
             let Some(facts) = index.files.get(&file) else {
                 return false;
             };
-            if !facts.source.contains(name) && !facts.source.contains(child_file_name) {
-                continue;
-            }
             let captured_modules = facts
                 .module_declarations
                 .iter()
@@ -193,13 +204,6 @@ impl<'index> InvisibleOwners<'index> {
     fn package_owners(&mut self, package: &Path) -> Option<PackageOwners> {
         let index = self.index;
         let root = self.workspace_root;
-        let missing = committed_source::committed_workspace_paths_missing_on_disk(root);
-        if missing
-            .iter()
-            .any(|path| Path::new(path).starts_with(package))
-        {
-            return None;
-        }
         if self.indexed_by_package.is_none() {
             let mut grouped: BTreeMap<PathBuf, Vec<PathBuf>> = BTreeMap::new();
             for file in index.files.keys() {
@@ -359,7 +363,7 @@ fn hidden_entries(workspace_root: &Path, package: &Path) -> Option<Vec<(PathBuf,
     let mut hidden = Vec::new();
     let mut stack = vec![(package.to_path_buf(), 0usize)];
     while let Some((directory, depth)) = stack.pop() {
-        for entry in std::fs::read_dir(workspace_root.join(&directory)).ok()? {
+        for entry in committed_source::read_dir_at(&workspace_root.join(&directory)).ok()? {
             let entry = entry.ok()?;
             let name = entry.file_name().into_string().ok()?;
             let kind = entry.file_type().ok()?;
@@ -469,13 +473,13 @@ fn hidden_leaf_is_inert(workspace_root: &Path, package: &Path, target: &Path) ->
     let mut cursor = package.to_path_buf();
     for component in below.components() {
         cursor.push(component);
-        let regular = std::fs::symlink_metadata(workspace_root.join(&cursor)).is_ok_and(|meta| {
-            if cursor == target {
-                meta.is_file()
-            } else {
-                meta.is_dir()
-            }
-        });
+        let path = workspace_root.join(&cursor);
+        let regular = match std::fs::symlink_metadata(&path) {
+            Ok(meta) if cursor == target => meta.is_file(),
+            Ok(meta) => meta.is_dir(),
+            Err(_) if cursor == target => committed_source::is_file_at(&path),
+            Err(_) => committed_source::is_dir_at(&path),
+        };
         if !regular {
             return false;
         }
@@ -565,7 +569,7 @@ fn record_declarations(source: &str, text: &mut FileText) -> Option<()> {
     }
     let masked = mask_comments_and_strings(source);
     let bytes = masked.as_bytes();
-    let ident = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_';
+    let ident = |byte: u8| (byte.is_ascii_alphanumeric() || !byte.is_ascii()) || byte == b'_';
     for (at, _) in masked.match_indices("mod") {
         if at > 0 && ident(bytes[at - 1]) {
             continue;
@@ -662,117 +666,4 @@ fn record_declarations(source: &str, text: &mut FileText) -> Option<()> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn record(source: &str) -> Option<FileText> {
-        file_text(source)
-    }
-
-    #[test]
-    fn counts_out_of_line_declarations_and_path_literals() -> Result<(), String> {
-        let text = record(
-            "#[cfg(kani)] mod proofs; mod helpers;\n// mod proofs;\nconst S: &str = \"mod proofs;\";\nmod inline { mod proofs; }\n#[path = \"dir/proofs.rs\"]\nmod renamed;\n",
-        )
-        .ok_or("plain declarations are accountable")?;
-        assert_eq!(text.out_of_line_modules.get("proofs"), Some(&2));
-        assert_eq!(text.out_of_line_modules.get("helpers"), Some(&1));
-        assert_eq!(text.out_of_line_modules.get("renamed"), Some(&1));
-        assert_eq!(text.out_of_line_modules.get("inline"), None);
-        assert_eq!(text.path_file_names.get("proofs.rs"), Some(&1));
-        Ok(())
-    }
-
-    #[test]
-    fn unaccountable_shapes_fail_closed() {
-        assert!(record("macro_rules! m { ($n:ident) => { mod $n; } }\n").is_none());
-        assert!(record("#[cfg_attr(kani, path = \"proofs.rs\")]\nmod proofs;\n").is_none());
-        assert!(record("#[path = concat!(\"a\", \".rs\")]\nmod proofs;\n").is_none());
-        assert!(record("fn module_path() {}\nlet path = 1;\n").is_some());
-        assert!(
-            record("fn f(p: &str) -> String { format!(\"{path}\", path = p) }\n").is_some(),
-            "a named format argument is not a cfg_attr path"
-        );
-    }
-
-    #[test]
-    fn hidden_entries_are_reached_by_location_and_literal() -> Result<(), String> {
-        let hidden = vec![
-            (PathBuf::from("p/src/app"), "fixtures".to_string()),
-            (PathBuf::from("p/src"), "alias".to_string()),
-        ];
-        let reaches = |file: &str, source: &str| -> Result<bool, String> {
-            let text = record(source).ok_or("fixture text is accountable")?;
-            // Refused, or not followable: no capture is offered here.
-            Ok(
-                reaches_hidden_entry(Path::new("p"), Path::new(file), &text, None, &hidden)
-                    .is_none(),
-            )
-        };
-        // `mod <name>` reaches a hidden entry at or below the file's directory.
-        assert!(reaches("p/src/lib.rs", "mod alias;\n")?);
-        assert!(reaches("p/src/lib.rs", "mod a { mod fixtures; }\n")?);
-        assert!(reaches("p/src/app/mod.rs", "pub mod r#fixtures;\n")?);
-        // A same-named module elsewhere resolves away from the hidden entry.
-        assert!(!reaches("p/src/other/mod.rs", "mod fixtures;\n")?);
-        assert!(!reaches("p/src/lib.rs", "mod helpers;\n")?);
-        // `#[path]` literals: a hidden component, a non-`.rs` target, an
-        // absolute path or one leaving the package all refuse.
-        assert!(reaches(
-            "p/tests/t.rs",
-            "#[path = \"../src/app/fixtures/x.rs\"]\nmod x;\n"
-        )?);
-        assert!(reaches(
-            "p/src/lib.rs",
-            "#[path = \"inner\"]\nmod inner { mod x; }\n"
-        )?);
-        assert!(reaches(
-            "p/src/lib.rs",
-            "#[path = \"/etc/x.rs\"]\nmod x;\n"
-        )?);
-        assert!(reaches(
-            "p/src/lib.rs",
-            "#[path = \"../../q/x.rs\"]\nmod x;\n"
-        )?);
-        assert!(!reaches(
-            "p/src/lib.rs",
-            "#[path = \"inner/x.rs\"]\nmod x;\n"
-        )?);
-        // `..` after a hidden component folds lexically but resolves through
-        // the link: refused even when captured.
-        let source = "#[path = \"alias/../app/x.rs\"]\nmod x;\n";
-        let text = record(source).ok_or("fixture text is accountable")?;
-        let captured = ["alias/../app/x.rs".to_string()];
-        assert_eq!(
-            reaches_hidden_entry(
-                Path::new("p"),
-                Path::new("p/src/lib.rs"),
-                &text,
-                Some(&captured),
-                &hidden,
-            ),
-            None
-        );
-        assert!(has_include_macro("include!(\"y.rs\");\n"));
-        assert!(has_include_macro("core::include ! (\"y.rs\");\n"));
-        assert!(!has_include_macro(
-            "let s = include_str!(\"y.txt\"); // include!(x)\n"
-        ));
-        // A captured literal into a hidden directory resolves exactly and is
-        // handed to the leaf check instead of refusing.
-        let source = "#[path = \"../src/app/fixtures/x.rs\"]\nmod x;\n";
-        let text = record(source).ok_or("fixture text is accountable")?;
-        let captured = ["../src/app/fixtures/x.rs".to_string()];
-        assert_eq!(
-            reaches_hidden_entry(
-                Path::new("p"),
-                Path::new("p/tests/t.rs"),
-                &text,
-                Some(&captured),
-                &hidden,
-            ),
-            Some(vec![PathBuf::from("p/src/app/fixtures/x.rs")])
-        );
-        Ok(())
-    }
-}
+mod tests;

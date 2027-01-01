@@ -1,0 +1,3 @@
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = ["crates/ripr/src/analysis/language/typescript/tests/literal_container_tests.rs::prototype_setters_stay_dynamic_even_in_flat_expected_objects"]

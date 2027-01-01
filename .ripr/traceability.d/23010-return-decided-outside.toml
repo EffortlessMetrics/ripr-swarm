@@ -1,0 +1,11 @@
+# Registers the outside-decided return proof (#23010) under RIPR-SPEC-0243.
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/tests/outside_guard_tests.rs::an_assertion_after_a_return_decided_outside_the_test_is_not_credited",
+  "crates/ripr/src/analysis/language/typescript/tests/outside_guard_tests.rs::an_assertion_that_runs_keeps_its_credit",
+  "crates/ripr/src/analysis/language/typescript/environment_gate/tests.rs::a_return_decided_outside_the_test_ends_it",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/environment_gate/outside.rs::decides_from_outside",
+]

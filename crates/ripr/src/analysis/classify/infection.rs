@@ -1,17 +1,30 @@
-use super::super::rust_index::{FunctionSummary, TestSummary, extract_literals};
+use super::super::rust_index::{FunctionSummary, RustIndex, TestSummary, extract_literals};
 use super::activation::{
-    boundary_constant_operand_name, comparison_operands, has_observed_boundary_equality,
-    is_computed_value_expression, list_or_unknown, owner_input_values, returned_comparison_view,
+    MovedConstantRows, OperatorEditRows, boundary_constant_operand_name, comparison_operands,
+    definite_unread_argument_reason, has_observed_boundary_equality, is_computed_value_expression,
+    list_or_unknown, operator_edit_rows_at_equality, owner_input_values, returned_comparison_view,
 };
 use super::owner_pin::short_circuit::ShortCircuitTail;
 use crate::analysis::extract::mask_comments_and_strings;
 use crate::analysis::probes::same_connectives;
+use crate::analysis::test_grip_evidence::FoldHelpers;
 use crate::domain::*;
 use crate::value_origins::LocatedActivationEvidence as ActivationEvidence;
 #[cfg(test)]
 use crate::value_origins::LocatedValueFact as ValueFact;
 use ra_ap_syntax::{AstNode, ast};
 use std::collections::BTreeMap;
+
+/// The phrase that marks the infection summary of an operator edit whose two
+/// operators agree at equality and that no related input row tells apart
+/// (#18641); [`is_operator_edit_agreeing_at_equality`] reads it back.
+const AGREES_AT_EQUALITY: &str = "agree when their operands are equal, so a test input at that boundary does not reach this edit";
+
+/// Whether an infection stage is the #18641 operator-edit reading, which
+/// the literal-input baseline check may still sharpen to a weak gap.
+pub(in crate::analysis) fn is_operator_edit_agreeing_at_equality(stage: &StageEvidence) -> bool {
+    stage.state == StageState::Unknown && stage.summary.contains(AGREES_AT_EQUALITY)
+}
 
 /// #7970: whether ripr can show that no related test input evaluates the
 /// changed operands of a pure `&&`/`||` predicate. Each run is the literal
@@ -128,8 +141,8 @@ fn owner_literal_runs(
         let name = name.trim();
         if name.is_empty()
             || !name
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+                .chars()
+                .all(|ch| crate::analysis::name_letter::is_settled_name_letter(ch) || ch == '_')
         {
             return None;
         }
@@ -571,7 +584,7 @@ fn closes_at_end(rest: &str) -> bool {
 }
 
 fn is_ident_byte(byte: u8) -> bool {
-    byte.is_ascii_alphanumeric() || byte == b'_'
+    (byte.is_ascii_alphanumeric() || !byte.is_ascii()) || byte == b'_'
 }
 
 /// Byte offsets of each `name(` call-shaped use of `name` in `text`.
@@ -685,16 +698,41 @@ pub(in crate::analysis) fn infection_evidence_with_boundary_input(
         related_tests,
         activation,
         unresolved_boundary,
-        OwnerInputs::default(),
+        OwnerInputs {
+            integer_names_rebound: false,
+            owner: None,
+            literal_length_boundary: None,
+            slice_counter_boundary: None,
+            unary_tail: None,
+            literal_condition: None,
+            owner_file_source: None,
+            receiver_discriminants: None,
+            receiver_constructors: None,
+            fold_helpers: None,
+            moved_constant: None,
+            index: &crate::analysis::RustIndex::default(),
+            old_owner: None,
+        },
         true,
-        false,
+        InputAssertionRebinding::default(),
     )
+}
+
+/// Whether assertion tokens may name a replacement macro. Only readings
+/// that withhold credit follow a macro-use module to its indexed definition.
+#[derive(Clone, Copy, Default)]
+pub(in crate::analysis) struct InputAssertionRebinding {
+    /// A matching site, including an unexamined macro-use declaration.
+    pub(in crate::analysis) possible: bool,
+    /// A matching site remains after examining indexed macro-use modules.
+    pub(in crate::analysis) after_module_resolution: bool,
 }
 
 /// The changed owner and the literal byte-length read of its boundary, which
 /// travel together: both come from the owner's own source.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy)]
 pub(in crate::analysis) struct OwnerInputs<'a> {
+    pub(in crate::analysis) integer_names_rebound: bool,
     pub(in crate::analysis) owner: Option<&'a FunctionSummary>,
     pub(in crate::analysis) literal_length_boundary:
         Option<&'a super::literal_length_boundary::LiteralLengthBoundary>,
@@ -703,6 +741,289 @@ pub(in crate::analysis) struct OwnerInputs<'a> {
     /// #14815: the owner's whole tail gained or lost a prefix `-`/`!`, with
     /// the base-side owner text the diff establishes.
     pub(in crate::analysis) unary_tail: Option<&'a super::UnaryTailChange>,
+    /// #14816: one `if` condition replaced by a bool literal, with the
+    /// base-side owner text the diff establishes.
+    pub(in crate::analysis) literal_condition: Option<&'a super::LiteralConditionChange>,
+    /// #18353: the helper functions the owner calls that the invisibility
+    /// fold may evaluate; `None` folds no call.
+    pub(in crate::analysis) fold_helpers: Option<&'a FoldHelpers>,
+    /// #17347: where the file holding the owner is indexed, read only for
+    /// the module integer consts its body names, with the new-side lines the
+    /// diff adds or removes in it. `None` when either is not at hand.
+    pub(in crate::analysis) owner_file_source: Option<OwnerFileSource<'a>>,
+    /// #17347: the declared discriminants of the owner's fieldless self
+    /// enum, when the owner casts its receiver and they are established.
+    pub(in crate::analysis) receiver_discriminants:
+        Option<&'a crate::analysis::test_grip_evidence::ReceiverDiscriminants>,
+    /// #18865: the constructors of the owner's tuple-struct self type, when
+    /// the owner reads a receiver field and they are established.
+    pub(in crate::analysis) receiver_constructors:
+        Option<&'a crate::analysis::test_grip_evidence::ReceiverConstructors>,
+    /// #20541/#20914: a constant the comparison names whose declaration the
+    /// same diff moves, read with each version's own value per test row.
+    pub(in crate::analysis) moved_constant: Option<&'a super::MovedConstant>,
+    pub(in crate::analysis) index: &'a crate::analysis::RustIndex,
+    /// #19793: the owner's whole text before the diff, when the diff changes
+    /// more than the probe's line and shows every old line.
+    pub(in crate::analysis) old_owner: Option<&'a str>,
+}
+
+/// #17347: the owner's indexed file, read lazily. The index read is traced
+/// and budgeted per probe (`check_work_budget`), so the module-const reading
+/// fetches the source only once the owner body names a candidate const.
+#[derive(Clone, Copy)]
+pub(in crate::analysis) struct OwnerFileSource<'a> {
+    pub(in crate::analysis) index: &'a crate::analysis::RustIndex,
+    pub(in crate::analysis) path: &'a std::path::Path,
+    pub(in crate::analysis) changed_lines: &'a [usize],
+}
+
+impl<'a> OwnerFileSource<'a> {
+    fn source(self) -> Option<&'a str> {
+        let file = self.index.files().get(self.path)?;
+        Some(&*file.data().source)
+    }
+}
+
+const RSTEST_FIXTURE_INPUT: &str = "A related test passes the rstest fixture";
+const UNREAD_BOUNDARY_LITERAL: &str = "A related test passes the changed boundary literal [";
+
+/// Whether `infect` is an [`opaque_boundary_input`] reading (#15343,
+/// #15344): its summary already names why the input is unknown, so a
+/// generic "no detected boundary input" line would contradict it. The same
+/// holds when a related test passes the boundary character inside a text
+/// (#5305).
+pub(super) fn is_opaque_boundary_input(infect: &StageEvidence) -> bool {
+    infect.state == StageState::Unknown
+        && (infect.summary.starts_with(RSTEST_FIXTURE_INPUT)
+            || infect.summary.starts_with(UNREAD_BOUNDARY_LITERAL)
+            || infect
+                .summary
+                .contains(super::text_boundary::TEXT_HOLDS_BOUNDARY))
+}
+
+/// Why a related test's input to `owner` is unreadable when no boundary
+/// input was found: a boundary literal passed to a macro whose expansion
+/// ripr does not read (a test-local wrapper such as `check!(100, 0)` may
+/// pass it to the owner, #15344), or an owner call fed by an rstest
+/// fixture parameter, whose value the `#[fixture]` supplies (#15343).
+fn opaque_boundary_input(
+    related_tests: &[&TestSummary],
+    owner: &str,
+    probe_literals: &[String],
+) -> Option<String> {
+    for test in related_tests {
+        // Only a macro the test itself defines: any other unread macro
+        // (`info!`, `assert_that!`) is no evidence that its arguments feed
+        // the owner.
+        let unread = unread_macro_arguments(&test.body);
+        for (name, _, arguments) in &unread {
+            if !local_macro_calls(&test.body, name, owner) {
+                continue;
+            }
+            let literals = extract_literals(arguments);
+            if let Some(boundary) = probe_literals
+                .iter()
+                .find(|literal| literals.contains(literal))
+            {
+                return Some(format!(
+                    "{UNREAD_BOUNDARY_LITERAL}{boundary}] to `{name}!`, whose expansion ripr does not read, so whether it reaches the changed owner as an input is unknown"
+                ));
+            }
+        }
+        // A same-file wrapper macro's spliced expansion (#9122) shows the
+        // owner call in the body text, but activation does not read its
+        // arguments as owner inputs. An owner call the call facts hold with
+        // the boundary is one activation saw and declined (an ignored test,
+        // another receiver), so its reason stands.
+        let declined = test
+            .calls
+            .iter()
+            .filter(|call| call.name == owner)
+            .flat_map(|call| call_arguments(call.text.as_ref(), owner))
+            .flat_map(|arguments| extract_literals(&arguments))
+            .any(|literal| probe_literals.contains(&literal));
+        if declined {
+            continue;
+        }
+        // An owner call inside an unread macro's arguments is no evidence
+        // of an input: the macro may discard it (`discard!(pick(100))`,
+        // which call extraction masks), and a local macro that does pass
+        // its arguments to the owner was read above.
+        let mut last_end = 0;
+        let outermost = unread
+            .iter()
+            .map(|(_, range, _)| range.clone())
+            .filter(|range| {
+                let keep = range.start >= last_end
+                    && test.body.is_char_boundary(range.start)
+                    && test.body.is_char_boundary(range.end);
+                if keep {
+                    last_end = range.end;
+                }
+                keep
+            })
+            .collect::<Vec<_>>();
+        let outside_macros =
+            crate::analysis::extract::property_macros::mask_evidence_ranges(&test.body, outermost);
+        if let Some(boundary) = call_arguments(&outside_macros, owner)
+            .iter()
+            .flat_map(|arguments| extract_literals(arguments))
+            .find(|literal| probe_literals.contains(literal))
+        {
+            return Some(format!(
+                "{UNREAD_BOUNDARY_LITERAL}{boundary}] to `{owner}` in a form ripr does not read as an owner input (for example a wrapper macro's expansion), so whether it activates the change is unknown"
+            ));
+        }
+        let fixtures = crate::analysis::value_resolution::rstest_fixture_parameters(test);
+        if fixtures.is_empty() {
+            continue;
+        }
+        for call in test.calls.iter().filter(|call| call.name == owner) {
+            // Only an owner call whose arguments are all unread: beside a
+            // visible literal (`pick(&ctx, 50)`) the fixture may fill another
+            // parameter, so the readable input's gap stands.
+            if let Some(fixture) = fixtures.iter().find(|fixture| {
+                call_arguments(call.text.as_ref(), owner)
+                    .iter()
+                    .any(|arguments| {
+                        extract_literals(arguments).is_empty()
+                            && super::activation::free_identifiers(arguments).contains(fixture)
+                    })
+            }) {
+                return Some(format!(
+                    "{RSTEST_FIXTURE_INPUT} `{fixture}` to `{owner}`; ripr does not read the fixture's value, so whether it sits on the changed boundary [{}] is unknown",
+                    list_or_unknown(probe_literals)
+                ));
+            }
+        }
+    }
+    None
+}
+
+/// The argument text of each invocation in `body` of a macro other than the
+/// standard ones ripr reads ([`super::activation::READ_MACROS`]) and
+/// `macro_rules!`, with its byte range in `body`; comments and strings are
+/// masked for the scan.
+fn unread_macro_arguments(body: &str) -> Vec<(String, std::ops::Range<usize>, String)> {
+    let masked = mask_comments_and_strings(body);
+    let bytes = masked.as_bytes();
+    let mut out = Vec::new();
+    for (bang, _) in masked.match_indices('!') {
+        let Some(open) = bytes[bang + 1..]
+            .iter()
+            .position(|byte| !byte.is_ascii_whitespace())
+            .map(|skip| bang + 1 + skip)
+            .filter(|open| matches!(bytes[*open], b'(' | b'[' | b'{'))
+        else {
+            continue;
+        };
+        let name_end = masked[..bang].trim_end().len();
+        let name_start = masked[..name_end]
+            .char_indices()
+            .rev()
+            .find(|(_, ch)| !(crate::analysis::is_name_letter(ch) || *ch == '_'))
+            .map_or(0, |(index, ch)| index + ch.len_utf8());
+        let name = &masked[name_start..name_end];
+        if name.is_empty()
+            || RUST_KEYWORDS.contains(&name)
+            || name == "macro_rules"
+            || super::activation::READ_MACROS.contains(&name)
+        {
+            continue;
+        }
+        let Some(close) = balanced_close(bytes, open) else {
+            continue;
+        };
+        if let Some(arguments) = body.get(open + 1..close) {
+            out.push((name.to_string(), open + 1..close, arguments.to_string()));
+        }
+    }
+    out
+}
+
+/// Keywords that can precede a `!` negation (`if !(a == b)`).
+const RUST_KEYWORDS: &[&str] = &[
+    "if", "while", "match", "return", "in", "let", "else", "loop", "break", "yield", "move",
+];
+
+/// Whether `body` holds a `macro_rules! name` definition whose rules call
+/// `owner`: a local macro that never calls it (`approx!(pick(50), 100)`)
+/// cannot pass the boundary to the owner, so its literals stay expected
+/// values.
+fn local_macro_calls(body: &str, name: &str, owner: &str) -> bool {
+    let masked = mask_comments_and_strings(body);
+    let bytes = masked.as_bytes();
+    masked.match_indices("macro_rules").any(|(at, _)| {
+        let after = at + "macro_rules".len();
+        let rest = masked[after..].trim_start();
+        let Some(rest) = rest.strip_prefix('!').map(str::trim_start) else {
+            return false;
+        };
+        let Some(tail) = rest.strip_prefix(name) else {
+            return false;
+        };
+        if tail
+            .chars()
+            .next()
+            .is_some_and(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
+        {
+            return false;
+        }
+        let tail_at = masked.len() - tail.len();
+        let Some(open) = bytes[tail_at..]
+            .iter()
+            .position(|byte| !byte.is_ascii_whitespace())
+            .map(|skip| tail_at + skip)
+            .filter(|open| matches!(bytes[*open], b'(' | b'[' | b'{'))
+        else {
+            return false;
+        };
+        balanced_close(bytes, open)
+            .and_then(|close| body.get(open + 1..close))
+            .is_some_and(|rules| !call_arguments(rules, owner).is_empty())
+    })
+}
+
+/// Offset of the delimiter closing the one at `open` in masked text.
+fn balanced_close(bytes: &[u8], open: usize) -> Option<usize> {
+    let mut depth = 0usize;
+    for (offset, byte) in bytes.iter().enumerate().skip(open) {
+        match byte {
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' | b'}' => {
+                depth = depth.checked_sub(1)?;
+                if depth == 0 {
+                    return Some(offset);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// The argument text of each `owner(..)` call in `text`.
+fn call_arguments(text: &str, owner: &str) -> Vec<String> {
+    let masked = mask_comments_and_strings(text);
+    let bytes = masked.as_bytes();
+    let is_word = |byte: u8| (byte.is_ascii_alphanumeric() || !byte.is_ascii()) || byte == b'_';
+    masked
+        .match_indices(owner)
+        .filter_map(|(at, _)| {
+            let end = at + owner.len();
+            if at > 0 && is_word(bytes[at - 1]) {
+                return None;
+            }
+            let open = bytes[end..]
+                .iter()
+                .position(|byte| !byte.is_ascii_whitespace())
+                .map(|skip| end + skip)
+                .filter(|open| bytes[*open] == b'(')?;
+            let close = balanced_close(bytes, open)?;
+            text.get(open + 1..close).map(str::to_string)
+        })
+        .collect()
 }
 
 /// [`infection_evidence_with_boundary_input`] given the changed owner, which
@@ -712,7 +1033,7 @@ pub(in crate::analysis) struct OwnerInputs<'a> {
 /// (`owner_has_other_callers`: a wrapper or helper may feed it other inputs),
 /// that reading declines. The truth-table reading (#6488) also declines when
 /// the workspace rebinds `assert`, `assert_eq` or `assert_ne`
-/// (`assertion_macros_rebound`, #10386): it trusts those names to compare, and
+/// (#10386): it trusts those names to compare, and
 /// a shadowing `macro_rules!` compares nothing.
 pub(in crate::analysis) fn infection_evidence_for_owner(
     probe: &Probe,
@@ -721,13 +1042,22 @@ pub(in crate::analysis) fn infection_evidence_for_owner(
     unresolved_boundary: Option<&str>,
     owner_inputs: OwnerInputs<'_>,
     owner_has_other_callers: bool,
-    assertion_macros_rebound: bool,
+    assertion_rebinding: InputAssertionRebinding,
 ) -> StageEvidence {
     let OwnerInputs {
+        integer_names_rebound,
         owner,
         literal_length_boundary,
         slice_counter_boundary,
         unary_tail,
+        literal_condition,
+        fold_helpers,
+        owner_file_source,
+        receiver_discriminants,
+        receiver_constructors,
+        moved_constant,
+        index,
+        old_owner,
     } = owner_inputs;
     // A returned bare comparison with a resolved missing boundary
     // discriminator reads the predicate lens's gap, never a better reading:
@@ -764,7 +1094,7 @@ pub(in crate::analysis) fn infection_evidence_for_owner(
             unresolved_boundary,
             owner_inputs,
             owner_has_other_callers,
-            assertion_macros_rebound,
+            assertion_rebinding,
         );
         let directly_calls_owner = owner.is_some_and(|owner| {
             related_tests
@@ -796,7 +1126,18 @@ pub(in crate::analysis) fn infection_evidence_for_owner(
     }
     match probe.family {
         ProbeFamily::Predicate => {
-            let probe_literals = boundary_literals(&probe.expression);
+            let probe_literals = changed_boundary_literals(
+                &probe.expression,
+                probe.before.as_deref(),
+                |new, old| {
+                    super::activation::moved_limit_inputs(new, old, probe, owner?, related_tests)
+                },
+                |condition| {
+                    owner.map_or_else(Vec::new, |owner| {
+                        super::activation::constant_boundary_literals(condition, owner, index)
+                    })
+                },
+            );
             // #11519: a predicate that spells no literal can still compare
             // against a local whose live initializer does
             // (`val >= surrogate_start` after `let surrogate_start =
@@ -829,6 +1170,14 @@ pub(in crate::analysis) fn infection_evidence_for_owner(
                 .into_iter()
                 .flat_map(extract_literals)
                 .collect::<Vec<_>>();
+            // `1_500` and `1500` are one input.
+            let plain = input_literals.iter().filter(|literal| {
+                literal.contains('_') && literal.starts_with(|ch: char| ch.is_ascii_digit())
+            });
+            let plain = plain
+                .map(|literal| literal.replace('_', ""))
+                .collect::<Vec<_>>();
+            input_literals.extend(plain);
             input_literals.sort();
             input_literals.dedup();
             let boundary_input_literals = probe_literals
@@ -852,6 +1201,49 @@ pub(in crate::analysis) fn infection_evidence_for_owner(
                     StageState::Unknown,
                     Confidence::Low,
                     "No tests were found, so activation/infection cannot be estimated",
+                )
+            } else if let Some((owner, change)) = owner.zip(literal_condition) {
+                literal_condition_infection(
+                    owner,
+                    change,
+                    related_tests,
+                    owner_has_other_callers,
+                    assertion_rebinding.possible,
+                    index,
+                )
+            } else if changed_operands.is_none()
+                && !owner_has_other_callers
+                && !assertion_rebinding.possible
+                && let Some(owner) = owner
+                && moved_constant.is_some_and(|moved| {
+                    matches!(
+                        moved.row_reading(probe, owner, related_tests),
+                        MovedConstantRows::Separates
+                    )
+                })
+            {
+                StageEvidence::new(
+                    StageState::Yes,
+                    Confidence::Medium,
+                    format!(
+                        "A related test input evaluates `{}` with the old constant value and `{}` with the new constant value differently",
+                        probe.before.as_deref().unwrap_or_default().trim(),
+                        probe.expression.trim(),
+                    ),
+                )
+            } else if !assertion_rebinding.possible
+                && let Some(call) = owner.and_then(|owner| {
+                    call_that_reaches_the_edit(probe, owner, related_tests, index)
+                })
+            {
+                StageEvidence::new(
+                    StageState::Yes,
+                    Confidence::Medium,
+                    format!(
+                        "`{}` and `{}` give different answers at `{call}`, which a related test calls",
+                        probe.before.as_deref().unwrap_or_default().trim(),
+                        probe.expression.trim()
+                    ),
                 )
             } else if activation
                 .missing_discriminators
@@ -890,6 +1282,38 @@ pub(in crate::analysis) fn infection_evidence_for_owner(
                         probe.expression.trim()
                     ),
                 )
+            } else if let Some(OperatorEditRows::Unseparated) = owner
+                .filter(|_| {
+                    changed_operands.is_none()
+                        && (has_observed_boundary_equality(activation)
+                            || !boundary_input_literals.is_empty())
+                })
+                .and_then(|owner| operator_edit_rows_at_equality(probe, owner, related_tests))
+            {
+                // #18641: `==` to `<=` (or `<` to `!=`, ...) gives the same
+                // result when the operands are equal, so an input at the
+                // boundary does not reach the edit. Only a row on which the
+                // two comparisons differ would; none is read.
+                StageEvidence::new(
+                    StageState::Unknown,
+                    Confidence::Low,
+                    format!(
+                        "`{}` and `{}` {AGREES_AT_EQUALITY}, and ripr reads no related test input on which they differ; activation/infection is unknown",
+                        probe.before.as_deref().unwrap_or_default().trim(),
+                        probe.expression.trim()
+                    ),
+                )
+            } else if changed_operands.is_none()
+                && (has_observed_boundary_equality(activation)
+                    || !boundary_input_literals.is_empty())
+                && let Some(edit) = owner.and_then(|owner| {
+                    compared_operand::unseparated_edit(probe, owner, related_tests)
+                })
+            {
+                // #21230: `p.b > 5` changed to `p.a > 5` is not an edit at
+                // the boundary, so an input of `a: 5` does not show that the
+                // versions differ.
+                StageEvidence::new(StageState::Unknown, Confidence::Low, edit.summary())
             } else if changed_operands.is_none() && has_observed_boundary_equality(activation) {
                 StageEvidence::new(
                     StageState::Yes,
@@ -900,7 +1324,7 @@ pub(in crate::analysis) fn infection_evidence_for_owner(
                 && changed_operands.is_none()
                 && unresolved_boundary.is_none()
                 && !owner_has_other_callers
-                && !assertion_macros_rebound
+                && !assertion_rebinding.possible
                 && owner.is_some_and(|owner| {
                     boolean_truth_table_is_exercised(probe, activation, related_tests, owner)
                 })
@@ -923,7 +1347,7 @@ pub(in crate::analysis) fn infection_evidence_for_owner(
                 // A rebound assertion macro may discard the owner call whose
                 // argument is read below (#10386), as the truth-table branch
                 // above also declines.
-                .filter(|()| !owner_has_other_callers && !assertion_macros_rebound)
+                .filter(|()| !owner_has_other_callers && !assertion_rebinding.possible)
                 .and(owner)
                 .and_then(|owner| added_equality_arm_input(probe, activation, owner))
             {
@@ -942,6 +1366,22 @@ pub(in crate::analysis) fn infection_evidence_for_owner(
                         literal.1.label()
                     ),
                 )
+            } else if let Some(summary) = unresolved_boundary
+                .is_none()
+                .then_some(())
+                .filter(|()| probe_literals.is_empty())
+                .and(owner)
+                .and_then(|owner| {
+                    entered_guard_constant_boundary_summary(probe, owner, related_tests, index)
+                })
+            {
+                // #20535: a guard on a pure insertion (every line of a
+                // whole-tree check) names no missing input once a test
+                // input enters it (#12414), which left a constant bound with
+                // no reading here. Its value is the one that entry was
+                // decided with, and every related call passes the guarded
+                // parameter a readable integer that is not that value.
+                StageEvidence::new(StageState::Weak, Confidence::Medium, summary)
             } else if probe_literals.is_empty() {
                 StageEvidence::new(
                     StageState::Unknown,
@@ -987,6 +1427,13 @@ pub(in crate::analysis) fn infection_evidence_for_owner(
                         list_or_unknown(&boundary_input_literals)
                     ),
                 )
+            } else if let Some(opaque) = owner.and_then(|owner| {
+                opaque_boundary_input(related_tests, &owner.name, &probe_literals)
+            }) {
+                // #15343, #15344: the boundary may reach the owner through an
+                // input ripr does not read, so calling it absent (or an
+                // expected value) would be a wrong actionable gap.
+                StageEvidence::new(StageState::Unknown, Confidence::Low, opaque)
             } else if !boundary_oracle_only_literals.is_empty() {
                 StageEvidence::new(
                     StageState::Weak,
@@ -1070,21 +1517,59 @@ pub(in crate::analysis) fn infection_evidence_for_owner(
             } else if let Some(reason) = owner
                 .zip(probe.before.as_deref())
                 .filter(|_| {
-                    matches!(probe.family, ProbeFamily::ReturnValue)
+                    // #20262: a changed struct-literal field is the same
+                    // change to the returned value.
+                    matches!(
+                        probe.family,
+                        ProbeFamily::ReturnValue | ProbeFamily::FieldConstruction
+                    ) && !integer_names_rebound
                         && !owner_has_other_callers
-                        && !assertion_macros_rebound
+                        && !assertion_rebinding.after_module_resolution
                 })
                 .and_then(|(owner, before)| {
-                    crate::analysis::test_grip_evidence::change_is_invisible_to_every_assertion(
+                    crate::analysis::test_grip_evidence::change_is_invisible_at_receiver(
                         owner,
                         before,
                         &probe.expression,
                         related_tests,
+                        crate::analysis::test_grip_evidence::ReceiverReadings {
+                            discriminants: receiver_discriminants,
+                            constructors: receiver_constructors,
+                            helpers: fold_helpers,
+                            old_owner,
+                        },
+                        !integer_names_rebound,
+                        Some(index),
                     )
+                    .or_else(|| {
+                        // #17347: the same reading once the module integer
+                        // consts the owner names are read as their literals.
+                        let file = owner_file_source?;
+                        crate::analysis::test_grip_evidence::change_is_invisible_with_module_constants(
+                            owner,
+                            (before, &probe.expression, old_owner),
+                            related_tests,
+                            || file.source(),
+                            file.changed_lines,
+                            !integer_names_rebound,
+                            Some(index),
+                        )
+                    })
+                    .or_else(|| {
+                        // #20337: the owner hands its literals to std methods
+                        // or `format!`, which the integer fold does not read.
+                        crate::analysis::test_grip_evidence::std_call_change_is_invisible(
+                            owner,
+                            (before, &probe.expression),
+                            related_tests,
+                            |path| Some(&*index.files().get(path)?.data().source),
+                        )
+                        .then_some(crate::analysis::test_grip_evidence::InvisibilityReason::SameValueAtEveryAssertedInput)
+                    })
                 })
             {
                 // #8659: every related test fails to tell the changed
-                // expression from its baseline. `assertion_macros_rebound`
+                // expression from its baseline. A possible assertion binding
                 // withholds the reading (#10920 review): both reasons read
                 // assertion macros and comparison tokens by name, and a
                 // rebound `assert!` may compare nothing — or check an exact
@@ -1100,6 +1585,9 @@ pub(in crate::analysis) fn infection_evidence_for_owner(
                             "Every related test calls the owner with literal inputs at which the changed expression and its baseline evaluate to the same value, so no test input reaches a difference",
                         )
                     }
+                    crate::analysis::test_grip_evidence::InvisibilityReason::BoundMultiplierInput { every_input_zero } => {
+                        crate::analysis::test_grip_evidence::InvisibilityReason::bound_multiplier_stage(every_input_zero)
+                    }
                     crate::analysis::test_grip_evidence::InvisibilityReason::RelationalTruthUnchanged => {
                         StageEvidence::new(
                             StageState::Weak,
@@ -1108,6 +1596,45 @@ pub(in crate::analysis) fn infection_evidence_for_owner(
                         )
                     }
                 }
+            } else if owner.zip(probe.before.as_deref()).is_some_and(|(owner, before)| {
+                matches!(probe.family, ProbeFamily::ReturnValue)
+                    && !integer_names_rebound
+                    && !owner_has_other_callers
+                    && !assertion_rebinding.after_module_resolution
+                    && crate::analysis::test_grip_evidence::every_call_zeroes_a_factor_of_the_product(
+                        owner,
+                        before,
+                        &probe.expression,
+                        related_tests,
+                    )
+            }) {
+                // #19699: a two-factor product is zero at a zero factor on
+                // both versions, whatever the other factor is. The same-value
+                // fold above keeps the credit for an equivalent rewrite
+                // (`unit * qty` to `qty * unit`) because no input separates
+                // the versions; here the missing input is one that shows how
+                // the factors combine at all.
+                StageEvidence::new(
+                    StageState::Weak,
+                    Confidence::Medium,
+                    "Every related test calls the owner with a literal zero for one factor of the changed product, so the product is zero whatever the other factor is; no test input shows how the factors combine",
+                )
+            } else if let Some(call) = owner
+                .filter(|_| {
+                    matches!(probe.family, ProbeFamily::ReturnValue) && !owner_has_other_callers
+                })
+                .and_then(|owner| super::every_owner_call_casts_an_argument(owner, related_tests))
+            {
+                // #19523: a cast argument's value is not resolved, so no
+                // related call is shown to reach the change; a cast row that
+                // never reaches the boundary must not read as activation.
+                StageEvidence::new(
+                    StageState::Unknown,
+                    Confidence::Low,
+                    format!(
+                        "Every call the related tests make to the owner passes a cast argument ripr does not resolve (for example `{call}`), so activation/infection is unknown"
+                    ),
+                )
             } else if let Some((owner, change)) = owner
                 .zip(unary_tail)
                 .filter(|_| matches!(probe.family, ProbeFamily::ReturnValue))
@@ -1117,7 +1644,8 @@ pub(in crate::analysis) fn infection_evidence_for_owner(
                     change,
                     related_tests,
                     owner_has_other_callers,
-                    assertion_macros_rebound,
+                    assertion_rebinding.possible,
+                    index,
                 )
             } else if let Some((before, after, kind)) = probe.before.as_deref().and_then(|before| {
                 // A match-arm probe carries only the arm head (`_ =>`) even
@@ -1127,11 +1655,34 @@ pub(in crate::analysis) fn infection_evidence_for_owner(
                 range_bound_change(before, &after).map(|kind| (before, after, kind))
             }) {
                 range_bound_infection(
-                    owner.filter(|_| !assertion_macros_rebound),
+                    owner.filter(|_| !assertion_rebinding.possible),
                     &aligned_range_texts(before, &after),
                     kind,
                     related_tests,
                     owner_has_other_callers,
+                    index,
+                )
+            } else if let Some(reason) = owner
+                .filter(|_| {
+                    !has_observed_boundary_equality(activation)
+                        && activation.missing_discriminators.is_empty()
+                        && unresolved_boundary.is_none()
+                })
+                .zip(returned_comparison_view(probe))
+                .and_then(|(owner, comparison)| {
+                    definite_unread_argument_reason(owner, &comparison.expression, related_tests)
+                })
+            {
+                // #18858: a returned boundary comparison differs from its
+                // baseline at the boundary value alone, and no input row
+                // settled the boundary either way. A direct owner call whose
+                // compared argument is one definite value ripr does not read
+                // (`over(*q)`, a row name rebound in the loop body) is not
+                // evidence that a test reaches the change.
+                StageEvidence::new(
+                    StageState::Unknown,
+                    Confidence::Low,
+                    unresolved_boundary_summary(&reason),
                 )
             } else {
                 StageEvidence::new(
@@ -1142,6 +1693,29 @@ pub(in crate::analysis) fn infection_evidence_for_owner(
             }
         }
     }
+}
+
+/// A related test's call at which the old and the new text of a condition with
+/// several parts, or on a field or method of a parameter, answer differently.
+/// A comparison of two plain operands is read by its boundary instead.
+fn call_that_reaches_the_edit(
+    probe: &Probe,
+    owner: &FunctionSummary,
+    related_tests: &[&TestSummary],
+    index: &RustIndex,
+) -> Option<String> {
+    let after = probe.expression.trim();
+    ["&&", "||", "."]
+        .iter()
+        .any(|part| after.contains(part))
+        .then_some(())?;
+    crate::analysis::test_grip_evidence::call_that_separates_the_edit(
+        owner,
+        (probe.before.as_deref()?.trim(), after),
+        related_tests,
+        Some(index),
+        &|name| super::argument_fold::constant_of_owner(index, owner, name),
+    )
 }
 
 /// #14815: infection for a prefix `-`/`!` added to or removed from the
@@ -1157,6 +1731,7 @@ fn unary_tail_infection(
     related_tests: &[&TestSummary],
     owner_has_other_callers: bool,
     assertion_macros_rebound: bool,
+    index: &crate::analysis::RustIndex,
 ) -> StageEvidence {
     use crate::analysis::test_grip_evidence::{
         RangeChangeVisibility, every_owner_call_separates, owner_change_visibility,
@@ -1183,6 +1758,7 @@ fn unary_tail_infection(
         &change.baseline,
         related_tests,
         owner_has_other_callers,
+        Some(index),
     ) {
         RangeChangeVisibility::ExactInputSeparates(call) => StageEvidence::new(
             StageState::Yes,
@@ -1210,6 +1786,7 @@ fn unary_tail_infection(
             &change.baseline,
             related_tests,
             owner_has_other_callers,
+            Some(index),
         ) {
             Some(call) => StageEvidence::new(
                 StageState::Yes,
@@ -1223,6 +1800,86 @@ fn unary_tail_infection(
                 Confidence::Low,
                 format!(
                     "The returned `{operand}` and `-{operand}` agree at `{operand} = 0`; ripr could not show that any related test asserts an exact value at a literal input where they differ, so infection is not credited"
+                ),
+            ),
+        },
+    }
+}
+
+/// #14816: infection for an `if` condition forced to a literal. The literal
+/// spells no boundary, so credit comes only from folding the base-side owner
+/// and the current one at the related tests' literal calls: an asserted
+/// exact value where they differ, or every call separating them. An input
+/// that already took the forced branch on the base side agrees on both
+/// versions and reaches nothing; a condition, argument or body the fold
+/// cannot read stays unknown, and a rebound assertion macro reads nothing.
+fn literal_condition_infection(
+    owner: &FunctionSummary,
+    change: &super::LiteralConditionChange,
+    related_tests: &[&TestSummary],
+    owner_has_other_callers: bool,
+    assertion_macros_rebound: bool,
+    index: &crate::analysis::RustIndex,
+) -> StageEvidence {
+    use crate::analysis::test_grip_evidence::{
+        RangeChangeVisibility, every_owner_call_separates, owner_change_visibility,
+    };
+    let before = change.before.trim();
+    let forced = change.forced;
+    if assertion_macros_rebound {
+        return StageEvidence::new(
+            StageState::Unknown,
+            Confidence::Low,
+            "The workspace rebinds an assertion macro, so ripr does not read which asserted inputs tell the versions apart",
+        );
+    }
+    match owner_change_visibility(
+        owner,
+        &change.baseline,
+        related_tests,
+        owner_has_other_callers,
+        Some(index),
+    ) {
+        RangeChangeVisibility::ExactInputSeparates(call) => StageEvidence::new(
+            StageState::Yes,
+            Confidence::Medium,
+            format!(
+                "A related test asserts an exact value for `{call}`, an input at which the old condition `{before}` and the forced `{forced}` give different results, so the input reaches the change"
+            ),
+        ),
+        RangeChangeVisibility::InexactInputSeparates(call) => StageEvidence::new(
+            StageState::Weak,
+            Confidence::Medium,
+            format!(
+                "A related test calls `{call}`, where the old condition `{before}` and the forced `{forced}` give different results, but only a relational or inequality assertion checks it; no exact assertion pins an input that tells them apart"
+            ),
+        ),
+        RangeChangeVisibility::EveryAssertedInputAgrees(call) => StageEvidence::new(
+            StageState::Weak,
+            Confidence::Medium,
+            format!(
+                "Every related test asserts the owner only at inputs where the old condition `{before}` and the forced `{forced}` give the same result (for example `{call}`), so no test input reaches the change"
+            ),
+        ),
+        RangeChangeVisibility::NotEstablished => match every_owner_call_separates(
+            owner,
+            &change.baseline,
+            related_tests,
+            owner_has_other_callers,
+            Some(index),
+        ) {
+            Some(call) => StageEvidence::new(
+                StageState::Yes,
+                Confidence::Medium,
+                format!(
+                    "Every call the related tests make, for example `{call}`, passes a literal input at which the old condition `{before}` and the forced `{forced}` give different results, so the inputs reach the change"
+                ),
+            ),
+            None => StageEvidence::new(
+                StageState::Unknown,
+                Confidence::Low,
+                format!(
+                    "The condition `{before}` became the literal `{forced}`; ripr could not fold the owner at a related test's literal input to show that input took the other branch on the base side, so infection is not credited"
                 ),
             ),
         },
@@ -1247,10 +1904,18 @@ fn range_bound_infection(
     kind: RangeConsumer,
     related_tests: &[&TestSummary],
     owner_has_other_callers: bool,
+    index: &crate::analysis::RustIndex,
 ) -> StageEvidence {
     use crate::analysis::test_grip_evidence::{RangeChangeVisibility, range_change_visibility};
     match owner.map(|owner| {
-        range_change_visibility(owner, before, after, related_tests, owner_has_other_callers)
+        range_change_visibility(
+            owner,
+            before,
+            after,
+            related_tests,
+            owner_has_other_callers,
+            Some(index),
+        )
     }) {
         Some(RangeChangeVisibility::ExactInputSeparates(call)) => StageEvidence::new(
             StageState::Yes,
@@ -1964,7 +2629,7 @@ fn chain_is_first_decision(function: &str, chain: &str) -> bool {
     if !tail.starts_with([',', ';', '}']) {
         return false;
     }
-    let is_word = |ch: char| ch.is_ascii_alphanumeric() || ch == '_';
+    let is_word = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
     !head.split(|ch: char| !is_word(ch)).any(|word| {
         matches!(
             word,
@@ -1999,10 +2664,9 @@ fn equality_arm(arm: &str) -> Option<(String, String, ArmLiteralKind)> {
     let (left, right) = (left.trim(), right.trim());
     let (name, literal, kind) = if let Some(kind) = ArmLiteralKind::of(right) {
         (left, right, kind)
-    } else if let Some(kind) = ArmLiteralKind::of(left) {
-        (right, left, kind)
     } else {
-        return None;
+        let kind = ArmLiteralKind::of(left)?;
+        (right, left, kind)
     };
     is_plain_identifier(name).then(|| (name.to_string(), literal.to_string(), kind))
 }
@@ -2067,7 +2731,7 @@ fn is_conditional_initializer(initializer: &str) -> bool {
     let Some(after_if) = initializer.trim_start().strip_prefix("if") else {
         return false;
     };
-    !after_if.starts_with(|c: char| c.is_alphanumeric() || c == '_')
+    !after_if.starts_with(|c: char| crate::analysis::is_name_letter(c) || c == '_')
 }
 
 fn conditional_literal_results(initializer: &str) -> Vec<String> {
@@ -2154,6 +2818,70 @@ fn conditional_literal_results(initializer: &str) -> Vec<String> {
     literals
 }
 
+/// [`boundary_literals`] of the conditions an edit changed. In `n > 4 && m <=
+/// 10` changed to `n > 4 && m < 10`, an input of `4` sits on the boundary of
+/// the condition both versions share, so it says nothing about the edit
+/// (#21176). Where one equality replaced another (`m == 3` to `m == 2`), an
+/// input at the old value separates the versions as well, so both count.
+///
+/// The conditions are compared by position, so both versions must have the
+/// same number of them. Every literal of the predicate stands when they do
+/// not, when the old text is unknown, and when the changed conditions spell no
+/// literal: in `c == 'a' && flag` changed to `c == 'a' && !flag`, the input
+/// `'a'` is what lets the changed condition decide.
+///
+/// Where the limit of a condition moved (`n > 5` to `n > 7`), `moved_limit`
+/// gives the inputs that tell the versions apart, and they stand for its
+/// boundary: `6` separates them, although neither version spells it. Where a
+/// changed condition compares with a named constant, `constants` gives its
+/// value (#21321).
+fn changed_boundary_literals(
+    expression: &str,
+    before: Option<&str>,
+    moved_limit: impl Fn(&str, &str) -> Option<Vec<String>>,
+    constants: impl Fn(&str) -> Vec<String>,
+) -> Vec<String> {
+    let new = boolean_conditions(expression);
+    let old = before.map(boolean_conditions).unwrap_or_default();
+    let mut literals = Vec::new();
+    if new.len() > 1 && new.len() == old.len() {
+        let layout_free = super::activation::condition_without_layout;
+        for (new, old) in new.into_iter().zip(old) {
+            if layout_free(new) == layout_free(old) {
+                continue;
+            }
+            if let Some(inputs) = moved_limit(new, old) {
+                literals.extend(inputs);
+                continue;
+            }
+            let limits = |condition: &str| {
+                let spelled = boundary_literals(condition);
+                if spelled.is_empty() {
+                    constants(condition)
+                } else {
+                    spelled
+                }
+            };
+            literals.extend(limits(new));
+            if [new, old].into_iter().all(is_equality_condition) {
+                literals.extend(limits(old));
+            }
+        }
+    }
+    if literals.is_empty() {
+        return boundary_literals(expression);
+    }
+    literals.sort();
+    literals.dedup();
+    literals
+}
+
+/// `a == b` or `a != b`, outside string and char literals.
+fn is_equality_condition(condition: &str) -> bool {
+    let masked = mask_comments_and_strings(condition);
+    masked.contains("==") || masked.contains("!=")
+}
+
 /// The literals that can be the changed predicate's boundary value. A
 /// comparison operand that computes its value (`CURRENT - 2`, `2 + 2`)
 /// does not compare against the literal it contains, so its literals are
@@ -2190,20 +2918,82 @@ fn boundary_literals(expression: &str) -> Vec<String> {
     literals
 }
 
+/// #20139: whether `probe` is about a comparison whose boundary input decides
+/// the result. `flag` and `items.is_empty()` compare nothing. A condition
+/// edited only beside its comparisons (`!flag && a > 1` to `flag && a > 1`,
+/// `&&` to `||`) moves no boundary either. An unchanged condition keeps its
+/// predicate reading: what the edit changed is then what it selects. A
+/// returned value needs a comparison that itself changed.
+pub(super) fn probes_a_comparison(probe: &Probe) -> bool {
+    let after = signed_comparisons(&probe.expression);
+    if after.is_empty() {
+        return false;
+    }
+    let before = probe
+        .before_condition
+        .as_deref()
+        .or(probe.before.as_deref());
+    let comparison_changed = before.is_some_and(|before| signed_comparisons(before) != after);
+    match probe.family {
+        ProbeFamily::Predicate => {
+            comparison_changed
+                || before.is_none_or(|before| {
+                    super::activation::condition_without_layout(before)
+                        == super::activation::condition_without_layout(&probe.expression)
+                })
+        }
+        ProbeFamily::ReturnValue => comparison_changed,
+        _ => false,
+    }
+}
+
+/// The comparisons among the top-level conditions of `text`, layout removed,
+/// in a fixed order, each with whether an odd number of `!` applies to it:
+/// `!(a > 1)` and `a > 1` differ, `a > 1 && b` and `b && a > 1` do not.
+fn signed_comparisons(text: &str) -> Vec<(bool, String)> {
+    let condition = super::activation::clean_operand(text);
+    let mut comparisons: Vec<_> = signed_conditions(&condition, false)
+        .into_iter()
+        .filter(|(_, condition)| comparison_operands(condition).is_some())
+        .map(|(negated, condition)| {
+            (
+                negated,
+                super::activation::condition_without_layout(condition),
+            )
+        })
+        .collect();
+    comparisons.sort();
+    comparisons
+}
+
 /// The top-level conditions of a boolean predicate: `a > 1 && (b < 2 ||
 /// c)` -> `a > 1`, `b < 2`, `c`. Enclosing parentheses and a leading `!`
 /// are peeled before cutting; `&&`/`||` inside strings, comments, nested
 /// parentheses, brackets, or braces are not cuts.
 fn boolean_conditions(expression: &str) -> Vec<&str> {
+    signed_conditions(expression, false)
+        .into_iter()
+        .map(|(_, condition)| condition)
+        .collect()
+}
+
+/// [`boolean_conditions`] with whether the peeled `!`s around each condition,
+/// on top of `negated`, leave it negated.
+pub(super) fn signed_conditions(expression: &str, mut negated: bool) -> Vec<(bool, &str)> {
     let mut condition = expression.trim();
     loop {
-        let unwrapped = condition.trim_start_matches('!').trim();
+        let bare = condition.trim_start_matches('!');
+        let marks = condition.len() - bare.len();
+        let unwrapped = bare.trim();
         match unwrapped
             .strip_prefix('(')
             .and_then(|inner| inner.strip_suffix(')'))
             .filter(|inner| balanced(inner))
         {
-            Some(inner) => condition = inner.trim(),
+            Some(inner) => {
+                condition = inner.trim();
+                negated ^= marks % 2 == 1;
+            }
             None => break,
         }
     }
@@ -2228,10 +3018,12 @@ fn boolean_conditions(expression: &str) -> Vec<&str> {
         idx += 1;
     }
     if cuts.is_empty() {
-        return vec![condition];
+        return vec![(negated, condition)];
     }
     cuts.push(&condition[start..]);
-    cuts.into_iter().flat_map(boolean_conditions).collect()
+    cuts.into_iter()
+        .flat_map(|cut| signed_conditions(cut, negated))
+        .collect()
 }
 
 /// Whether every parenthesis in `text` closes inside it, so `(a) && (b)`
@@ -2257,13 +3049,125 @@ fn balanced(text: &str) -> bool {
 fn unresolved_boundary_summary(reason: &str) -> String {
     // An operand that is a local or computed value comes from somewhere ripr
     // cannot trace (a test input it cannot fold, the runtime, a random draw).
-    // Name what it can read, so the unknown ends in a next step.
-    let next = if reason.starts_with("boundary operand") {
-        "; a related test that passes literal inputs on each side of the boundary would let ripr decide"
+    // Name what it can read, so the unknown ends in a next step. ripr follows
+    // some computed values from a literal input (`let half = n / 2`) and not
+    // others, so the step for a computed operand is not a promise (#20570).
+    let next = if reason.contains(super::activation::loop_operand::LOOP_BOUND_MARK) {
+        // #20297: the tests may already pass literal inputs; what ripr
+        // lacks is the loop's passes, and only a test run shows those.
+        "; reading the code cannot settle this, so run the related tests on the old and the new code to see whether they notice"
+    } else if reason.starts_with("boundary operand") {
+        "; a related test that passes literal inputs on each side of the boundary and asserts the exact results can check this change, but ripr settles it only when it can follow the value from those inputs"
     } else {
         ""
     };
     format!("Changed boundary input is unresolved: {reason}; activation/infection is unknown{next}")
+}
+
+/// #20535: the weak reading for an inserted guard `param <op> CONST` whose
+/// constant ripr resolved (the #12414 guard reading needs that value to say
+/// a test enters it) when no related call passes the guarded parameter the
+/// constant's value. `None` unless the probe is such a guard, its bound is a
+/// named constant with one readable integer value, and every mention of the
+/// owner in every related test is a direct call that passes the guarded
+/// parameter a readable integer, none of them the bound, in a test body
+/// that calls nothing else and uses no macro but the plain assertions. A
+/// test that may reach the owner another way (a macro, a helper, a fixture,
+/// a computed argument) may sit on the boundary unseen, so this reading
+/// declines.
+fn entered_guard_constant_boundary_summary(
+    probe: &Probe,
+    owner: &FunctionSummary,
+    related_tests: &[&TestSummary],
+    index: &crate::analysis::rust_index::RustIndex,
+) -> Option<String> {
+    let (left, right) = comparison_operands(&probe.expression)?;
+    let name = [right.as_str(), left.as_str()]
+        .into_iter()
+        .find_map(crate::analysis::value_resolution::constant_operand_name)?;
+    let guard = super::arm_selection::GuardEntry::establish_inserted_predicate(
+        probe,
+        owner,
+        |bound_name| super::arm_selection::named_integer_bound(index, owner, bound_name),
+    )?;
+    let bound = guard.integer_bound()?;
+    let mut inputs = Vec::new();
+    for test in related_tests {
+        if !calls_only_the_owner_and_plain_assertions(test, &owner.name) {
+            return None;
+        }
+        inputs.extend(guard.integer_inputs(test)?);
+    }
+    if inputs.is_empty() || inputs.iter().any(|(value, _)| *value == bound) {
+        return None;
+    }
+    inputs.sort();
+    inputs.dedup();
+    let inputs = inputs
+        .into_iter()
+        .map(|(_, shown)| shown)
+        .collect::<Vec<_>>();
+    Some(format!(
+        "Related tests pass `{}` the values [{}], and none is the changed boundary {name} [{bound}]",
+        guard.parameter(),
+        list_or_unknown(&inputs)
+    ))
+}
+
+/// Whether the test's source calls nothing but `owner` and invokes no macro
+/// but `assert!`, `assert_eq!` and `assert_ne!` (#20535). Any other call or
+/// macro (a helper, a wrapper macro, a constructor, a method on the result)
+/// may run the owner with an input the test's own owner calls do not show,
+/// so a reading that says "no related call passes this value" declines.
+fn calls_only_the_owner_and_plain_assertions(test: &TestSummary, owner: &str) -> bool {
+    let masked = mask_comments_and_strings(&test.body);
+    let bytes = masked.as_bytes();
+    // A non-ASCII byte is part of a name, so `checké(1)` is not read as `(1)`.
+    let is_word = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_' || !byte.is_ascii();
+    let mut at = 0usize;
+    while at < bytes.len() {
+        if !is_word(bytes[at]) {
+            // A call on something that is not a name (`(f)(1)`, `x[0](1)`,
+            // `make()(1)`) is not an owner call either.
+            if bytes[at] == b'(' && masked[..at].trim_end().ends_with([')', ']', '}']) {
+                return false;
+            }
+            at += 1;
+            continue;
+        }
+        let start = at;
+        while at < bytes.len() && is_word(bytes[at]) {
+            at += 1;
+        }
+        let word = &masked[start..at];
+        let rest = masked[at..].trim_start();
+        let allowed = if rest.starts_with('!') && !rest.starts_with("!=") {
+            matches!(word, "assert" | "assert_eq" | "assert_ne")
+        } else if rest.starts_with('(')
+            || rest
+                .strip_prefix("::")
+                .is_some_and(|generics| generics.trim_start().starts_with('<'))
+        {
+            // The test's own name is allowed only as its declaration: a
+            // helper of the same name is a call like any other.
+            word == owner
+                || (word == test.name
+                    && masked[..start]
+                        .trim_end()
+                        .strip_suffix("fn")
+                        .is_some_and(|before| !before.ends_with(is_name_char)))
+        } else {
+            true
+        };
+        if !allowed {
+            return false;
+        }
+    }
+    true
+}
+
+fn is_name_char(ch: char) -> bool {
+    ch.is_alphanumeric() || ch == '_'
 }
 
 /// Numeric, char or byte: (quoted, byte-prefixed).
@@ -2326,9 +3230,10 @@ fn no_literal_boundary_summary(expression: &str) -> String {
 /// cleanly out of a compound predicate such as `ready && total < base * 3`.
 fn is_plain_path(operand: &str) -> bool {
     !operand.is_empty()
-        && operand
-            .chars()
-            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '.' | ':'))
+        && operand.chars().all(|ch| {
+            crate::analysis::name_letter::is_settled_name_letter(ch)
+                || matches!(ch, '_' | '.' | ':')
+        })
         && !operand.starts_with(|ch: char| ch.is_ascii_digit())
 }
 
@@ -2343,1140 +3248,6 @@ fn is_wildcard_discard(expression: &str) -> bool {
     super::text::is_wildcard_discard_binding(expression)
 }
 
+mod compared_operand;
 #[cfg(test)]
-mod tests {
-    use super::{RangeConsumer, range_bound_change, range_endpoints_moved, several_range_change};
-
-    #[test]
-    fn an_edit_on_a_range_line_inside_a_macro_input_is_gated() {
-        // #14538: `matches!` input is not parsed, so any edit on a line
-        // holding a range operator is gated.
-        let absorbing = |before: &str, after: &str| {
-            range_bound_change(before, after).is_some_and(|kind| kind == RangeConsumer::Absorbing)
-        };
-        assert!(absorbing("matches!(n, 1..=5)", "matches!(n, 0..=5)"));
-        assert!(absorbing("matches!(n, 0..=5)", "matches!(n, 0..=6)"));
-        assert!(absorbing("matches!(n, 0 ..= 5)", "matches!(n, 0 ..= 6)"));
-        assert!(absorbing(
-            "matches!(n, 0..=MAX - 1)",
-            "matches!(n, 0..=MAX - 2)"
-        ));
-        assert!(absorbing("matches!(n, -1..=5)", "matches!(n, 0..=5)"));
-        assert!(absorbing("matches!(n, 0..=5)", "matches!(n, 1..5)"));
-        assert!(absorbing(
-            "matches!(a, 1..=5) || matches!(b, 1..=5)",
-            "matches!(a, 0..=5) || matches!(b, 0..=5)"
-        ));
-        // Char endpoints are masked like strings.
-        assert!(absorbing(
-            "matches!(c, 'a'..='z')",
-            "matches!(c, 'b'..='z')"
-        ));
-        assert!(absorbing(
-            "matches!(c, 'a'..='z')",
-            "matches!(c, 'b'..='y')"
-        ));
-        assert!(absorbing(
-            "matches!(c, '\u{e9}'..='z')",
-            "matches!(c, '\u{e8}'..='z')"
-        ));
-        assert!(absorbing(
-            "matches!(c, 'é'..='z')",
-            "matches!(c, 'è'..='z')"
-        ));
-        // An edit beside the ranges, a range added or removed, or a line
-        // with no range operator is not gated here.
-        assert!(range_bound_change("matches!(n, Some(5))", "matches!(n, Some(6))").is_none());
-        assert!(!range_endpoints_moved(
-            "[1, len, ..] => Status::Complete(*len as usize + 2),",
-            "[1, len, ..] => Status::Complete(2 + *len as usize),"
-        ));
-        assert!(!range_endpoints_moved(
-            "crc: crc(body),",
-            "crc: crc(&body[..]),"
-        ));
-        assert!(!range_endpoints_moved(
-            "b'0'..=b'9' | b'a'..=b'z' | b'_' => true,",
-            "b'0'..=b'9' | b'a'..=b'z' => true,"
-        ));
-        assert!(!range_endpoints_moved("f(a...b)", "f(a...c)"));
-        // A call or index inside an operand stays whole.
-        assert!(absorbing(
-            "println!(\"{}\", (0..=v.len() - 1).sum::<usize>())",
-            "println!(\"{}\", (0..=v.len() - 2).sum::<usize>())"
-        ));
-        assert!(range_endpoints_moved(
-            "m!((f(a, b)..=n))",
-            "m!((f(c, b)..=n))"
-        ));
-        assert!(range_endpoints_moved("m!(0..=f(a, b))", "m!(0..=f(a, c))"));
-        // A string or comment holding `..` is not a char endpoint.
-        assert!(range_bound_change("say(\"Done..\")", "say(\"Finished..\")").is_none());
-        assert!(range_bound_change("x // 0..5", "x // 0..6").is_none());
-        // A string or comment elsewhere on the line does not hide a moved
-        // char endpoint.
-        assert!(
-            range_bound_change("'a'..='z' => 1, // letters", "'b'..='z' => 1, // letters")
-                .is_some_and(|kind| kind == RangeConsumer::Pattern)
-        );
-        assert!(absorbing(
-            "matches!(c, 'a'..='z') && s == \"x\"",
-            "matches!(c, 'b'..='z') && s == \"x\""
-        ));
-        assert!(range_bound_change("' '..='a' => 1,", "'a'..=' ' => 1,").is_some());
-        // A char-like quote inside a string is string text.
-        assert!(range_bound_change("say(\"'a'..='z'\")", "say(\"'b'..='z'\")").is_none());
-        assert!(absorbing(
-            "matches!(c, 'a'..='z') // 0..5",
-            "matches!(c, 'b'..='z') // 0..5"
-        ));
-    }
-
-    #[test]
-    fn several_changed_ranges_are_gated_unless_every_one_preserves_length() {
-        // #14538: two absorbing sums changed on one line.
-        assert!(matches!(
-            several_range_change(
-                "(0..=a).sum::<u32>() + (0..=b).sum::<u32>()",
-                "(0..a).sum::<u32>() + (0..b).sum::<u32>()",
-            ),
-            Some(Some(RangeConsumer::Absorbing))
-        ));
-        // Two collected ranges keep the ordinary reading.
-        assert!(matches!(
-            several_range_change(
-                "((0..=a).collect(), (0..=b).collect())",
-                "((0..a).collect(), (0..b).collect())",
-            ),
-            Some(None)
-        ));
-        // A change outside the ranges is not this shape.
-        assert!(
-            several_range_change(
-                "(0..=a).sum() + (0..=b).sum()",
-                "(0..=a).sum() * (0..=b).sum()"
-            )
-            .is_none()
-        );
-        // A changed range nested inside a length-preserving one.
-        assert!(matches!(
-            several_range_change(
-                "((0..(0..=a).sum()).collect(), (0..b).collect())",
-                "((0..(0..a).sum()).collect(), (0..=b).collect())",
-            ),
-            Some(Some(RangeConsumer::Absorbing))
-        ));
-        // One range is the single-range path's job.
-        assert!(several_range_change("(0..=a).sum()", "(0..a).sum()").is_none());
-    }
-
-    #[test]
-    fn an_unmapped_local_operand_names_the_input_that_would_settle_it() {
-        let local = unresolved_boundary_summary(
-            "boundary operand `unit` is a local or computed value ripr cannot map to the related tests' inputs, so it cannot tell which side of the boundary a test reaches",
-        );
-        assert!(local.ends_with(
-            "activation/infection is unknown; a related test that passes literal inputs on each side of the boundary would let ripr decide"
-        ));
-        // A reason that is not about an operand keeps its own ending.
-        let other = unresolved_boundary_summary("a compared argument is computed");
-        assert!(other.ends_with("activation/infection is unknown"));
-    }
-
-    use super::super::super::rust_index::LiteralFact;
-    use super::*;
-    use std::path::PathBuf;
-
-    #[test]
-    fn predicate_infection_uses_matching_test_literal() {
-        let probe = probe(ProbeFamily::Predicate, "value > 10");
-        let test = test_with_literals(&["10"]);
-        let activation = activation_with(&[("value = 10", ValueContext::FunctionArgument)]);
-        let evidence = infection_evidence(&probe, &[&test], &activation);
-
-        assert_eq!(evidence.state, StageState::Yes);
-        assert_eq!(
-            evidence.summary,
-            "Detected test input literal matching changed boundary: 10"
-        );
-    }
-
-    #[test]
-    fn predicate_literal_summary_elides_but_matching_uses_all_values() {
-        let values: Vec<String> = (100..140).map(|i| i.to_string()).collect();
-        let refs: Vec<&str> = values.iter().map(String::as_str).collect();
-        let test = test_with_literals(&refs);
-        let missing = probe(ProbeFamily::Predicate, "value > 999");
-        let evidence = infection_evidence(&missing, &[&test], &ActivationEvidence::default());
-        assert_eq!(evidence.state, StageState::Weak);
-        assert!(
-            evidence.summary.contains("24 values elided"),
-            "{}",
-            evidence.summary
-        );
-        assert!(
-            evidence.summary.contains("100, 101"),
-            "{}",
-            evidence.summary
-        );
-        assert!(evidence.summary.len() < 1400, "{}", evidence.summary.len());
-
-        // The boundary literal appears after the displayed window. An oracle
-        // occurrence must still be recognized and must not become an input.
-        let mut with_boundary = refs;
-        with_boundary.push("42");
-        let late = test_with_literals(&with_boundary);
-        let boundary = probe(ProbeFamily::Predicate, "value > 42");
-        let oracle_only = infection_evidence(&boundary, &[&late], &ActivationEvidence::default());
-        assert_eq!(oracle_only.state, StageState::Weak);
-        assert!(
-            oracle_only.summary.contains("only outside"),
-            "{}",
-            oracle_only.summary
-        );
-        let activation = activation_with(&[("value = 42", ValueContext::FunctionArgument)]);
-        let input = infection_evidence(&boundary, &[&late], &activation);
-        assert_eq!(input.state, StageState::Yes);
-        assert!(input.summary.contains("42"), "{}", input.summary);
-    }
-
-    #[test]
-    fn predicate_literal_summary_bounds_unicode_and_counts_unique_other_kinds() {
-        let chars: Vec<String> = ('a'..='t').map(|c| format!("'{c}'")).collect();
-        let mut refs: Vec<&str> = chars.iter().map(String::as_str).collect();
-        refs.push("'a'"); // Other-kind summaries sort and deduplicate first.
-        let test = test_with_literals(&refs);
-        let numeric = probe(ProbeFamily::Predicate, "value > 1");
-        let evidence = infection_evidence(&numeric, &[&test], &ActivationEvidence::default());
-        assert_eq!(evidence.state, StageState::Unknown);
-        assert!(
-            evidence.summary.contains("4 values elided"),
-            "{}",
-            evidence.summary
-        );
-
-        // Directly construct an oversized fact to test the byte boundary and
-        // UTF-8 handling independently of the source parser's literal grammar.
-        let huge = format!("'{}'", "é".repeat(5_000));
-        let test = test_with_literals(&[huge.as_str()]);
-        let evidence = infection_evidence(&numeric, &[&test], &ActivationEvidence::default());
-        assert_eq!(evidence.state, StageState::Unknown);
-        assert!(
-            evidence.summary.contains("1 value elided"),
-            "{}",
-            evidence.summary
-        );
-        assert!(evidence.summary.len() < 1400, "{}", evidence.summary.len());
-    }
-
-    #[test]
-    fn predicate_infection_matches_decimal_exponent_case() {
-        let probe = probe(ProbeFamily::Predicate, "ratio < 4E-2");
-        let test = test_with_literals(&["4e-2"]);
-        let activation = activation_with(&[("ratio = 4e-2", ValueContext::FunctionArgument)]);
-        let evidence = infection_evidence(&probe, &[&test], &activation);
-
-        assert_eq!(evidence.state, StageState::Yes);
-        assert_eq!(
-            evidence.summary,
-            "Detected test input literal matching changed boundary: 4e-2"
-        );
-    }
-
-    #[test]
-    fn predicate_infection_names_an_unmatched_constant_boundary() {
-        let constant = probe(ProbeFamily::Predicate, "amount >= DISCOUNT_THRESHOLD");
-        let test = test_with_literals(&["10000"]);
-        let evidence = infection_evidence(&constant, &[&test], &ActivationEvidence::default());
-
-        assert_eq!(evidence.state, StageState::Unknown);
-        assert!(
-            evidence
-                .summary
-                .starts_with("Predicate compares against constant DISCOUNT_THRESHOLD; ripr cannot see its value statically"),
-            "{}",
-            evidence.summary
-        );
-
-        let parameter = probe(ProbeFamily::Predicate, "amount >= threshold");
-        assert_eq!(
-            infection_evidence(&parameter, &[&test], &ActivationEvidence::default()).summary,
-            "Predicate compares `amount` with `threshold`, and ripr can read no literal or same-file constant for either, so it cannot tell which side of the boundary a test reaches (a value taken from a test input, the runtime or a random draw is not decidable statically; a test input that makes the two equal would settle it)"
-        );
-    }
-
-    #[test]
-    fn predicate_infection_ignores_boundary_literal_used_only_as_expected_value() {
-        // `assert_eq!(tax_bps("EU"), 2000)` in a related test that never
-        // passes 2000 into the changed owner: the literal is the oracle's
-        // expected value, not an input, so it cannot activate the boundary.
-        let probe = probe(ProbeFamily::Predicate, "weight_grams > 2_000");
-        let test = test_with_literals(&["2000"]);
-        let activation = activation_with(&[("2000", ValueContext::AssertionArgument)]);
-        let evidence = infection_evidence(&probe, &[&test], &activation);
-
-        assert_eq!(evidence.state, StageState::Weak);
-        assert_eq!(
-            evidence.summary,
-            "Related tests contain the changed boundary literal [2000] only outside the changed owner's inputs (for example as an expected value); no test input at the changed boundary was detected"
-        );
-    }
-
-    #[test]
-    fn predicate_infection_credits_the_same_literal_when_it_is_an_owner_input() {
-        // Alternate of the expected-value case: the same boundary literal
-        // passed as the owner's argument activates the boundary.
-        let probe = probe(ProbeFamily::Predicate, "weight_grams > 2_000");
-        let test = test_with_literals(&["2000", "400"]);
-        let activation = activation_with(&[
-            ("400", ValueContext::AssertionArgument),
-            ("weight_grams = 2_000", ValueContext::FunctionArgument),
-        ]);
-        let evidence = infection_evidence(&probe, &[&test], &activation);
-
-        assert_eq!(evidence.state, StageState::Yes);
-        assert_eq!(
-            evidence.summary,
-            "Detected test input literal matching changed boundary: 2000"
-        );
-    }
-
-    #[test]
-    fn predicate_infection_credits_table_row_inputs_but_not_enum_variants() {
-        let probe = probe(ProbeFamily::Predicate, "amount > 10");
-        let test = test_with_literals(&["10", "11"]);
-        let table = activation_with(&[("10", ValueContext::TableRow)]);
-        assert_eq!(
-            infection_evidence(&probe, &[&test], &table).state,
-            StageState::Yes
-        );
-
-        // A non-input context (an enum variant) never counts as an input.
-        let enum_only = activation_with(&[("10", ValueContext::EnumVariant)]);
-        assert_eq!(
-            infection_evidence(&probe, &[&test], &enum_only).state,
-            StageState::Weak
-        );
-    }
-
-    #[test]
-    fn predicate_infection_names_the_boundary_when_tests_pass_no_literals() {
-        let probe = probe(ProbeFamily::Predicate, "value > 10");
-        let test = test_with_literals(&[]);
-        let evidence = infection_evidence(&probe, &[&test], &ActivationEvidence::default());
-
-        assert_eq!(evidence.state, StageState::Unknown);
-        assert_eq!(
-            evidence.summary,
-            "Related tests pass no literal ripr can compare with the changed boundary [10] (inputs are strings, computed values or fixtures); activation/infection is unknown, and if a test input drives the compared value, one that sits exactly on the boundary would settle it"
-        );
-    }
-
-    #[test]
-    fn predicate_infection_does_not_compare_char_literals_with_numeric_boundaries() {
-        let numeric = probe(ProbeFamily::Predicate, "value > 1");
-        let chars = test_with_literals(&["'x'", "b','"]);
-        let evidence = infection_evidence(&numeric, &[&chars], &ActivationEvidence::default());
-        assert_eq!(evidence.state, StageState::Unknown);
-        assert_eq!(
-            evidence.summary,
-            "The only literals ripr reads in related tests are char/byte literals ['x', b','], which ripr does not compare with the changed numeric boundary [1]; activation/infection is unknown"
-        );
-
-        // A byte boundary counts byte literals only, not the char `'x'`.
-        let byte = probe(ProbeFamily::Predicate, "digit > b'9'");
-        let evidence = infection_evidence(&byte, &[&chars], &ActivationEvidence::default());
-        assert_eq!(evidence.state, StageState::Weak);
-        assert!(evidence.summary.contains("[b',']"), "{}", evidence.summary);
-    }
-
-    #[test]
-    fn non_predicate_infection_without_related_tests_is_unknown() {
-        let probe = probe(ProbeFamily::ReturnValue, "value + 1");
-        let evidence = infection_evidence(&probe, &[], &ActivationEvidence::default());
-
-        assert_eq!(evidence.state, StageState::Unknown);
-        assert_eq!(
-            evidence.summary,
-            "No reachable tests were found, so infection cannot be established"
-        );
-    }
-
-    #[test]
-    fn wildcard_discard_is_infection_unknown_even_with_related_tests() {
-        let probe = probe(ProbeFamily::SideEffect, "let _ = compute_fee(amount)");
-        let test = test_with_literals(&["42"]);
-        let evidence = infection_evidence(&probe, &[&test], &ActivationEvidence::default());
-
-        assert_eq!(evidence.state, StageState::Unknown);
-        assert_eq!(
-            evidence.summary,
-            "Changed value is bound to a discard pattern; it cannot infect a sink"
-        );
-    }
-
-    #[test]
-    fn typed_wildcard_discard_is_infection_unknown() {
-        let probe = probe(ProbeFamily::ReturnValue, "let _: u32 = helper(x)");
-        let test = test_with_literals(&["1"]);
-        let evidence = infection_evidence(&probe, &[&test], &ActivationEvidence::default());
-
-        assert_eq!(evidence.state, StageState::Unknown);
-        assert_eq!(
-            evidence.summary,
-            "Changed value is bound to a discard pattern; it cannot infect a sink"
-        );
-    }
-
-    #[test]
-    fn whitespace_padded_wildcard_discards_are_infection_unknown() {
-        // #3233: the infection stage consumes the shared predicate directly,
-        // so non-canonical whitespace shapes must classify as discards here
-        // too — a regression to the old exact-prefix match in this stage
-        // alone would fail this test even if the flow stage stayed correct.
-        for expression in [
-            "let _ : u32 = helper(x);",
-            "let _=helper(x);",
-            "let   _   =   helper(x);",
-        ] {
-            let probe = probe(ProbeFamily::ReturnValue, expression);
-            let test = test_with_literals(&["1"]);
-            let evidence = infection_evidence(&probe, &[&test], &ActivationEvidence::default());
-            assert_eq!(
-                evidence.state,
-                StageState::Unknown,
-                "`{expression}` must be a discard in the infection stage"
-            );
-        }
-    }
-
-    #[test]
-    fn named_binding_is_not_a_discard_stays_yes() {
-        // `let _name = ...` is a named binding that could be used — must stay Yes
-        let probe = probe(ProbeFamily::ReturnValue, "let _result = helper(a)");
-        let test = test_with_literals(&["1"]);
-        let evidence = infection_evidence(&probe, &[&test], &ActivationEvidence::default());
-
-        assert_eq!(evidence.state, StageState::Yes);
-    }
-
-    #[test]
-    fn return_value_read_into_tail_stays_exposed() {
-        // Control: `let result = helper(a); result + 1` (value read into return) must stay Yes
-        let probe = probe(ProbeFamily::ReturnValue, "result + 1");
-        let test = test_with_literals(&["1"]);
-        let evidence = infection_evidence(&probe, &[&test], &ActivationEvidence::default());
-
-        assert_eq!(evidence.state, StageState::Yes);
-    }
-
-    fn activation_with(facts: &[(&str, ValueContext)]) -> ActivationEvidence {
-        ActivationEvidence {
-            observed_values: facts
-                .iter()
-                .map(|(value, context)| ValueFact {
-                    file: None,
-                    line: 1,
-                    text: String::new(),
-                    value: (*value).to_string(),
-                    context: context.clone(),
-                })
-                .collect(),
-            missing_discriminators: Vec::new(),
-        }
-    }
-
-    fn probe(family: ProbeFamily, expression: &str) -> Probe {
-        Probe {
-            id: ProbeId("probe:test".to_string()),
-            location: SourceLocation::new("src/lib.rs", 1, 1),
-            owner: None,
-            family,
-            delta: DeltaKind::Value,
-            before: None,
-            after: None,
-            expression: expression.to_string(),
-            expected_sinks: Vec::new(),
-            required_oracles: Vec::new(),
-        }
-    }
-
-    fn test_with_literals(values: &[&str]) -> TestSummary {
-        TestSummary {
-            name: "value_boundary".to_string(),
-            file: PathBuf::from("tests/value.rs"),
-            start_line: 1,
-            end_line: 3,
-            body: "assert_eq!(score(10), 11);".into(),
-            calls: crate::analysis::facts::SharedFactSlice::empty(),
-            assertions: Vec::new(),
-            literals: values
-                .iter()
-                .map(|value| LiteralFact {
-                    line: 1,
-                    value: (*value).to_string(),
-                })
-                .collect(),
-            attrs: crate::analysis::facts::SharedFactSlice::empty(),
-            nested_fn_names: crate::analysis::facts::SharedFactSlice::empty(),
-            let_bindings: crate::analysis::facts::SharedFactSlice::empty(),
-            generated: None,
-        }
-    }
-
-    fn owner_with_body(body: &str) -> FunctionSummary {
-        FunctionSummary {
-            id: SymbolId("src/lib.rs::pick".to_string()),
-            name: "pick".to_string(),
-            file: PathBuf::from("src/lib.rs"),
-            start_line: 1,
-            end_line: body.lines().count(),
-            body: body.into(),
-            calls: crate::analysis::facts::SharedFactSlice::empty(),
-            returns: Vec::new(),
-            literals: crate::analysis::facts::SharedFactSlice::empty(),
-            source_role: crate::analysis::facts::FunctionSourceRole::Production,
-            attrs: crate::analysis::facts::SharedFactSlice::empty(),
-            impl_attrs: Vec::new(),
-            nested_fn_names: crate::analysis::facts::SharedFactSlice::empty(),
-            let_bindings: crate::analysis::facts::SharedFactSlice::empty(),
-            item: Default::default(),
-            impl_context: Default::default(),
-        }
-    }
-
-    fn local_boundary_evidence(body: &str, test_literal: &str) -> StageEvidence {
-        // The predicate sits on line 3 of the owner body.
-        local_predicate_evidence(body, "val > surrogate_start", 3, test_literal)
-    }
-
-    fn local_predicate_evidence(
-        body: &str,
-        expression: &str,
-        line: usize,
-        test_literal: &str,
-    ) -> StageEvidence {
-        let mut changed = probe(ProbeFamily::Predicate, expression);
-        changed.location = SourceLocation::new("src/lib.rs", line, 1);
-        let owner = owner_with_body(body);
-        let test = test_with_literals(&[test_literal]);
-        let activation = activation_with(&[(
-            &format!("val = {test_literal}"),
-            ValueContext::FunctionArgument,
-        )]);
-        infection_evidence_for_owner(
-            &changed,
-            &[&test],
-            &activation,
-            None,
-            OwnerInputs {
-                owner: Some(&owner),
-                literal_length_boundary: None,
-                slice_counter_boundary: None,
-                unary_tail: None,
-            },
-            true,
-            false,
-        )
-    }
-
-    fn added_string_arm_evidence(
-        body: &str,
-        before: &str,
-        after: &str,
-        inputs: &[&str],
-        other_callers: bool,
-    ) -> StageEvidence {
-        added_string_arm_evidence_with(body, before, after, inputs, other_callers, false)
-    }
-
-    fn added_string_arm_evidence_with(
-        body: &str,
-        before: &str,
-        after: &str,
-        inputs: &[&str],
-        other_callers: bool,
-        assertion_macros_rebound: bool,
-    ) -> StageEvidence {
-        let mut changed = probe(ProbeFamily::Predicate, after);
-        changed.before = Some(before.to_string());
-        let owner = owner_with_body(body);
-        let literals = inputs
-            .iter()
-            .filter_map(|input| input.split_once(" = ").map(|(_, value)| value))
-            .collect::<Vec<_>>();
-        let test = test_with_literals(&literals);
-        let facts = inputs
-            .iter()
-            .map(|input| (*input, ValueContext::FunctionArgument))
-            .collect::<Vec<_>>();
-        let activation = activation_with(&facts);
-        infection_evidence_for_owner(
-            &changed,
-            &[&test],
-            &activation,
-            None,
-            OwnerInputs {
-                owner: Some(&owner),
-                literal_length_boundary: None,
-                slice_counter_boundary: None,
-                unary_tail: None,
-            },
-            other_callers,
-            assertion_macros_rebound,
-        )
-    }
-
-    /// #15027: integer and char arms read like string arms; every near miss,
-    /// including spellings that may share a value, stays unknown.
-    #[test]
-    fn an_input_equal_to_an_appended_integer_or_char_arm_reaches_the_change() {
-        let int_body = "pub fn small(n: u32) -> bool {\n    n == 1 || n == 2\n}\n";
-        let reached =
-            added_string_arm_evidence(int_body, "n == 1", "n == 1 || n == 2", &["n = 2"], false);
-        assert_eq!(reached.state, StageState::Yes, "{}", reached.summary);
-        assert!(
-            reached.summary.contains("integer-equality"),
-            "{}",
-            reached.summary
-        );
-        let char_body = "pub fn sep(c: char) -> bool {\n    c == ',' || c == ';'\n}\n";
-        let reached = added_string_arm_evidence(
-            char_body,
-            "c == ','",
-            "c == ',' || c == ';'",
-            &["c = ';'"],
-            false,
-        );
-        assert_eq!(reached.state, StageState::Yes, "{}", reached.summary);
-        assert!(
-            reached.summary.contains("char-equality"),
-            "{}",
-            reached.summary
-        );
-        // The string message is unchanged.
-        let str_body =
-            "pub fn pick(flag: &str) -> bool {\n    flag == \"-v\" || flag == \"--verbose\"\n}\n";
-        let reached = added_string_arm_evidence(
-            str_body,
-            "flag == \"-v\"",
-            "flag == \"-v\" || flag == \"--verbose\"",
-            &["flag = \"--verbose\""],
-            false,
-        );
-        assert!(
-            reached
-                .summary
-                .contains("every original string-equality arm is false"),
-            "{}",
-            reached.summary
-        );
-
-        // Inputs that do not hit the added arm, or another caller.
-        for (input, others) in [("n = 1", false), ("n = 3", false), ("n = 2", true)] {
-            let evidence =
-                added_string_arm_evidence(int_body, "n == 1", "n == 1 || n == 2", &[input], others);
-            assert_ne!(
-                evidence.state,
-                StageState::Yes,
-                "{input}: {}",
-                evidence.summary
-            );
-        }
-        // Integer types only: a newtype or float may compare otherwise.
-        for body in [
-            "pub fn small(n: Level) -> bool {\n    n == 1 || n == 2\n}\n",
-            "pub fn small(n: f64) -> bool {\n    n == 1 || n == 2\n}\n",
-            "pub fn small(n: &u32) -> bool {\n    n == 1 || n == 2\n}\n",
-            "pub fn small(n: char) -> bool {\n    n == 1 || n == 2\n}\n",
-        ] {
-            let evidence =
-                added_string_arm_evidence(body, "n == 1", "n == 1 || n == 2", &["n = 2"], false);
-            assert_ne!(
-                evidence.state,
-                StageState::Yes,
-                "{body}: {}",
-                evidence.summary
-            );
-        }
-        // `char` only for char literals.
-        let wide = "pub fn sep(c: u8) -> bool {\n    c == ',' || c == ';'\n}\n";
-        let evidence = added_string_arm_evidence(
-            wide,
-            "c == ','",
-            "c == ',' || c == ';'",
-            &["c = ';'"],
-            false,
-        );
-        assert_ne!(evidence.state, StageState::Yes, "{}", evidence.summary);
-        // Spellings that may share one value, mixed kinds and operator or
-        // escaped chars decline.
-        for (before, after, input) in [
-            ("n == 5", "n == 5 || n == 05", "n = 05"),
-            ("n == 5", "n == 5 || n == 5_u32", "n = 5_u32"),
-            ("n == 5", "n == 5 || n == 0x5", "n = 0x5"),
-            ("n == 10", "n == 10 || n == 1_0", "n = 1_0"),
-            ("n == 1", "n == 1 || n == -2", "n = -2"),
-            ("n == 1", "n == 1 || n == 1", "n = 1"),
-            ("n == 1", "n == 1 || n == 'a'", "n = 'a'"),
-        ] {
-            let body = format!("pub fn small(n: u32) -> bool {{\n    {after}\n}}\n");
-            let evidence = added_string_arm_evidence(&body, before, after, &[input], false);
-            assert_ne!(
-                evidence.state,
-                StageState::Yes,
-                "{after}: {}",
-                evidence.summary
-            );
-        }
-        for (before, after, input) in [
-            ("c == 'A'", "c == 'A' || c == '\\x41'", "c = '\\x41'"),
-            ("c == ','", "c == ',' || c == '|'", "c = '|'"),
-            ("c == ','", "c == ',' || c == '!'", "c = '!'"),
-            ("c == ','", "c == ',' || c == '\\''", "c = '\\''"),
-        ] {
-            let body = format!("pub fn sep(c: char) -> bool {{\n    {after}\n}}\n");
-            let evidence = added_string_arm_evidence(&body, before, after, &[input], false);
-            assert_ne!(
-                evidence.state,
-                StageState::Yes,
-                "{after}: {}",
-                evidence.summary
-            );
-        }
-    }
-
-    /// #14388 review: only types whose `==` against a literal compares the
-    /// text qualify for the appended string-arm reading.
-    #[test]
-    fn only_plain_string_types_compare_a_literal_by_text() {
-        for accepted in [
-            "&str",
-            "& str",
-            "&'a str",
-            "&'static str",
-            "String",
-            "&String",
-        ] {
-            assert!(is_plain_string_type(accepted), "{accepted}");
-        }
-        for rejected in [
-            "&mut str",
-            "&&str",
-            "Cow<str>",
-            "impl AsRef<str>",
-            "Box<str>",
-            "T",
-            "Option<&str>",
-            "&'a",
-            "&'a mut str",
-            "Flag",
-        ] {
-            assert!(!is_plain_string_type(rejected), "{rejected}");
-        }
-    }
-
-    /// #14388 (agent-eval `struct_field`): `flag == "-v"` gains
-    /// `|| flag == "--verbose"`; a related test calling the owner with
-    /// `"--verbose"` reaches the added arm. Every near miss stays unknown.
-    #[test]
-    fn an_input_equal_to_an_appended_string_arm_reaches_the_change() {
-        let body =
-            "pub fn pick(flag: &str) -> bool {\n    flag == \"-v\" || flag == \"--verbose\"\n}\n";
-        let before = "flag == \"-v\"";
-        let after = "flag == \"-v\" || flag == \"--verbose\"";
-        let reached =
-            added_string_arm_evidence(body, before, after, &["flag = \"--verbose\""], false);
-        assert_eq!(reached.state, StageState::Yes, "{}", reached.summary);
-        assert!(
-            reached.summary.contains("\"--verbose\""),
-            "{}",
-            reached.summary
-        );
-
-        // The original arm's literal does not reach the added arm.
-        let original = added_string_arm_evidence(body, before, after, &["flag = \"-v\""], false);
-        assert_ne!(original.state, StageState::Yes, "{}", original.summary);
-        // A non-matching input does not either.
-        let other = added_string_arm_evidence(body, before, after, &["flag = \"-q\""], false);
-        assert_ne!(other.state, StageState::Yes, "{}", other.summary);
-        // Another caller may feed the owner other inputs.
-        let wrapped =
-            added_string_arm_evidence(body, before, after, &["flag = \"--verbose\""], true);
-        assert_ne!(wrapped.state, StageState::Yes, "{}", wrapped.summary);
-        // A rebound assertion macro may discard the owner call.
-        let discarded = added_string_arm_evidence_with(
-            body,
-            before,
-            after,
-            &["flag = \"--verbose\""],
-            false,
-            true,
-        );
-        assert_ne!(discarded.state, StageState::Yes, "{}", discarded.summary);
-        // A parameter type with its own `PartialEq<&str>` may make an
-        // original arm true on the new literal; plain string types qualify.
-        let custom =
-            "pub fn pick(flag: Flag) -> bool {\n    flag == \"-v\" || flag == \"--verbose\"\n}\n";
-        let opaque =
-            added_string_arm_evidence(custom, before, after, &["flag = \"--verbose\""], false);
-        assert_ne!(opaque.state, StageState::Yes, "{}", opaque.summary);
-        for plain in [
-            "pub fn pick(flag: String) -> bool {\n    flag == \"-v\" || flag == \"--verbose\"\n}\n",
-            "pub fn pick<'a>(flag: &'a str) -> bool {\n    flag == \"-v\" || flag == \"--verbose\"\n}\n",
-        ] {
-            let evidence =
-                added_string_arm_evidence(plain, before, after, &["flag = \"--verbose\""], false);
-            assert_eq!(
-                evidence.state,
-                StageState::Yes,
-                "{plain}: {}",
-                evidence.summary
-            );
-        }
-        // The argument binds a different parameter.
-        let two = "pub fn pick(mode: &str, flag: &str) -> bool {\n    flag == \"-v\" || flag == \"--verbose\"\n}\n";
-        let elsewhere =
-            added_string_arm_evidence(two, before, after, &["mode = \"--verbose\""], false);
-        assert_ne!(elsewhere.state, StageState::Yes, "{}", elsewhere.summary);
-        // A rebinding before the comparison changes what is compared.
-        // The rebinding is paren-free so only the rebinding guard declines it.
-        let shadowed = "pub fn pick(flag: &str, other: &str) -> bool {\n    let flag = other;\n    flag == \"-v\" || flag == \"--verbose\"\n}\n";
-        let rebound =
-            added_string_arm_evidence(shadowed, before, after, &["flag = \"--verbose\""], false);
-        assert_ne!(rebound.state, StageState::Yes, "{}", rebound.summary);
-        // A continuation after the changed line (`&& strict`) binds tighter
-        // than the appended arm, so the chain does not end the expression.
-        let continued = "pub fn pick(flag: &str, strict: bool) -> bool {\n    flag == \"-v\" || flag == \"--verbose\"\n        && strict\n}\n";
-        let tail =
-            added_string_arm_evidence(continued, before, after, &["flag = \"--verbose\""], false);
-        assert_ne!(tail.state, StageState::Yes, "{}", tail.summary);
-        // An early return on another parameter can keep the input away
-        // from the chain, and so can an earlier `?`, `match` arm, panicking
-        // macro, diverging call, index or division.
-        for diverted in [
-            "pub fn pick(flag: &str, strict: bool) -> bool {\n    if strict { return false; }\n    flag == \"-v\" || flag == \"--verbose\"\n}\n",
-            "pub fn pick(flag: &str, gate: Option<()>) -> Option<bool> {\n    gate?;\n    Some(flag == \"-v\" || flag == \"--verbose\")\n}\n",
-            "pub fn pick(flag: &str, mode: u8) -> bool {\n    match mode { 0 => false, _ => flag == \"-v\" || flag == \"--verbose\" }\n}\n",
-            "pub fn pick(flag: &str, strict: bool) -> bool {\n    assert!(!strict);\n    flag == \"-v\" || flag == \"--verbose\"\n}\n",
-            "pub fn pick(flag: &str, strict: bool) -> bool {\n    std::process::exit(i32::from(strict));\n    flag == \"-v\" || flag == \"--verbose\"\n}\n",
-            "pub fn pick(flag: &str, at: usize) -> bool {\n    let _ = [true][at];\n    flag == \"-v\" || flag == \"--verbose\"\n}\n",
-            "pub fn pick(flag: &str, by: u8) -> bool {\n    let _ = 1 / by;\n    flag == \"-v\" || flag == \"--verbose\"\n}\n",
-            "pub fn pick(flag: &str, by: u8) -> bool {\n    let _ = 7 % by;\n    flag == \"-v\" || flag == \"--verbose\"\n}\n",
-            "pub fn pick(flag: &str) -> bool {\n    let _g = move |x: u8| x;\n    flag == \"-v\" || flag == \"--verbose\"\n}\n",
-            "pub fn pick(flag: &str) -> bool {\n    unreachable!{};\n    flag == \"-v\" || flag == \"--verbose\"\n}\n",
-        ] {
-            let evidence = added_string_arm_evidence(
-                diverted,
-                before,
-                after,
-                &["flag = \"--verbose\""],
-                false,
-            );
-            assert_ne!(
-                evidence.state,
-                StageState::Yes,
-                "{diverted}: {}",
-                evidence.summary
-            );
-        }
-        // A struct-literal field (the agent-eval shape) is not diverted, and
-        // the literal-first spelling reads the same.
-        let field = "pub fn pick(flag: &str) -> Options {\n    Options {\n        retries: 3,\n        verbose: \"-v\" == flag || \"--verbose\" == flag,\n    }\n}\n";
-        let flipped = added_string_arm_evidence(
-            field,
-            "\"-v\" == flag",
-            "\"-v\" == flag || \"--verbose\" == flag",
-            &["flag = \"--verbose\""],
-            false,
-        );
-        assert_eq!(flipped.state, StageState::Yes, "{}", flipped.summary);
-        // An `&&` chain, a duplicated literal and a non-literal arm decline.
-        for (before, after) in [
-            ("flag == \"-v\"", "flag == \"-v\" && flag == \"--verbose\""),
-            (
-                "flag == \"--verbose\"",
-                "flag == \"--verbose\" || flag == \"--verbose\"",
-            ),
-            ("flag == \"-v\"", "flag == \"-v\" || flag == other"),
-            ("flag == \"-v\"", "flag == \"-v\" || flag != \"--verbose\""),
-        ] {
-            let evidence =
-                added_string_arm_evidence(body, before, after, &["flag = \"--verbose\""], false);
-            assert_ne!(
-                evidence.state,
-                StageState::Yes,
-                "{after}: {}",
-                evidence.summary
-            );
-        }
-    }
-
-    #[test]
-    fn a_predicate_against_a_local_with_a_literal_initializer_reads_that_boundary() {
-        // #11519 (fastrand): `val > surrogate_start` spells no literal, but
-        // the local's live initializer is the boundary a test input hits.
-        let owner = "fn pick(val: u32) -> bool {\n    let surrogate_start = 0xd800u32;\n    val > surrogate_start\n}\n";
-        let evidence = local_boundary_evidence(owner, "0xd800u32");
-        assert_eq!(evidence.state, StageState::Yes, "{}", evidence.summary);
-        assert!(evidence.summary.contains("0xd800"), "{}", evidence.summary);
-    }
-
-    #[test]
-    fn a_local_initializer_is_read_from_either_operand_position() {
-        let owner = "fn pick(val: u32) -> bool {\n    let surrogate_start = 0xd800u32;\n    surrogate_start < val\n}\n";
-        let evidence = local_predicate_evidence(owner, "surrogate_start < val", 3, "0xd800u32");
-        assert_eq!(evidence.state, StageState::Yes, "{}", evidence.summary);
-    }
-
-    #[test]
-    fn computed_local_does_not_contribute_its_operand_literals_as_boundaries() {
-        let owner = "fn pick(low: u32, range: u32) -> bool {\n    let val = draw(0..=range) + low;\n    let surrogate_start = 0xd800u32;\n    val > surrogate_start\n}\n";
-        let evidence = local_predicate_evidence(owner, "val > surrogate_start", 4, "0");
-        assert_ne!(evidence.state, StageState::Yes, "{}", evidence.summary);
-        assert!(evidence.summary.contains("0xd800"), "{}", evidence.summary);
-        assert!(
-            !evidence.summary.contains("boundary [0]"),
-            "{}",
-            evidence.summary
-        );
-        let reversed = local_predicate_evidence(owner, "surrogate_start < val", 4, "0");
-        assert_ne!(reversed.state, StageState::Yes, "{}", reversed.summary);
-        assert!(reversed.summary.contains("0xd800"), "{}", reversed.summary);
-        let positive = local_predicate_evidence(owner, "val > surrogate_start", 4, "0xd800u32");
-        assert_eq!(positive.state, StageState::Yes, "{}", positive.summary);
-        let only_computed =
-            "fn pick(low: u32) -> bool {\n    let val = low + 1;\n    val > other\n}\n";
-        let unknown = local_predicate_evidence(only_computed, "val > other", 3, "1");
-        assert_eq!(unknown.state, StageState::Unknown, "{}", unknown.summary);
-    }
-
-    #[test]
-    fn conditional_initializer_retains_literal_result_not_computed_parts() {
-        let owner = "fn pick(val: u32, si: bool, qty: u32) -> bool {\n    let unit = if si && qty + 1 > 3 { 1000 + 1 } else { 1024 };\n    val < unit\n}\n";
-        let literal = local_predicate_evidence(owner, "val < unit", 3, "1024");
-        assert_eq!(literal.state, StageState::Yes, "{}", literal.summary);
-        for operand in ["1", "3", "1000"] {
-            let evidence = local_predicate_evidence(owner, "val < unit", 3, operand);
-            assert_ne!(evidence.state, StageState::Yes, "{}", evidence.summary);
-            assert!(evidence.summary.contains("1024"), "{}", evidence.summary);
-        }
-        let signed = "fn pick(val: i32, qty: i32) -> bool {\n    let unit = if qty + 1 > 3 { (-5) } else { ((1024)) };\n    val < unit\n}\n";
-        for literal in ["-5", "1024"] {
-            let evidence = local_predicate_evidence(signed, "val < unit", 3, literal);
-            assert_eq!(evidence.state, StageState::Yes, "{}", evidence.summary);
-        }
-        let values = super::conditional_literal_results(
-            "if qty + 1 > 3 { -(5) } else if flag { { 7 } } else { 9 }",
-        );
-        assert_eq!(values, vec!["-5", "7", "9"]);
-        let values =
-            super::conditional_literal_results("if qty + 1 > 3 { let x = 7; x } else { 9 + 1 }");
-        assert!(values.is_empty(), "{values:?}");
-        let guard = "fn pick(val: u32, qty: u32) -> bool {\n    let unit = if qty > 3 { 1 } else { 2 };\n    val < unit\n}\n";
-        let not_boundary = local_predicate_evidence(guard, "val < unit", 3, "3");
-        assert_ne!(
-            not_boundary.state,
-            StageState::Yes,
-            "{}",
-            not_boundary.summary
-        );
-        let boundary = local_predicate_evidence(guard, "val < unit", 3, "2");
-        assert_eq!(boundary.state, StageState::Yes, "{}", boundary.summary);
-    }
-
-    #[test]
-    fn two_local_operands_and_multi_literal_initializers_contribute_their_literals() {
-        let both = "fn pick(val: u32) -> bool {\n    let low = 5u32;\n    let high = 10u32;\n    low < high\n}\n";
-        let evidence = local_predicate_evidence(both, "low < high", 4, "10u32");
-        assert_eq!(evidence.state, StageState::Yes, "{}", evidence.summary);
-        let multi = "fn pick(val: u32, si: bool) -> bool {\n    let unit = if si { 1000 } else { 1024 };\n    val < unit\n}\n";
-        let evidence = local_predicate_evidence(multi, "val < unit", 3, "1024");
-        assert_eq!(evidence.state, StageState::Yes, "{}", evidence.summary);
-    }
-
-    #[test]
-    fn a_shadowed_or_later_local_does_not_supply_the_boundary() {
-        // The live declaration at the predicate is the computed one.
-        let shadowed = "fn pick(val: u32) -> bool {\n    let surrogate_start = 0xd800u32;\n    let surrogate_start = compute();\n    val > surrogate_start\n}\n";
-        let evidence = local_predicate_evidence(shadowed, "val > surrogate_start", 4, "0xd800u32");
-        assert_eq!(evidence.state, StageState::Unknown, "{}", evidence.summary);
-        // A declaration after the predicate line does not feed it.
-        let later = "fn pick(val: u32) -> bool {\n    let hit = val > surrogate_start;\n    let surrogate_start = 0xd800u32;\n    hit\n}\n";
-        let evidence = local_predicate_evidence(later, "val > surrogate_start", 2, "0xd800u32");
-        assert_eq!(evidence.state, StageState::Unknown, "{}", evidence.summary);
-    }
-
-    #[test]
-    fn a_predicate_against_a_local_without_a_literal_initializer_stays_unknown() {
-        // Discriminating negative: the same predicate shape, but the local is
-        // computed, so no boundary is resolvable and infection stays unknown.
-        let owner = "fn pick(val: u32) -> bool {\n    let surrogate_start = compute();\n    val > surrogate_start\n}\n";
-        let evidence = local_boundary_evidence(owner, "0xd800u32");
-        assert_eq!(evidence.state, StageState::Unknown, "{}", evidence.summary);
-        // And with no declaration of the compared name at all.
-        let bare =
-            "fn pick(val: u32) -> bool {\n    let other = 1u32;\n    val > surrogate_start\n}\n";
-        let evidence = local_boundary_evidence(bare, "0xd800u32");
-        assert_eq!(evidence.state, StageState::Unknown, "{}", evidence.summary);
-    }
-
-    #[test]
-    fn unresolved_boundary_input_is_unknown_not_weak() {
-        // #6674/#6693: the boundary literal 16 appears in the test only as
-        // an array length; with the activation authority's unresolved
-        // reason the stage abstains instead of asking for input 16.
-        let probe = probe(ProbeFamily::Predicate, "16 < count");
-        let test = test_with_literals(&["16", "17"]);
-        let unresolved = infection_evidence_with_boundary_input(
-            &probe,
-            &[&test],
-            &ActivationEvidence::default(),
-            Some("boundary operand `count` is a local or computed value"),
-        );
-        assert_eq!(unresolved.state, StageState::Unknown);
-        assert!(unresolved.summary.contains("boundary operand `count`"));
-
-        // Negative control: without the reason the literal path still
-        // reads weak.
-        let weak = infection_evidence(&probe, &[&test], &ActivationEvidence::default());
-        assert_eq!(weak.state, StageState::Weak);
-    }
-
-    #[test]
-    fn unresolved_boundary_input_is_not_credited_by_a_matching_input_literal() {
-        // CodeRabbit review on #6796: `name.len() > 3` with an owner input
-        // `3` would read `yes` from the literal match, though `3` is not
-        // the length. The unresolved reason wins over that match.
-        let probe = probe(ProbeFamily::Predicate, "name.len() > 3");
-        let test = test_with_literals(&["3"]);
-        let activation = activation_with(&[("3", ValueContext::FunctionArgument)]);
-        let unresolved = infection_evidence_with_boundary_input(
-            &probe,
-            &[&test],
-            &activation,
-            Some("boundary operand `name.len()` is a local or computed value"),
-        );
-        assert_eq!(unresolved.state, StageState::Unknown);
-
-        // Negative control: without the reason the literal match credits.
-        let matched = infection_evidence(&probe, &[&test], &activation);
-        assert_eq!(matched.state, StageState::Yes);
-
-        // An exact observed equality still credits with the reason present.
-        let observed = activation_with(&[("name.len() == 3", ValueContext::FunctionArgument)]);
-        let exact = infection_evidence_with_boundary_input(
-            &probe,
-            &[&test],
-            &observed,
-            Some("boundary operand `name.len()` is a local or computed value"),
-        );
-        assert_eq!(exact.state, StageState::Yes);
-    }
-
-    #[test]
-    fn literal_kind_filter_reads_only_the_spelled_boundary_literals() {
-        // Merge of #6796 with the literal-kind filter: test literals are
-        // kept by the kind of the boundary literals left after computed
-        // operands are dropped. With no boundary literal left the stage is
-        // unknown before any test literal is consulted, so dropping every
-        // test literal never turns into a weak "no match" claim.
-        let computed = probe(ProbeFamily::Predicate, "ready && total < base * 3");
-        let numeric = test_with_literals(&["3", "4"]);
-        let evidence = infection_evidence(&computed, &[&numeric], &ActivationEvidence::default());
-        assert_eq!(evidence.state, StageState::Unknown);
-        assert!(
-            evidence.summary.contains("no literal boundary"),
-            "{}",
-            evidence.summary
-        );
-
-        // A spelled boundary beside a computed one compares only literals
-        // of its own kind: a char literal is not a numeric input.
-        let mixed = probe(ProbeFamily::Predicate, "amount > 10 && total < base * 3");
-        let chars = test_with_literals(&["'x'", "3"]);
-        let evidence = infection_evidence(&mixed, &[&chars], &ActivationEvidence::default());
-        assert_eq!(evidence.state, StageState::Weak);
-        assert!(
-            evidence.summary.contains("Tests have literals [3]"),
-            "{}",
-            evidence.summary
-        );
-        let only_chars = test_with_literals(&["'x'"]);
-        let evidence = infection_evidence(&mixed, &[&only_chars], &ActivationEvidence::default());
-        assert_eq!(evidence.state, StageState::Unknown);
-        // #6902: the char literal is named as a kind mismatch.
-        assert_eq!(
-            evidence.summary,
-            "The only literals ripr reads in related tests are char literals ['x'], which ripr does not compare with the changed numeric boundary [10]; activation/infection is unknown"
-        );
-    }
-
-    #[test]
-    fn all_dropped_boundary_literals_read_the_no_literal_boundary_reason() {
-        // ub-review on #6796: when every boundary literal is dropped (all
-        // sit inside computed operands) and the literal-kind filter then
-        // keeps no test literal, the summary is the no-literal-boundary
-        // reason, never a no-static-path claim.
-        let computed = probe(ProbeFamily::Predicate, "total < base * 3 || n == m + 1");
-        let mixed_kinds = test_with_literals(&["3", "'x'", "1"]);
-        let evidence =
-            infection_evidence(&computed, &[&mixed_kinds], &ActivationEvidence::default());
-        assert_eq!(evidence.state, StageState::Unknown);
-        assert_eq!(
-            evidence.summary,
-            "Predicate changed, but no literal boundary was visible in the changed expression"
-        );
-        assert!(!evidence.summary.contains("static path"));
-
-        // A computed operand over a named constant (`LIMIT * 3`) is not the
-        // constant itself, so it reads the same no-literal reason.
-        let constant = probe(ProbeFamily::Predicate, "total < LIMIT * 3");
-        let evidence =
-            infection_evidence(&constant, &[&mixed_kinds], &ActivationEvidence::default());
-        assert_eq!(evidence.state, StageState::Unknown);
-        assert_eq!(
-            evidence.summary,
-            "Predicate changed, but no literal boundary was visible in the changed expression"
-        );
-    }
-
-    #[test]
-    fn computed_comparison_operand_is_not_its_contained_literal() {
-        // #6671: `CURRENT - 2 > version` never compares against `2`.
-        assert!(boundary_literals("CURRENT - 2 > manifest.version").is_empty());
-        assert!(boundary_literals("s.len() < 2 + 2").is_empty());
-        assert_eq!(boundary_literals("amount * 2 > 100"), vec!["100"]);
-        assert_eq!(boundary_literals("amount > 10"), vec!["10"]);
-        // Compound predicates (CodeRabbit review on #6796): each
-        // comparison is read alone, so a literal inside a computed
-        // operand is never the boundary of the whole condition.
-        assert_eq!(
-            boundary_literals("amount > 10 && total < base * 3"),
-            vec!["10"]
-        );
-        assert!(boundary_literals("(count < 2 + 2) || flag").is_empty());
-        // A closure default is not a comparison operand: unchanged.
-        assert_eq!(
-            boundary_literals("let end = input.rfind(delim).map_or_else(|| 1, |idx| idx);"),
-            vec!["1"]
-        );
-        assert_eq!(
-            boundary_literals("!(limit - 1 >= used) && used != 0"),
-            vec!["0"]
-        );
-        // No computed operand anywhere keeps every literal, as before.
-        assert_eq!(
-            boundary_literals("amount > 10 && total < 20"),
-            vec!["10", "20"]
-        );
-        let compound = probe(ProbeFamily::Predicate, "ready && total < base * 3");
-        let test = test_with_literals(&["3"]);
-        let evidence = infection_evidence(&compound, &[&test], &ActivationEvidence::default());
-        assert_eq!(evidence.state, StageState::Unknown);
-        let probe = probe(ProbeFamily::Predicate, "CURRENT - 2 > manifest.version");
-        let test = test_with_literals(&["2", "4", "5"]);
-        let evidence = infection_evidence(&probe, &[&test], &ActivationEvidence::default());
-        assert_eq!(evidence.state, StageState::Unknown);
-    }
-}
+mod tests;

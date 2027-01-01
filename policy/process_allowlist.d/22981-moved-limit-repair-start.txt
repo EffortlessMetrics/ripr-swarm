@@ -1,0 +1,2 @@
+crates/ripr/tests/limit_moved_repair_start.rs|Command::new|2|22981-moved-limit-repair-start|Fixture setup runs local git (init/commit) in a temp repository and the built ripr binary (check, repair) against it; no shell or network.
+crates/ripr/tests/limit_moved_repair_start.rs|use std::process::Command|1|22981-moved-limit-repair-start|Imports the process command used to run local git and the built ripr binary in the temp repository.

@@ -12,8 +12,10 @@ mod diagnostic_catalog;
 mod diagnostics;
 mod dollar_requests;
 mod fix_instruction_authority;
+mod frame_recovery;
 mod gap_artifacts;
 mod git_inputs;
+mod git_ref_watch;
 mod hover;
 mod initialize_repair;
 mod input_identity;
@@ -26,6 +28,7 @@ mod progress;
 mod progress_stages;
 mod refresh_scheduler;
 mod repair_card;
+mod resolved_findings;
 #[cfg(test)]
 mod saved_edit_measurement;
 #[cfg(test)]
@@ -33,6 +36,7 @@ mod saved_edit_sequence;
 mod session_end;
 #[cfg(test)]
 mod source_origin_tests;
+mod start_here;
 mod state;
 #[cfg(test)]
 mod tests;
@@ -64,6 +68,7 @@ const COPY_CONTEXT_COMMAND: &str = "ripr.copyContext";
 const COPY_AGENT_REPAIR_COMMAND: &str = "ripr.copyAgentRepairCommand";
 const COPY_AGENT_PACKET_COMMAND: &str = "ripr.copyAgentPacketCommand";
 const COPY_AGENT_BRIEF_COMMAND: &str = "ripr.copyAgentBriefCommand";
+const COPY_BEFORE_SNAPSHOT_COMMAND: &str = "ripr.copyBeforeSnapshotCommand";
 const COPY_AFTER_SNAPSHOT_COMMAND: &str = "ripr.copyAfterSnapshotCommand";
 const COPY_AGENT_VERIFY_COMMAND: &str = "ripr.copyAgentVerifyCommand";
 const COPY_AGENT_RECEIPT_COMMAND: &str = "ripr.copyAgentReceiptCommand";
@@ -84,6 +89,14 @@ pub fn serve() -> Result<(), String> {
     // Each save re-indexes the workspace; unchanged files' parse facts are
     // served from memory instead of being decoded from the disk cache again.
     crate::analysis::enable_process_fact_memo();
+    // Classifying a saved change reads whole test files for their
+    // assertions; unchanged files keep their reading between saves.
+    crate::analysis::enable_process_assertion_readings();
+    // Index passes that read one file's text for an answer keep it too.
+    crate::analysis::enable_process_text_memos();
+    // Every refresh runs on one analysis thread; its per-run syntax memo
+    // keeps the products that are pure in their text key between refreshes.
+    crate::analysis::keep_pure_run_products_between_runs();
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -135,9 +148,10 @@ enum SessionEnding {
     /// input on purpose.
     InputClosed,
     /// The read loop stopped while input was still open: the codec refused
-    /// a message (a bad header, an oversized frame, or a framed body that is
-    /// not a JSON-RPC message, such as one holding a lone surrogate escape).
-    /// The client received one error reply with a null id and nothing else.
+    /// a message with no frame boundary to recover at (a bad header or an
+    /// oversized frame). The client received one error reply with a null id
+    /// and nothing else. A well-framed body the codec refuses no longer ends
+    /// the session (#14219, `frame_recovery`).
     /// This is the catch-all for any other stop with input open, such as the
     /// service refusing to become ready, which tower-lsp-server only logs.
     UndecodableInput,
@@ -148,7 +162,7 @@ impl SessionEnding {
         match self {
             Self::Exit | Self::InputClosed => None,
             Self::UndecodableInput => Some(
-                "ripr lsp: stopped while input was still open, typically after a message it could not decode (answered with one JSON-RPC error with a null id). The session does not recover from this; restart the language server. Frame recovery is tracked in #14219.",
+                "ripr lsp: stopped while input was still open, typically after a message header it could not decode or a message over the size cap (answered with one JSON-RPC error with a null id). The session does not recover from this; restart the language server.",
             ),
         }
     }
@@ -176,8 +190,16 @@ where
     // #11439: `exit` and the end of stdin cancel in-flight analysis, so the
     // server does not wait out a refresh that can no longer be delivered.
     let session_end = session_end::SessionEnd::new(service.inner().session_end_hook());
-    parent_death_watchdog::spawn_parent_death_watchdog(session_end.clone(), watched_parent);
+    let analysis_thread = service.inner().analysis_thread();
+    parent_death_watchdog::spawn_parent_death_watchdog(
+        session_end.clone(),
+        Arc::clone(&analysis_thread),
+        watched_parent,
+    );
     let stdin = initialize_repair::InitializeRepairReader::new(stdin);
+    // #14219: a well-framed body the codec refuses gets its error reply and
+    // the session keeps serving the next frame.
+    let stdin = frame_recovery::FrameRecoveryReader::new(stdin);
     let stdin = session_end::EndOfInput::new(stdin, session_end.clone());
     let input_reached_eof = stdin.eof_flag();
     let order = ShutdownExitOrder::default().ending_session_with(session_end);
@@ -185,9 +207,15 @@ where
     Server::new(stdin, stdout, socket)
         .concurrency_level(bounds.request_concurrency)
         .serve(panic_containment::ContainPanics(
-            dollar_requests::AnswerDollarRequests(RecordShutdownExit::new(service, order.clone())),
+            frame_recovery::AnswerUndecodableMessages(dollar_requests::AnswerDollarRequests(
+                RecordShutdownExit::new(service, order.clone()),
+            )),
         ))
         .await;
+    // #20780: `exit` stops serving without waiting for the refresh it just
+    // cancelled, and a Git child that refresh is waiting on outlives a process
+    // that ends first. A wait that fails to start changes nothing else.
+    let _ = tokio::task::spawn_blocking(move || analysis_thread.finish_cancelled_jobs()).await;
     if order.exit_without_shutdown() {
         return Err(
             "lsp: received `exit` without a prior `shutdown` request; LSP section exit requires a nonzero exit"

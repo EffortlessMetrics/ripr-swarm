@@ -241,23 +241,23 @@ renderer retains its existing admission filter.
 
 ## Test Mapping
 
-- `crates/ripr/src/output/agent_seam_packets.rs::tests::packet_limit_disclosure_names_the_applied_cap` — literal default/configured inventory/pilot JSON, exact limitation shape and independent packet cardinality.
+- `crates/ripr/src/output/agent_seam_packets_tests.rs::packet_limit_disclosure_names_the_applied_cap` — literal default/configured inventory/pilot JSON, exact limitation shape and independent packet cardinality.
 - `crates/ripr/tests/cli_smoke.rs::pilot_snapshot_truncated_by_the_seam_budget_is_not_a_verify_baseline` — built CLI configured/both/inventory-only/uncapped/replay controls.
-- `crates/ripr/src/output/repo_exposure.rs::tests::pilot_limit_disclosure_names_the_applied_cap` — default/configured pilot JSON and Markdown literals, plus uncapped nonempty output.
-- `crates/ripr/src/output/repo_exposure.rs::tests::inventory_limit_routes_remain_unchanged` — default/configured inventory repair routes.
-- `crates/ripr/src/app/pr_summary/json.rs::tests::pilot_budget_disclosure_is_preserved_in_pr_summary` — the summary consumer preserves the repair route and names the pilot presentation cap.
+- `crates/ripr/src/output/repo_exposure/tests.rs::pilot_limit_disclosure_names_the_applied_cap` — default/configured pilot JSON and Markdown literals, plus uncapped nonempty output.
+- `crates/ripr/src/output/repo_exposure/tests.rs::inventory_limit_routes_remain_unchanged` — default/configured inventory repair routes.
+- `crates/ripr/src/app/pr_summary/json/tests.rs::pilot_budget_disclosure_is_preserved_in_pr_summary` — the summary consumer preserves the repair route and names the pilot presentation cap.
 
-- `crates/ripr/src/output/agent_seam_packets.rs::tests::pilot_packet_bound_cuts_the_static_limitation_tail_and_discloses_it`
-- `crates/ripr/src/output/agent_seam_packets.rs::tests::pilot_packet_bound_is_absent_when_everything_fits_or_unbounded`
-- `crates/ripr/src/output/agent_seam_packets.rs::tests::pilot_packet_bound_keeps_other_run_status_and_limitations`
-- `crates/ripr/src/analysis/seam_inventory.rs::tests::pilot_packet_budget_resolves_default_configured_and_opt_out`
-- `crates/ripr/src/analysis/seam_inventory.rs::tests::pilot_seam_budget_default_constant_is_smaller_than_repo_exposure_cap`
-- `crates/ripr/src/analysis/seam_inventory.rs::tests::pilot_seam_budget_env_zero_parses_as_unbounded`
-- `crates/ripr/src/analysis/seam_inventory.rs::tests::apply_pilot_seam_budget_inner_truncates_when_above_limit`
-- `crates/ripr/src/analysis/seam_inventory.rs::tests::apply_pilot_seam_budget_inner_returns_none_when_at_or_below_limit`
-- `crates/ripr/src/output/agent_seam_packets.rs::tests::no_limit_info_emits_run_status_complete`
-- `crates/ripr/src/output/agent_seam_packets.rs::tests::limit_info_emits_run_status_seam_limit_applied_and_disclosure`
-- `crates/ripr/src/output/agent_seam_packets.rs::tests::limit_info_configured_source_emits_configured_repair_route`
+- `crates/ripr/src/output/agent_seam_packets_tests.rs::pilot_packet_bound_cuts_the_static_limitation_tail_and_discloses_it`
+- `crates/ripr/src/output/agent_seam_packets_tests.rs::pilot_packet_bound_is_absent_when_everything_fits_or_unbounded`
+- `crates/ripr/src/output/agent_seam_packets_tests.rs::pilot_packet_bound_keeps_other_run_status_and_limitations`
+- `crates/ripr/src/analysis/seam_inventory/tests.rs::pilot_packet_budget_resolves_default_configured_and_opt_out`
+- `crates/ripr/src/analysis/seam_inventory/tests.rs::pilot_seam_budget_default_constant_is_smaller_than_repo_exposure_cap`
+- `crates/ripr/src/analysis/seam_inventory/tests.rs::pilot_seam_budget_env_zero_parses_as_unbounded`
+- `crates/ripr/src/analysis/seam_inventory/tests.rs::apply_pilot_seam_budget_inner_truncates_when_above_limit`
+- `crates/ripr/src/analysis/seam_inventory/tests.rs::apply_pilot_seam_budget_inner_returns_none_when_at_or_below_limit`
+- `crates/ripr/src/output/agent_seam_packets_tests.rs::no_limit_info_emits_run_status_complete`
+- `crates/ripr/src/output/agent_seam_packets_tests.rs::limit_info_emits_run_status_seam_limit_applied_and_disclosure`
+- `crates/ripr/src/output/agent_seam_packets_tests.rs::limit_info_configured_source_emits_configured_repair_route`
 
 When an independent inventory cap and the pilot budget both cut
 the population, the JSON artifacts disclose both limitations and their controls.
@@ -291,8 +291,8 @@ cut that stands in for the budget remains a single budget limitation.
 
 ## Metrics
 
-- Gate: all 12 mapped tests pass: four inventory tests, four packet renderer
-  tests, two repo-exposure disclosure tests, one PR-summary consumer test,
-  and the built CLI cap/replay control.
+- Gate: run the mapped inventory and packet tests, both repo-exposure
+  disclosure tests, the PR-summary consumer and the built CLI replay.
+  Check seam limits and packet limits independently.
 - Promote to accepted when a large-workspace pilot run confirms artifact sizes are
   bounded by the 2,000-seam default.

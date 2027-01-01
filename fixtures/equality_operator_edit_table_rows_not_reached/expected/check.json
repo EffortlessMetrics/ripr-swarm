@@ -1,0 +1,154 @@
+{
+  "schema_version": "0.2",
+  "tool": "ripr",
+  "mode": "fast",
+  "root": "fixtures/equality_operator_edit_table_rows_not_reached/input",
+  "summary": {"changed_rust_files":1,"probes":1,"findings":1,"exposed":0,"weakly_exposed":0,"reachable_unrevealed":0,"no_static_path":0,"infection_unknown":1,"propagation_unknown":0,"static_unknown":0,"changed_files_by_language":[{"language":"rust","files":1}]},
+  "analysis_outcome": {
+    "analysis_complete": true,
+    "outcome": {"schema_version":"0.1","kind":"complete_with_findings","identity":{"repository_identity":null,"root_identity":null,"config_identity":null,"base_revision":null,"input_identity":"sha256:e05b2c9c6a81614359d1a63909cf88af9d241383dbf471e87d580fce6412dc00","snapshot_identity":null,"git_candidate_subject":null},"counts":{"changed_file_count":1,"changed_line_count":2,"candidate_line_count":1,"probe_count":1,"finding_count":1},"limitations":[],"claim_boundary":"Static analysis outcome only; no correctness, test-adequacy, runtime-execution, or merge-readiness claim."}
+  },
+  "findings": [
+    {
+      "id": "probe:src_lib.rs:predicate:afca2f8c",
+      "canonical_gap_id": "gap:rust:src/lib.rs:same:predicate_boundary:predicate:left==right",
+      "canonical_gap_group_size": 1,
+      "canonical_gap": {
+        "id": "gap:rust:src/lib.rs:same:predicate_boundary:predicate:left==right",
+        "language": "rust",
+        "file": "src/lib.rs",
+        "owner": "same",
+        "behavior_kind": "predicate_boundary",
+        "probe_kind": "predicate",
+        "normalized_discriminator": "left==right"
+
+      },
+      "classification": "infection_unknown",
+      "severity": "warning",
+      "confidence": 0.66,
+      "probe": {
+        "id": "probe:src_lib.rs:predicate:afca2f8c",
+        "family": "predicate",
+        "delta": "control",
+        "file": "./src/lib.rs",
+        "line": 2,
+        "expression": "left <= right"
+       },
+      "ripr": {
+        "reach": {"state":"yes","confidence":"medium","summary":"Related tests appear to reach same: same_over_a_table"},
+        "infect": {"state":"unknown","confidence":"low","summary":"`left == right` and `left <= right` agree when their operands are equal, so a test input at that boundary does not reach this edit, and ripr reads no related test input on which they differ; activation/infection is unknown"},
+        "propagate": {"state":"unknown","confidence":"low","summary":"Propagation is not statically obvious from syntax-first analysis"},
+        "observe": {"state":"yes","confidence":"medium","summary":"A related test observes a value or effect near the changed behavior"},
+        "discriminate": {"state":"weak","confidence":"high","summary":"Only relational oracle found; it may not discriminate the changed value exactly"}
+       },
+      "evidence_stages": [
+        {"stage":"reach","state":"yes","confidence":"medium"},
+        {"stage":"infect","state":"unknown","confidence":"low"},
+        {"stage":"propagate","state":"unknown","confidence":"low"},
+        {"stage":"observe","state":"yes","confidence":"medium"},
+        {"stage":"discriminate","state":"weak","confidence":"high"}
+      ],
+      "evidence_path": ["reach yes: Related tests appear to reach same: same_over_a_table", "infection unknown: `left == right` and `left <= right` agree when their operands are equal, so a test input at that boundary does not reach this edit, and ripr reads no related test input on which they differ; activation/infection is unknown", "propagation unknown: Propagation is not statically obvious from syntax-first analysis", "observation yes: A related test observes a value or effect near the changed behavior", "discriminator weak: Only relational oracle found; it may not discriminate the changed value exactly", "related test tests/same.rs:4 same_over_a_table uses weak relational check oracle: assert_eq!(same(left, right), left == right);", "source table row value 100 at line 5", "source table row value 99 at line 5", "source function argument value left = 100 at line 6", "source function argument value left == right at line 6", "source function argument value right = 100 at line 6", "source function argument value right = 99 at line 6"],
+      "flow_sinks": [
+      ],
+      "evidence": ["A related test observes a value or effect near the changed behavior", "Only relational oracle found; it may not discriminate the changed value exactly", "Propagation is not statically obvious from syntax-first analysis", "Related tests appear to reach same: same_over_a_table", "`left == right` and `left <= right` agree when their operands are equal, so a test input at that boundary does not reach this edit, and ripr reads no related test input on which they differ; activation/infection is unknown"],
+      "missing": ["No detected boundary input for the changed predicate", "No strong discriminator was detected", "`left == right` and `left <= right` agree when their operands are equal, so a test input at that boundary does not reach this edit, and ripr reads no related test input on which they differ; activation/infection is unknown"],
+      "assertion_texts": {
+        "5": "for (left, right) in [(100, 99), (100, 100)] {",
+        "6": "assert_eq!(same(left, right), left == right);"
+      },
+      "activation": {
+        "observed_values": [
+          {
+            "line": 5,
+            "value": "100",
+            "context": "table_row"
+          },
+          {
+            "line": 5,
+            "value": "99",
+            "context": "table_row"
+          },
+          {
+            "line": 6,
+            "value": "left = 100",
+            "context": "function_argument"
+          },
+          {
+            "line": 6,
+            "value": "left == right",
+            "context": "function_argument",
+            "provenance": "assert_eq!(same(left, right), left == right); | exact input left = 100; exact input right = 100"
+          },
+          {
+            "line": 6,
+            "value": "right = 100",
+            "context": "function_argument"
+          },
+          {
+            "line": 6,
+            "value": "right = 99",
+            "context": "function_argument"
+          }
+        ],
+        "missing_discriminators": [
+        ]
+      },
+      "observed_values": [
+        {
+          "line": 5,
+          "value": "100",
+          "context": "table_row"
+        },
+        {
+          "line": 5,
+          "value": "99",
+          "context": "table_row"
+        },
+        {
+          "line": 6,
+          "value": "left = 100",
+          "context": "function_argument"
+        },
+        {
+          "line": 6,
+          "value": "left == right",
+          "context": "function_argument",
+          "provenance": "assert_eq!(same(left, right), left == right); | exact input left = 100; exact input right = 100"
+        },
+        {
+          "line": 6,
+          "value": "right = 100",
+          "context": "function_argument"
+        },
+        {
+          "line": 6,
+          "value": "right = 99",
+          "context": "function_argument"
+        }
+      ],
+      "missing_discriminators": [
+      ],
+      "related_tests_total": 1,
+      "related_tests": [
+        {
+          "name": "same_over_a_table",
+          "file": "tests/same.rs",
+          "line": 4,
+          "oracle_strength": "weak",
+          "oracle_kind": "relational_check",
+          "oracle": "assert_eq!(same(left, right), left == right);",
+          "relation_reason": "direct_owner_call",
+          "relation_confidence": "high"
+        }
+      ],
+      "stop_reasons": ["infection_evidence_unknown"],
+      "oracle_kind": "relational_check",
+      "oracle_strength": "weak",
+      "recommended_next_step": "Open the related test, check whether it reaches the changed code, and inspect other existing tests. Trace their inputs through the local or computed operand (including default and empty cases) to see which side of the changed condition they exercise, then name an input that would exercise the other side. ripr.toml does not support fixture/builder value mappings. Add or tighten a test only if this finds a gap; compare old and new code with the project's configured test runner (`cargo test` for ordinary Cargo tests). The static class may remain unknown.",
+      "suggested_next_action": "Open the related test, check whether it reaches the changed code, and inspect other existing tests. Trace their inputs through the local or computed operand (including default and empty cases) to see which side of the changed condition they exercise, then name an input that would exercise the other side. ripr.toml does not support fixture/builder value mappings. Add or tighten a test only if this finds a gap; compare old and new code with the project's configured test runner (`cargo test` for ordinary Cargo tests). The static class may remain unknown.",
+      "language": "rust",
+      "source_currentness": "candidate_current"
+    }
+  ]
+}

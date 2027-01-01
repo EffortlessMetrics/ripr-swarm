@@ -1,0 +1,28 @@
+{
+  "id": "python_class_attr_text_unrelated_operand",
+  "language": "python",
+  "tier": "pure",
+  "source_fixture": "fixtures/python_class_attr_text_unrelated_operand",
+  "vector": "class_attribute_old_text_compared_on_an_unrelated_operand",
+  "probe_family": "predicate",
+  "assertions": [
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "weakly_exposed"
+    },
+    {
+      "type": "expected_finding_owner",
+      "owner": "python:src/fx/core.py::Length"
+    }
+  ]
+}

@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::typescript"))]
 //! Single-immutable-binding test constants (#10707, #10706): the credited
 //! shapes and the shapes that must stay uncredited.
 
@@ -194,6 +195,7 @@ fn file_level_bindings(source: &str, name: &str) -> Vec<TypeScriptScopeBinding> 
         vec![TypeScriptScopeBinding {
             name: name.to_string(),
             constructed_by: None,
+            namespace_member_of: Vec::new(),
             file_level: true,
             parameter_end: None,
         }]
@@ -215,6 +217,7 @@ fn non_file_level_scope_binding_blocks_the_module_constant() -> Result<(), Strin
     let binding = |file_level| TypeScriptScopeBinding {
         name: "edge".to_string(),
         constructed_by: None,
+        namespace_member_of: Vec::new(),
         file_level,
         parameter_end: None,
     };

@@ -5,7 +5,7 @@
 //! symlink race against a predictable path, and so no fixed shared name
 //! lets one local account deny the feature to another.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Write `diff_text` to a fresh private temporary file and return its path.
@@ -24,6 +24,12 @@ pub(crate) fn write_temporary_diff_file(diff_text: &str) -> Result<PathBuf, Stri
             temp_root.display()
         ));
     }
+    write_diff_under(&temp_root, stamp, diff_text)
+}
+
+/// Stage `diff_text` in a fresh private directory directly under `temp_root`,
+/// named from the process id, `stamp` and an attempt suffix.
+fn write_diff_under(temp_root: &Path, stamp: u128, diff_text: &str) -> Result<PathBuf, String> {
     // Per-invocation private directory directly under the OS temp dir
     // (#2102). A fixed shared name like `/tmp/ripr-diff` lets the first local
     // account own the directory and deny every other account (cross-user
@@ -99,42 +105,4 @@ pub(crate) fn write_temporary_diff_file(diff_text: &str) -> Result<PathBuf, Stri
 }
 
 #[cfg(test)]
-mod tests {
-    use super::write_temporary_diff_file;
-
-    #[test]
-    fn write_temporary_diff_file_writes_content_in_restricted_dir() -> Result<(), String> {
-        let diff_text =
-            "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n";
-        let path = write_temporary_diff_file(diff_text)?;
-
-        let content = std::fs::read_to_string(&path).map_err(|err| err.to_string())?;
-        assert_eq!(content, diff_text);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let parent = path
-                .parent()
-                .ok_or_else(|| "temporary diff path has no parent".to_string())?;
-            // Per-invocation private dir is owner-only (#2102).
-            let dir_mode = std::fs::metadata(parent)
-                .map_err(|err| err.to_string())?
-                .permissions()
-                .mode()
-                & 0o777;
-            assert_eq!(dir_mode, 0o700);
-            // The diff file itself is owner-read/write only.
-            let file_mode = std::fs::metadata(&path)
-                .map_err(|err| err.to_string())?
-                .permissions()
-                .mode()
-                & 0o777;
-            assert_eq!(file_mode, 0o600);
-        }
-        std::fs::remove_file(&path).map_err(|err| err.to_string())?;
-        if let Some(parent) = path.parent() {
-            std::fs::remove_dir(parent).map_err(|err| err.to_string())?;
-        }
-        Ok(())
-    }
-}
+mod tests;

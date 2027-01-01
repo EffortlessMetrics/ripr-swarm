@@ -1,0 +1,11 @@
+diff --git a/src/f.ts b/src/f.ts
+--- a/src/f.ts
++++ b/src/f.ts
+@@ -1,6 +1,6 @@
+ export function label(hash?: string): string {
+   if (!hash || hash === "#") {
+     return "none";
+   }
+-  return hash === "" ? "" : "#" + hash;
++  return hash === "" ? "Stryker was here!" : "#" + hash;
+ }

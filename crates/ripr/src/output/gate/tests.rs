@@ -1,3 +1,5 @@
+#![cfg(not(ripr_lib_test_skip = "output"))]
+use super::baseline_match::baseline_index_from_value;
 use super::*;
 use crate::testing::fixture_workspace::{HermeticGateFixture, hermetic_gate_fixture_root};
 use sha2::{Digest, Sha256};
@@ -404,6 +406,72 @@ created_at = "2026-01-01"
     Ok(())
 }
 
+/// #21201: a row past its review date still applies, but the run says so, and a
+/// row that names the blocking gap without matching it is named with the reason.
+#[test]
+fn gate_acknowledgement_rows_that_need_attention_are_named_in_warnings() -> Result<(), String> {
+    let row = |extra: &str| {
+        format!(
+            r#"
+schema_version = 1
+[[acknowledgements]]
+acknowledgement_id = "ack-pricing-threshold"
+canonical_gap_id = "gap:dedf923a13a00573"
+reason = "accepted for this PR"
+actor = "reviewer"
+created_at = "2026-01-01"
+{extra}
+"#
+        )
+    };
+    let today = crate::output::suppressions::current_iso_date();
+    let run = |extra: &str| -> Result<(String, Vec<String>), String> {
+        let (_fixture, mut input) = fixture_input(GateMode::Acknowledgeable)?;
+        let name = "rows-needing-attention-acknowledgements.toml";
+        fs::write(input.root.join(name), row(extra))
+            .map_err(|err| format!("write acknowledgements ledger: {err}"))?;
+        input.acknowledgements = Some(PathBuf::from(name));
+        let report = build_gate_decision_report(&input)?;
+        let named = report
+            .warnings
+            .into_iter()
+            .filter(|warning| warning.contains("`ack-pricing-threshold`"))
+            .collect();
+        Ok((report.status, named))
+    };
+
+    for due in ["2020-01-01", today.as_str()] {
+        let (status, named) = run(&format!("review_after = \"{due}\""))?;
+        assert_eq!(status, "acknowledged", "{named:?}");
+        assert!(
+            named.len() == 1 && named[0].contains(&format!("due for review on {due}")),
+            "{named:?}"
+        );
+    }
+    let (status, named) = run("review_after = \"2999-01-01\"")?;
+    assert_eq!(
+        (status.as_str(), named.len()),
+        ("acknowledged", 0),
+        "{named:?}"
+    );
+
+    for (extra, reason) in [
+        ("seam_id = \"deadbeef\"", "its `seam_id` is `deadbeef`"),
+        (
+            "repository = \"/elsewhere\"",
+            "its `repository` is `/elsewhere`",
+        ),
+    ] {
+        let (status, named) = run(extra)?;
+        assert_eq!(status, "blocked", "{named:?}");
+        assert!(
+            named.len() == 1 && named[0].contains("was not applied") && named[0].contains(reason),
+            "{named:?}"
+        );
+    }
+    Ok(())
+}
+
 #[test]
 fn gate_malformed_structured_acknowledgement_is_config_error() -> Result<(), String> {
     let (_fixture, mut input) = fixture_input(GateMode::Acknowledgeable)?;
@@ -473,6 +541,46 @@ fn gate_baseline_hint_is_only_on_baseline_errors() -> Result<(), String> {
     Ok(())
 }
 
+/// #20359: guidance in a format this binary does not know is refused, like a
+/// baseline is, instead of being read as if it were the supported one.
+#[test]
+fn gate_refuses_guidance_with_an_unsupported_schema_version() -> Result<(), String> {
+    let dir = temp_dir("gate-guidance-schema")?;
+    let (_fixture_input, mut input) = fixture_input(GateMode::Acknowledgeable)?;
+    for (version, status) in [
+        (serde_json::json!("0.1"), "pass"),
+        (serde_json::json!("9.9"), "config_error"),
+    ] {
+        let document = serde_json::json!({
+            "schema_version": version, "tool": "ripr", "status": "advisory", "comments": []
+        });
+        input.pr_guidance = Some(write_temp_json(
+            &dir,
+            "comments.json",
+            &document.to_string(),
+        )?);
+        let report = build_gate_decision_report(&input)?;
+        assert_eq!(
+            report.status, status,
+            "{version}: {:?}",
+            report.config_errors
+        );
+        if status == "config_error" {
+            assert!(
+                report
+                    .config_errors
+                    .iter()
+                    .any(|error| error
+                        .contains("unsupported schema_version \"9.9\"; expected \"0.1\"")),
+                "{:?}",
+                report.config_errors
+            );
+        }
+    }
+    ignore_remove_dir_all(dir);
+    Ok(())
+}
+
 /// #11206: a repo-exposure report passed as `--gap-ledger` names the inputs
 /// the gate accepts; a document that is not a repo-exposure report does not
 /// claim to be one.
@@ -493,9 +601,26 @@ fn gate_gap_ledger_that_is_not_a_ledger_names_accepted_sources() -> Result<(), S
     assert!(error.contains("repo-exposure report"), "{error}");
     assert!(error.contains("--pr-guidance"), "{error}");
     assert!(
-        error.contains("ripr reports gap-ledger --check-output"),
+        error.contains("ripr reports gap-ledger --repo-exposure"),
         "{error}"
     );
+    assert!(!error.contains("--check-output"), "{error}");
+
+    // #20554: a live report stamps its own schema version, so it stops at the
+    // schema check and needs the same way out.
+    input.gap_ledger = Some(write_temp_json(
+        &dir,
+        "stamped-exposure.json",
+        r#"{"schema_version": "0.5", "seams": []}"#,
+    )?);
+    let report = build_gate_decision_report(&input)?;
+    let error = report
+        .config_errors
+        .first()
+        .ok_or("stamped repo-exposure ledger must be a config error")?;
+    assert!(error.contains("[unsupported_schema]"), "{error}");
+    assert!(error.contains("repo-exposure report"), "{error}");
+    assert!(error.contains("ripr gate check --base"), "{error}");
 
     input.gap_ledger = Some(other);
     let report = build_gate_decision_report(&input)?;
@@ -505,6 +630,73 @@ fn gate_gap_ledger_that_is_not_a_ledger_names_accepted_sources() -> Result<(), S
         .ok_or("unknown ledger must be a config error")?;
     assert!(error.contains("not a gap decision ledger"), "{error}");
     assert!(!error.contains("repo-exposure report"), "{error}");
+    ignore_remove_dir_all(dir);
+    Ok(())
+}
+
+/// #20554: a check-output ledger that dropped every finding is not a clean
+/// result. One whose report had nothing to record still is.
+#[test]
+fn gate_refuses_a_check_output_ledger_that_dropped_its_findings() -> Result<(), String> {
+    use crate::output::gap_decision_ledger::{
+        GapDecisionLedgerInput, GapDecisionLedgerSourceKind, build_gap_decision_ledger_report,
+        render_gap_decision_ledger_json,
+    };
+    let dir = temp_dir("gate-gap-ledger-unprojected")?;
+    let (_fixture_input, mut input) = fixture_input(GateMode::Acknowledgeable)?;
+    input.pr_guidance = None;
+    let finding = serde_json::json!({"id": "f1", "language": "rust"});
+    let deleted = serde_json::json!({
+        "id": "f2", "language": "rust", "source_currentness": "base_deleted"
+    });
+    for (findings, status) in [
+        (vec![finding], "config_error"),
+        (vec![deleted], "pass"),
+        (Vec::new(), "pass"),
+    ] {
+        let report = build_gap_decision_ledger_report(GapDecisionLedgerInput {
+            root: ".".to_string(),
+            generated_at: "0".to_string(),
+            records_path: "check.json".to_string(),
+            records_json: Ok(serde_json::json!({ "findings": findings }).to_string()),
+            source_kind: GapDecisionLedgerSourceKind::CheckOutput,
+        });
+        let ledger = render_gap_decision_ledger_json(&report)?;
+        input.gap_ledger = Some(write_temp_json(&dir, "ledger.json", &ledger)?);
+        let report = build_gate_decision_report(&input)?;
+        assert_eq!(report.status, status, "{:?}", report.config_errors);
+        if status == "config_error" {
+            let error = report.config_errors.first().ok_or("missing error")?;
+            assert!(error.contains("contained 1 finding"), "{error}");
+            assert!(error.contains("ripr gate check --base"), "{error}");
+        }
+    }
+    ignore_remove_dir_all(dir);
+    Ok(())
+}
+
+#[test]
+fn gate_rejects_a_future_gap_ledger_schema_before_reading_records() -> Result<(), String> {
+    let dir = temp_dir("gate-gap-ledger-schema")?;
+    let ledger = write_temp_json(
+        &dir,
+        "gap-decision-ledger.json",
+        r#"{"schema_version":"0.2","kind":"gap_decision_ledger","records":[{"gap_id":"gap:future"}]}"#,
+    )?;
+    let (_fixture_input, mut input) = fixture_input(GateMode::VisibleOnly)?;
+    input.pr_guidance = None;
+    input.gap_ledger = Some(ledger);
+
+    let report = build_gate_decision_report(&input)?;
+    assert_eq!(report.status, "config_error");
+    let error = report
+        .config_errors
+        .iter()
+        .find(|error| error.contains("gap decision ledger input"))
+        .ok_or("missing gap-ledger schema config error")?;
+    assert!(error.contains("[unsupported_schema]"), "{error}");
+    assert!(error.contains("0.2"), "{error}");
+    assert!(error.contains("supports `0.1`"), "{error}");
     ignore_remove_dir_all(dir);
     Ok(())
 }
@@ -522,6 +714,14 @@ fn gate_calibrated_mode_requires_explicit_baseline() -> Result<(), String> {
             .iter()
             .any(|error| error.contains("requires an explicit --baseline"))
     );
+    // The adoption tail names the mode that was requested, not baseline-check.
+    let error = report
+        .config_errors
+        .iter()
+        .find(|error| error.contains("requires an explicit --baseline"))
+        .ok_or("missing baseline config error")?;
+    assert!(error.contains("To adopt calibrated-gate,"), "{error}");
+    assert!(!error.contains("baseline-check"), "{error}");
     Ok(())
 }
 
@@ -1308,7 +1508,7 @@ fn gate_admits_consumable_document_with_known_refusal_status() -> Result<(), Str
         &dir,
         "gap-ledger.json",
         r#"{
-          "schema_version": "0.2",
+          "schema_version": "0.1",
           "kind": "gap_decision_ledger",
           "status": "no_records",
           "records": [],
@@ -1330,6 +1530,60 @@ fn gate_admits_consumable_document_with_known_refusal_status() -> Result<(), Str
 }
 
 #[test]
+fn gate_refuses_a_blocked_gap_ledger_and_admits_an_empty_clean_one() -> Result<(), String> {
+    // #19575: `reports gap-ledger` writes this `blocked` shape (no records,
+    // no refusal marker) when its source cannot be used, then exits 2. The
+    // gate must not read it as zero gaps and pass.
+    let dir = temp_dir("gate-blocked-gap-ledger")?;
+    let blocked = write_temp_json(
+        &dir,
+        "blocked.json",
+        r#"{
+          "schema_version": "0.1",
+          "tool": "ripr",
+          "kind": "gap_decision_ledger",
+          "status": "blocked",
+          "inputs": {"source_kind": "records", "records": "not-json.txt"},
+          "records": []
+        }"#,
+    )?;
+    for mode in [GateMode::Acknowledgeable, GateMode::VisibleOnly] {
+        let (_fixture_input, mut input) = fixture_input(mode)?;
+        input.pr_guidance = None;
+        input.gap_ledger = Some(blocked.clone());
+        let report = build_gate_decision_report(&input)?;
+        assert_eq!(report.status, "config_error", "{:?}", report.config_errors);
+        assert!(
+            report
+                .config_errors
+                .iter()
+                .any(|error| error.contains("`blocked` ledger") && error.contains("blocked.json")),
+            "the refusal names the blocked ledger: {:?}",
+            report.config_errors
+        );
+    }
+    // The same document with the clean empty status is admitted.
+    let empty = write_temp_json(
+        &dir,
+        "empty.json",
+        r#"{
+          "schema_version": "0.1",
+          "tool": "ripr",
+          "kind": "gap_decision_ledger",
+          "status": "no_records",
+          "records": []
+        }"#,
+    )?;
+    let (_fixture_input, mut input) = fixture_input(GateMode::Acknowledgeable)?;
+    input.pr_guidance = None;
+    input.gap_ledger = Some(empty);
+    let report = build_gate_decision_report(&input)?;
+    assert_eq!(report.status, "pass", "{:?}", report.config_errors);
+    ignore_remove_dir_all(dir);
+    Ok(())
+}
+
+#[test]
 fn gate_gap_ledger_refuses_generic_non_consumable_record() -> Result<(), String> {
     // #10733: a document whose disclosed run_limitations entry is explicitly
     // non-consumable under an unknown typed status is still a refusal, caught
@@ -1339,7 +1593,7 @@ fn gate_gap_ledger_refuses_generic_non_consumable_record() -> Result<(), String>
         &dir,
         "gap-ledger.json",
         r#"{
-          "schema_version": "0.2",
+          "schema_version": "0.1",
           "kind": "gap_decision_ledger",
           "status": "advisory",
           "records": [],
@@ -2016,6 +2270,7 @@ fn gate_calibrated_mode_uses_imported_mutation_support() -> Result<(), String> {
         &mutation,
         r#"{
               "schema_version": "0.1",
+              "summary": {"matched_total": 1},
               "matches": [
                 {
                   "join_method": "seam_id",
@@ -2034,8 +2289,13 @@ fn gate_calibrated_mode_uses_imported_mutation_support() -> Result<(), String> {
     .map_err(|err| format!("write mutation calibration failed: {err}"))?;
     let (_fixture_input, mut input) = fixture_input(GateMode::CalibratedGate)?;
     input.baseline = Some(baseline);
-    input.mutation_calibration = Some(mutation);
+    let bytes = fs::read(&mutation).map_err(|err| err.to_string())?;
+    input.mutation_calibration = Some(mutation.clone());
     let report = build_gate_decision_report(&input)?;
+    assert_eq!(
+        report.subject.inputs["mutation_calibration"].content_hash,
+        Some(format!("sha256:{:x}", Sha256::digest(&bytes)))
+    );
     assert_eq!(report.status, "blocked");
     assert_eq!(report.summary.blocking, 1);
     assert_eq!(
@@ -2050,6 +2310,26 @@ fn gate_calibrated_mode_uses_imported_mutation_support() -> Result<(), String> {
             .gate_reason
             .contains("imported mutation calibration")
     );
+
+    // Keep the matching record, remove only the required totals container.
+    let mut wrong: Value = serde_json::from_slice(&bytes).map_err(|err| err.to_string())?;
+    wrong
+        .as_object_mut()
+        .ok_or("expected object")?
+        .remove("summary");
+    fs::write(mutation, wrong.to_string()).map_err(|err| err.to_string())?;
+    let refused = build_gate_decision_report(&input)?;
+    assert_eq!(refused.status, "advisory");
+    assert!(!refused.decisions[0].evidence.mutation_calibration.available);
+    assert_eq!(
+        refused.subject.inputs["mutation_calibration"].content_hash,
+        None
+    );
+    assert!(refused.warnings.iter().any(
+        |warning| warning.contains("optional mutation_calibration")
+            && warning.contains("is unavailable")
+            && warning.contains("has no metrics object")
+    ));
     ignore_remove_dir_all(dir);
     Ok(())
 }
@@ -2066,6 +2346,78 @@ fn gate_labels_json_acknowledges_candidate() -> Result<(), String> {
     assert_eq!(report.status, "acknowledged");
     assert_eq!(report.inputs.labels, vec!["ripr-waive".to_string()]);
     ignore_remove_dir_all(dir);
+    Ok(())
+}
+
+/// #21198: `gh pr view --json labels` and the GitHub REST pull request object
+/// list labels as objects with a `name`. Those used to load as no labels with
+/// no warning, so a waived pull request blocked for a label the file held.
+#[test]
+fn gate_labels_json_reads_github_label_objects() -> Result<(), String> {
+    for document in [
+        r#"[{"name":"ripr-waive"}]"#,
+        r#"{"labels":[{"id":7,"name":"ripr-waive","color":"ededed"}]}"#,
+        r#"["other",{"name":"ripr-waive"}]"#,
+    ] {
+        let dir = temp_dir("gate-labels-json-objects")?;
+        let labels = dir.join("labels.json");
+        fs::write(&labels, document).map_err(|err| format!("write labels failed: {err}"))?;
+        let (_fixture_input, mut input) = fixture_input(GateMode::Acknowledgeable)?;
+        input.labels_json = Some(labels);
+        let report = build_gate_decision_report(&input)?;
+        assert_eq!(report.status, "acknowledged", "{document}");
+        assert!(
+            report.inputs.labels.contains(&"ripr-waive".to_string()),
+            "{document}: {:?}",
+            report.inputs.labels
+        );
+        assert!(
+            !report
+                .warnings
+                .iter()
+                .any(|warning| warning.contains("labels_json")),
+            "{document}: {:?}",
+            report.warnings
+        );
+        ignore_remove_dir_all(dir);
+    }
+    Ok(())
+}
+
+/// #21198: a labels document in a shape the gate does not read still blocks
+/// (no label is invented), and the decision says the file was not read as
+/// labels instead of only naming the "missing" label.
+#[test]
+fn gate_labels_json_warns_about_entries_it_cannot_read() -> Result<(), String> {
+    for (document, needle) in [
+        (
+            r#"{"labels":"ripr-waive"}"#,
+            "is neither a JSON array of labels",
+        ),
+        (r#"{}"#, "is neither a JSON array of labels"),
+        (r#""ripr-waive""#, "is neither a JSON array of labels"),
+        (r#"[null,5]"#, "that entry was ignored"),
+        (r#"[{"label":"ripr-waive"}]"#, "that entry was ignored"),
+        (r#"{"labels":[{"name":7}]}"#, "that entry was ignored"),
+    ] {
+        let dir = temp_dir("gate-labels-json-unread")?;
+        let labels = dir.join("labels.json");
+        fs::write(&labels, document).map_err(|err| format!("write labels failed: {err}"))?;
+        let (_fixture_input, mut input) = fixture_input(GateMode::Acknowledgeable)?;
+        input.labels_json = Some(labels);
+        let report = build_gate_decision_report(&input)?;
+        assert_eq!(report.status, "blocked", "{document}");
+        assert!(report.inputs.labels.is_empty(), "{document}");
+        assert!(
+            report
+                .warnings
+                .iter()
+                .any(|warning| warning.contains("optional labels_json") && warning.contains(needle)),
+            "{document}: {:?}",
+            report.warnings
+        );
+        ignore_remove_dir_all(dir);
+    }
     Ok(())
 }
 
@@ -2305,6 +2657,41 @@ fn gate_baseline_fallback_only_match_discloses_warning_and_match_kind() -> Resul
     Ok(())
 }
 
+/// #21195: `baseline diff` counted these entries as invalid; the gate said
+/// nothing about them.
+#[test]
+fn gate_baseline_entries_that_name_no_gap_are_warned_about() -> Result<(), String> {
+    let dir = temp_dir("gate-baseline-nameless-entries")?;
+    for (extra, expected) in [
+        (r#""junk", 1, null, {"note": "x"},"#, Some("4 of its")),
+        ("", None),
+    ] {
+        let baseline = write_temp_json(
+            &dir,
+            "baseline.json",
+            &format!(
+                r#"{{"schema_version": "0.1", "kind": "gate_baseline", "entries": [{extra}
+                  {{"identity": {{"fallback": "src/pricing.rs:88:weakly_gripped"}}}}]}}"#
+            ),
+        )?;
+        let (_fixture_input, mut input) = fixture_input(GateMode::BaselineCheck)?;
+        input.baseline = Some(baseline);
+        let report = build_gate_decision_report(&input)?;
+        // The entry that names a gap still counts.
+        assert_eq!(report.summary.blocking, 0);
+        let warning = report
+            .warnings
+            .iter()
+            .find(|warning| warning.contains("name no gap"));
+        assert_eq!(warning.is_some(), expected.is_some(), "{warning:?}");
+        if let (Some(warning), Some(expected)) = (warning, expected) {
+            assert!(warning.contains(expected), "{warning}");
+        }
+    }
+    ignore_remove_dir_all(dir);
+    Ok(())
+}
+
 #[test]
 fn gate_baseline_fallback_match_with_divergent_canonical_id_blocks() -> Result<(), String> {
     // Issue #1964 / audit B1-F1: a canonical-bearing entry whose canonical id
@@ -2538,7 +2925,10 @@ fn gate_baseline_index_reads_all_canonical_gap_identity_shapes() {
         "gap:suppressed-direct",
     ] {
         assert!(
-            index.identities.contains(expected),
+            index
+                .entries
+                .iter()
+                .any(|entry| entry.canonical_gap_id.as_deref() == Some(expected)),
             "expected baseline identity {expected}"
         );
     }
@@ -2816,7 +3206,7 @@ fn gate_exception_policy_missing_or_malformed_ledger_is_config_error() -> Result
         report
             .config_errors
             .iter()
-            .any(|error| error.contains("failed to read exception policy")),
+            .any(|error| error.contains("failed to read --exception-policy")),
         "config_errors: {:?}",
         report.config_errors
     );
@@ -2895,12 +3285,11 @@ fn gate_summary_only_and_suppressed_candidates_remain_visible() -> Result<(), St
             .iter()
             .any(|decision| decision.gate_reason.contains("summary-only"))
     );
-    assert!(
-        report
-            .decisions
-            .iter()
-            .any(|decision| decision.gate_reason.contains("configured-hidden"))
-    );
+    assert!(report.decisions.iter().any(|decision| {
+        decision
+            .gate_reason
+            .contains("switched off by severity settings")
+    }));
     ignore_remove_dir_all(dir);
     Ok(())
 }
@@ -3306,7 +3695,8 @@ fn gate_closed_gap_is_not_misreported_as_configured_off() -> Result<(), String> 
 fn gate_reads_root_planted_canonical_delta_for_causal_decisions() -> Result<(), String> {
     let dir = temp_dir("gate-root-planted-delta")?;
     let gap_ledger = write_temp_json(&dir, "gap-ledger.json", GAP_LEDGER_BLOCKING_JSON)?;
-    plant_canonical_delta(&dir, "introduced_by_change")?;
+    let head = commit_checkout(&dir)?;
+    plant_canonical_delta(&dir, "introduced_by_change", Some(&head))?;
     let input = GateEvaluateInput {
         root: dir.clone(),
         repo_exposure: None,
@@ -3346,11 +3736,153 @@ fn gate_reads_root_planted_canonical_delta_for_causal_decisions() -> Result<(), 
         "the blocker must carry the root-planted causal attribution: {rendered}"
     );
 
-    plant_canonical_delta(&dir, "baseline_existing")?;
+    plant_canonical_delta(&dir, "baseline_existing", Some(&head))?;
     let report = build_gate_decision_report(&input)?;
     assert_eq!(
         report.decisions[0].decision, "advisory",
         "a non-causal root-planted attribution must suppress blocking"
+    );
+    ignore_remove_dir_all(dir);
+    Ok(())
+}
+
+/// #18061 honesty control: a canonical delta left from another head, or one
+/// that records no head at all, must not turn a blocker into an advisory.
+/// The same file applies (and flips the decision) when it records this
+/// checkout's head, so the refusal is bound to identity, not to the file's
+/// presence. The ignored file is disclosed as a warning naming both heads.
+#[test]
+fn gate_ignores_a_canonical_delta_recorded_for_another_head() -> Result<(), String> {
+    let dir = temp_dir("gate-stale-delta")?;
+    let gap_ledger = write_temp_json(&dir, "gap-ledger.json", GAP_LEDGER_BLOCKING_JSON)?;
+    let head = commit_checkout(&dir)?;
+    let input = GateEvaluateInput {
+        root: dir.clone(),
+        repo_exposure: None,
+        pr_guidance: None,
+        gap_ledger: Some(
+            gap_ledger
+                .strip_prefix(&dir)
+                .map_err(|err| err.to_string())?
+                .to_path_buf(),
+        ),
+        sarif_policy: None,
+        labels_json: None,
+        labels: Vec::new(),
+        agent_verify: None,
+        agent_receipt: None,
+        recommendation_calibration: None,
+        mutation_calibration: None,
+        baseline: None,
+        mode: GateMode::Acknowledgeable,
+        acknowledgement_labels: Vec::new(),
+        exception_policy: None,
+        acknowledgements: None,
+    };
+    let other_head = "0000000000000000000000000000000000000000";
+
+    for (label, recorded) in [("another head", Some(other_head)), ("no head", None)] {
+        plant_canonical_delta(&dir, "baseline_existing", recorded)?;
+        let report = build_gate_decision_report(&input)?;
+        assert!(
+            report.config_errors.is_empty(),
+            "{label}: a stale delta is ignored, not a config error: {:?}",
+            report.config_errors
+        );
+        assert_eq!(
+            report.decisions[0].decision, "blocking",
+            "{label}: a stale delta must not relax the blocker"
+        );
+        assert_eq!(report.status, "blocked", "{label}");
+        let rendered = render_gate_decision_json(&report)?;
+        assert!(
+            !rendered.contains("canonical delta comparison is complete"),
+            "{label}: an ignored delta must not be called complete: {rendered}"
+        );
+        let warning = report
+            .warnings
+            .iter()
+            .find(|warning| warning.contains("canonical delta"))
+            .ok_or_else(|| format!("{label}: the ignored delta must be disclosed"))?;
+        assert!(
+            warning.contains(&head),
+            "{label}: warning names this head: {warning}"
+        );
+        if let Some(recorded) = recorded {
+            assert!(
+                warning.contains(recorded),
+                "{label}: names the recorded head: {warning}"
+            );
+        }
+    }
+
+    // Positive control: the same attribution recorded for this head applies.
+    plant_canonical_delta(&dir, "baseline_existing", Some(&head))?;
+    let report = build_gate_decision_report(&input)?;
+    assert_eq!(report.decisions[0].decision, "advisory");
+    ignore_remove_dir_all(dir);
+    Ok(())
+}
+
+/// #18061: with a PR guidance receipt, the gate binds the canonical delta to
+/// the receipt's base and head, not the checkout. A delta whose base and head
+/// are swapped, whose base is older, or that only matches the checkout's HEAD
+/// is ignored; the delta recorded for exactly the receipt's pair loads.
+#[test]
+fn gate_binds_the_canonical_delta_to_the_guidance_receipt() -> Result<(), String> {
+    let dir = temp_dir("gate-receipt-subject")?;
+    let checkout_head = commit_checkout(&dir)?;
+    let base = "1111111111111111111111111111111111111111";
+    let head = "2222222222222222222222222222222222222222";
+    let guidance = serde_json::json!({
+        "run_receipt": {"base_sha": base, "head_sha": head}
+    });
+    let subject = causal_delta_subject(&dir, &guidance);
+    let plant = |recorded_base: &str, recorded_head: &str| -> Result<(), String> {
+        let path = dir.join("target/ripr/pr/canonical-delta.json");
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).map_err(|err| err.to_string())?;
+        }
+        let value = serde_json::json!({
+            "schema_version": "0.1",
+            "base": {"commit": recorded_base},
+            "head": {"commit": recorded_head},
+            "coverage": {"ambiguous_items": 0, "unknown_items": 0},
+            "deltas": []
+        });
+        fs::write(&path, value.to_string()).map_err(|err| err.to_string())
+    };
+    let loads = |label: &str| -> Result<bool, String> {
+        match causal::CausalDeltaAuthority::load(&dir, subject.as_ref())? {
+            crate::app::causal_projection::CanonicalDeltaLoad::Loaded(_) => Ok(true),
+            crate::app::causal_projection::CanonicalDeltaLoad::NotApplicable(_) => Ok(false),
+            crate::app::causal_projection::CanonicalDeltaLoad::Absent => {
+                Err(format!("{label}: planted delta must be found"))
+            }
+        }
+    };
+    plant(base, head)?;
+    assert!(
+        loads("receipt pair")?,
+        "the receipt's own base/head must load"
+    );
+    plant(head, base)?;
+    assert!(!loads("swapped")?, "swapped base/head must not load");
+    plant("3333333333333333333333333333333333333333", head)?;
+    assert!(
+        !loads("older base")?,
+        "a delta against another base must not load"
+    );
+    plant(base, &checkout_head)?;
+    assert!(
+        !loads("checkout head")?,
+        "the receipt, not the checkout, names the gate's head"
+    );
+    // No receipt: the checkout's HEAD is the subject, with no base claim.
+    let fallback = causal_delta_subject(&dir, &Value::Null);
+    assert_eq!(
+        fallback,
+        crate::app::causal_projection::CausalDeltaSubject::checkout_head(&dir)
     );
     ignore_remove_dir_all(dir);
     Ok(())
@@ -3593,6 +4125,8 @@ fn gate_calibration_can_keep_candidates_advisory() -> Result<(), String> {
         &dir,
         "mutation.json",
         r#"{
+              "schema_version": "0.3",
+              "metrics": {"matched_total": 1},
               "matches": [
                 {
                   "static": {"seam_id": "other-seam"},
@@ -4168,6 +4702,8 @@ fn given_mutation_calibration_with_unknown_outcome_then_confidence_effect_is_unk
         &dir,
         "mutation.json",
         r#"{
+              "schema_version": "0.3",
+              "metrics": {"matched_total": 1},
               "matches": [
                 {
                   "static": {"seam_id": "8f7fa8644fd12280"},
@@ -4201,6 +4737,8 @@ fn given_mutation_calibration_match_without_outcome_then_confidence_effect_is_no
         &dir,
         "mutation.json",
         r#"{
+              "schema_version": "0.3",
+              "metrics": {"matched_total": 1},
               "matches": [
                 {
                   "static": {"seam_id": "8f7fa8644fd12280"},
@@ -4233,6 +4771,8 @@ fn given_mutation_calibration_match_without_seam_id_then_match_is_skipped() -> R
         &dir,
         "mutation.json",
         r#"{
+              "schema_version": "0.3",
+              "metrics": {"matched_total": 1},
               "matches": [
                 {
                   "static": {},
@@ -4316,6 +4856,7 @@ fn given_candidate_without_any_identity_then_baseline_identity_uses_path_line_cl
         gap_id: None,
         gap_kind: None,
         canonical_gap_id: None,
+        check_gap_id: None,
         seam_id: None,
         gap_state: None,
         static_class: Some("weakly_gripped".to_string()),
@@ -4335,6 +4876,7 @@ fn given_candidate_without_any_identity_then_baseline_identity_uses_path_line_cl
         suppressed: false,
         configured_off: false,
         suppression_reason: None,
+        suppression_detail: None,
         summary_reason: None,
         why_not_actionable: None,
         gap_ledger_gate_candidate: false,
@@ -4376,6 +4918,8 @@ fn given_calibrated_gate_with_mutation_keeps_advisory_then_gate_reason_cites_mut
         &dir,
         "mutation.json",
         r#"{
+              "schema_version": "0.3",
+              "metrics": {"matched_total": 1},
               "matches": [
                 {
                   "static": {"seam_id": "8f7fa8644fd12280"},
@@ -4403,7 +4947,7 @@ fn given_calibrated_gate_with_mutation_keeps_advisory_then_gate_reason_cites_mut
 }
 
 #[test]
-fn given_calibrated_gate_without_any_calibration_then_gate_reason_falls_through_to_default_advisory()
+fn given_calibrated_gate_without_any_calibration_then_gate_reason_names_the_missing_input()
 -> Result<(), String> {
     let dir = temp_dir("gate-calibrated-no-calibration-default")?;
     let baseline = write_temp_json(&dir, "baseline.json", r#"{"decisions":[]}"#)?;
@@ -4413,9 +4957,13 @@ fn given_calibrated_gate_without_any_calibration_then_gate_reason_falls_through_
     let report = build_gate_decision_report(&input)?;
     assert_eq!(report.status, "advisory");
     assert_eq!(report.decisions[0].decision, "advisory");
-    assert_eq!(
-        report.decisions[0].gate_reason, "candidate remains advisory under current policy inputs",
-        "with neither calibration available the default advisory reason applies",
+    let reason = &report.decisions[0].gate_reason;
+    assert!(
+        reason.contains("no calibration result was supplied")
+            && reason.contains("`--recommendation-calibration PATH`")
+            && reason.contains("`--mutation-calibration PATH`")
+            && reason.contains("`--mode baseline-check`"),
+        "with neither calibration available the reason names both inputs, got {reason:?}",
     );
     ignore_remove_dir_all(dir);
     Ok(())
@@ -5226,6 +5774,73 @@ fn new_unsuppressed_excludes_advisory_candidates_with_incomplete_repair_routes()
     Ok(())
 }
 
+/// A card read against its diff offers no receipt, because the receipt reads
+/// the head source alone (#20561). Its route is complete without one, so the
+/// gate decides it as before; the same card without the marker stays limited.
+#[test]
+fn a_card_read_against_its_diff_has_a_complete_route_without_a_receipt() -> Result<(), String> {
+    let source = read_repo_fixture(Path::new(
+        "fixtures/boundary_gap/expected/pr-guidance/exact-line/comments.json",
+    ))?;
+    for (label, read_from, limited) in [
+        ("gate-diff-read-route", Some("diff"), false),
+        ("gate-no-receipt-route", None, true),
+    ] {
+        let dir = temp_dir(label)?;
+        let mut guidance: Value = serde_json::from_str(&source)
+            .map_err(|err| format!("parse current PR-guidance fixture: {err}"))?;
+        let card = guidance
+            .pointer_mut("/comments/0")
+            .and_then(Value::as_object_mut)
+            .ok_or_else(|| "current PR-guidance fixture lacks a card".to_string())?;
+        if card.remove("receipt_command").is_none() {
+            return Err("current PR-guidance fixture lacks a receipt command".to_string());
+        }
+        if let Some(read_from) = read_from {
+            card.insert("boundary_read_from".to_string(), Value::from(read_from));
+        }
+        let guidance_text = serde_json::to_string_pretty(&guidance)
+            .map_err(|err| format!("render PR guidance: {err}"))?;
+        let guidance_path = write_temp_json(&dir, "comments.json", &guidance_text)?;
+        let (_fixture_input, mut input) = fixture_input(GateMode::Acknowledgeable)?;
+        input.root = dir.clone();
+        input.pr_guidance = Some(
+            guidance_path
+                .strip_prefix(&dir)
+                .map_err(|err| err.to_string())?
+                .to_path_buf(),
+        );
+
+        let report = build_gate_decision_report(&input)?;
+        let decision = report
+            .decisions
+            .first()
+            .ok_or_else(|| format!("{label}: expected one gate decision"))?;
+        let missing = decision
+            .repair_route
+            .limitation
+            .as_ref()
+            .map(|limitation| limitation.missing_fields.clone())
+            .unwrap_or_default();
+        let expected_missing: Vec<String> = if limited {
+            vec!["receipt_command".to_string()]
+        } else {
+            Vec::new()
+        };
+        if missing != expected_missing {
+            return Err(format!("{label}: unexpected missing fields {missing:?}"));
+        }
+        if (report.new_unsuppressed.count == 0) != limited {
+            return Err(format!(
+                "{label}: unexpected policy-eligible count {}",
+                report.new_unsuppressed.count
+            ));
+        }
+        ignore_remove_dir_all(dir);
+    }
+    Ok(())
+}
+
 /// `config_error` MUST produce `basis=null, count=0, reason=<disclosure>`.
 /// This is the fail-closed sentinel: count=0 on analysis failure must NOT
 /// look like a clean pass to a downstream thresholder.
@@ -5281,7 +5896,9 @@ fn gate_matrix_evaluations_root_outside_the_live_repo() -> Result<(), String> {
     Ok(())
 }
 
-fn fixture_input(mode: GateMode) -> Result<(Arc<HermeticGateFixture>, GateEvaluateInput), String> {
+pub(super) fn fixture_input(
+    mode: GateMode,
+) -> Result<(Arc<HermeticGateFixture>, GateEvaluateInput), String> {
     // #3742 class (b): matrix evaluations root at a hermetic corpus copy,
     // never the live repo, so ambient generated state cannot leak into
     // decisions or receipt fields. Relative input strings are unchanged
@@ -5490,14 +6107,26 @@ fn write_temp_json(dir: &Path, name: &str, contents: &str) -> Result<PathBuf, St
 /// Plant a producer-shaped canonical delta at the default location under an
 /// explicit root (`<root>/target/ripr/pr/canonical-delta.json`), covering
 /// both gate readers (the blocking authority and the rendered projection).
-fn plant_canonical_delta(dir: &Path, attribution: &str) -> Result<(), String> {
+/// `head_commit` is the head the artifact records (#18061); `None` plants a
+/// delta with no recorded identity, like one written before #18061.
+fn plant_canonical_delta(
+    dir: &Path,
+    attribution: &str,
+    head_commit: Option<&str>,
+) -> Result<(), String> {
     let path = dir.join("target/ripr/pr/canonical-delta.json");
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|err| format!("create delta dir failed: {err}"))?;
     }
+    let head = match head_commit {
+        Some(commit) => format!(r#"{{"revision": "HEAD", "commit": "{commit}"}}"#),
+        None => r#"{"revision": "HEAD"}"#.to_string(),
+    };
     let contents = format!(
         r#"{{
           "schema_version": "0.1",
+          "base": {{"revision": "main", "commit": "1111111111111111111111111111111111111111"}},
+          "head": {head},
           "coverage": {{
             "base_items": 1, "head_items": 1, "matched_items": 1,
             "ambiguous_items": 0, "unknown_items": 0
@@ -5516,6 +6145,29 @@ fn plant_canonical_delta(dir: &Path, attribution: &str) -> Result<(), String> {
     );
     fs::write(&path, contents).map_err(|err| format!("write canonical delta failed: {err}"))?;
     Ok(())
+}
+
+/// Make `dir` a Git checkout with one empty commit and return its `HEAD`
+/// commit, so a gate run there has a head to bind the canonical delta to.
+fn commit_checkout(dir: &Path) -> Result<String, String> {
+    let git = |args: &[&str]| -> Result<String, String> {
+        crate::git::run_git(dir, args).map_err(|err| err.to_string())
+    };
+    git(&["init", "--quiet"])?;
+    git(&[
+        "-c",
+        "user.name=ripr",
+        "-c",
+        "user.email=ripr@example.invalid",
+        "-c",
+        "commit.gpgsign=false",
+        "commit",
+        "--quiet",
+        "--allow-empty",
+        "-m",
+        "fixture",
+    ])?;
+    git(&["rev-parse", "HEAD"])
 }
 
 fn read_repo_fixture(path: &Path) -> Result<String, String> {
@@ -5883,6 +6535,7 @@ fn e2e_review_comments_doc_with_outcome(
         run_status: "limited_diff_scope",
         basis: "changed_production_files_plus_immediate_callers",
         changed_files: changed.iter().map(|f| f.to_string()).collect(),
+        excluded_languages: Vec::new(),
         changed_lines: 1,
         changed_owner_functions: 0,
         changed_production_files: changed.iter().map(|f| f.to_string()).collect(),
@@ -5894,7 +6547,9 @@ fn e2e_review_comments_doc_with_outcome(
         production_files_considered: changed.len(),
         classified_seams_considered: 0,
         unevaluated_seams: 0,
+        budget_stopped_seams: 0,
         absent_changed_files: Vec::new(),
+        config_scope: Default::default(),
         downstream_consumable: true,
         limitation: "review_comments_diff_scope_only",
         repair_route: "analysis/diff-scoped-large-repo-review-fast-path",
@@ -5909,7 +6564,11 @@ fn e2e_review_comments_doc_with_outcome(
         omitted_by_cap,
         omitted_by_policy: 0,
         withheld_changed_gaps: Vec::new(),
+        fully_judged_changed_functions: Vec::new(),
         omitted_static_limited: 0,
+        omitted_strongly_gripped: 0,
+        omitted_unresolved_owners: Default::default(),
+        omitted_unresolved_new_owners: Default::default(),
     };
     let config = crate::config::RiprConfig::default();
     let context = ReviewCommentsRenderContext {
@@ -5919,6 +6578,7 @@ fn e2e_review_comments_doc_with_outcome(
         mode: &Mode::Draft,
         config: &config,
         suppression: None,
+        check_findings: &[],
     };
     let rendered = render_review_comments_json_with_scope(
         &context,
@@ -6337,6 +6997,7 @@ fn e2e_real_review_render(lib_source: &str, markdown: bool) -> Result<String, St
         mode: &crate::app::Mode::Draft,
         config: &config,
         suppression: None,
+        check_findings: &[],
     };
     let doc = if markdown {
         crate::output::review_comments::render_review_comments_markdown_with_scope(
@@ -6530,6 +7191,38 @@ fn parser_declined_scope_warning_follows_the_disclosed_list() -> Result<(), Stri
         );
     }
 
+    // #21218: the same list rule for languages ripr does not read.
+    let with_excluded = |value: Value| -> Result<Value, String> {
+        let mut doc: Value = serde_json::from_str(&clean_doc).map_err(|e| e.to_string())?;
+        doc["analysis_scope"]["excluded_languages"] = value;
+        let doc = serde_json::to_string(&doc).map_err(|e| e.to_string())?;
+        let report = e2e_gate_report_with_files(Some(&doc), None, None, &[])?;
+        // The console names what was not judged whenever the report does.
+        assert_eq!(
+            gate_decision_unjudged_files(&report).is_empty(),
+            report.status == "pass"
+        );
+        serde_json::from_str(&render_gate_decision_json(&report)?).map_err(|e| e.to_string())
+    };
+    assert_eq!(with_excluded(json!([]))?["status"], "pass");
+    for (value, named) in [
+        (
+            json!([{"language": "go"}, {"language": "java"}]),
+            "excluded_languages: `go`, `java`",
+        ),
+        (json!("go"), "malformed excluded_languages"),
+        (json!([{"language": " "}]), "malformed excluded_languages"),
+    ] {
+        let gate = with_excluded(value)?;
+        assert_eq!(gate["status"], "advisory", "{gate}");
+        assert!(
+            gate["warnings"][0]
+                .as_str()
+                .is_some_and(|w| w.contains(named)),
+            "{gate}"
+        );
+    }
+
     // The same list rule for the static-limitation count: absent or zero is
     // silent, a positive count warns with the number, anything else is malformed.
     let with_limited = |value: Value| -> Result<Value, String> {
@@ -6560,6 +7253,68 @@ fn parser_declined_scope_warning_follows_the_disclosed_list() -> Result<(), Stri
         );
     }
 
+    // #12940: a review stopped by its budget is never a clean pass, even with
+    // no candidates; the same absent/zero/positive/malformed rule.
+    let with_stopped = |value: Value| -> Result<Value, String> {
+        let mut doc: Value = serde_json::from_str(&clean_doc).map_err(|e| e.to_string())?;
+        doc["analysis_scope"]["budget_stopped_seams"] = value;
+        let doc = serde_json::to_string(&doc).map_err(|e| e.to_string())?;
+        serde_json::from_str(&e2e_gate_json(Some(&doc), None)?).map_err(|e| e.to_string())
+    };
+    let zero = with_stopped(json!(0))?;
+    assert_eq!(zero["status"], "pass", "{zero}");
+    assert_eq!(zero["warnings"], json!([]), "{zero}");
+    let stopped = with_stopped(json!(200))?;
+    assert_eq!(stopped["status"], "advisory", "{stopped}");
+    assert!(
+        stopped["warnings"][0]
+            .as_str()
+            .is_some_and(|w| w.contains("budget_stopped_seams: 200 scoped seam(s)")),
+        "{stopped}"
+    );
+    for malformed in [json!("200"), json!(-1), json!(1.5), json!([200])] {
+        let gate = with_stopped(malformed)?;
+        assert_eq!(gate["status"], "advisory", "{gate}");
+        assert!(
+            gate["warnings"][0]
+                .as_str()
+                .is_some_and(|w| w.contains("malformed budget_stopped_seams")),
+            "{gate}"
+        );
+    }
+
+    // #17231: a changed file absent from the working tree follows the
+    // parser_declined_files list rule: empty is silent, a listed file warns
+    // with its name, anything that is not a list of strings is malformed.
+    let with_absent = |value: Value| -> Result<Value, String> {
+        let mut doc: Value = serde_json::from_str(&clean_doc).map_err(|e| e.to_string())?;
+        doc["analysis_scope"]["absent_changed_files"] = value;
+        let doc = serde_json::to_string(&doc).map_err(|e| e.to_string())?;
+        serde_json::from_str(&e2e_gate_json(Some(&doc), None)?).map_err(|e| e.to_string())
+    };
+    let empty = with_absent(json!([]))?;
+    assert_eq!(empty["status"], "pass", "{empty}");
+    assert_eq!(empty["warnings"], json!([]), "{empty}");
+    let absent = with_absent(json!(["src/gone.rs"]))?;
+    assert_eq!(absent["status"], "advisory", "{absent}");
+    assert_eq!(absent["summary"]["evaluated"], 0, "{absent}");
+    assert!(
+        absent["warnings"][0]
+            .as_str()
+            .is_some_and(|w| w.contains("absent_changed_files") && w.contains("`src/gone.rs`")),
+        "{absent}"
+    );
+    for malformed in [json!("src/gone.rs"), json!([7]), json!({"a": 1})] {
+        let gate = with_absent(malformed)?;
+        assert_eq!(gate["status"], "advisory", "{gate}");
+        assert!(
+            gate["warnings"][0]
+                .as_str()
+                .is_some_and(|w| w.contains("malformed absent_changed_files")),
+            "{gate}"
+        );
+    }
+
     let shallow_doc = e2e_real_review_doc("pub fn early(n: i32) -> bool { n >= 10 }\n")?;
     let plain: Value = serde_json::from_str(&e2e_gate_json(Some(&shallow_doc), None)?)
         .map_err(|e| e.to_string())?;
@@ -6572,6 +7327,145 @@ fn parser_declined_scope_warning_follows_the_disclosed_list() -> Result<(), Stri
             .as_str()
             .is_some_and(|w| w.contains("`src/other.rs`, `src/more.rs`")),
         "{sibling}"
+    );
+    Ok(())
+}
+
+/// #22086: one function holds the same comparison twice, so two seams share a
+/// canonical gap. A record decides only for its own seam, unless an edit may
+/// have moved the seam since the ledger was written.
+#[test]
+fn a_ledger_record_for_the_other_seam_of_a_gap_does_not_name_a_finding() {
+    let item = |seam: &str| json!({"seam_id": seam, "canonical_gap_id": "gap:rust:twice"});
+    let record = |seam: &str, suppressed: bool| {
+        let mut record = candidate_from_guidance_item("comments", &item(seam), suppressed);
+        record.source = "gap_decision_ledger".to_string();
+        record
+    };
+    let outcome = |findings: &[&str], records: &[GateCandidate]| {
+        let findings: Vec<Value> = findings.iter().map(|seam| item(seam)).collect();
+        let outside = guidance_candidates_outside_ledger(&json!({ "comments": findings }), records);
+        (
+            outside.unrecorded.len(),
+            outside.declined.len(),
+            outside.declined_records,
+        )
+    };
+    // The ledger judges neither record. Only the first is the finding's own;
+    // the second keeps its place in the decisions.
+    let both = [record("first", false), record("second", false)];
+    assert_eq!(outcome(&["first"], &both), (0, 1, vec![0]));
+    assert_eq!(outcome(&["first", "second"], &both), (0, 2, vec![0, 1]));
+    // A suppressed record hides its own finding, not the open one beside it.
+    let suppressed = [record("first", true)];
+    assert_eq!(outcome(&["first", "second"], &suppressed), (1, 0, vec![]));
+    // One finding and one record whose seams differ: the seam has moved.
+    assert_eq!(outcome(&["moved"], &suppressed), (0, 0, vec![]));
+}
+
+/// #21204: the gate judges only the seams the review listed, so a cap that
+/// may have dropped a changed-line seam is never a silent result. Absent or
+/// zero stays silent, and so does a producer statement that no dropped seam
+/// sits on a changed line; a positive count warns with the number, and a
+/// malformed count or statement warns too. The listed decisions are untouched.
+#[test]
+fn cap_omitted_scope_warning_follows_the_disclosed_count() -> Result<(), String> {
+    const STATEMENT: &str = "cap_omitted_seams_may_include_changed_lines";
+    let with_cap =
+        |doc: &str, count: Option<Value>, statement: Option<Value>| -> Result<Value, String> {
+            let mut doc: Value = serde_json::from_str(doc).map_err(|e| e.to_string())?;
+            let scope = doc["analysis_scope"]
+                .as_object_mut()
+                .ok_or("review document has no analysis_scope object")?;
+            scope.remove(STATEMENT);
+            match count {
+                Some(count) => scope.insert("cap_omitted_seams".to_string(), count),
+                None => scope.remove("cap_omitted_seams"),
+            };
+            if let Some(statement) = statement {
+                scope.insert(STATEMENT.to_string(), statement);
+            }
+            let doc = serde_json::to_string(&doc).map_err(|e| e.to_string())?;
+            serde_json::from_str(&e2e_gate_json(Some(&doc), None)?).map_err(|e| e.to_string())
+        };
+    let clean_doc = e2e_real_review_doc("pub fn unrelated() {}\n")?;
+    // The real producer always emits the count, zero when nothing was dropped.
+    let produced: Value = serde_json::from_str(&clean_doc).map_err(|e| e.to_string())?;
+    assert_eq!(
+        produced["analysis_scope"]["cap_omitted_seams"], 0,
+        "{produced}"
+    );
+
+    for (count, statement) in [
+        (None, None),
+        (Some(json!(0)), None),
+        (Some(json!(4)), Some(json!(false))),
+    ] {
+        let silent = with_cap(&clean_doc, count.clone(), statement.clone())?;
+        assert_eq!(
+            silent["status"], "pass",
+            "{count:?} {statement:?}: {silent}"
+        );
+        assert_eq!(
+            silent["warnings"],
+            json!([]),
+            "{count:?} {statement:?}: {silent}"
+        );
+    }
+
+    for statement in [None, Some(json!(true))] {
+        let capped = with_cap(&clean_doc, Some(json!(4)), statement.clone())?;
+        assert_eq!(capped["status"], "advisory", "{statement:?}: {capped}");
+        assert_eq!(
+            capped["warnings"].as_array().map(Vec::len),
+            Some(1),
+            "{statement:?}: {capped}"
+        );
+        assert!(
+            capped["warnings"][0].as_str().is_some_and(|w| {
+                w.contains("cap_omitted_seams: 4 seam(s)") && w.contains("split the change")
+            }),
+            "{statement:?}: {capped}"
+        );
+    }
+
+    for malformed in [json!("4"), json!(-1), json!(1.5), json!([4]), Value::Null] {
+        let gate = with_cap(&clean_doc, Some(malformed.clone()), None)?;
+        assert_eq!(gate["status"], "advisory", "{malformed}: {gate}");
+        assert!(
+            gate["warnings"][0]
+                .as_str()
+                .is_some_and(|w| w.contains("malformed cap_omitted_seams,")),
+            "{malformed}: {gate}"
+        );
+    }
+    // A malformed count is not rescued by the statement, and a statement that
+    // is not a boolean does not silence a positive count.
+    let unrescued = with_cap(&clean_doc, Some(json!("4")), Some(json!(false)))?;
+    assert_eq!(unrescued["status"], "advisory", "{unrescued}");
+    for malformed in [json!("false"), json!(0), Value::Null] {
+        let gate = with_cap(&clean_doc, Some(json!(4)), Some(malformed.clone()))?;
+        assert_eq!(gate["status"], "advisory", "{malformed}: {gate}");
+        assert!(
+            gate["warnings"][0].as_str().is_some_and(|w| {
+                w.contains("malformed cap_omitted_seams_may_include_changed_lines")
+            }),
+            "{malformed}: {gate}"
+        );
+    }
+
+    // The warning changes no decision: the listed candidates are judged as before.
+    let shallow_doc = e2e_real_review_doc("pub fn early(n: i32) -> bool { n >= 10 }\n")?;
+    let plain = with_cap(&shallow_doc, Some(json!(0)), None)?;
+    let capped = with_cap(&shallow_doc, Some(json!(4)), None)?;
+    assert!(plain["summary"]["evaluated"].as_u64() >= Some(1), "{plain}");
+    assert_eq!(capped["decisions"], plain["decisions"]);
+    assert_eq!(capped["summary"], plain["summary"]);
+    assert!(
+        capped["warnings"]
+            .to_string()
+            .contains("cap_omitted_seams: 4 seam(s)"),
+        "{capped}"
     );
     Ok(())
 }
@@ -6607,6 +7501,7 @@ fn e2e_real_ledger_at(root: &Path, config: &crate::config::RiprConfig) -> Result
     )?
     .with_rust_inventory(
         report.corpus_key.as_ref(),
+        report.portable_workspace_identity.as_deref(),
         &report.analyzed_production_files,
     );
     let mut bytes = Vec::new();
@@ -6808,6 +7703,326 @@ fn e2e_ledger_coverage_requires_matching_non_rust_analysis_inputs() -> Result<()
         assert_eq!(scope_of(&root, &stripped)?["scope"], "gap_ledger_artifact");
     }
     ignore_remove_dir_all(root);
+    Ok(())
+}
+
+const PORTABLE_PACKAGE: &str = "[package]\nname = \"p\"\nversion = \"0.1.0\"\nedition = \"2024\"\n";
+/// Test trees live under the checkout (`.cargo/config.toml` points `TMPDIR`
+/// into `target`), whose own workspace manifest and lockfile are ancestors. A
+/// self-contained tree declares its own `[workspace]` (Cargo stops its search
+/// for a workspace root there) and carries its own `Cargo.lock`; otherwise the
+/// portable identity is withheld and the route could not be exercised.
+const PORTABLE_MANIFEST: &str =
+    "[package]\nname = \"p\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[workspace]\n";
+const PORTABLE_CARGO_CONFIG: &str = "[build]\njobs = 1\n";
+const PORTABLE_TOOLCHAIN: &str = "[toolchain]\nchannel = \"stable\"\n";
+
+fn portable_write_tree(root: &Path) -> Result<(), String> {
+    e2e_write_project(root, "pub fn unrelated() {}\n")?;
+    for (path, text) in [
+        ("Cargo.toml", PORTABLE_MANIFEST),
+        ("Cargo.lock", "# lock\n"),
+        (".cargo/config.toml", PORTABLE_CARGO_CONFIG),
+        ("rust-toolchain.toml", PORTABLE_TOOLCHAIN),
+    ] {
+        let full = root.join(path);
+        if let Some(parent) = full.parent() {
+            fs::create_dir_all(parent).map_err(|err| err.to_string())?;
+        }
+        fs::write(full, text).map_err(|err| err.to_string())?;
+    }
+    portable_assert_self_contained(root)
+}
+
+/// The fixture owns the Cargo inputs the portable identity would otherwise
+/// refuse to describe: its own `Cargo.lock` and its own `[workspace]` table.
+fn portable_assert_self_contained(root: &Path) -> Result<(), String> {
+    if !root.join("Cargo.lock").is_file() {
+        return Err("the fixture carries its own Cargo.lock".to_string());
+    }
+    let manifest = fs::read_to_string(root.join("Cargo.toml")).map_err(|err| err.to_string())?;
+    let table = manifest
+        .parse::<toml::Table>()
+        .map_err(|err| err.to_string())?;
+    if !table.contains_key("workspace") {
+        return Err("the fixture declares its own [workspace]".to_string());
+    }
+    Ok(())
+}
+
+fn portable_copy_tree(from: &Path, to: &Path) -> Result<(), String> {
+    fs::create_dir_all(to).map_err(|err| err.to_string())?;
+    for entry in fs::read_dir(from).map_err(|err| err.to_string())? {
+        let entry = entry.map_err(|err| err.to_string())?;
+        let target = to.join(entry.file_name());
+        if entry.file_type().map_err(|err| err.to_string())?.is_dir() {
+            portable_copy_tree(&entry.path(), &target)?;
+        } else {
+            fs::copy(entry.path(), target).map_err(|err| err.to_string())?;
+        }
+    }
+    Ok(())
+}
+
+/// The gate decision (JSON, Markdown) for `ledger` read at `root`.
+fn portable_gate_at(root: &Path, ledger: &str) -> Result<(Value, String), String> {
+    fs::write(root.join("ledger.json"), ledger).map_err(|err| err.to_string())?;
+    let input = GateEvaluateInput {
+        root: root.to_path_buf(),
+        repo_exposure: None,
+        pr_guidance: None,
+        gap_ledger: Some(PathBuf::from("ledger.json")),
+        sarif_policy: None,
+        labels_json: None,
+        labels: Vec::new(),
+        agent_verify: None,
+        agent_receipt: None,
+        recommendation_calibration: None,
+        mutation_calibration: None,
+        baseline: None,
+        mode: GateMode::Acknowledgeable,
+        acknowledgement_labels: Vec::new(),
+        exception_policy: None,
+        acknowledgements: None,
+    };
+    let report = build_gate_decision_report(&input)?;
+    let json = serde_json::from_str(&render_gate_decision_json(&report)?)
+        .map_err(|err| err.to_string())?;
+    Ok((json, render_gate_decision_markdown(&report)))
+}
+
+/// #10166: a ledger made in checkout A earns the workspace scope in a
+/// byte-identical copy at path B on in-tree inputs, and says that machine-level
+/// Cargo setup was not compared. The same-path gate carries no such disclosure.
+/// Every in-tree difference, an older ledger and an out-of-root member refuse.
+#[test]
+fn e2e_ledger_coverage_crosses_checkout_paths_only_on_matching_in_tree_inputs() -> Result<(), String>
+{
+    let a = temp_dir("gate-portable-a-10166")?;
+    let b = temp_dir("gate-portable-b-10166")?;
+    portable_write_tree(&a)?;
+    portable_copy_tree(&a, &b)?;
+    let config = crate::config::load_for_root(&a).map_err(|err| err.to_string())?;
+    let ledger = e2e_real_ledger_at(&a, &config)?;
+    let captured: Value = serde_json::from_str(&ledger).map_err(|err| err.to_string())?;
+    assert!(
+        captured["analysis_coverage"]["corpus"]["portable_workspace_identity"]
+            .as_str()
+            .is_some_and(|identity| !identity.is_empty()),
+        "{captured}"
+    );
+    // The fixture really crosses the machine-bound identity.
+    let machine_bound = |root: &Path| {
+        crate::analysis::workspace_cache_key_at_with_config(root, &config)
+            .map(|key| key.workspace_manifests_hash)
+    };
+    assert_ne!(machine_bound(&a)?, machine_bound(&b)?);
+
+    // Same path: today's route, no portable disclosure.
+    let (same, same_markdown) = portable_gate_at(&a, &ledger)?;
+    assert_eq!(same["analysis_scope"]["scope"], "rust_workspace_complete");
+    assert!(
+        same["analysis_scope"]
+            .get("workspace_inputs_compared")
+            .is_none()
+    );
+    assert!(!same_markdown.contains("Workspace inputs compared"));
+
+    // Another path: admitted on in-tree inputs, disclosed in both outputs.
+    let (other, markdown) = portable_gate_at(&b, &ledger)?;
+    let scope = &other["analysis_scope"];
+    assert_eq!(scope["scope"], "rust_workspace_complete", "{other}");
+    assert_eq!(scope["workspace_inputs_compared"], "in_tree_only");
+    let note = scope["workspace_inputs_note"].as_str().ok_or("note")?;
+    assert!(note.contains("outside the checkout"), "{note}");
+    assert!(scope.get("coverage_refused").is_none());
+    assert!(
+        markdown.contains("## Workspace inputs compared"),
+        "{markdown}"
+    );
+    assert!(markdown.contains(note), "{markdown}");
+
+    let refused_in_b = |ledger: &str, class: &str, why: &str| -> Result<(), String> {
+        let (gate, _) = portable_gate_at(&b, ledger)?;
+        let scope = &gate["analysis_scope"];
+        assert_eq!(scope["scope"], "gap_ledger_artifact", "{why}: {gate}");
+        assert!(
+            scope["coverage_refused"]
+                .as_array()
+                .is_some_and(|classes| classes.contains(&json!(class))),
+            "{why}: {scope}"
+        );
+        assert!(scope.get("workspace_inputs_compared").is_none(), "{why}");
+        Ok(())
+    };
+    // Each in-tree difference at B refuses, then restoring B admits again.
+    for (name, path, changed, original, class) in [
+        (
+            "in-root cargo config",
+            ".cargo/config.toml",
+            "[build]\njobs = 2\n",
+            PORTABLE_CARGO_CONFIG,
+            "workspace_manifests",
+        ),
+        (
+            "Cargo.toml",
+            "Cargo.toml",
+            "[package]\nname = \"q\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[workspace]\n",
+            PORTABLE_MANIFEST,
+            "workspace_manifests",
+        ),
+        (
+            "Cargo.lock",
+            "Cargo.lock",
+            "# changed\n",
+            "# lock\n",
+            "lockfile",
+        ),
+        (
+            "rust-toolchain.toml",
+            "rust-toolchain.toml",
+            "[toolchain]\nchannel = \"beta\"\n",
+            PORTABLE_TOOLCHAIN,
+            "workspace_manifests",
+        ),
+        (
+            "source file",
+            "src/lib.rs",
+            "pub fn unrelated() { let _ = 1; }\n",
+            "pub fn unrelated() {}\n",
+            "content",
+        ),
+    ] {
+        fs::write(b.join(path), changed).map_err(|err| err.to_string())?;
+        refused_in_b(&ledger, class, name)?;
+        fs::write(b.join(path), original).map_err(|err| err.to_string())?;
+        let (restored, _) = portable_gate_at(&b, &ledger)?;
+        assert_eq!(
+            restored["analysis_scope"]["scope"], "rust_workspace_complete",
+            "{name} restored"
+        );
+    }
+
+    // An older ledger (no portable identity) and a tampered one stay refused.
+    let mut older = captured.clone();
+    if let Some(corpus) = older["analysis_coverage"]["corpus"].as_object_mut() {
+        corpus.remove("portable_workspace_identity");
+    }
+    let older = serde_json::to_string(&older).map_err(|err| err.to_string())?;
+    refused_in_b(&older, "workspace_manifests", "older ledger")?;
+    let mut other_tree = captured.clone();
+    other_tree["analysis_coverage"]["corpus"]["portable_workspace_identity"] = json!("different");
+    let other_tree = serde_json::to_string(&other_tree).map_err(|err| err.to_string())?;
+    refused_in_b(&other_tree, "workspace_manifests", "different identity")?;
+
+    // The machine-bound classes are the only ones the portable route may
+    // excuse: a ledger from another config stays refused.
+    let mut other_config = captured.clone();
+    other_config["analysis_coverage"]["corpus"]["analysis_inputs"]["config_hash"] =
+        json!("different");
+    let other_config = serde_json::to_string(&other_config).map_err(|err| err.to_string())?;
+    refused_in_b(&other_config, "config", "other config")?;
+
+    // `toolchain` may differ beside `workspace_manifests` (another path with
+    // another environment label) and is then excused with the same disclosure.
+    let mut other_toolchain = captured.clone();
+    other_toolchain["analysis_coverage"]["corpus"]["analysis_inputs"]["toolchain_hash"] =
+        json!("different");
+    let other_toolchain = serde_json::to_string(&other_toolchain).map_err(|err| err.to_string())?;
+    let (both, _) = portable_gate_at(&b, &other_toolchain)?;
+    assert_eq!(
+        both["analysis_scope"]["scope"], "rust_workspace_complete",
+        "{both}"
+    );
+    assert_eq!(
+        both["analysis_scope"]["workspace_inputs_compared"],
+        "in_tree_only"
+    );
+    // A `toolchain` difference ALONE (same path, so the machine-bound
+    // manifests identity matches) is never admitted: nothing but a real change
+    // of environment explains it.
+    let (alone, _) = portable_gate_at(&a, &other_toolchain)?;
+    assert_eq!(
+        alone["analysis_scope"]["scope"], "gap_ledger_artifact",
+        "{alone}"
+    );
+    assert_eq!(
+        alone["analysis_scope"]["coverage_refused"],
+        json!(["toolchain"]),
+        "{alone}"
+    );
+    assert!(
+        alone["analysis_scope"]
+            .get("workspace_inputs_compared")
+            .is_none()
+    );
+
+    // The marker is the gate's own finding: a ledger that plants it in its
+    // analysis coverage, gated on the same path with everything matching,
+    // carries no portable-route disclosure.
+    let mut planted = captured.clone();
+    planted["analysis_coverage"]["accepted_on_in_tree_inputs"] = json!(true);
+    let planted = serde_json::to_string(&planted).map_err(|err| err.to_string())?;
+    let (marked, marked_markdown) = portable_gate_at(&a, &planted)?;
+    assert_eq!(
+        marked["analysis_scope"]["scope"], "rust_workspace_complete",
+        "{marked}"
+    );
+    assert!(
+        marked["analysis_scope"]
+            .get("workspace_inputs_compared")
+            .is_none(),
+        "{marked}"
+    );
+    assert!(!marked_markdown.contains("Workspace inputs compared"));
+
+    ignore_remove_dir_all(a);
+    ignore_remove_dir_all(b);
+    Ok(())
+}
+
+/// #10166: a workspace member outside the checkout makes the tree depend on
+/// files the identity cannot describe root-relatively, so the ledger carries no
+/// portable identity and another path stays refused.
+#[test]
+fn e2e_ledger_coverage_with_out_of_root_member_stays_path_bound() -> Result<(), String> {
+    let a = temp_dir("gate-portable-outside-a-10166")?;
+    let b = temp_dir("gate-portable-outside-b-10166")?;
+    portable_write_tree(&a)?;
+    fs::write(
+        a.join("Cargo.toml"),
+        format!("{PORTABLE_PACKAGE}\n[workspace]\nmembers = [\".\", \"../outside-member\"]\n"),
+    )
+    .map_err(|err| err.to_string())?;
+    portable_copy_tree(&a, &b)?;
+    let config = crate::config::load_for_root(&a).map_err(|err| err.to_string())?;
+    let ledger = e2e_real_ledger_at(&a, &config)?;
+    let captured: Value = serde_json::from_str(&ledger).map_err(|err| err.to_string())?;
+    assert_eq!(
+        captured["analysis_coverage"]["scope"], "rust_workspace",
+        "the producer still discloses coverage: {captured}"
+    );
+    assert!(
+        captured["analysis_coverage"]["corpus"]
+            .get("portable_workspace_identity")
+            .is_none(),
+        "{captured}"
+    );
+    let (same, _) = portable_gate_at(&a, &ledger)?;
+    assert_eq!(same["analysis_scope"]["scope"], "rust_workspace_complete");
+    let (other, _) = portable_gate_at(&b, &ledger)?;
+    assert_eq!(
+        other["analysis_scope"]["scope"], "gap_ledger_artifact",
+        "{other}"
+    );
+    assert!(
+        other["analysis_scope"]["coverage_refused"]
+            .as_array()
+            .is_some_and(|classes| classes.contains(&json!("workspace_manifests"))),
+        "{other}"
+    );
+    ignore_remove_dir_all(a);
+    ignore_remove_dir_all(b);
     Ok(())
 }
 
@@ -7750,3 +8965,119 @@ fn visible_only_posture_note_requires_an_evidence_free_advisory_report() -> Resu
     ignore_remove_dir_all(dir);
     Ok(())
 }
+
+#[test]
+fn unavailable_package_remains_suppressed_with_its_source_gap_id() {
+    let item = serde_json::json!({"reason":"unavailable_typescript_package_root","gap_id":"gap:pr:ts","canonical_gap_id":"gap:ts","file":"web/src/a.ts","line":3});
+    let candidate = candidate_from_guidance_item("suppressed", &item, true);
+    assert_eq!(candidate.source_id, "gap:pr:ts");
+    assert_eq!(candidate.gap_id.as_deref(), Some("gap:pr:ts"));
+    assert_eq!(candidate.canonical_gap_id.as_deref(), Some("gap:ts"));
+    assert!(candidate.suppressed);
+    assert!(candidate.route_facts.verify_command.is_none());
+    assert!(!candidate.gap_ledger_gate_candidate);
+}
+
+/// #10166 review: a root nested under a parent workspace reads the parent's
+/// manifest and lockfile, which the portable identity cannot describe, so the
+/// ledger carries no portable identity and another path stays refused. The same
+/// tree declaring its own `[workspace]` (and carrying its own lockfile) is
+/// self-contained and crosses paths.
+#[test]
+fn e2e_ledger_coverage_of_a_root_nested_in_a_parent_workspace_stays_path_bound()
+-> Result<(), String> {
+    let parent_a = temp_dir("gate-portable-nested-a-10166")?;
+    let parent_b = temp_dir("gate-portable-nested-b-10166")?;
+    for parent in [&parent_a, &parent_b] {
+        fs::write(
+            parent.join("Cargo.toml"),
+            "[workspace]\nmembers = [\"inner\"]\n",
+        )
+        .map_err(|err| err.to_string())?;
+    }
+    let (a, b) = (parent_a.join("inner"), parent_b.join("inner"));
+    portable_write_tree(&a)?;
+    // A member of the parent workspace: no `[workspace]` table of its own.
+    fs::write(a.join("Cargo.toml"), PORTABLE_PACKAGE).map_err(|err| err.to_string())?;
+    portable_copy_tree(&a, &b)?;
+    let config = crate::config::load_for_root(&a).map_err(|err| err.to_string())?;
+    let ledger = e2e_real_ledger_at(&a, &config)?;
+    let captured: Value = serde_json::from_str(&ledger).map_err(|err| err.to_string())?;
+    assert!(
+        captured["analysis_coverage"]["corpus"]
+            .get("portable_workspace_identity")
+            .is_none(),
+        "{captured}"
+    );
+    let (same, _) = portable_gate_at(&a, &ledger)?;
+    assert_eq!(same["analysis_scope"]["scope"], "rust_workspace_complete");
+    let (other, _) = portable_gate_at(&b, &ledger)?;
+    assert_eq!(
+        other["analysis_scope"]["scope"], "gap_ledger_artifact",
+        "{other}"
+    );
+    ignore_remove_dir_all(parent_a);
+    ignore_remove_dir_all(parent_b);
+    Ok(())
+}
+
+/// #10166 review: the writer emits the portable identity the analysis captured
+/// beside the corpus key; a lockfile or in-root Cargo configuration edit
+/// between analysis and write does not make the artifact describe the newer
+/// tree.
+#[test]
+fn e2e_repo_exposure_writes_the_portable_identity_captured_with_the_corpus_key()
+-> Result<(), String> {
+    let root = temp_dir("gate-portable-captured-10166")?;
+    portable_write_tree(&root)?;
+    let config = crate::config::load_for_root(&root).map_err(|err| err.to_string())?;
+    let report = crate::analysis::inventory_classified_seams_report_at_with_config(&root, &config)?;
+    let captured = report
+        .portable_workspace_identity
+        .clone()
+        .ok_or("a self-contained tree captures an identity")?;
+    // The tree moves after the analysis, before the artifact is written.
+    fs::write(root.join("Cargo.lock"), "# moved after the analysis\n")
+        .map_err(|err| err.to_string())?;
+    // An in-root Cargo configuration edit is not re-read by the writer either.
+    fs::create_dir_all(root.join(".cargo")).map_err(|err| err.to_string())?;
+    fs::write(
+        root.join(".cargo").join("config.toml"),
+        "[env]\nMOVED_AFTER_ANALYSIS = \"1\"\n",
+    )
+    .map_err(|err| err.to_string())?;
+    let moved =
+        crate::analysis::seam_cache::portable_workspace_identity(&root, &config.languages().rust)
+            .ok_or("the moved tree still has an identity")?;
+    assert_ne!(captured, moved);
+    let context = crate::agent::artifact::RepoExposureArtifactContext::for_repo_exposure(
+        root.clone(),
+        "draft".to_string(),
+        None,
+        &config,
+    )?
+    .with_rust_inventory(
+        report.corpus_key.as_ref(),
+        report.portable_workspace_identity.as_deref(),
+        &report.analyzed_production_files,
+    );
+    let mut bytes = Vec::new();
+    crate::output::repo_exposure::write_repo_exposure_json_with_context(
+        &report.classified,
+        report.limit_info.as_ref(),
+        None,
+        None,
+        None,
+        &report.evidence_limitations,
+        crate::analysis::owner_opt_out::RepoOwnerOptOuts::default(),
+        &context,
+        &mut bytes,
+    )?;
+    let written: Value = serde_json::from_slice(&bytes).map_err(|err| err.to_string())?;
+    assert_eq!(written["portable_workspace_identity"], json!(captured));
+    ignore_remove_dir_all(root);
+    Ok(())
+}
+
+#[path = "producer_build_identity_tests.rs"]
+mod producer_build_identity_tests;

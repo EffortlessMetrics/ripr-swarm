@@ -99,7 +99,10 @@ packets.
 
 ## Non-Goals
 
-- Upgrading `.toThrow(dynamicExpression)` or template-literal arguments.
+- Upgrading `.toThrow(dynamicExpression)` or a template-literal argument
+  with a `${...}` substitution, a backslash or a line break. A template
+  with none of them is exactly a string and reads as one (#18987,
+  RIPR-SPEC-0243 rule 3).
 - Type inference to distinguish class references from variable references.
 - Runtime validation of whether the exact payload matches the actual thrown error.
 - Emitting actionable repair packets from TypeScript preview findings
@@ -247,6 +250,86 @@ all of these:
 Anything else keeps the reading above. Test mapping:
 `crates/ripr/src/analysis/language/typescript/throw_boundary_tests.rs`.
 Implementation: `throw_boundary_guard.rs` (`ts_throw_boundary_pin_facts`).
+
+### Throw snapshots and a braced boundary guard (#18988)
+
+For a single replacement of `<=` with `<` or `>=` with `>` on the first
+statement of a synchronous function or arrow, the positive callback check
+above also covers a block containing only the throw. The owner must have
+plain parameters, one numeric comparison and no `else`. Other arguments to
+the call may be dense arrays of literals. A hole, spread, computed value or
+second throw withholds this additional credit.
+
+An explicit Vitest or Jest `expect` import also admits
+`toThrowErrorMatchingSnapshot()` and `toThrowErrorMatchingInlineSnapshot`
+with one nonempty literal string or template without interpolation. Both fail
+when the callback returns normally, before reading or writing a snapshot.
+The check supplies broad throw evidence and gains exact credit only at the
+changed boundary. It establishes neither snapshot contents nor an error
+payload. An async modifier, negation, visible matcher registration or a
+dynamic snapshot receives no such credit.
+`crates/ripr/tests/typescript_throw_snapshot_boundary.rs` checks the
+rendered finding and the uncredited controls.
+
+### A throw check where the edit starts to throw (#21886)
+
+The same rule reads the reverse replacement, `<` with `<=` or `>` with `>=`.
+The boundary input then throws only after the change, so the check fails
+before it and passes after it. In both directions:
+
+- `toThrow("text")` is credited when the guard throws a built-in error with a
+  literal message that contains the nonempty text;
+- the callback may be a block that holds only the call, with or without
+  `return`.
+
+On the version where the boundary input passes the guard, the code after it
+runs, and it may throw too (`return new Array(n - 101)`). In both directions and
+for both spellings of the guard, a bare `toThrow()`, a built-in class or a
+snapshot therefore counts only when that code is plain: no call with literal
+arguments can make it throw. Plain code is read from the syntax tree:
+
+- `return`, `if`, `for`, `while` and declarations of one name over literals,
+  parameters, names declared there, and operators other than `in` and
+  `instanceof`; assignments to such a name;
+- array and object literals without a spread, and functions, which nothing here
+  runs;
+- a `const` of the file that holds a literal, and a call of a function of the
+  file whose body is plain, at most two calls deep;
+- `Math`, `Number`, `String`, `Boolean`, `parseInt`, `console.log` and similar
+  globals, `new Date(..)`, and `new Map(..)` or `new Set(..)` over an array
+  literal, when neither the function nor its file binds the name;
+- `length`, an index and common methods of a number, a string or an array. The
+  compared parameter is a number. Another parameter has the kind its annotation
+  names only when the test passes a literal of that kind.
+
+`repeat`, `new Array(..)`, a `toFixed` of more than 100 digits, a read of
+another value's member and every unlisted shape are not plain. Without a call
+or a `new` such code cannot throw a `RangeError`, so that class counts there;
+`Error`, `TypeError` and `ReferenceError` do not. The message, an inline
+snapshot that holds the class and the message, and a class of the project count
+anyway. The exception is code that may throw and calls something of the owner's
+file: a text which that file holds twice then names no single error. One rare case stays credited: a helper after the
+guard from another file that throws the same message, or one that throws the
+same class of the project.
+
+A limit moved to another value stays uncredited: its new value threw before the
+edit as well.
+
+### A positive integer guard and an inline error snapshot (#18988)
+
+For `!Number.isInteger(n) || n <= 0` changed to
+`!Number.isInteger(n) || n < 0`, the literal zero passes the integer
+check. A Vitest callback at that input can pin the removed
+`throw new Error('message')` with the exact inline snapshot
+`[Error: message]`. The message must be a nonempty single-line string
+literal. The first-statement, binding and argument restrictions above
+still apply. Only the comparison operator may change.
+
+Accepting zero can lead to a different exception, for example
+`Array(Infinity)` raises a `RangeError`. Both `toThrow()` and
+`toThrow(Error)` accept that exception. Neither supplies this evidence.
+An external snapshot, another message or class, or a computed expectation
+also receives no credit under this rule.
 
 ## Metrics
 

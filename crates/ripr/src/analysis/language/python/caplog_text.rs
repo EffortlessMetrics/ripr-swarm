@@ -283,6 +283,59 @@ struct Evaluation {
     new_text: Option<String>,
 }
 
+/// Whether a changed line only adds or rewrites a logging call (#15250): the
+/// new line, and the old line when there is one, is a call of a logging method
+/// (`debug`, `info`, `warning`, `warn`, `error`, `critical`, `fatal`,
+/// `exception`, `log`) on one receiver whose last name segment contains `log`, and every positional and keyword
+/// argument is built from literals and names (attributes, subscripts,
+/// arithmetic, tuples) without a call, so the line cannot change any value the
+/// owner returns or writes. An assertion on the owner's result cannot observe
+/// such an edit, however exactly it pins that result.
+pub(super) fn is_message_only_log_call_edit(old_line: Option<&str>, new_line: &str) -> bool {
+    fn inert(expr: &Expr) -> bool {
+        match expr {
+            Expr::Constant(_) | Expr::Name(_) => true,
+            Expr::Attribute(attribute) => inert(attribute.value.as_ref()),
+            Expr::Subscript(subscript) => {
+                inert(subscript.value.as_ref()) && inert(subscript.slice.as_ref())
+            }
+            Expr::BinOp(bin_op) => inert(bin_op.left.as_ref()) && inert(bin_op.right.as_ref()),
+            Expr::UnaryOp(unary_op) => inert(unary_op.operand.as_ref()),
+            Expr::Tuple(tuple) => tuple.elts.iter().all(inert),
+            _ => false,
+        }
+    }
+    /// The receiver of an inert logging call, or `None`.
+    fn inert_log_receiver(line: &str) -> Option<String> {
+        let Expr::Call(call) = parse_expression(line.trim())? else {
+            return None;
+        };
+        let Expr::Attribute(attribute) = call.func.as_ref() else {
+            return None;
+        };
+        let method = attribute.attr.as_str();
+        let logging_method =
+            level_number(method).is_some() || matches!(method, "exception" | "fatal" | "log");
+        let receiver = expr_full_name(attribute.value.as_ref())?;
+        // A logger by name (`logging`, `log`, `logger`, `self._log`): an
+        // `error` or `log` method on another object (`parser.error`,
+        // `math.log`) can raise or return what the owner uses.
+        let logger_name = receiver
+            .rsplit('.')
+            .next()
+            .is_some_and(|last| last.to_ascii_lowercase().contains("log"));
+        (logging_method
+            && logger_name
+            && call.args.iter().all(inert)
+            && call.keywords.iter().all(|keyword| inert(&keyword.value)))
+        .then_some(receiver)
+    }
+    let Some(receiver) = inert_log_receiver(new_line) else {
+        return false;
+    };
+    old_line.is_none_or(|old| inert_log_receiver(old).is_some_and(|old| old == receiver))
+}
+
 /// `<receiver>.<level>("<fmt>", <args>)` with no keyword arguments.
 fn parse_log_call(line: &str) -> Option<LogCall> {
     let Expr::Call(call) = parse_expression(line.trim())? else {
@@ -349,11 +402,12 @@ fn rebinds_caplog(body: &str) -> bool {
         let at = from + offset;
         from = at + "caplog".len();
         let before = body[..at].chars().next_back();
-        if before.is_some_and(|ch| ch.is_alphanumeric() || ch == '_' || ch == '.') {
+        if before.is_some_and(|ch| crate::analysis::is_name_letter(ch) || ch == '_' || ch == '.') {
             continue;
         }
-        let rest = body[from..]
-            .trim_start_matches(|ch: char| ch.is_alphanumeric() || ch == '_' || ch == '.');
+        let rest = body[from..].trim_start_matches(|ch: char| {
+            crate::analysis::is_name_letter(ch) || ch == '_' || ch == '.'
+        });
         let rest = rest.trim_start_matches([' ', '\t']);
         let assigned = rest.starts_with(":=")
             || (rest.starts_with('=') && !rest.starts_with("=="))
@@ -578,7 +632,7 @@ fn body_calls_only_the_owner(body: &str, test: &PythonTest, owner: &PythonOwner)
         index = at + 1;
         let mut start = at;
         while start > 0
-            && (bytes[start - 1].is_ascii_alphanumeric()
+            && ((bytes[start - 1].is_ascii_alphanumeric() || !bytes[start - 1].is_ascii())
                 || bytes[start - 1] == b'_'
                 || bytes[start - 1] == b'.')
         {
@@ -629,7 +683,9 @@ fn caplog_aliases(body: &str) -> Vec<CaplogAlias<'_>> {
             let (name, value) = (name.trim(), value.trim());
             let identifier = !name.is_empty()
                 && !name.starts_with(|ch: char| ch.is_ascii_digit())
-                && name.chars().all(|ch| ch.is_alphanumeric() || ch == '_');
+                && name
+                    .chars()
+                    .all(|ch| crate::analysis::is_name_letter(ch) || ch == '_');
             let read = CAPLOG_READS.iter().find(|read| **read == value)?;
             (identifier && !value.starts_with('=')).then_some(CaplogAlias { name, read, index })
         })
@@ -682,7 +738,7 @@ impl StringScan {
 /// alias, and a read inserted for one alias (`caplog.text`) is never rescanned
 /// as another alias named `text`. An attribute (`caplog.text`) is never a local.
 pub(super) fn replace_identifiers(text: &str, replacements: &[(&str, &str)]) -> String {
-    let is_word = |ch: char| ch.is_alphanumeric() || ch == '_';
+    let is_word = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
     let mut out = String::with_capacity(text.len());
     let mut scan = StringScan::default();
     let mut index = 0;
@@ -731,7 +787,7 @@ fn mentions_local_name(text: &str, name: &str) -> bool {
 }
 
 fn local_name_offsets<'a>(text: &'a str, name: &'a str) -> impl Iterator<Item = usize> + 'a {
-    let is_word = |ch: char| ch.is_alphanumeric() || ch == '_';
+    let is_word = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
     text.match_indices(name).filter_map(move |(start, _)| {
         let before = text[..start].trim_end();
         (!before.ends_with('.')

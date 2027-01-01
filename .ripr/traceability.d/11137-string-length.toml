@@ -1,0 +1,8 @@
+[[extend]]
+id = "RIPR-SPEC-0027"
+code = ["crates/ripr/src/analysis/language/typescript/classifier.rs"]
+tests = [
+  "crates/ripr/src/analysis/language/typescript/tests/string_length_boundary_tests.rs::literal_string_matches_only_the_changed_length",
+  "crates/ripr/src/analysis/language/typescript/tests/string_length_boundary_tests.rs::only_the_stable_receiver_can_supply_a_literal_length",
+  "crates/ripr/src/analysis/language/typescript/tests/string_length_boundary_tests.rs::a_bare_arrow_parameter_does_not_borrow_parentheses_from_the_body",
+]

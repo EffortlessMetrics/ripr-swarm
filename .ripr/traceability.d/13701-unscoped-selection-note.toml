@@ -10,5 +10,5 @@ tests = [
   "crates/ripr/tests/repair_infer_base.rs::a_start_scoped_by_the_diff_carries_no_unscoped_note",
   "crates/ripr/tests/repair_infer_base.rs::a_menu_for_a_change_with_no_production_code_says_it_is_not_narrowed",
   "crates/ripr/tests/repair_infer_base.rs::a_start_for_a_change_with_no_production_code_says_it_is_not_narrowed",
-  "crates/ripr/src/app/task_first.rs::unscoped_note_tests::a_diff_with_no_rust_production_line_says_it_touches_none",
+  "crates/ripr/src/app/task_first/unscoped_note_tests.rs::a_diff_with_no_rust_production_line_says_it_touches_none",
 ]

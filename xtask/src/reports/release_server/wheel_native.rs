@@ -6,11 +6,41 @@
 use std::fs::{self, OpenOptions};
 use std::io::{Cursor, Read, Write};
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
+
+// Parallel wheel tests and nested `produce` staging share one process. PID and
+// clock nanoseconds alone can collide on coarse Windows timers (#19917).
+static WHEEL_NATIVE_DIR_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+
+fn next_wheel_native_dir_sequence() -> u64 {
+    WHEEL_NATIVE_DIR_SEQUENCE.fetch_add(1, Ordering::Relaxed)
+}
+
+fn epoch_nanos() -> Result<u128, String> {
+    Ok(SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|e| e.to_string())?
+        .as_nanos())
+}
+
+fn wheel_native_scratch_dir_basename(stem: &str) -> Result<String, String> {
+    Ok(format!(
+        "{stem}-{}-{}-{}",
+        std::process::id(),
+        epoch_nanos()?,
+        next_wheel_native_dir_sequence()
+    ))
+}
+
+#[cfg(test)]
+fn wheel_native_scratch_dir_basename_for_tick(stem: &str, pid: u32, nanos: u128) -> String {
+    format!("{stem}-{pid}-{nanos}-{}", next_wheel_native_dir_sequence())
+}
 
 use serde_json::json;
 use sha2::{Digest, Sha256};
-use zip::{CompressionMethod, DateTime, ZipArchive, ZipWriter, write::SimpleFileOptions};
+use zip::{CompressionMethod, DateTime, System, ZipArchive, ZipWriter, write::SimpleFileOptions};
 
 use super::npm_native::{self, promote_pair, verify_notices, verify_qualification};
 use super::{hex_lower, payload, producer, sha256_file};
@@ -383,6 +413,10 @@ fn write_wheel(entries: &[Entry], path: &Path) -> Result<(), String> {
         let options = SimpleFileOptions::default()
             .compression_method(CompressionMethod::Deflated)
             .last_modified_time(DateTime::default())
+            // Pin the "version made by" host to Unix: the zip crate defaults
+            // to DOS on a Windows host, which drops the Unix mode from the
+            // external attributes and makes the wheel differ by build host.
+            .system(System::Unix)
             .unix_permissions(entry.mode);
         writer
             .start_file(entry.name.as_str(), options)
@@ -569,14 +603,7 @@ pub(super) fn produce(
     )?;
     verify_qualification(&build_bytes, &expected_qualification)?;
     fs::create_dir_all(out_dir).map_err(|e| format!("create output directory: {e}"))?;
-    let staging = out_dir.join(format!(
-        ".wheel-native-{}-{}",
-        std::process::id(),
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_err(|e| e.to_string())?
-            .as_nanos()
-    ));
+    let staging = out_dir.join(wheel_native_scratch_dir_basename(".wheel-native")?);
     fs::create_dir(&staging).map_err(|e| format!("create wheel staging directory: {e}"))?;
     let result = (|| {
         let wheel = staging.join(&wheel_plan.filename);
@@ -644,14 +671,9 @@ mod tests {
     use crate::policy::distribution::parse_distribution_contract;
 
     fn temp_root(label: &str) -> Result<std::path::PathBuf, String> {
-        let root = std::env::temp_dir().join(format!(
-            "ripr-wheel-{label}-{}-{}",
-            std::process::id(),
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map_err(|e| e.to_string())?
-                .as_nanos()
-        ));
+        let root = std::env::temp_dir().join(wheel_native_scratch_dir_basename(&format!(
+            "ripr-wheel-{label}"
+        ))?);
         fs::create_dir(&root).map_err(|e| e.to_string())?;
         Ok(root)
     }
@@ -974,6 +996,58 @@ mod tests {
             return Err("executable differing from the target row accepted".to_string());
         };
         fs::remove_dir_all(&fx.root).map_err(|e| e.to_string())
+    }
+
+    #[test]
+    fn temp_dir_names_differ_when_clock_tick_is_held_constant() {
+        let nanos = 9_007_199_254_740_991u128;
+        let pid = 12_345u32;
+        let stem = "ripr-wheel-fixture";
+        let first = wheel_native_scratch_dir_basename_for_tick(stem, pid, nanos);
+        let second = wheel_native_scratch_dir_basename_for_tick(stem, pid, nanos);
+        assert_ne!(first, second);
+    }
+
+    #[test]
+    fn staging_dir_names_differ_when_clock_tick_is_held_constant() {
+        let nanos = 42u128;
+        let pid = 99u32;
+        let first = wheel_native_scratch_dir_basename_for_tick(".wheel-native", pid, nanos);
+        let second = wheel_native_scratch_dir_basename_for_tick(".wheel-native", pid, nanos);
+        assert_ne!(first, second);
+    }
+
+    #[test]
+    fn concurrent_temp_dir_names_are_pairwise_distinct() -> Result<(), String> {
+        use std::sync::{Arc, Mutex};
+        use std::thread;
+
+        let nanos = 1u128;
+        let pid = std::process::id();
+        let names = Arc::new(Mutex::new(Vec::<String>::new()));
+        let workers: Vec<_> = (0..32)
+            .map(|_| {
+                let names = Arc::clone(&names);
+                thread::spawn(move || {
+                    let name = wheel_native_scratch_dir_basename_for_tick(
+                        "ripr-wheel-fixture",
+                        pid,
+                        nanos,
+                    );
+                    names.lock().map_err(|e| e.to_string())?.push(name);
+                    Ok::<(), String>(())
+                })
+            })
+            .collect();
+        for worker in workers {
+            worker
+                .join()
+                .map_err(|_panic| "worker join failed".to_string())??;
+        }
+        let names = names.lock().map_err(|e| e.to_string())?;
+        let unique: std::collections::BTreeSet<&str> = names.iter().map(String::as_str).collect();
+        assert_eq!(unique.len(), names.len());
+        Ok(())
     }
 
     #[test]

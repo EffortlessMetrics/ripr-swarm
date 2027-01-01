@@ -1,0 +1,24 @@
+# Registers the class-only error change guard (#17989) under RIPR-SPEC-0243 rule 4.
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/error_payload_guard/tests.rs::a_class_only_change_is_pinned_by_a_class_check_and_not_by_a_message_check",
+  "crates/ripr/src/analysis/language/typescript/error_payload_guard/tests.rs::a_class_only_change_needs_the_same_other_tokens_and_built_in_classes",
+  "crates/ripr/tests/typescript_error_class_only_change.rs::a_message_assertion_does_not_pin_a_class_only_change",
+  "crates/ripr/tests/typescript_error_class_only_change.rs::a_class_assertion_still_pins_a_class_only_change",
+  "crates/ripr/tests/typescript_error_class_only_change.rs::a_message_assertion_still_pins_a_changed_message",
+]
+fixtures = [
+  "fixtures/typescript_error_class_only_change_message_assertion",
+  "fixtures/typescript_error_class_only_change_class_assertion",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/error_payload_guard.rs::error_payload_credits",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/typescript_error_class_only_change_message_assertion",
+  "fixtures/typescript_error_class_only_change_class_assertion",
+]

@@ -83,11 +83,21 @@ TAIL_LITERALS = (
 )
 # Any line that speaks about disposition or readiness state. After the first line,
 # such a line is only allowed when it is itself an exact positive line.
+# #14755: the prefixed refusal family (``SOURCE_REVIEW_NOT_READY``,
+# ``REVIEW_WITHDRAWN``, ...) is a state token too. Without it a line opening with
+# one matched no alternative at its start, so the body read as neutral and a
+# description carrier admitted the head over that refusal.
 STATE_TOKEN = re.compile(
-    r"(?:SOURCE_)?REVIEW_(?:READY|INCOMPLETE|BLOCKED)|REPAIR_REQUIRED"
+    r"(?:SOURCE_)?REVIEW_(?:READY|INCOMPLETE|BLOCKED|NOT_READY|WITHDRAWN|SUPERSEDED"
+    r"|CHANGES_REQUESTED)|REPAIR_REQUIRED"
     r"|NOT_READY|WITHDRAWN|SUPERSEDED|CHANGES_REQUESTED",
     re.IGNORECASE,
 )
+# #15980 review: a bare BLOCK or INCOMPLETE after a stripped phrase is a
+# disposition, but the same word is ordinary prose elsewhere ("the block
+# layout", a fenced block, a table row). Scope it to the same-line guard and
+# keep it case-sensitive, so only the uppercase token fires.
+BARE_STATE_TOKEN = re.compile(r"\b(?:BLOCK|INCOMPLETE)\b")
 STATE_MENTION = re.compile(r"disposition|" + STATE_TOKEN.pattern, re.IGNORECASE)
 # A line that states a disposition: after optional list (bulleted, numbered or task),
 # quote, heading, emphasis or code markers it opens with a ``disposition:`` field or a state token. Only such a line
@@ -110,7 +120,8 @@ STATE_LINE_PREFIX = r"^(?:[ \t>*\-+_#~`]|\d{1,9}[.)]|\[[ \txX]?\])*"
 # arrow or an equals sign. A positive value (``- **Status:** REVIEW_READY``) is not
 # matched here, so it stays narration rather than voiding the body (#14653).
 NEGATIVE_STATE_TOKEN = (
-    r"(?:SOURCE_)?REVIEW_(?:INCOMPLETE|BLOCKED)|REPAIR_REQUIRED"
+    r"(?:SOURCE_)?REVIEW_(?:INCOMPLETE|BLOCKED|NOT_READY|WITHDRAWN|SUPERSEDED"
+    r"|CHANGES_REQUESTED)|REPAIR_REQUIRED"
     r"|NOT_READY|WITHDRAWN|SUPERSEDED|CHANGES_REQUESTED"
 )
 LABELLED_STATE_FIELD = (
@@ -120,8 +131,19 @@ LABELLED_STATE_FIELD = (
     + r")\b"
 )
 STATE_LINE = re.compile(
-    STATE_LINE_PREFIX + r"(?:disposition[ \t*_`]*:|(?:" + STATE_TOKEN.pattern + r")\b)"
-    r"|" + STATE_LINE_PREFIX + r"(?:" + STATE_TOKEN.pattern + r")[ \t*_`.:!]*$"
+    STATE_LINE_PREFIX
+    + r"(?:disposition[ \t*_`]*:|(?:"
+    + STATE_TOKEN.pattern
+    + r"|"
+    + BARE_STATE_TOKEN.pattern
+    + r")\b)"
+    r"|"
+    + STATE_LINE_PREFIX
+    + r"(?:"
+    + STATE_TOKEN.pattern
+    + r"|"
+    + BARE_STATE_TOKEN.pattern
+    + r")[ \t*_`.:!]*$"
     r"|^.*?\bdisposition[ \t*_`]*[:|]"
     r"|^[ \t]*\|(?:.*\|)?[ \t*_`]*(?:" + STATE_TOKEN.pattern + r")[ \t*_`.]*\|"
     r"|" + LABELLED_STATE_FIELD,
@@ -188,7 +210,27 @@ NEGATION = re.compile(
     r"|\b(?:is|are|remains?|still)[ \t]+blocked\b|\bblocked[ \t]+(?:on|by)\b"
     r"|\bblockers?[ \t]+(?:found|remains?|remaining|open|still|exists?)\b"
     r"|\btests?[ \t]+(?:fail|fails|failed|failing)\b|\bci[ \t]+(?:is[ \t]+)?red\b"
-    r"|\b(?:build|ci)[ \t]+(?:is[ \t]+)?(?:red|broken|failing|fails?)(?![-\w])"
+    r"|\b(?:build|ci)[ \t]+(?:is[ \t]+)?(?:still[ \t]+|remains?[ \t]+|continues?[ \t]+to[ \t]+be[ \t]+)?(?:red|broken|failing|fails?)(?![-\w])"
+    # #17158: a standalone bare defect line ("The lane fails.", "The suite
+    # is broken.") states a live defect for every subject the "still" clause
+    # below anchors to, not only build/ci/tests. The hyphen guard keeps
+    # idioms such as "CI fail-closed" admitting.
+    r"|\b(?:build|tests?|suite|ci|checks?|jobs?|lanes?|runs?|pipeline|workflow|gate|steps?|shards?|matrix|probe|fixture|golden|mutant|assertion)[ \t]+(?:(?:is|are)[ \t]+)?(?:still[ \t]+|remains?[ \t]+|continues?[ \t]+to[ \t]+be[ \t]+)?(?:red|broken|failing|fails?|failed|incomplete)(?![-\w])"
+    # #17158/#16211: the same subjects in a bare not-yet-positive form.
+    r"|\b(?:build|tests?|suite|ci|checks?|jobs?|lanes?|runs?|pipeline|workflow|gate|steps?|shards?|matrix|probe|fixture|golden|mutant|assertion)[ \t]+(?:is|are)[ \t]+not[ \t]+(?:yet[ \t]+)?(?:green|passing|ready)\b"
+    r"|\b(?:build|tests?|suite|ci|checks?|jobs?|lanes?|runs?|pipeline|workflow|gate|steps?|shards?|matrix|probe|fixture|golden|mutant|assertion)[ \t]+(?:has|have)[ \t]+not[ \t]+(?:yet[ \t]+)?passed\b"
+    # #15980 review: the widened negated-blocker filler set makes the phrase
+    # strippable, so the remainder scan must cover the "still"/"remains"/
+    # "continues to" forms that report a live defect. Without these, "No new
+    # blocker found. The build still fails." would admit.
+    # #15980 review: "still fails" is subject-anchored to build/test-ish
+    # subjects, so narration such as "a wrongly gated control still fails" or
+    # "a redirect still fails" admits. The other still-forms stay
+    # subject-agnostic.
+    r"|\b(?:build|tests?|suite|ci|checks?|jobs?|lanes?|runs?|pipeline|workflow|gate|steps?|shards?|matrix|probe|fixture|golden|mutant|assertion)\b[^.;\n]*\bstill[ \t]+fail(?:s|ed|ing)?(?![-\w])\b"
+    r"|\bstill[ \t]+(?:wrong|misattributed|disagree(?:s|d|ing)?|red|broken|incomplete|unreadable|reported)\b"
+    r"|\bremains?[ \t]+(?:fail(?:s|ed|ing)?|wrong|misattributed|disagree(?:s|d|ing)?|red|broken|incomplete|unreadable|reported)\b"
+    r"|\bcontinues?[ \t]+to(?:[ \t]+be)?[ \t]+(?:fail(?:s|ed|ing)?|wrong|misattributed|disagree(?:s|d|ing)?|red|broken|incomplete|unreadable|reported)\b"
     r"|\b(?:a[ \t]+)?fix(?:es)?[ \t]+(?:is|are)?[ \t]*(?:needed|required)\b"
     r"|\bon[ \t]+hold\b|\bhold[ \t]+(?:the[ \t]+)?merge\b|\bchanges[ \t]+requested\b"
     r"|\b(?:never|won't|will[ \t]+not|should[ \t]+not|must[ \t]+not|shouldn't|mustn't)[ \t]+(?:merge|approve|ship|land)\b"
@@ -206,6 +248,48 @@ NEGATION = re.compile(
     r"|^\W*(?:wait|hold|stop|stale|blocked|revoked|superseded|reject(?:ed)?|nack)\b",
     re.IGNORECASE | re.MULTILINE,
 )
+# #15980 review: the remainder of a stripped negated-blocker phrase must be
+# scanned subject-agnostically. NEGATION is a closed enumeration tied to a few
+# subjects ("build", "ci", "tests"), so "The suite is incomplete." or "The lane
+# fails." slipped through. This predicate matches any subject: a copula plus a
+# defect, a bare defect verb, or "is not <positive>". It is used only by
+# strip_negated_blocker, so the other NEGATION consumers are unchanged.
+REMAINDER_DEFECT = re.compile(
+    r"\b(?:is|are|was|were|remains?|becomes?|stays?|looks?|seems?|continues?[ \t]+to[ \t]+be)\b"
+    r"[ \t]+(?:still[ \t]+|now[ \t]+|also[ \t]+)?"
+    r"(?:red|broken|failing|failed|incomplete|unreadable|reported|missing|absent|empty"
+    r"|stuck|stalled|hung|dead|down|unavailable|unreachable|stale|outdated|revoked"
+    r"|rejected|nacked|flaky|unstable|blocked|wrong"
+    r"|corrupt|invalid|misconfigured|buggy|faulty|defective|unusable|unreliable|problematic)\b"
+    r"|\b(?:fails?|failing|failed|breaks?|broke|hangs?|stalls?|times?[ \t]+out"
+    r"|crashes?|crashing|crashed|errors?|panics?|aborts?|segfaults?|deadlocks?|regresses?"
+    r"|leaks?|throws?|rejects?|prevents?|stops?|halts?|freezes?|corrupts?)\b"
+    r"|\b(?:is|are|was|were|remains?|becomes?|stays?|looks?|seems?)\b[ \t]+(?:still[ \t]+)?not[ \t]+(?:yet[ \t]+|fully[ \t]+|quite[ \t]+|actually[ \t]+)?"
+    r"(?:ready|green|passing|complete|done|finished|merged|approved|mergeable"
+    r"|working|functional|operational|available|reachable|responsive)\b"
+    r"|\b(?:has|have|had|did|do|does|is|are|was|were)(?:n't| not)(?:[ \t]+(?:yet|still|fully|quite|actually))?[ \t]+"
+    r"(?:(?:been[ \t]+)?(?:passed|pass|run|finished|completed|succeeded|green|passing|complete|done|merged|approved|mergeable"
+    r"|tested|verified|reviewed|qualified|checked|validated|confirmed|deployed|released|shipped|landed"
+    r"|ready|working|functional|operational|available|reachable|responsive|stable|healthy|correct|valid"
+    r"|sound|solid|clean|covered|documented|recorded|noted|described|explained|linked|attached|included)"
+    r"|gone[ \t]+green)\b",
+    re.IGNORECASE,
+)
+# #15980 review: three homographs are benign in context. "down to" is a
+# remaining-count, "queue/backlog is empty" is a drained queue, and "reported in
+# the run log" is a location. They are removed before the defect scan, so a
+# second defect in the same sentence still refuses.
+BENIGN_REMAINDER = re.compile(
+    r"\bdown[ \t]+to\b"
+    r"|\bdown[ \t]+for[ \t]+maintenance\b"
+    r"|\b(?:queue|backlog|cache)\b[^.;\n]*\bis[ \t]+empty\b"
+    r"|\breported[ \t]+in[ \t]+the[ \t]+(?:run[ \t]+log|summary)\b"
+    # #15980: the #15525 witness says the hosted lane has not run on this head,
+    # which is a fact about coverage, not a defect. The bare "tests have not
+    # run" still refuses.
+    r"|\bhas[ \t]+not[ \t]+run[ \t]+on[ \t]+this[ \t]+head\b",
+    re.IGNORECASE,
+)
 # #14355: a negated change/repair phrase is not a blocker. "no code change needed"
 # and "no changes needed" describe resolved work, not a required repair. The
 # filler set is closed so an unrelated "no findings and code change needed" is
@@ -214,13 +298,31 @@ NEGATION = re.compile(
 # "no code change needed. The build is red." still refuses.
 NEGATED_CHANGE = re.compile(
     r"\b(?:no|without)\b[ \t]+"
-    r"(?:(?:a|an|any|further|code|source|production)[ \t]+){0,2}"
+    r"(?:(?:a|an|any|further|code|source|production"
+    # #16193: subject words seen in real resolved-work statements, such as
+    # "so no cache version change is needed." The set stays closed.
+    r"|cache|version|test|docs?|config|fixtures?|workflow|schema|api|public"
+    r"|breaking|behaviou?r|logic)[ \t]+){0,2}"
     r"(?:repairs?|changes?|fix(?:es)?)\b[ \t]+"
     r"(?:(?:is|are)[ \t]+)?(?:still[ \t]+)?(?:required|needed)\b",
     re.IGNORECASE,
 )
 # Sentence position: the phrase is followed by '.', '!' or ';' (or the line ends).
 NEGATED_CHANGE_TAIL = re.compile(r"^[ \t]*(?:[.!;]|$)")
+# #8157/#14355: a negated blocker phrase reports a resolved finding, not a
+# blocker. "No source blocker found." and "no source blockers remain" say that
+# nothing blocks, so they must not veto the same reviewer's attestation. The
+# filler set is closed and the phrase is stripped only in sentence position with
+# no refuting cue, exactly like NEGATED_CHANGE; a later blocker sentence
+# ("The build is red.") or a same-line continuation ("but the fixture is still
+# wrong") still refuses.
+NEGATED_BLOCKER = re.compile(
+    r"\b(?:no|without)\b[ \t]+"
+    r"(?:(?:a|an|any|new|further|other|additional|source|code|production|open|remaining|unresolved|known|outstanding)[ \t]+){0,3}"
+    r"(?:blockers?|blocking[ \t]+findings?)\b[ \t]+"
+    r"(?:found|remain|remains|remaining|open|exists?)\b",
+    re.IGNORECASE,
+)
 # A recognized cue that refutes a negated change phrase, so it is not resolved
 # work. The cue may sit anywhere earlier in the same sentence; a cue in a prior
 # sentence does not reach across the '.' or ';'. The same cue set is checked
@@ -248,7 +350,11 @@ REFUTES_NEGATION = re.compile(
 # prose that merely contains a cue word ("Nothing is wrong", "The wrong file")
 # does not.
 REFUTATION_AFTER = re.compile(
-    r"^[ \t]*[.!;]?[ \t]*"
+    # #15980 review: a leading run of Markdown emphasis, quote or bullet markers
+    # is formatting, not content. `normalize_body` strips `**`/`__` but not
+    # single `*`/`_`, so "*That is false.*" must refute exactly like "That is
+    # false."; the same holds for a `>` quote, `~~` strike and `-` bullet.
+    r"^[ \t]*[.!;]?[ \t]*[*_>~-]*[ \t]*"
     r"(?:"
     r"(?:that|this|it|i)\b[ \t]*(?:is|'s|\u2019s|am|was|are)?[ \t]*"
     r"(?:not[ \t]+(?:true|correct|so|the[ \t]+case|accurate|right)|false|incorrect|wrong|a[ \t]+lie|untrue|denied|deny)"
@@ -399,9 +505,13 @@ def verdict_disposition(line: str) -> bool | None:
     if approve is None:
         return False
     remainder = _strip_negated_verdict_words(stripped[approve.end() :])
+    # #15980 review: strip the resolved negated phrases before the alternative
+    # scan, so "no source blocking findings found" is not read as "blocking".
+    # Both scans then read the same stripped text.
+    remainder = strip_negated_blocker(strip_negated_change(remainder))
     if VERDICT_ALTERNATIVE.search(remainder) is not None:
         return False
-    if NEGATION.search(strip_negated_change(remainder)) is not None:
+    if NEGATION.search(remainder) is not None:
         return False
     return None
 
@@ -538,7 +648,12 @@ def comment_body_verdict_ready(body: str, head: str) -> bool:
     visible = without_verdict_table_headers(visible)
     fenced = without_verdict_table_headers(fenced)
     substantive = [line for line in visible if line.strip()]
-    if any(STATE_TOKEN.search(line) or negation_hit(line) for line in fenced):
+    if any(
+            STATE_TOKEN.search(line)
+            or BARE_STATE_TOKEN.search(line)
+            or negation_hit(line)
+            for line in fenced
+        ):
         return False
     return all(
         positive_line(line)
@@ -553,6 +668,22 @@ def comment_body_verdict_negative(body: str) -> bool:
     return verdict is not None and verdict[0] == "block"
 
 
+# #15980 review: a quoted claim is a citation, not the reviewer's own resolved
+# finding. A phrase that sits inside a quotation (or on a blockquote line) is
+# never stripped, so a refutation of the quoted claim still refuses. The check
+# is deliberately conservative: it looks only at the character before the
+# phrase, so an unbalanced quote and an apostrophe form also refuse, matching
+# main's current reading.
+QUOTE_CHARS = "'\"`\u2018\u2019\u201c\u201d"
+
+
+def _quoted_or_blockquoted(before: str) -> bool:
+    stripped = before.rstrip()
+    if stripped and stripped[-1] in QUOTE_CHARS:
+        return True
+    return before.lstrip().startswith(">")
+
+
 def strip_negated_change(line: str) -> str:
     """Remove a negated change/repair phrase only when it is resolved work.
 
@@ -565,19 +696,78 @@ def strip_negated_change(line: str) -> str:
     def replace(match: re.Match[str]) -> str:
         before = line[: match.start()]
         after = line[match.end() :]
+        # #15980 review: a quoted or blockquoted phrase is a citation, not the
+        # reviewer's own resolved finding, so it is never stripped.
+        if _quoted_or_blockquoted(before):
+            return match.group(0)
+        # #15980 review: a state token later on the same line is a disposition,
+        # not a resolved finding. Stripping the phrase would hide it from the
+        # line-anchored state scan, so keep the phrase in place.
+        if STATE_TOKEN.search(after) or BARE_STATE_TOKEN.search(after):
+            return match.group(0)
         # #14355: a cue only refutes the phrase in its own clause. A comma
         # resets the clause, so "The Devin thread was a false positive, no code
         # change needed." is resolved work, not a refutation.
         before_clause = before.rsplit(",", 1)[-1]
+        # The pinned no-change declarations describe a clean result or reviewer
+        # availability. Exempt only their complete tails so later defects count.
+        reviewed_tail = after.strip().casefold() in {
+            ". nothing is wrong.",
+            ". gemini isn't available.",
+        }
         if (
             NEGATED_CHANGE_TAIL.match(after)
             and not REFUTES_NEGATION.search(before_clause)
             and not REFUTATION_AFTER.search(after)
+            and (reviewed_tail or not REMAINDER_DEFECT.search(after))
         ):
             return " "
         return match.group(0)
 
     return NEGATED_CHANGE.sub(replace, line)
+
+
+def strip_negated_blocker(line: str) -> str:
+    """Remove a negated blocker phrase only when it reports a resolved finding.
+
+    #8157: "No source blocker found." says nothing blocks, so it must not veto
+    the same reviewer's attestation. The phrase is stripped only when it ends a
+    sentence, no preceding cue refutes it, and the remainder carries no
+    refutation cue. "No source blocker found. The build is red." keeps its
+    second sentence, and a same-line continuation after a comma is not a
+    sentence end, so both still refuse.
+    """
+
+    def replace(match: re.Match[str]) -> str:
+        before = line[: match.start()]
+        after = line[match.end() :]
+        # #15980 review: a quoted or blockquoted phrase is a citation, not the
+        # reviewer's own resolved finding, so it is never stripped.
+        if _quoted_or_blockquoted(before):
+            return match.group(0)
+        # #15980 review: a state token later on the same line is a disposition,
+        # not a resolved finding. Stripping the phrase would hide it from the
+        # line-anchored state scan, so keep the phrase in place.
+        if STATE_TOKEN.search(after) or BARE_STATE_TOKEN.search(after):
+            return match.group(0)
+        before_clause = before.rsplit(",", 1)[-1]
+        # #15980 review: the property form. Strip the negated phrase only when
+        # the rest of the sentence carries no defect predicate at all, so a
+        # live defect in any form keeps the phrase and refuses. REMAINDER_DEFECT
+        # is subject-agnostic, so "The suite is incomplete." and "The lane
+        # fails." are caught as well as the build/CI forms. The three benign
+        # homographs are removed first, so a second defect still refuses.
+        remaining = BENIGN_REMAINDER.sub(" ", after)
+        if (
+            NEGATED_CHANGE_TAIL.match(after)
+            and not REFUTES_NEGATION.search(before_clause)
+            and not REFUTATION_AFTER.search(after)
+            and not REMAINDER_DEFECT.search(remaining)
+        ):
+            return " "
+        return match.group(0)
+
+    return NEGATED_BLOCKER.sub(replace, line)
 
 
 # #14592: on a verdict line, "no blocking findings", "no `block` remains",
@@ -631,7 +821,13 @@ def negation_hit(line: str) -> bool:
         return not verdict
     # #14592 landed after this branch: keep its resolved-negating-verdict-word scan
     # for lines that are not recognized verdict fields.
-    return bool(NEGATION.search(strip_negated_verdict_word(strip_negated_change(line))))
+    return bool(
+        NEGATION.search(
+            strip_negated_verdict_word(
+                strip_negated_blocker(strip_negated_change(line))
+            )
+        )
+    )
 
 
 def comment_body_ready(body: str) -> bool:
@@ -650,7 +846,12 @@ def comment_body_ready(body: str) -> bool:
     substantive = [line for line in visible if line.strip()]
     if not substantive or not positive_line(substantive[0]):
         return False
-    if any(STATE_TOKEN.search(line) or negation_hit(line) for line in fenced):
+    if any(
+            STATE_TOKEN.search(line)
+            or BARE_STATE_TOKEN.search(line)
+            or negation_hit(line)
+            for line in fenced
+        ):
         return False
     first_seen = False
     for line in visible:
@@ -721,7 +922,12 @@ def comment_body_negative(body: str) -> bool:
     # neutral chatter.
     if neutral_first and any(negation_hit(line) for line in visible if line.strip()):
         return True
-    return any(STATE_TOKEN.search(line) or negation_hit(line) for line in fenced)
+    return any(
+            STATE_TOKEN.search(line)
+            or BARE_STATE_TOKEN.search(line)
+            or negation_hit(line)
+            for line in fenced
+        )
 
 
 # #14728: the objection space cannot be enumerated, so a later same-login body
@@ -802,8 +1008,15 @@ def pull_allows_source_attestation(pull: dict[str, Any] | None, *, head: str) ->
     return body_attests_head(str(pull.get("body") or ""), head)
 
 
+class _InvalidReviewId(ValueError):
+    """Ordering requires a numeric ID. Never substitute an order on conversion failure."""
+
+
 def _order(review: dict[str, Any]) -> tuple[str, int]:
-    return (str(review.get("submitted_at") or ""), int(review.get("id") or 0))
+    try:
+        return (str(review.get("submitted_at") or ""), int(review.get("id") or 0))
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise _InvalidReviewId("cannot order reviews (review ID unavailable)") from exc
 
 
 def _trusted(review: dict[str, Any]) -> bool:
@@ -975,8 +1188,13 @@ def reviews_allow_source_attestation(
     head: str,
     author: str | None = None,
     pull: dict[str, Any] | None = None,
+    selected: list[dict[str, Any]] | None = None,
 ) -> bool:
-    """Whether review evidence admits qualification for ``head``."""
+    """Whether review evidence admits qualification for ``head``.
+
+    For diagnostics, append the review that actually admitted the head. A
+    description has no review ID. No candidate is reported before the vetoes.
+    """
     del author  # same-account COMMENT attestation is allowed; trust comes from author_association.
     if any(_state(r) != "PENDING" and not r.get("submitted_at") for r in reviews):
         return False  # cannot be ordered, so it cannot be proven superseded
@@ -990,15 +1208,354 @@ def reviews_allow_source_attestation(
     negatives = _negative_statements(reviews, head)
     if any(not _cleared_by_later_positive(r, reviews, head) for r in negatives):
         return False
-    if approvals:
-        return True
-    if any(
-        _comment_attests(r, head)
-        for r in _latest_by_login(_effective_statements(reviews, head))
-        if not _withdrawn_by_later_native(r, reviews)
-    ):
-        return True
-    return pull_allows_source_attestation(pull, head=head)
+    witness = approvals[0] if approvals else next(
+        (
+            r for r in _latest_by_login(_effective_statements(reviews, head))
+            if not _withdrawn_by_later_native(r, reviews) and _comment_attests(r, head)
+        ),
+        None,
+    )
+    if witness is None:
+        return pull_allows_source_attestation(pull, head=head)
+    if selected is not None:
+        selected.append(witness)
+    return True
+
+
+# Main-merge carry (#18997): a review marker attests the PR's own change. When the
+# owner merges the base branch into an attested head H1 to refresh GitHub's merge
+# preview, the new head H2 changes nothing the reviewer judged, yet the marker binds
+# to H1. The carry admits H2 on H1's attestation only when every fact below holds;
+# anything unread, unexpected or truncated refuses. Composition with the base is
+# not attested here: the merge group still judges it on its own base_sha.
+CARRY_MAX_HOPS = 5
+# The compare API lists at most 300 files and omits the patch of a large file.
+COMPARE_FILE_LIMIT = 300
+SHA40 = re.compile(r"^[0-9a-f]{40}$")
+
+
+class CommitFacts:
+    """Commit parents and compare results, read offline from a facts file.
+
+    File shape: ``{"base": <ref or sha>, "parents": {sha: [sha, ...]},
+    "compare": {"<a>...<b>": <GitHub compare object>},
+    "entries": {commit: {path: [mode, blob sha]}}}``. A missing parents, compare
+    or commit entry raises, so the carry refuses; a path absent under a listed
+    commit is a file absent at that commit.
+    """
+
+    def __init__(self, data: dict[str, Any]) -> None:
+        base = data.get("base")
+        if not isinstance(base, str) or not base:
+            raise ValueError("commit facts need a base")
+        self.base = base
+        self._parents = data.get("parents") or {}
+        self._compare = data.get("compare") or {}
+        self._entries = data.get("entries") or {}
+        if not all(isinstance(m, dict) for m in (self._parents, self._compare, self._entries)):
+            raise ValueError("commit facts parents/compare/entries must be objects")
+
+    def parents(self, sha: str) -> list[str]:
+        parents = self._parents[sha]
+        if not isinstance(parents, list) or not all(isinstance(p, str) for p in parents):
+            raise ValueError(f"parents of {sha} are not a list of SHAs")
+        return parents
+
+    def compare(self, base: str, head: str) -> dict[str, Any]:
+        result = self._compare[f"{base}...{head}"]
+        if not isinstance(result, dict):
+            raise ValueError(f"compare {base}...{head} is not an object")
+        return result
+
+    def entry(self, commit: str, path: str) -> tuple[str, str] | None:
+        """``(mode, blob sha)`` of ``path`` at ``commit``, or None when absent."""
+        found = self._entries[commit].get(path)
+        if found is None:
+            return None
+        if not isinstance(found, list) or len(found) != 2 or not all(isinstance(v, str) for v in found):
+            raise ValueError(f"entry {path} at {commit} is not [mode, sha]")
+        return found[0], found[1]
+
+
+class LiveCommitFacts(CommitFacts):
+    """The same facts read with ``gh api``; the base is the live base branch tip."""
+
+    def __init__(self, repository: str, base_ref: str) -> None:
+        super().__init__({"base": base_ref})
+        self.repository = repository
+        self._trees: dict[str, dict[str, tuple[str, str, str]]] = {}
+
+    def _get(self, path: str) -> Any:
+        out = subprocess.run(
+            ["gh", "api", f"repos/{self.repository}/{path}"],
+            check=True,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=120,
+        ).stdout
+        return json.loads(out)
+
+    def parents(self, sha: str) -> list[str]:
+        commit = self._get(f"commits/{sha}")
+        parents = commit.get("parents") if isinstance(commit, dict) else None
+        if not isinstance(parents, list):
+            raise ValueError(f"commit {sha} has no parent list")
+        return [str((p or {}).get("sha") or "") for p in parents]
+
+    def compare(self, base: str, head: str) -> dict[str, Any]:
+        result = self._get(f"compare/{base}...{head}")
+        if not isinstance(result, dict):
+            raise ValueError(f"compare {base}...{head} is not an object")
+        return result
+
+    def _tree(self, sha: str) -> dict[str, tuple[str, str, str]]:
+        """One tree level as name -> (mode, type, sha); cached, since unchanged
+        directories share a tree sha across the commits a hop reads."""
+        if sha not in self._trees:
+            tree = self._get(f"git/trees/{sha}")
+            if not isinstance(tree, dict) or tree.get("truncated") or not isinstance(tree.get("tree"), list):
+                raise ValueError(f"tree {sha} is truncated or unreadable")
+            self._trees[sha] = {
+                str(e.get("path")): (str(e.get("mode")), str(e.get("type")), str(e.get("sha")))
+                for e in tree["tree"]
+                if isinstance(e, dict)
+            }
+        return self._trees[sha]
+
+    def entry(self, commit: str, path: str) -> tuple[str, str] | None:
+        # The trees API resolves a commit sha to its root tree.
+        current = commit
+        *dirs, name = path.split("/")
+        for part in dirs:
+            found = self._tree(current).get(part)
+            if found is None or found[1] != "tree":
+                return None
+            current = found[2]
+        found = self._tree(current).get(name)
+        if found is None or found[1] == "tree":
+            return None
+        return found[0], found[2]
+
+
+def _patch_counts(patch: str) -> tuple[int, int]:
+    additions = deletions = 0
+    for line in patch.split("\n"):
+        if line.startswith("+"):
+            additions += 1
+        elif line.startswith("-"):
+            deletions += 1
+    return additions, deletions
+
+
+def normalized_change(compare: dict[str, Any]) -> dict[str, tuple[str, str, tuple[str, ...]]] | None:
+    """Per-file change of a compare result with hunk line numbers dropped.
+
+    Context lines stay, so a base edit next to a PR hunk changes the result. None
+    means the diff cannot be read in full: too many files, a file without a patch
+    (binary, mode-only or too large) or a patch whose +/- lines disagree with the
+    file's counts (truncated).
+    """
+    files = compare.get("files")
+    if not isinstance(files, list) or len(files) >= COMPARE_FILE_LIMIT:
+        return None
+    change: dict[str, tuple[str, str, tuple[str, ...]]] = {}
+    for entry in files:
+        if not isinstance(entry, dict):
+            return None
+        name = entry.get("filename")
+        patch = entry.get("patch")
+        if not isinstance(name, str) or not name or name in change:
+            return None
+        if not isinstance(patch, str) or not patch:
+            return None
+        if _patch_counts(patch) != (entry.get("additions"), entry.get("deletions")):
+            return None
+        lines = tuple("@@" if line.startswith("@@") else line for line in patch.split("\n"))
+        change[name] = (
+            str(entry.get("status") or ""),
+            str(entry.get("previous_filename") or ""),
+            lines,
+        )
+    return change
+
+
+HUNK_HEADER = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
+
+
+def hunk_ranges(patch: str) -> list[tuple[int, int, int, int]] | None:
+    """``(old_start, old_len, new_start, new_len)`` per hunk, or None if unparsable."""
+    ranges = []
+    for line in patch.split("\n"):
+        if not line.startswith("@@"):
+            continue
+        match = HUNK_HEADER.match(line)
+        if match is None:
+            return None
+        old_start, old_len, new_start, new_len = match.groups()
+        ranges.append((
+            int(old_start), 1 if old_len is None else int(old_len),
+            int(new_start), 1 if new_len is None else int(new_len),
+        ))
+    return ranges
+
+
+def map_line(line: int, main_hunks: list[tuple[int, int, int, int]]) -> int | None:
+    """Where an unchanged line of the merge base sits after the base's own change,
+    or None when the line falls inside one of the base's hunks (context included)."""
+    shift = 0
+    for old_start, old_len, _, new_len in main_hunks:
+        if old_len == 0:
+            if line > old_start:
+                shift += new_len
+            continue
+        if line < old_start:
+            continue
+        if line < old_start + old_len:
+            return None
+        shift += new_len - old_len
+    return line + shift
+
+
+def _hunks_follow_base(before_patch: str, after_patch: str, main_patch: str) -> bool:
+    """Whether each PR hunk at H2 sits exactly where the base's change moved the
+    lines the same hunk covered at H1, so an identical hunk elsewhere refuses."""
+    before, after, main = hunk_ranges(before_patch), hunk_ranges(after_patch), hunk_ranges(main_patch)
+    if before is None or after is None or main is None or len(before) != len(after):
+        return False
+    for (b_old, b_len, b_new, _), (a_old, a_len, a_new, _) in zip(before, after):
+        if b_len != a_len or a_new - a_old != b_new - b_old:
+            return False
+        last = b_old + max(b_len, 1) - 1
+        start, end = map_line(b_old, main), map_line(last, main)
+        if start is None or end is None or start != a_old or end - start != last - b_old:
+            return False
+    return True
+
+
+def _files_follow_base(
+    facts: CommitFacts, *, base: str, merged: str, earlier: str, head: str,
+    before: dict[str, Any], after: dict[str, Any],
+) -> str:
+    """Tree-level checks the compare diff cannot see: file modes, and where each
+    PR file sits. Returns the refusal reason, or "" when every file holds.
+
+    A file the base did not touch must be identical (blob and mode) at both
+    heads. A file the base did touch keeps its mode on both sides and each PR
+    hunk must follow the base's line shift.
+    """
+    main_patches: dict[str, Any] | None = None
+    for entry in before.get("files") or []:
+        name = str(entry.get("filename"))
+        old = str(entry.get("previous_filename") or name)
+        at_base, at_merged = facts.entry(base, old), facts.entry(merged, old)
+        at_earlier, at_head = facts.entry(earlier, name), facts.entry(head, name)
+        if (at_earlier or ("",))[0] != (at_head or ("",))[0]:
+            return f"{name} has a different file mode at {head} than at {earlier}"
+        if at_base == at_merged:
+            if at_earlier != at_head:
+                return f"{name} differs at {head} from {earlier} although the base did not touch it"
+            continue
+        if (at_base or ("",))[0] != (at_merged or ("",))[0]:
+            return f"the base changed the file mode of {old}"
+        if main_patches is None:
+            main = facts.compare(base, merged)
+            files = main.get("files")
+            if not isinstance(files, list) or len(files) >= COMPARE_FILE_LIMIT:
+                return "the base's own diff is truncated"
+            main_patches = {str(f.get("filename")): f for f in files if isinstance(f, dict)}
+        main_file = main_patches.get(old)
+        main_patch = (main_file or {}).get("patch")
+        if (
+            not isinstance(main_patch, str)
+            or str((main_file or {}).get("status")) != "modified"
+            or _patch_counts(main_patch) != (main_file.get("additions"), main_file.get("deletions"))
+        ):
+            return f"the base's change to {old} cannot be read in full"
+        after_patch = next(
+            (str(f.get("patch")) for f in after.get("files") or [] if f.get("filename") == name),
+            "",
+        )
+        if not _hunks_follow_base(str(entry.get("patch")), after_patch, main_patch):
+            return f"a hunk in {name} at {head} is not where the base's change moved it"
+    return ""
+
+
+def _head_has_statement(reviews: list[dict[str, Any]], head: str) -> bool:
+    """Whether anyone trusted said anything substantive at ``head`` itself."""
+    return bool(_effective_statements(reviews, head) or _negative_statements(reviews, head))
+
+
+def carry_step(facts: CommitFacts, head: str) -> tuple[str | None, str]:
+    """The earlier head whose change ``head`` repeats, or None and why not."""
+    parents = facts.parents(head)
+    if len(parents) != 2 or not all(SHA40.match(p) for p in parents):
+        return None, f"{head} is not a two-parent merge commit"
+    earlier, merged = parents
+    on_base = facts.compare(merged, facts.base)
+    if on_base.get("status") not in ("ahead", "identical"):
+        return None, f"second parent {merged} is not an ancestor of the live base {facts.base}"
+    after = facts.compare(merged, head)
+    if str((after.get("merge_base_commit") or {}).get("sha") or "") != merged:
+        return None, f"compare {merged}...{head} does not start at the merged parent"
+    before = facts.compare(merged, earlier)
+    after_change = normalized_change(after)
+    before_change = normalized_change(before)
+    if after_change is None or before_change is None:
+        return None, "a compare diff is truncated or has a file without a readable patch"
+    if after_change != before_change:
+        differing = sorted(
+            name
+            for name in set(after_change) | set(before_change)
+            if after_change.get(name) != before_change.get(name)
+        )
+        return None, (
+            f"the change at {head} differs from the change at {earlier} in "
+            f"{', '.join(differing[:5])}"
+        )
+    base = str((before.get("merge_base_commit") or {}).get("sha") or "")
+    if not SHA40.match(base):
+        return None, f"compare {merged}...{earlier} names no merge base"
+    why = _files_follow_base(
+        facts, base=base, merged=merged, earlier=earlier, head=head, before=before, after=after
+    )
+    if why:
+        return None, why
+    return earlier, ""
+
+
+def carried_attestation(
+    reviews: list[dict[str, Any]], *, head: str, facts: CommitFacts,
+    selected: list[dict[str, Any]] | None = None,
+) -> tuple[str | None, list[str]]:
+    """The attested head that ``head`` carries from across base merges, if any.
+
+    Each hop requires: ``head`` has two parents, the first an earlier head and the
+    second an ancestor of the live base; no trusted statement at ``head``; and the
+    per-file diff from the second parent to ``head`` equals the earlier head's
+    diff from its merge base with that parent. The earlier head must hold an
+    effective attestation under the ordinary rules, supersession included, or
+    carry one itself, for at most ``CARRY_MAX_HOPS`` hops.
+    """
+    notes: list[str] = []
+    current = head
+    for _ in range(CARRY_MAX_HOPS):
+        if _head_has_statement(reviews, current):
+            notes.append(f"{current} has its own trusted review statement, which does not admit it")
+            return None, notes
+        try:
+            earlier, why = carry_step(facts, current)
+        except (KeyError, OSError, subprocess.SubprocessError, ValueError, TypeError) as exc:
+            notes.append(f"commit facts for {current} could not be read ({type(exc).__name__})")
+            return None, notes
+        if earlier is None:
+            notes.append(why)
+            return None, notes
+        if reviews_allow_source_attestation(reviews, head=earlier, selected=selected):
+            return earlier, notes
+        current = earlier
+    notes.append(f"no attested head within {CARRY_MAX_HOPS} base merges")
+    return None, notes
 
 
 # #14929: a refusal used to print one generic line, so a carrier that a later
@@ -1112,7 +1669,11 @@ def body_refusal_reason(body: str, head: str) -> str | None:
         )
     fenced_lines = without_verdict_table_headers(fenced)
     for line in fenced_lines:
-        if STATE_TOKEN.search(line) or negation_hit(line):
+        if (
+            STATE_TOKEN.search(line)
+            or BARE_STATE_TOKEN.search(line)
+            or negation_hit(line)
+        ):
             return (
                 "a line inside a code fence states a disposition or a blocker or "
                 f"retraction phrase: '{_snippet(line)}'"
@@ -1130,7 +1691,9 @@ def body_refusal_reason(body: str, head: str) -> str | None:
 
 def _phrase(line: str) -> str:
     """The blocker or retraction phrase ``line`` matches, quoted, or empty."""
-    match = NEGATION.search(strip_negated_verdict_word(strip_negated_change(line)))
+    match = NEGATION.search(
+        strip_negated_verdict_word(strip_negated_blocker(strip_negated_change(line)))
+    )
     if match is None or not match.group(0).strip():
         return ""
     return f" (phrase '{_snippet(match.group(0))}')"
@@ -1180,12 +1743,31 @@ def negative_reason(body: str, head: str) -> str:
                 f"'{_snippet(line)}'"
             )
     for line in fenced:
-        if STATE_TOKEN.search(line) or negation_hit(line):
+        if (
+            STATE_TOKEN.search(line)
+            or BARE_STATE_TOKEN.search(line)
+            or negation_hit(line)
+        ):
             return (
                 "a line inside a code fence states a disposition or a blocker or "
                 f"retraction phrase: '{_snippet(line)}'"
             )
     return body_refusal_reason(body, head) or "it states a negative"
+
+
+def _review_id(review: dict[str, Any]) -> str:
+    """Only print a native decimal ID. Older fixtures can omit it."""
+    value = review.get("id")
+    if isinstance(value, (int, str)) and re.fullmatch(r"[1-9][0-9]{0,19}", str(value)):
+        return str(value)
+    return "unavailable"
+
+
+def _attestation_source(selected: list[dict[str, Any]]) -> str:
+    if not selected:
+        return "PR description"
+    review = selected[0]
+    return f"{_state(review)} review ID {_review_id(review)}"
 
 
 def _superseded_note(
@@ -1196,21 +1778,29 @@ def _superseded_note(
     login = _review_login(statement)
     earlier = [
         r for r in _effective_statements(reviews, head)
-        if _review_login(r) == login
+        if r is not statement
+        and _review_login(r) == login
         and _order(r) < _order(statement)
         and _comment_attests(r, head)
     ]
     if not earlier:
         return ""
+    previous = max(earlier, key=_order)
     return (
         ". It supersedes the same login's attesting review at "
-        f"{max(earlier, key=_order).get('submitted_at')} although the head has not "
+        f"{previous.get('submitted_at')} (review ID {_review_id(previous)}) although the head has not "
         "changed; post a fresh plain marker review"
     )
 
 
 def _describe(review: dict[str, Any]) -> str:
-    return f"{_review_login(review)}'s review at {review.get('submitted_at')}"
+    # A deleted user's internal identity contains the raw ID. Display it only
+    # through _review_id, without changing how the reader groups reviews.
+    login = (review.get("user") or {}).get("login") or "<anonymous>"
+    return (
+        f"{login}'s review at {review.get('submitted_at')} "
+        f"(review ID {_review_id(review)})"
+    )
 
 
 def refusal_details(
@@ -1415,6 +2005,20 @@ def self_test() -> None:
         ("REVIEW_READY\nCode change needed.", False),
         ("REVIEW_READY\nA change is needed.", False),
         ("REVIEW_READY\nChanges required.", False),
+        # #16193: a subject word from the widened closed set is still filler.
+        (
+            "REVIEW_READY\nThe key is the same, so no cache version change is needed.",
+            True,
+        ),
+        ("REVIEW_READY\nNo test changes needed.", True),
+        ("REVIEW_READY\nNo schema change is required.", True),
+        ("REVIEW_READY\nCache version change is needed.", False),
+        ("REVIEW_READY\nNo cache version change needed. The build is red.", False),
+        ("REVIEW_READY\nNo findings and schema change needed.", False),
+        (
+            "SOURCE_REVIEW_READY\nNo cache version change is needed. REPAIR_REQUIRED.",
+            False,
+        ),
         ("REVIEW_READY\nRepairs required.", False),
         ("REVIEW_READY\nNo code change needed, but repairs required.", False),
         # #14355: the real #14117 line 6 is mid-line, followed by other sentences.
@@ -1457,6 +2061,13 @@ def self_test() -> None:
         ("REVIEW_READY\nNo changes are needed. The report is false.", False),
         ("REVIEW_READY\nNo changes are needed. This statement is untrue.", False),
         ("REVIEW_READY\nNo changes are needed. All green.", True),
+        # #16222: a no-change statement cannot resolve a following live defect.
+        ("SOURCE_REVIEW_READY\nNo code change needed. The suite is incomplete.", False),
+        ("SOURCE_REVIEW_READY\nNo code change needed. The lane is stuck.", False),
+        ("SOURCE_REVIEW_READY\nNo code change needed. The owner is unreadable.", False),
+        ("SOURCE_REVIEW_READY\nNo code change needed. The build is down.", False),
+        ("REVIEW_READY\nNo changes are needed. Nothing is wrong. The build is down.", False),
+        ("REVIEW_READY\nThe repair is complete. No further changes needed.", True),
         # #14355: ordinary prose with a cue word is not a refutation.
         ("REVIEW_READY\nNo changes are needed. Nothing is wrong.", True),
         ("REVIEW_READY\nNo changes are needed. No incorrect claims.", True),
@@ -1693,6 +2304,311 @@ def self_test() -> None:
         ("SOURCE_REVIEW_READY\n| Verdict | APPROVE 1cc13d3d | BLOCK", False),
         ("SOURCE_REVIEW_READY\n| Verdict | BLOCK | approve |", False),
         ("SOURCE_REVIEW_READY\nThe earlier verdict: BLOCK was cleared.", True),
+        # #15980: the five filler words the closed set omitted.
+        ("SOURCE_REVIEW_READY\nNo new source blocker found.", True),
+        (
+            "SOURCE_REVIEW_READY\nNo new source blocker found; all three previous threads were resolved at readback.",
+            True,
+        ),
+        ("SOURCE_REVIEW_READY\nNo other blocker found.", True),
+        ("SOURCE_REVIEW_READY\nNo additional blocker found.", True),
+        ("SOURCE_REVIEW_READY\nNo known blocker found.", True),
+        ("SOURCE_REVIEW_READY\nNo outstanding blocker found.", True),
+        # #15980: a quoted or blockquoted phrase is a citation, not a claim.
+        (
+            "SOURCE_REVIEW_READY\nThe earlier review said 'No blocker found.' That is false.",
+            False,
+        ),
+        (
+            "SOURCE_REVIEW_READY\nThe earlier review said 'No blocker found.'",
+            False,
+        ),
+        ("SOURCE_REVIEW_READY\n> No blocker found.\n> That is false.", False),
+        (
+            "SOURCE_REVIEW_READY\nThe earlier review said 'No new source blocker found.' That is false.",
+            False,
+        ),
+        # #15980: the widened filler must not hide a real blocker.
+        (
+            "SOURCE_REVIEW_READY\nNo new blocker found. The build is red.",
+            False,
+        ),
+        # #15980: a same-line state token after a stripped phrase still refuses.
+        ("SOURCE_REVIEW_READY\nNo blocker found. REPAIR_REQUIRED.", False),
+        ("SOURCE_REVIEW_READY\nNo change is needed. REPAIR_REQUIRED.", False),
+        # #15980: the widened filler must not strip a phrase whose remainder
+        # reports a live defect in a form NEGATION did not cover before.
+        (
+            "SOURCE_REVIEW_READY\nNo new blocker found. The build still fails.",
+            False,
+        ),
+        (
+            "SOURCE_REVIEW_READY\nNo new blocker found. The test is still failing.",
+            False,
+        ),
+        (
+            "SOURCE_REVIEW_READY\nNo new blocker found. The fixture is still wrong.",
+            False,
+        ),
+        (
+            "SOURCE_REVIEW_READY\nNo new blocker found. The owner is still misattributed.",
+            False,
+        ),
+        (
+            "SOURCE_REVIEW_READY\nNo new blocker found. The golden still disagrees.",
+            False,
+        ),
+        # #15980: the bare BLOCK and INCOMPLETE tokens are scoped to the
+        # same-line guard and stay case-sensitive, so ordinary prose admits.
+        ("SOURCE_REVIEW_READY\nThe block layout is unchanged.", True),
+        ("SOURCE_REVIEW_READY\n```\nblock\n```", True),
+        ("SOURCE_REVIEW_READY\nNo blocker found. BLOCK.", False),
+        ("SOURCE_REVIEW_READY\nNo blocker found. INCOMPLETE.", False),
+        # #15980: a bare BLOCK/INCOMPLETE line is a disposition, whatever the markup.
+        ("SOURCE_REVIEW_READY\nBLOCK", False),
+        ("SOURCE_REVIEW_READY\nBLOCK.", False),
+        ("SOURCE_REVIEW_READY\n**BLOCK**", False),
+        ("SOURCE_REVIEW_READY\n> BLOCK", False),
+        ("SOURCE_REVIEW_READY\n- BLOCK", False),
+        ("SOURCE_REVIEW_READY\nINCOMPLETE.", False),
+        ("SOURCE_REVIEW_READY\n**INCOMPLETE**", False),
+        ("SOURCE_REVIEW_READY\nBLOCK\nNo blocker found.", False),
+        ("SOURCE_REVIEW_READY\nINCOMPLETE\nNo blocker found.", False),
+        # #15980: a fenced uppercase token is a disposition; a fenced lowercase
+        # "block" is ordinary prose and still admits.
+        ("SOURCE_REVIEW_READY\n```\nBLOCK\n```", False),
+        ("SOURCE_REVIEW_READY\n```\nINCOMPLETE\n```", False),
+        ("SOURCE_REVIEW_READY\n```\nBLOCK: no\n```", False),
+        # #15980: the property form keeps the phrase when the remainder has a
+        # live defect in any form.
+        (
+            "SOURCE_REVIEW_READY\nNo new blocker found. The build is still red.",
+            False,
+        ),
+        (
+            "SOURCE_REVIEW_READY\nNo source blocker found. The build is still red.",
+            False,
+        ),
+        (
+            "SOURCE_REVIEW_READY\nNo blocker found. The CI is still broken.",
+            False,
+        ),
+        (
+            "SOURCE_REVIEW_READY\nNo blocker found. The build remains red.",
+            False,
+        ),
+        (
+            "SOURCE_REVIEW_READY\nNo blocker found. The build continues to be red.",
+            False,
+        ),
+        (
+            "SOURCE_REVIEW_READY\nNo blocker found. The suite is still incomplete.",
+            False,
+        ),
+        (
+            "SOURCE_REVIEW_READY\nNo blocker found. The gap is still reported.",
+            False,
+        ),
+        (
+            "SOURCE_REVIEW_READY\nNo blocker found. The owner is still unreadable.",
+            False,
+        ),
+        # #15980: deliberate trade, these ordinary prose forms admit on main.
+        (
+            "SOURCE_REVIEW_READY\nThe earlier bot claim is still wrong.",
+            False,
+        ),
+        (
+            "SOURCE_REVIEW_READY\nThe Devin thread is still wrong about the receiver.",
+            False,
+        ),
+        (
+            "SOURCE_REVIEW_READY\nNo code change needed. The BLOCK was cleared.",
+            False,
+        ),
+        # #15980: the Rust carrier's changed row, mirrored here.
+        (
+            "SOURCE_REVIEW_READY\nNo source blocker found. The fixture is still wrong.",
+            False,
+        ),
+        # #15980: subject-agnostic remainder predicate, any subject plus a defect.
+        ("SOURCE_REVIEW_READY\nNo blocker found. The suite is incomplete.", False),
+        ("SOURCE_REVIEW_READY\nNo blocker found. The suite is unreadable.", False),
+        ("SOURCE_REVIEW_READY\nNo blocker found. The gap is reported.", False),
+        ("SOURCE_REVIEW_READY\nNo blocker found. The suite is broken.", False),
+        ("SOURCE_REVIEW_READY\nNo blocker found. The lane is red.", False),
+        ("SOURCE_REVIEW_READY\nNo blocker found. The lane is failing.", False),
+        ("SOURCE_REVIEW_READY\nNo blocker found. The lane fails.", False),
+        ("SOURCE_REVIEW_READY\nNo blocker found. The run is broken.", False),
+        ("SOURCE_REVIEW_READY\nNo blocker found. The run is red.", False),
+        ("SOURCE_REVIEW_READY\nNo blocker found. The check is failing.", False),
+        ("SOURCE_REVIEW_READY\nNo blocker found. The check fails.", False),
+        ("SOURCE_REVIEW_READY\nNo blocker found. The job is broken.", False),
+        ("SOURCE_REVIEW_READY\nNo blocker found. The job is red.", False),
+        ("SOURCE_REVIEW_READY\nNo blocker found. The job fails.", False),
+        ("SOURCE_REVIEW_READY\nNo blocker found. The test is failing.", False),
+        ("SOURCE_REVIEW_READY\nNo blocker found. The tests are failing.", False),
+        ("SOURCE_REVIEW_READY\nNo blocker found. The tests are red.", False),
+        ("SOURCE_REVIEW_READY\nNo blocker found. The build is incomplete.", False),
+        ("SOURCE_REVIEW_READY\nNo blocker found. The build is unreadable.", False),
+        ("SOURCE_REVIEW_READY\nNo blocker found. The build is reported.", False),
+        ("SOURCE_REVIEW_READY\nNo blocker found. The CI is incomplete.", False),
+        ("SOURCE_REVIEW_READY\nNo blocker found. The CI is unreadable.", False),
+        ("SOURCE_REVIEW_READY\nNo blocker found. The CI is reported.", False),
+        ("SOURCE_REVIEW_READY\nNo blocker found. The evidence is incomplete.", False),
+        ("SOURCE_REVIEW_READY\nNo blocker found. The evidence is unreadable.", False),
+        ("SOURCE_REVIEW_READY\nNo blocker found. The evidence is missing.", False),
+        ("SOURCE_REVIEW_READY\nNo blocker found. The evidence is absent.", False),
+        ("SOURCE_REVIEW_READY\nNo blocker found. The lane is stuck.", False),
+        ("SOURCE_REVIEW_READY\nNo blocker found. The lane is stalled.", False),
+        ("SOURCE_REVIEW_READY\nNo blocker found. The lane is hung.", False),
+        ("SOURCE_REVIEW_READY\nNo blocker found. The lane is dead.", False),
+        ("SOURCE_REVIEW_READY\nNo blocker found. The lane is down.", False),
+        ("SOURCE_REVIEW_READY\nNo blocker found. The lane is unavailable.", False),
+        ("SOURCE_REVIEW_READY\nNo blocker found. The lane is unreachable.", False),
+        ("SOURCE_REVIEW_READY\nNo blocker found. The lane is missing.", False),
+        ("SOURCE_REVIEW_READY\nNo blocker found. The lane is absent.", False),
+        ("SOURCE_REVIEW_READY\nNo blocker found. The lane is empty.", False),
+        ("SOURCE_REVIEW_READY\nNo blocker found. The lane is stale.", False),
+        ("SOURCE_REVIEW_READY\nNo blocker found. The lane is outdated.", False),
+        ("SOURCE_REVIEW_READY\nNo blocker found. The lane is revoked.", False),
+        ("SOURCE_REVIEW_READY\nNo blocker found. The lane is rejected.", False),
+        ("SOURCE_REVIEW_READY\nNo blocker found. The lane is nacked.", False),
+        ("SOURCE_REVIEW_READY\nNo blocker found. The lane is not green.", False),
+        ("SOURCE_REVIEW_READY\nNo blocker found. The lane is not passing.", False),
+        ("SOURCE_REVIEW_READY\nNo blocker found. The lane is not complete.", False),
+        ("SOURCE_REVIEW_READY\nNo blocker found. The lane is not done.", False),
+        ("SOURCE_REVIEW_READY\nNo blocker found. The lane is not finished.", False),
+        ("SOURCE_REVIEW_READY\nNo blocker found. The lane is not merged.", False),
+        # #15980: must-admit controls for the subject-agnostic predicate.
+        (
+            "SOURCE_REVIEW_READY\nNo source blocker found. The old hosted result predates current main; the hosted lane has not run on this head.",
+            True,
+        ),
+        ("SOURCE_REVIEW_READY\nNo blocker found. The block layout is unchanged.", True),
+        ("SOURCE_REVIEW_READY\nNo blocker found. The build is green.", True),
+        ("SOURCE_REVIEW_READY\nNo blocker found. All checks pass.", True),
+        ("SOURCE_REVIEW_READY\nNo blocker found. The tests pass.", True),
+        ("SOURCE_REVIEW_READY\nNo blocker found. The suite is complete.", True),
+        ("SOURCE_REVIEW_READY\nNo blocker found. No changes needed.", True),
+        ("SOURCE_REVIEW_READY\nNo source blocker found.", True),
+        ("SOURCE_REVIEW_READY\nNo code change needed.", True),
+        # #15980: broader defect vocabulary, adjectives and verbs.
+        ("SOURCE_REVIEW_READY\nNo blocker found. The suite crashes.", False),
+        ("SOURCE_REVIEW_READY\nNo blocker found. The suite is crashing.", False),
+        ("SOURCE_REVIEW_READY\nNo blocker found. The suite is not working.", False),
+        ("SOURCE_REVIEW_READY\nNo blocker found. The suite is not yet green.", False),
+        ("SOURCE_REVIEW_READY\nNo blocker found. The suite is still not green.", False),
+        ("SOURCE_REVIEW_READY\nNo blocker found. The suite is corrupt.", False),
+        ("SOURCE_REVIEW_READY\nNo blocker found. The suite is invalid.", False),
+        ("SOURCE_REVIEW_READY\nNo blocker found. The suite is misconfigured.", False),
+        # #15980: homograph exceptions, benign in context.
+        ("SOURCE_REVIEW_READY\nNo blocker found. The lane is down to the last check.", True),
+        ("SOURCE_REVIEW_READY\nNo blocker found. The build is down to one job.", True),
+        ("SOURCE_REVIEW_READY\nNo blocker found. The queue is empty.", True),
+        ("SOURCE_REVIEW_READY\nNo blocker found. The backlog is empty.", True),
+        ("SOURCE_REVIEW_READY\nNo blocker found. The queue is empty and the lane is green.", True),
+        ("SOURCE_REVIEW_READY\nNo blocker found. The result is reported in the run log.", True),
+        # #15980: the same words stay defects for the other subjects.
+        ("SOURCE_REVIEW_READY\nNo blocker found. The evidence is empty.", False),
+        ("SOURCE_REVIEW_READY\nNo blocker found. The diff is empty.", False),
+        ("SOURCE_REVIEW_READY\nNo blocker found. The gap is still reported.", False),
+        # #15980: auxiliary negation, has/have/had/did/do/does/is/are/was/were + not.
+        ("SOURCE_REVIEW_READY\nNo blocker found. The build is not fully green.", False),
+        ("SOURCE_REVIEW_READY\nNo blocker found. The build has not been green.", False),
+        ("SOURCE_REVIEW_READY\nNo blocker found. The build has not passed.", False),
+        ("SOURCE_REVIEW_READY\nNo blocker found. The build did not pass.", False),
+        ("SOURCE_REVIEW_READY\nNo blocker found. The build didn't pass.", False),
+        ("SOURCE_REVIEW_READY\nNo blocker found. The tests have not run.", False),
+        ("SOURCE_REVIEW_READY\nNo blocker found. The lane has not finished.", False),
+        ("SOURCE_REVIEW_READY\nNo blocker found. The build is not yet green.", False),
+        ("SOURCE_REVIEW_READY\nNo blocker found. The build is not yet passing.", False),
+        ("SOURCE_REVIEW_READY\nNo blocker found. The build is not yet done.", False),
+        # #15980: "has not been <participle>" for the defect vocabulary.
+        ("SOURCE_REVIEW_READY\nNo blocker found. The build has not been tested.", False),
+        ("SOURCE_REVIEW_READY\nNo blocker found. The build has not been verified.", False),
+        ("SOURCE_REVIEW_READY\nNo blocker found. The build has not been reviewed.", False),
+        ("SOURCE_REVIEW_READY\nNo blocker found. The build has not been qualified.", False),
+        ("SOURCE_REVIEW_READY\nNo blocker found. The build has not been checked.", False),
+        ("SOURCE_REVIEW_READY\nNo blocker found. The build has not been validated.", False),
+        ("SOURCE_REVIEW_READY\nNo blocker found. The build has not been confirmed.", False),
+        ("SOURCE_REVIEW_READY\nNo blocker found. The build has not been deployed.", False),
+        ("SOURCE_REVIEW_READY\nNo blocker found. The build has not been released.", False),
+        ("SOURCE_REVIEW_READY\nNo blocker found. The build has not been shipped.", False),
+        ("SOURCE_REVIEW_READY\nNo blocker found. The build has not been landed.", False),
+        ("SOURCE_REVIEW_READY\nNo blocker found. The build has not been completed.", False),
+        ("SOURCE_REVIEW_READY\nNo blocker found. The build has not been finished.", False),
+        ("SOURCE_REVIEW_READY\nNo blocker found. The build has not been ready.", False),
+        ("SOURCE_REVIEW_READY\nNo blocker found. The build has not been working.", False),
+        ("SOURCE_REVIEW_READY\nNo blocker found. The build has not been functional.", False),
+        ("SOURCE_REVIEW_READY\nNo blocker found. The build has not been operational.", False),
+        ("SOURCE_REVIEW_READY\nNo blocker found. The build has not been available.", False),
+        ("SOURCE_REVIEW_READY\nNo blocker found. The build has not been reachable.", False),
+        ("SOURCE_REVIEW_READY\nNo blocker found. The build has not been responsive.", False),
+        ("SOURCE_REVIEW_READY\nNo blocker found. The build has not been stable.", False),
+        ("SOURCE_REVIEW_READY\nNo blocker found. The build has not been healthy.", False),
+        ("SOURCE_REVIEW_READY\nNo blocker found. The build has not been correct.", False),
+        ("SOURCE_REVIEW_READY\nNo blocker found. The build has not been valid.", False),
+        ("SOURCE_REVIEW_READY\nNo blocker found. The build has not been sound.", False),
+        ("SOURCE_REVIEW_READY\nNo blocker found. The build has not been solid.", False),
+        ("SOURCE_REVIEW_READY\nNo blocker found. The build has not been clean.", False),
+        ("SOURCE_REVIEW_READY\nNo blocker found. The build has not been covered.", False),
+        ("SOURCE_REVIEW_READY\nNo blocker found. The build has not been documented.", False),
+        ("SOURCE_REVIEW_READY\nNo blocker found. The build has not been recorded.", False),
+        ("SOURCE_REVIEW_READY\nNo blocker found. The build has not been noted.", False),
+        ("SOURCE_REVIEW_READY\nNo blocker found. The build has not been described.", False),
+        ("SOURCE_REVIEW_READY\nNo blocker found. The build has not been explained.", False),
+        ("SOURCE_REVIEW_READY\nNo blocker found. The build has not been linked.", False),
+        ("SOURCE_REVIEW_READY\nNo blocker found. The build has not been attached.", False),
+        ("SOURCE_REVIEW_READY\nNo blocker found. The build has not been included.", False),
+        # #15980: the #15525 benign negations still admit.
+        (
+            "SOURCE_REVIEW_READY\nNo source blocker found. The old hosted result is not native composed-tree proof.",
+            True,
+        ),
+        (
+            "SOURCE_REVIEW_READY\nNo source blocker found. I did not rerun the hosted lane.",
+            True,
+        ),
+        # #15980: "still fails" is subject-anchored, so narration admits.
+        ("SOURCE_REVIEW_READY\na wrongly gated control still fails", True),
+        ("SOURCE_REVIEW_READY\nA `>` redirect's CRLF therefore still fails", True),
+        ("SOURCE_REVIEW_READY\na UTF-16 redirect still fails it on CRLF", True),
+        ("SOURCE_REVIEW_READY\nscalar roles still fail (existing tests)", True),
+        ("SOURCE_REVIEW_READY\nwhich is still an error and still fail-closed", True),
+        (
+            "SOURCE_REVIEW_READY\nIt still fails when no string value carries the missing root",
+            True,
+        ),
+        # #17158: a standalone bare defect line refuses for every subject in
+        # the "still" list, not only tests, build and ci.
+        ("SOURCE_REVIEW_READY\nThe lane fails.", False),
+        ("SOURCE_REVIEW_READY\nThe check fails.", False),
+        ("SOURCE_REVIEW_READY\nThe job failed.", False),
+        ("SOURCE_REVIEW_READY\nThe suite is broken.", False),
+        ("SOURCE_REVIEW_READY\nThe pipeline is red.", False),
+        ("SOURCE_REVIEW_READY\nThe gate is incomplete.", False),
+        ("SOURCE_REVIEW_READY\nTests are failing.", False),
+        ("SOURCE_REVIEW_READY\nThe lane is not yet green.", False),
+        ("SOURCE_REVIEW_READY\nThe check has not passed.", False),
+        ("REVIEW_READY\nThe run fails.", False),
+        # #15980: standalone defect lines, the subject-anchored form now covers
+        # probe/fixture/golden/mutant/assertion.
+        ("SOURCE_REVIEW_READY\nThe probe still fails.", False),
+        ("SOURCE_REVIEW_READY\nThe fixture still fails.", False),
+        ("SOURCE_REVIEW_READY\nThe golden still fails.", False),
+        ("SOURCE_REVIEW_READY\nThe mutant still fails.", False),
+        ("SOURCE_REVIEW_READY\nThe assertion still fails.", False),
+        # #15980: benign combined shapes, the homograph narrowings cover these.
+        (
+            "SOURCE_REVIEW_READY\nNo blocker found. The result is reported in the summary.",
+            True,
+        ),
+        ("SOURCE_REVIEW_READY\nNo blocker found. The cache is empty.", True),
+        (
+            "SOURCE_REVIEW_READY\nNo blocker found. The lane is down for maintenance.",
+            True,
+        ),
     ]
     for body, expected in cases:
         actual = comment_body_ready(body)
@@ -2495,6 +3411,11 @@ def main() -> int:
     parser.add_argument("--pr", help="Pull request number for --repository")
     parser.add_argument("--head", help="Exact candidate head SHA")
     parser.add_argument("--author", help="PR author login (reserved for future custody checks)")
+    parser.add_argument(
+        "--commit-facts",
+        type=argparse.FileType("rb"),
+        help="offline commit parents and compare results (JSON) for the main-merge carry",
+    )
     args = parser.parse_args()
     if args.self_test:
         self_test()
@@ -2537,9 +3458,37 @@ def main() -> int:
                 file=sys.stderr,
             )
             return 1
+    carry_notes: list[str] = []
+    selected: list[dict[str, Any]] = []
     if not reviews_allow_source_attestation(
-        reviews, head=args.head, author=args.author, pull=pull
+        reviews, head=args.head, author=args.author, pull=pull, selected=selected
     ):
+        facts: CommitFacts | None = None
+        try:
+            if args.commit_facts is not None:
+                data = json.loads(args.commit_facts.read().decode("utf-8"))
+                if not isinstance(data, dict):
+                    raise ValueError("commit facts are not an object")
+                facts = CommitFacts(data)
+            elif live and isinstance(pull, dict):
+                base = pull.get("base")
+                base_ref = str(base.get("ref") or "") if isinstance(base, dict) else ""
+                if base_ref:
+                    facts = LiveCommitFacts(args.repository, base_ref)
+        except ValueError as exc:
+            carry_notes.append(f"commit facts are malformed ({exc})")
+        if facts is not None:
+            carried, carry_notes = carried_attestation(
+                reviews, head=args.head, facts=facts, selected=selected
+            )
+            if carried is not None:
+                print(
+                    f"::notice::source review attestation for {_log_safe(carried)} "
+                    f"carried to {_log_safe(args.head)} across base merges that leave "
+                    f"the PR's change unchanged, from {_attestation_source(selected)}",
+                    file=sys.stderr,
+                )
+                return 0
         print(
             "::error::source review attestation refused: a trusted reviewer "
             "(OWNER/MEMBER/COLLABORATOR) must post a current-head COMMENT whose first line is "
@@ -2558,16 +3507,30 @@ def main() -> int:
         # refusal into a traceback, and review data is untrusted log text.
         try:
             details = refusal_details(reviews, head=args.head, pull=pull)
+        except _InvalidReviewId as exc:
+            details = [str(exc)]
         except Exception as exc:  # diagnostics never change the exit code
             details = [f"the refusal could not be explained ({type(exc).__name__})"]
-        for detail in details:
+        for detail in details + [f"main-merge carry: {note}" for note in carry_notes]:
             print(
                 f"::error::source review refusal detail: {_log_safe(detail)}",
                 file=sys.stderr,
             )
         return 1
+    print(
+        f"::notice::source review attestation for {_log_safe(args.head)} "
+        f"from {_attestation_source(selected)}",
+        file=sys.stderr,
+    )
     return 0
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    try:
+        raise SystemExit(main())
+    except _InvalidReviewId as exc:
+        print(
+            f"::error::source review attestation refused: {exc}",
+            file=sys.stderr,
+        )
+        raise SystemExit(1)

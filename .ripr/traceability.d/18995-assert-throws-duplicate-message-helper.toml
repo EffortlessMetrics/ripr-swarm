@@ -1,0 +1,23 @@
+# Helper-thrown duplicate messages withhold exact payload credit (#18995).
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/error_payload_guard/other_throw_sites/tests.rs::a_helper_call_with_the_pinned_literal_is_another_site",
+  "crates/ripr/src/analysis/language/typescript/error_payload_guard/other_throw_sites/tests.rs::a_helper_call_with_a_distinct_literal_does_not_carry_the_pin",
+  "crates/ripr/src/analysis/language/typescript/error_payload_guard/other_throw_sites/tests.rs::a_template_or_unknown_helper_argument_may_carry_the_pin",
+  "crates/ripr/src/analysis/language/typescript/error_payload_guard/other_throw_sites/tests.rs::pure_math_calls_are_not_other_throw_sites",
+  "crates/ripr/src/analysis/language/typescript/error_payload_guard/exact_message/tests.rs::another_site_that_may_throw_the_pinned_message_withholds_the_credit",
+]
+fixtures = [
+  "fixtures/javascript_node_assert_message_duplicate_throw_helper",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/error_payload_guard.rs",
+  "crates/ripr/src/analysis/language/typescript/error_payload_guard/other_throw_sites.rs",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/javascript_node_assert_message_duplicate_throw_helper",
+]

@@ -49,8 +49,8 @@ renders an `inspect_static_limitation` packet rather than a repair packet
 (#6775). Both surfaces apply the same configured-off policy.
 
 The expanded packet may also carry the shared repair-loop handoff: a
-`next.before_snapshot_command` that prepares its artifact directories before
-the initial snapshot, an after-snapshot command, a verify command that writes
+`next.before_snapshot_command` for the initial snapshot, an after-snapshot
+command, a verify command that writes
 the verify artifact, and a seam-scoped receipt command when the envelope
 selects exactly one actionable seam. A packet's `suggested_test_command` is a
 proposed Cargo name filter, not evidence that the named test already exists or
@@ -258,7 +258,7 @@ The brief should use schema version `0.2`:
         "discriminate": "weak"
       },
       "recommended_test": {
-        "name": "discounted_total_boundary_discriminator",
+        "name": "discounted_total_boundary_test",
         "file": "tests/pricing.rs",
         "reason": "place the new targeted test next to the nearest strong related test"
       },
@@ -292,14 +292,14 @@ The brief should use schema version `0.2`:
         "seam_id": "f3c9e4d21a0b7c88"
       },
       "verification": {
-        "suggested_test_command": "cargo test discounted_total_boundary_discriminator"
+        "suggested_test_command": "cargo test discounted_total_boundary_test"
       }
     }
   ],
   "next": {
-    "inspect_packet": "mkdir -p target/ripr/workflow && ripr check --root . --mode draft --format agent-seam-packets-json > target/ripr/workflow/agent-seam-packets.json",
-    "before_snapshot_command": "mkdir -p target/ripr/workflow && ripr check --root . --mode draft --format repo-exposure-json > target/ripr/workflow/before.repo-exposure.json",
-    "after_snapshot_command": "mkdir -p target/ripr/workflow && ripr check --root . --mode draft --format repo-exposure-json > target/ripr/workflow/after.repo-exposure.json",
+    "inspect_packet": "ripr check --root . --mode draft --format agent-seam-packets-json > target/ripr/workflow/agent-seam-packets.json",
+    "before_snapshot_command": "ripr check --root . --mode draft --format repo-exposure-json > target/ripr/workflow/before.repo-exposure.json",
+    "after_snapshot_command": "ripr check --root . --mode draft --format repo-exposure-json > target/ripr/workflow/after.repo-exposure.json",
     "verify_after_edit": "ripr agent verify --root . --before target/ripr/workflow/before.repo-exposure.json --after target/ripr/workflow/after.repo-exposure.json --json > target/ripr/workflow/agent-verify.json",
     "write_receipt": "ripr agent receipt --root . --verify-json target/ripr/workflow/agent-verify.json --seam-id f3c9e4d21a0b7c88 --json --out target/ripr/reports/agent-receipt.json"
   },
@@ -329,6 +329,11 @@ Field contract:
   `--seam-id`; otherwise `null`.
 - `limits.default` — always `3`.
 - `limits.hard_cap` — always `10`.
+- Successful empty file, diff and base briefs include `limits.cap_omitted_seams`,
+  `limits.omitted_by_policy`, and `limits.static_limited_omitted_seams`.
+  The static-limited count is included in the policy count. Zero describes
+  the inventory seen by selection. Assessed scope completeness remains unknown.
+  These measurements are absent on explicit-ID lookups, populated briefs and refusals.
 - `top_seams[]` — ranked seam summaries. Each entry is intentionally smaller
   than a full agent seam packet.
 - `top_seams[].why_now.reason` — one of the ranking reasons above.
@@ -339,9 +344,17 @@ Field contract:
   commands are identical for every seam, so schema `0.2` states them once under
   `next` instead of repeating them per seam (#13673).
 - `next.before_snapshot_command` and `next.after_snapshot_command` — the
-  commands that capture static evidence before and after a focused test. Each
-  redirects into `target/ripr/workflow` and carries a `mkdir -p` prefix for
-  that directory, so each runs verbatim in a fresh checkout (#4592, #7289).
+  commands that capture static evidence before and after a focused test. Each,
+  like `next.inspect_packet`, is one plain command with one redirect into
+  `target/ripr/workflow`, with no `mkdir -p` or `&&` (#20656). A shell
+  redirect creates no parent directories, so the brief creates that directory
+  under the analyzed root and each command runs when pasted first in a fresh
+  checkout (#4592, #7289).
+- When `top_seams` is empty, every `next` command (`inspect_packet`,
+  `before_snapshot_command`, `after_snapshot_command`, `verify_after_edit`)
+  is `null`: no seam names a packet to inspect or a focused test whose effect
+  the snapshot pair would measure. `warnings[]` carries the route instead,
+  such as the diff-first `ripr check` for preview-language code (#17072).
 - `next.write_receipt` — optional handoff command that narrows the verify JSON
   to the selected seam. It records review metadata but does not run tests.
 - `warnings[]` — advisory warnings, such as hidden seams due to configured
@@ -398,7 +411,7 @@ high-confidence `changed_line_intersects_seam` reason:
         "seam_id": "f3c9e4d21a0b7c88"
       },
       "verification": {
-        "suggested_test_command": "cargo test discounted_total_boundary_discriminator"
+        "suggested_test_command": "cargo test discounted_total_boundary_test"
       }
     }
   ],
@@ -498,8 +511,11 @@ counted in one warning per reason, so a large diff cannot flood `warnings`:
     "files": ["src/pricing.rs"],
     "changed_lines": []
   },
-  "limits": { "requested": 3, "returned": 0, "default": 3, "hard_cap": 10 },
+  "limits": { "requested": 3, "returned": 0, "default": 3, "hard_cap": 10,
+              "cap_omitted_seams": 0, "omitted_by_policy": 2, "static_limited_omitted_seams": 0 },
   "top_seams": [],
+  "next": { "inspect_packet": null, "before_snapshot_command": null,
+            "after_snapshot_command": null, "verify_after_edit": null },
   "warnings": [
     "1 matching seam was hidden because configured severity is off",
     "1 matching seam was hidden by a reasoned suppression"
@@ -519,6 +535,21 @@ focused next action without reading the full repo report:
   same-line rule (#14683). It is omitted when not read; `expression` stays
   the head;
 - `why_now` reason and confidence;
+- when any seam is named, one top-level `value_basis` note, in one of two
+  wordings. While a changed line reaches every named seam, it says
+  `expression` and `arm_result` are read from the changed code, so a new test
+  asserts what the change is meant to do, and the code doing otherwise is
+  reported instead of asserted (#20247); that an input whose behavior did not
+  change keeps its value; and that `candidate_values` are inputs or values to
+  assert, not all of one kind (#15361). For any other named seam (a seam
+  asked for by its ID, a repository fallback after a comment-only or an
+  unrelated change, a seam chosen for its owner, its test or its file), it
+  says the values are the current source's behavior, that a seam counts as
+  changed code there only where its `why_now.reason` is
+  `changed_line_intersects_seam`, that a test asserts what the code is
+  meant to do and reports code that does otherwise (#20247), and the same
+  about `candidate_values` (#15361 review). Each note says no more: it is spent against the
+  brief's byte ceiling;
 - RIPR stage evidence summary;
 - recommended test placement when available;
 - nearest strong test to imitate when available;
@@ -548,7 +579,10 @@ required.
 
 - JSON on stdout for `--json`.
 - A future human summary may be added after the JSON contract is implemented.
-- No files are written by default.
+- No files are written by default, apart from the analysis cache.
+- When the brief selects a seam, it creates the empty `target/ripr/workflow`
+  directory under the analyzed root, so the `next` redirects have a parent.
+  A failure is reported in `warnings` and does not fail the brief (#20656).
 - No source files are edited.
 
 ## Non-Goals
@@ -569,6 +603,12 @@ This spec does not require:
   badge, LSP, or calibration outputs.
 
 ## Acceptance Examples
+
+When two selected seams propose creating the same test function in the same
+file, the brief gives them distinct names. Reordering those seams preserves
+each name, including when their source lines match. Each suggested Cargo
+command uses the corresponding name as a substring filter. A filter can also
+select other tests whose names contain it (#14717).
 
 ### Diff-scoped brief ranks touched seam first
 
@@ -654,6 +694,7 @@ Planned tests:
 - `match_arm_seam_result_reads_the_heads_line` (#14683 head-only arm result)
 - `brief_names_a_head_only_arm_seam_result` (#14683)
 - `agent_brief_renders_arm_result_only_when_read` (#14683)
+- `agent_brief_names_seam_values_as_changed_behavior_to_pin` (#12078)
 
 ## Implementation Mapping
 
@@ -851,3 +892,25 @@ explicitly cleared any shared analysis/cache surfaces.
 - `agent_brief_with_nearest_test_total`
 - `agent_brief_with_assertion_shape_total`
 - `agent_brief_with_verification_commands_total`
+
+## Opt-in lossless line-range profile (#13395)
+
+`--json --line-ranges` emits minified schema 0.2 with the profile marker
+`agent-brief-line-ranges-v1`. Only changed-line representation changes: adjacent
+records for one displayed file share a group of inclusive `[start,end]` pairs.
+Merge only the checked successor of the previous endpoint; preserve duplicates,
+order, descending/disjoint records, file re-entry, and empty input. Expanding in
+array order must reproduce the full document after removing the marker.
+`--line-ranges` without `--json` is a usage error. Default JSON and generated
+start artifacts remain byte-identical, and refusal envelopes remain unchanged.
+
+Production-path nonempty fixtures with max-seams 1 cover 1,000 contiguous and
+isolated lines plus multiple files, semantic expansion and final-byte counts.
+Literal unit controls cover Unicode/path punctuation and integer boundaries.
+The schema requires exactly two nonnegative integers per pair and rejects
+mixed, missing and unknown profiles. The producer emits pairs with `start <= end`.
+The CLI test checks endpoint order within each pair and preserves overlap
+between pairs during expansion. Dropped or incorrectly merged ranges fail the
+full-document comparison.
+No truncation, token dependency, runtime authority change, universal byte/token
+savings, provider cost, or complete journey improvement is claimed.

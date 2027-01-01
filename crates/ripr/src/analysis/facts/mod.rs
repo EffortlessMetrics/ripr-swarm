@@ -1,4 +1,6 @@
 mod build;
+mod doctests;
+mod execution_context;
 /// Test-only count of the index-build phases (`index_parse` /
 /// `index_cached_parse`) started on the observing thread, mirroring the
 /// phase names the latency trace emits (#8547 build-count proof). Thread
@@ -6,46 +8,8 @@ mod build;
 /// phases themselves run on the caller's thread even when their inner
 /// batch work uses rayon.
 #[cfg(test)]
-pub(crate) mod index_build_probe {
-    use std::cell::Cell;
-
-    thread_local! {
-        static BUILDS: Cell<usize> = const { Cell::new(0) };
-    }
-
-    pub(super) fn record() {
-        BUILDS.with(|builds| builds.set(builds.get() + 1));
-    }
-
-    thread_local! {
-        static INCLUDE_REBASES: Cell<usize> = const { Cell::new(0) };
-    }
-
-    /// Reuse fell back to a fresh build because an added file may re-parent
-    /// function identities, moved the retained include view, or revived a
-    /// withheld file's tests (a retraction counts too).
-    pub(super) fn record_include_rebase() {
-        INCLUDE_REBASES.with(|count| count.set(count.get() + 1));
-    }
-
-    /// Run `work` and return its result plus how many reuses fell back to a
-    /// fresh build for the reasons above.
-    pub(crate) fn observe_rebase_fallbacks<T>(work: impl FnOnce() -> T) -> (T, usize) {
-        INCLUDE_REBASES.with(|count| count.set(0));
-        let result = work();
-        (result, INCLUDE_REBASES.with(Cell::get))
-    }
-
-    /// Run `work` with a zeroed counter and return its result plus the
-    /// number of index-build phases it started.
-    pub(crate) fn observe<T>(work: impl FnOnce() -> T) -> (T, usize) {
-        BUILDS.with(|builds| builds.set(0));
-        let result = work();
-        (result, BUILDS.with(Cell::get))
-    }
-}
-mod doctests;
-mod execution_context;
+#[path = "index_build_probe_tests.rs"]
+pub(crate) mod index_build_probe;
 pub(crate) use build::CachedRustIndex;
 use build::MissAttribution;
 pub(crate) use build::SecondaryPassGuard;
@@ -53,17 +17,31 @@ pub(in crate::analysis) use build::manifest_library_name;
 pub(crate) use build::out_of_root_member_dirs;
 #[cfg(test)]
 pub(crate) use build::streamed_source_bytes;
-pub(crate) use build::{RUST_SOURCE_NOT_UTF8_REASON, rust_source_text};
+pub(crate) use build::{RUST_SOURCE_NOT_UTF8_REASON, rust_source_raw_offset, rust_source_text};
+pub(crate) use doctests::NATIVE_HOST_TEST_BUILD;
 pub(crate) use doctests::SYNTHETIC_NAME as DOCTEST_FUNCTION_NAME;
+pub(crate) use doctests::cfg_attr_hint_only_holds_by_default;
+pub(crate) use doctests::cfg_gate_is_off_on_native_host;
+pub(crate) use doctests::owner_gate_atoms;
 pub(crate) use doctests::test_gate_is_default_enabled;
 pub(crate) use execution_context::ExecutionContext;
+pub(in crate::analysis) use role_composition::discovered_test_root_directory;
+pub(in crate::analysis) use role_composition::resolve_relative as resolve_relative_module_path;
+pub(crate) use role_composition::unindexed_files_in_skipped_targets;
+pub(in crate::analysis) use role_composition::withhold_unrun_tests;
 pub(crate) mod cfg_predicates;
 pub(crate) mod drop_in;
 mod harness_registry;
 mod includes;
 mod index;
+pub(crate) mod inert_attribute;
 mod invisible_owners;
 mod local_test_alias;
+mod macro_generated_owners;
+pub(in crate::analysis) use macro_generated_owners::{
+    GeneratedOwnerChange, generated_owner_change, macro_generated_owner,
+    macro_generated_owner_before,
+};
 mod macro_generated_tests;
 pub(crate) mod macro_visibility;
 pub(crate) mod resource_dependencies;
@@ -81,6 +59,9 @@ mod bolero;
 mod bolero_tests;
 pub(crate) mod member_crates;
 mod model;
+mod package_scope;
+pub(crate) use package_scope::PackageScope;
+pub(in crate::analysis) use package_scope::is_standard_macro;
 mod parameterized_tests;
 mod process_memo;
 pub(crate) use process_memo::enable_process_fact_memo;
@@ -88,18 +69,23 @@ mod proptest;
 #[cfg(test)]
 mod proptest_tests;
 mod role_composition;
+pub(crate) mod skipped_sources;
 mod stray_files;
+pub(in crate::analysis) mod template_text;
 
 #[cfg(test)]
 pub(crate) fn compose_fixture_source_roles(index: &mut RustIndex, root: &Path) {
     role_composition::compose_index_source_roles(index, root);
 }
 mod quickcheck_generator;
+pub(crate) mod rebound_assertion_roots;
+mod renamed_import_calls;
 pub(crate) use quickcheck_generator::is_generator_subject;
 #[cfg(test)]
 mod quickcheck_generator_tests;
 mod test_helpers;
 mod test_styles;
+pub(crate) mod trybuild_pass;
 pub(crate) use test_styles::BUILT_IN_TEST_ATTRIBUTE_PATHS;
 
 use std::path::{Path, PathBuf};
@@ -114,13 +100,14 @@ pub(crate) fn normalize_reconstructed_source_roles(
     root: &Path,
     registrations: &[TestHarnessRegistration],
 ) -> Result<(), String> {
+    let providers = crate::analysis::workspace::ProviderPass::new(root);
     parameterized_tests::promote_explicit_test_case_functions(index);
     index.refresh_memberships()?;
     test_styles::normalize_index_test_styles(index)?;
     index.refresh_memberships()?;
-    proptest::register_proptest_tests(index, root)?;
+    proptest::register_proptest_tests(index, &providers)?;
     index.refresh_memberships()?;
-    bolero::register_bolero_tests(index, root)?;
+    bolero::register_bolero_tests(index, &providers)?;
     index.refresh_memberships()?;
     harness_registry::apply_registrations(index, root, registrations);
     index.finalize()
@@ -155,12 +142,13 @@ pub fn build_index_with_test_harnesses(
         macro_generated_tests::register_macro_generated_tests(&mut index)?;
         index.refresh_memberships()
     })?;
+    let providers = index.drop_in_manifests.providers_for(root);
     index_phase("index_proptest_tests", || {
-        proptest::register_proptest_tests(&mut index, root)?;
+        proptest::register_proptest_tests(&mut index, &providers)?;
         index.refresh_memberships()
     })?;
     index_phase("index_bolero_tests", || {
-        bolero::register_bolero_tests(&mut index, root)?;
+        bolero::register_bolero_tests(&mut index, &providers)?;
         index.refresh_memberships()
     })?;
     // Composition runs strictly after the normalizer: the normalizer
@@ -186,11 +174,19 @@ pub fn build_index_with_test_harnesses(
         doctests::register_doctests(&mut index);
         index.refresh_memberships()
     })?;
+    index_phase("index_trybuild_pass", || {
+        index.trybuild_pass_limitations =
+            trybuild_pass::register_trybuild_pass_tests(&mut index, root)?;
+        index.refresh_memberships()
+    })?;
     // Helper crediting reads final roles, so it runs after every role
     // authority.
     index_phase("index_test_helper_credit", || {
         test_helpers::credit_same_file_assertion_helpers(&mut index);
         test_helpers::credit_same_file_assertion_macros(&mut index);
+        // #10150: after crediting, so a helper's or macro's qualified
+        // assertion faces the same manifest check as a written one.
+        rebound_assertion_roots::mark_rebound_root_assertions_unknown(&mut index);
         Ok(())
     })?;
     index.finalize()?;
@@ -220,7 +216,7 @@ pub(crate) fn build_index_from_loaded_files_with_cache_and_test_harnesses(
     files: &[(PathBuf, Vec<u8>)],
     registrations: &[TestHarnessRegistration],
 ) -> Result<build::CachedRustIndex, String> {
-    build_cached_index_with_test_harnesses(root, files, registrations, MissAttribution::Named)
+    build_cached_index_with_test_harnesses(root, files, registrations, MissAttribution::Named, true)
 }
 
 /// [`build_index_from_loaded_files_with_cache_and_test_harnesses`] for
@@ -231,7 +227,34 @@ pub(crate) fn build_analysis_index_from_loaded_files(
     files: &[(PathBuf, Vec<u8>)],
     registrations: &[TestHarnessRegistration],
 ) -> Result<build::CachedRustIndex, String> {
-    build_cached_index_with_test_harnesses(root, files, registrations, MissAttribution::Skipped)
+    build_cached_index_with_test_harnesses(
+        root,
+        files,
+        registrations,
+        MissAttribution::Skipped,
+        false,
+    )
+}
+
+/// [`build_analysis_index_from_loaded_files`] for an index a later
+/// [`reuse_cached_index_in_run`] may extend (the diff pipeline's admission
+/// core). It keeps the parsed index beside the processed one: the post-parse
+/// passes rewrite test bodies and append credited assertions, so running
+/// them again over their own output drops or double-credits those tests
+/// (#21723). The extension starts from the parsed index instead and runs
+/// every pass once.
+pub(crate) fn build_extensible_analysis_index_from_loaded_files(
+    root: &Path,
+    files: &[(PathBuf, Vec<u8>)],
+    registrations: &[TestHarnessRegistration],
+) -> Result<build::CachedRustIndex, String> {
+    build_cached_index_with_test_harnesses(
+        root,
+        files,
+        registrations,
+        MissAttribution::Skipped,
+        true,
+    )
 }
 
 /// Whether `files` are exactly the indexed files with the indexed text.
@@ -250,11 +273,11 @@ fn files_match_index(cached: &build::CachedRustIndex, files: &[(PathBuf, Vec<u8>
 
 /// Reuse an already-built cached index as the index for `files` (#8547):
 /// files whose indexed source still matches the loaded bytes are kept
-/// as-is, new or changed files are parsed through the file-fact cache and
-/// inserted, files no longer in the list are removed, and the shared
-/// post-parse phases re-run once over the merged index. When nothing
-/// changed, parsed facts are returned without another build or post-parse
-/// pass. Run-scoped manifest/export authority and dependent query memos are
+/// as-is, added files are parsed through the file-fact cache into the core
+/// as parsed, and the shared post-parse phases run once over the merged
+/// index (#21723). A dropped or changed file, or a core without its parsed
+/// copy, builds fresh. When nothing changed, the index is returned without
+/// another build or post-parse pass. Run-scoped manifest/export authority and dependent query memos are
 /// refreshed because auxiliary inputs need not be among the indexed files.
 #[cfg(test)]
 pub(crate) fn reuse_cached_index_with_loaded_files(
@@ -289,6 +312,17 @@ fn reuse_cached_index(
     registrations: &[TestHarnessRegistration],
     same_run: bool,
 ) -> Result<build::CachedRustIndex, String> {
+    if cached
+        .index
+        .drop_in_manifests
+        .root()
+        .is_some_and(|previous| previous != root)
+    {
+        return fresh_build_keeping_run_stats(cached, root, files, registrations, false);
+    }
+    if !same_run {
+        cached.index.drop_in_manifests = drop_in::DropInManifests::new(root);
+    }
     if same_run && files_match_index(&cached, files) {
         // Invariant: `registrations` is ignored here because the core was
         // built in this run with the same `options.test_harnesses` the
@@ -299,18 +333,17 @@ fn reuse_cached_index(
         // absent/present export or the assertion sites derived from it.
         cached.index.member_crates = member_crates::MemberCrates::new(root);
         cached.index.call_identity_memos.clear();
+        // Nothing extends this index again in the run.
+        cached.unprocessed = None;
         return Ok(cached);
     }
     // Provider, target and runner configuration can change with unchanged
     // Rust bytes. Rebuild the post-parse authority from cached raw facts; do
     // not reuse a formerly admitted or formerly refused property generation.
     // Within one run (`same_run`) the configuration cannot have moved, and the
-    // post-process below regenerates every property-test fact from the merged
-    // index: the style normalizer drops generated tests (they have no parsed
-    // function), the proptest and bolero producers clear and rebuild their
-    // receipts, and a property macro already lifted from
-    // `unresolved_property_macros` is only ever lifted again. So the extended
-    // result equals a fresh build without re-decoding the fact cache.
+    // extension below starts from the parsed core and runs every pass once
+    // over the merged index, so it equals a fresh build without re-decoding
+    // the fact cache.
     if !same_run
         && (!cached.index.proptest_receipts.is_empty()
             || !cached.index.bolero_receipts.is_empty()
@@ -354,10 +387,13 @@ fn reuse_cached_index(
         // without changing the indexed Rust files. Do not retain a cached
         // absent/present export or the assertion sites derived from it.
         cached.index.member_crates = member_crates::MemberCrates::new(root);
+        // #20863: a file that discovery skips is in no reuse comparison.
+        cached.index.skipped_rust_sources = std::sync::OnceLock::new();
         cached.index.call_identity_memos.clear();
         // #5171: embedded resource bytes are not part of the Rust-file reuse
         // comparison; refresh producer-owned edges from the current workspace.
         resource_dependencies::attach_resource_dependencies(root, &mut cached.index);
+        cached.unprocessed = None;
         return Ok(cached);
     }
     // Post-processing is only incrementally exact when the file set grows by
@@ -395,9 +431,11 @@ fn reuse_cached_index(
         index_build_probe::record_include_rebase();
         return fresh_build_keeping_run_stats(cached, root, files, registrations, same_run);
     }
-    for path in &dropped {
-        cached.index.remove_file(path);
-    }
+    // From here `dropped` is empty and `extras` is not: every other shape
+    // returned above.
+    // Since #21723 the extension starts from parsed facts, so the fallbacks
+    // below that guard state composed onto retained files (`withheld`,
+    // `unknowable`) are conservative: they cost a rebuild, never a verdict.
     // #12947: composition withholds the tests of a file outside every module
     // tree by clearing them, and a later pass that no longer withholds them
     // rebuilds them from the function facts, which is not the parser's own
@@ -418,6 +456,17 @@ fn reuse_cached_index(
         .map(|(path, _)| path.clone())
         .collect();
     if !extras.is_empty() {
+        // #21723: the passes below are not repeatable over their own output,
+        // so the extension starts from the core as parsed. A core built
+        // without that copy cannot be extended exactly: fresh build.
+        let Some(unprocessed) = cached.unprocessed.take() else {
+            trace_reuse_fallback("no_unprocessed_core");
+            #[cfg(test)]
+            index_build_probe::record_include_rebase();
+            return fresh_build_keeping_run_stats(cached, root, files, registrations, same_run);
+        };
+        // The extension below installs the current drop-in manifests itself.
+        cached.index = *unprocessed;
         let (stats, includes_exact) = index_phase("index_cached_parse", || {
             build::extend_index_from_loaded_files_with_cache(&mut cached.index, root, &extras)
         })?;
@@ -495,6 +544,7 @@ fn fresh_build_keeping_run_stats(
         files,
         registrations,
         MissAttribution::Skipped,
+        false,
     )?;
     if let Some(mut merged) = prior {
         // Earlier work first, so the capped store-failure rows keep run order.
@@ -509,11 +559,15 @@ fn build_cached_index_with_test_harnesses(
     files: &[(PathBuf, Vec<u8>)],
     registrations: &[TestHarnessRegistration],
     attribution: MissAttribution,
+    keep_unprocessed: bool,
 ) -> Result<build::CachedRustIndex, String> {
     let cached = index_phase("index_cached_parse", || {
         build::build_index_from_loaded_files_with_cache(root, files, attribution)
     })?;
-    post_process_cached_index(cached, root, registrations)
+    let unprocessed = keep_unprocessed.then(|| Box::new(cached.index.clone()));
+    let mut processed = post_process_cached_index(cached, root, registrations)?;
+    processed.unprocessed = unprocessed;
+    Ok(processed)
 }
 
 /// Every post-parse phase, shared by the loaded and streaming builders so
@@ -538,12 +592,13 @@ fn post_process_cached_index(
         macro_generated_tests::register_macro_generated_tests(&mut cached.index)?;
         cached.index.refresh_memberships()
     })?;
+    let providers = cached.index.drop_in_manifests.providers_for(root);
     index_phase("index_proptest_tests", || {
-        proptest::register_proptest_tests(&mut cached.index, root)?;
+        proptest::register_proptest_tests(&mut cached.index, &providers)?;
         cached.index.refresh_memberships()
     })?;
     index_phase("index_bolero_tests", || {
-        bolero::register_bolero_tests(&mut cached.index, root)?;
+        bolero::register_bolero_tests(&mut cached.index, &providers)?;
         cached.index.refresh_memberships()
     })?;
     index_phase("index_role_composition", || {
@@ -566,11 +621,19 @@ fn post_process_cached_index(
         doctests::register_doctests(&mut cached.index);
         cached.index.refresh_memberships()
     })?;
+    index_phase("index_trybuild_pass", || {
+        cached.index.trybuild_pass_limitations =
+            trybuild_pass::register_trybuild_pass_tests(&mut cached.index, root)?;
+        cached.index.refresh_memberships()
+    })?;
     // Helper crediting reads final roles, so it runs after every role
     // authority.
     index_phase("index_test_helper_credit", || {
         test_helpers::credit_same_file_assertion_helpers(&mut cached.index);
         test_helpers::credit_same_file_assertion_macros(&mut cached.index);
+        // #10150: after crediting, so a helper's or macro's qualified
+        // assertion faces the same manifest check as a written one.
+        rebound_assertion_roots::mark_rebound_root_assertions_unknown(&mut cached.index);
         Ok(())
     })?;
     cached.index.finalize()?;
@@ -592,6 +655,7 @@ pub(crate) fn build_index_from_paths_with_cache_and_test_harnesses(
         paths,
         registrations,
         None,
+        std::sync::Arc::new(crate::analysis::workspace::ProviderPass::new(root)),
     )
 }
 
@@ -600,8 +664,9 @@ pub(crate) fn build_index_from_paths_with_cache_and_test_harnesses_and_consumed(
     paths: &[PathBuf],
     registrations: &[TestHarnessRegistration],
     consumed: Option<&mut crate::analysis::consumed_source::ConsumedRustSources>,
+    providers: std::sync::Arc<crate::analysis::workspace::ProviderPass>,
 ) -> Result<build::CachedRustIndex, String> {
-    let cached = index_phase("index_cached_parse", || match consumed {
+    let mut cached = index_phase("index_cached_parse", || match consumed {
         Some(consumed) => build::build_index_from_paths_with_cache_and_consumed(
             root,
             paths,
@@ -610,6 +675,7 @@ pub(crate) fn build_index_from_paths_with_cache_and_test_harnesses_and_consumed(
         ),
         None => build::build_index_from_paths_with_cache(root, paths, MissAttribution::Named),
     })?;
+    cached.index.drop_in_manifests = drop_in::DropInManifests::with_providers(providers);
     post_process_cached_index(cached, root, registrations)
 }
 
@@ -617,7 +683,9 @@ pub(crate) fn build_index_from_paths_with_cache_and_test_harnesses_and_consumed(
 // by every role surface (diff seeding, seam inventory, LSP scope) so a
 // misdeclared registration degrades identically everywhere.
 pub(crate) use harness_registry::validated_file_wide_harness_targets;
-pub(crate) use test_helpers::{expanded_assertion_view, imported_forwarding_calls};
+pub(crate) use test_helpers::{
+    expanded_assertion_view, imported_forwarding_calls, unread_bound_assertion_macro,
+};
 pub(crate) use test_styles::attributes_define_mutants_skip;
 pub(crate) use test_styles::attributes_define_proof_harness;
 pub(crate) use test_styles::attributes_define_test;
@@ -625,20 +693,23 @@ pub(crate) use test_styles::attributes_define_test;
 // Keep compilation-unit rebasing available at the facts facade for index consumers.
 pub(crate) use includes::compilation_unit_path_from_parents;
 pub(crate) use includes::literal_include_fragments;
+pub(crate) use includes::repository_relative_target;
 pub use index::{FactSlice, FileData, FileFactsView};
 pub(crate) use local_test_alias::imported_test_alias_crate;
 #[cfg(test)]
 pub(crate) use model::OwnedRustIndex;
 pub use model::{
-    CallFact, CallText, FileFacts, FunctionContainer, FunctionFact, FunctionImplContext,
-    FunctionItemFact, FunctionSourceRole, FunctionSummary, HarnessLimitationFact,
-    HarnessSelectorCapability, HarnessSubjectClaim, HarnessSubjectFact, LetBindingFact,
-    LiteralFact, MacroGeneratedOrigin, ModuleDeclarationFact, ModulePathTarget, OracleFact,
-    ProbeShapeFact, ProbeShapeKind, ResolvedIncludeParent, ReturnFact, RustIncludeLimitation,
-    RustIndex, SharedFactSlice, SourceRoleProvenance, SourceRoleProvenanceEdge,
-    SourceRoleProvenanceEdgeKind, SourceText, TestFact, TestSummary, UnresolvedPropertyMacroFact,
+    BindingScopeEnd, CallFact, CallText, FileFacts, FunctionContainer, FunctionFact,
+    FunctionImplContext, FunctionItemFact, FunctionSourceRole, FunctionSummary,
+    HarnessLimitationFact, HarnessSelectorCapability, HarnessSubjectClaim, HarnessSubjectFact,
+    LetBindingFact, LiteralFact, MacroGeneratedOrigin, ModuleDeclarationFact, ModulePathTarget,
+    OracleFact, ProbeShapeFact, ProbeShapeKind, ResolvedIncludeParent, ReturnFact,
+    RustIncludeLimitation, RustIndex, SharedFactSlice, SourceRoleProvenance,
+    SourceRoleProvenanceEdge, SourceRoleProvenanceEdgeKind, SourceText, TestFact, TestSummary,
+    UnresolvedPropertyMacroFact,
 };
 // Hot evidence loops hash each indexed file once and validate by digest.
+pub(crate) use model::EvidencePassFilesystemCurrentness;
 pub(crate) use model::WorkspaceFileAuthority;
 #[cfg(test)]
 pub(crate) use model::WorkspaceRootAuthority;

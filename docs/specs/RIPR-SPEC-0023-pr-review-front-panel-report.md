@@ -475,7 +475,7 @@ Policy:
 
 Repair:
 - Repair start: `ripr agent repair --root . --seam-id 67fc764ba37d77bd --phase before`
-- After the test edit: run the `--attempt ... --phase after` command the before phase prints; it verifies movement and writes the receipt.
+- After the test edit: run the after-phase command the before phase prints; it verifies movement and writes the receipt.
 - Manual verify without a repair attempt (needs before and after snapshots taken around the test edit): `ripr agent verify --root . --before target/ripr/workflow/before.repo-exposure.json --after target/ripr/workflow/after.repo-exposure.json --json`
 - Receipt: target/ripr/reports/agent-receipt.json
 
@@ -587,7 +587,12 @@ Follow-up tests and fixtures should cover:
 
 ## Implementation Mapping
 
-Follow-up implementation belongs to Campaign 24:
+The [workflow](../PR_REVIEW_FRONT_PANEL_WORKFLOW.md) documents `ripr pr-review front-panel`.
+The [report producer](../../crates/ripr/src/output/pr_review_front_panel.rs) and
+[fixture corpus](../../fixtures/boundary_gap/expected/pr-review-front-panel/corpus.json)
+are the current implementation and examples.
+
+Campaign 24 work items:
 
 - `fixtures/pr-review-front-panel-corpus` pins the advisory, actionable,
   summary-only, acknowledged, suppressed, baseline-resolved, blocked,

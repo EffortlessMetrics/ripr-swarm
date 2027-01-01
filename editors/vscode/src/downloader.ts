@@ -14,6 +14,7 @@ import {
   safeDigestEquals,
   validateManagedServerVersion
 } from './managedServerInstall';
+import { SERVER_START_TIMEOUT_MS } from './lspCompatibility';
 import { RiprPlatform } from './platform';
 import { SERVER_DISTRIBUTION_DESCRIPTORS, ServerDistributionDescriptor } from './serverDescriptor';
 
@@ -564,17 +565,49 @@ async function fetchBuffer(url: string): Promise<Buffer> {
 async function extractArchive(archivePath: string, destination: string, platform: RiprPlatform): Promise<void> {
   if (platform.archiveExtension === 'zip') {
     await inspectZipArchive(archivePath);
-    await runProcess('powershell.exe', [
-      '-NoProfile',
-      '-ExecutionPolicy',
-      'Bypass',
-      '-Command',
-      `Expand-Archive -LiteralPath ${quotePowerShell(archivePath)} -DestinationPath ${quotePowerShell(destination)} -Force`
-    ]);
+    await expandZipArchive(archivePath, destination);
     return;
   }
   await inspectTarArchive(archivePath);
   await runProcess('tar', ['-xzf', archivePath, '-C', destination]);
+}
+
+/**
+ * The environment for a Windows PowerShell 5.1 (`powershell.exe`) child.
+ *
+ * A VS Code started from a PowerShell 7 terminal inherits that shell's
+ * `PSModulePath`, which lists the PowerShell 7 module directories first.
+ * Windows PowerShell then loads the PowerShell 7 copy of
+ * `Microsoft.PowerShell.Archive`, whose `Expand-Archive` calls a .NET overload
+ * that .NET Framework does not have, and extracts nothing. Without the
+ * variable, Windows PowerShell builds its own default module path.
+ */
+export function windowsPowerShellEnvironment(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  // Windows environment names are case-insensitive; a copied environment
+  // keeps whatever spelling the parent used.
+  return Object.fromEntries(
+    Object.entries(env).filter(([name]) => name.toLowerCase() !== 'psmodulepath'),
+  );
+}
+
+/**
+ * Extracts a zip archive with Windows PowerShell. `Expand-Archive` reports a
+ * failed member as a non-terminating error, which leaves the exit code at 0;
+ * `$ErrorActionPreference = 'Stop'` turns that into a failed process so an
+ * extraction fault is reported as itself instead of as a missing executable.
+ */
+export async function expandZipArchive(archivePath: string, destination: string): Promise<void> {
+  await runProcess(
+    'powershell.exe',
+    [
+      '-NoProfile',
+      '-ExecutionPolicy',
+      'Bypass',
+      '-Command',
+      `$ErrorActionPreference = 'Stop'; Expand-Archive -LiteralPath ${quotePowerShell(archivePath)} -DestinationPath ${quotePowerShell(destination)} -Force`
+    ],
+    windowsPowerShellEnvironment()
+  );
 }
 
 /** Maximum member count accepted from a server archive before extraction. */
@@ -768,9 +801,9 @@ export async function inspectZipArchive(archivePath: string): Promise<void> {
   assertSafeZipListing(listZipCentralDirectoryEntries(await fsp.readFile(archivePath)));
 }
 
-function runProcess(command: string, args: string[]): Promise<string> {
+function runProcess(command: string, args: string[], env?: NodeJS.ProcessEnv): Promise<string> {
   return new Promise((resolve, reject) => {
-    cp.execFile(command, args, { maxBuffer: 16 * 1024 * 1024 }, (error, stdout, stderr) => {
+    cp.execFile(command, args, { maxBuffer: 16 * 1024 * 1024, env }, (error, stdout, stderr) => {
       if (error) {
         reject(new Error(stderr.trim() || error.message));
       } else {
@@ -784,9 +817,20 @@ function quotePowerShell(value: string): string {
   return `'${value.replace(/'/g, "''")}'`;
 }
 
-function probeDownloadedExecutable(executablePath: string): Promise<string> {
+export function probeDownloadedExecutable(
+  executablePath: string,
+  timeoutMs = SERVER_START_TIMEOUT_MS
+): Promise<string> {
   return new Promise((resolve, reject) => {
-    cp.execFile(executablePath, ['--version'], { timeout: 5000 }, (error, stdout, stderr) => {
+    cp.execFile(executablePath, ['--version'], { timeout: timeoutMs }, (error, stdout, stderr) => {
+      // What `execFile` sends at its timeout.
+      if (error?.signal === 'SIGTERM') {
+        reject(new Error(
+          `Downloaded server did not answer --version within ${timeoutMs / 1000} s. `
+          + 'A malware scan of the new file can hold up its first start; try again in a minute.'
+        ));
+        return;
+      }
       if (error) {
         reject(new Error(`Downloaded server failed its version probe: ${stderr.trim() || error.message}`));
         return;

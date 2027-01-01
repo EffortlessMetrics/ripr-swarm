@@ -18,11 +18,15 @@ pub(crate) struct FilePolicyAllowEntry {
     pub(crate) covered_by: Option<Vec<String>>,
     pub(crate) covered_by_unix: Option<Vec<String>>,
     pub(crate) covered_by_windows: Option<Vec<String>>,
+    pub(crate) covered_by_linux: Option<Vec<String>>,
+    pub(crate) covered_by_macos: Option<Vec<String>>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum FilePolicyHost {
     Unix,
+    Linux,
+    Macos,
     Windows,
 }
 
@@ -158,6 +162,8 @@ pub(crate) struct TraceBehavior {
     pub(crate) name: Option<String>,
     pub(crate) spec: Option<String>,
     pub(crate) tests: Vec<String>,
+    pub(crate) semantic_intent: Vec<String>,
+    pub(crate) spec_format_only: Vec<String>,
     pub(crate) fixtures: Vec<String>,
     pub(crate) code: Vec<String>,
     pub(crate) outputs: Vec<String>,

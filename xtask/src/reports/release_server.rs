@@ -1,3 +1,4 @@
+mod native_closure;
 mod npm_native;
 mod packages;
 mod payload;
@@ -11,7 +12,7 @@ use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
 
-use crate::{command_success_owned, run_owned};
+use crate::run_owned;
 
 pub(crate) fn release_server_archive(args: &[String]) -> Result<(), String> {
     if let Some(artifacts) = optional_release_arg(args, "packages-from") {
@@ -82,9 +83,18 @@ pub(crate) fn release_server_archive(args: &[String]) -> Result<(), String> {
             Path::new(&payload_dir),
             Path::new(&identity_path),
         )?;
+        let closure = native_closure::verify_receipt(
+            Path::new(&payload_dir),
+            &identity,
+            Path::new(&identity_path),
+        )?;
         eprintln!(
             "verified final native payload {} {} ({})",
             identity.version, identity.target, identity.payload_aggregate_sha256
+        );
+        eprintln!(
+            "verified native closure within {}: {:#?}",
+            closure.wheel_platform_tag, closure.closure
         );
         return Ok(());
     }
@@ -113,6 +123,8 @@ pub(crate) fn release_server_archive(args: &[String]) -> Result<(), String> {
         .ok_or_else(|| "payload identity path has no parent directory".to_string())?;
     let producer_receipt = producer::write_receipt(payload_root, &producer)?;
     let producer_receipt_sha256 = sha256_file(&producer_receipt)?;
+    let closure_receipt =
+        native_closure::write_receipt(&staged.payload_dir, &staged.identity, payload_root)?;
     let identity_sha256 = payload::payload_identity_sha256(&staged)?;
 
     let asset_path = dist_dir.join(&asset_name);
@@ -156,6 +168,7 @@ pub(crate) fn release_server_archive(args: &[String]) -> Result<(), String> {
     eprintln!("wrote {}", staged.identity_json.display());
     eprintln!("wrote {}", staged.identity_markdown.display());
     eprintln!("wrote {}", producer_receipt.display());
+    eprintln!("wrote {}", closure_receipt.display());
     eprintln!(
         "final native payload aggregate SHA-256: {}",
         staged.identity.payload_aggregate_sha256
@@ -393,33 +406,6 @@ pub(crate) fn bound_descriptor_source(
     ))
 }
 
-pub(crate) fn release_upload_assets(args: &[String]) -> Result<(), String> {
-    let version = normalize_release_version(&required_release_arg(args, "version", "RAW_VERSION")?);
-    let tag = format!("v{version}");
-    if !command_success_owned(
-        "gh",
-        &["release".to_string(), "view".to_string(), tag.clone()],
-    )? {
-        run_owned(
-            "gh",
-            &[
-                "release".to_string(),
-                "create".to_string(),
-                tag.clone(),
-                "--title".to_string(),
-                format!("ripr {version}"),
-            ],
-        )?;
-    }
-
-    let mut upload_args = vec!["release".to_string(), "upload".to_string(), tag];
-    for path in sorted_dist_files(Path::new("dist"))? {
-        upload_args.push(path.to_string_lossy().to_string());
-    }
-    upload_args.push("--clobber".to_string());
-    run_owned("gh", &upload_args)
-}
-
 #[derive(Debug, Eq, PartialEq)]
 pub(crate) struct ReleaseServerAsset {
     pub(crate) target: String,
@@ -506,6 +492,8 @@ pub(crate) fn create_zip_archive(package_dir: &Path, asset_path: &Path) -> Resul
     let mut writer = zip::ZipWriter::new(file);
     let options = zip::write::SimpleFileOptions::default()
         .compression_method(zip::CompressionMethod::Deflated)
+        // Same bytes on every build host: the crate would record DOS attributes on Windows.
+        .system(zip::System::Unix)
         .unix_permissions(0o644);
 
     let entries = fs::read_dir(package_dir)
@@ -529,12 +517,9 @@ pub(crate) fn create_zip_archive(package_dir: &Path, asset_path: &Path) -> Resul
             .and_then(|name| name.to_str())
             .ok_or_else(|| format!("invalid file name in {}", path.display()))?
             .to_string();
-        let entry_options = if file_name.ends_with(".exe") {
-            options.unix_permissions(0o755)
-        } else if metadata.permissions().readonly() {
-            options
-        } else if !file_name.contains('.') {
-            // Best-effort executable bit for Unix-style binaries (ripr) without an extension.
+        // Only the server executable is runnable; licenses and the notice stay
+        // 0644 so an extraction on Linux/macOS does not mark them executable.
+        let entry_options = if file_name.ends_with(".exe") || file_name == "ripr" {
             options.unix_permissions(0o755)
         } else {
             options
@@ -625,6 +610,22 @@ mod hash_reader_tests {
     }
 }
 
+/// Distinguishes directories that one process names in the same clock tick.
+/// Windows clocks tick coarsely, so parallel callers can read the same
+/// nanosecond value; pid plus time alone collided there (#19917). Used by
+/// the npm, package-family and payload staging/test directories;
+/// `wheel_native` keeps its own equivalent sequence from #19924.
+static UNIQUE_DIR_SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+pub(crate) fn unique_dir_suffix() -> Result<String, String> {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|e| e.to_string())?
+        .as_nanos();
+    let sequence = UNIQUE_DIR_SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    Ok(format!("{}-{nanos}-{sequence}", std::process::id()))
+}
+
 pub(crate) fn hex_lower(bytes: &[u8]) -> String {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut output = String::with_capacity(bytes.len() * 2);
@@ -666,3 +667,6 @@ pub(crate) fn server_asset_name(version: &str, target: &str, archive: &str) -> S
 
 #[cfg(test)]
 mod binstall_metadata;
+
+#[cfg(all(test, target_os = "linux"))]
+mod size_receipt_tests;

@@ -1,0 +1,17 @@
+# Registers the constructor-raise credit limit for a `__post_init__` the
+# class body rebinds, deletes, redefines or decorates (#20167 item 2) under
+# RIPR-SPEC-0028 and the evidence-promotion honesty corpus (RIPR-SPEC-0108).
+[[extend]]
+id = "RIPR-SPEC-0028"
+fixtures = [
+  "fixtures/python_constructor_raise_rebound_post_init_no_credit",
+]
+tests = [
+  "crates/ripr/src/analysis/language/python/verdict_corpus_tests.rs::a_rebound_post_init_gets_no_constructor_raise_credit",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/python_constructor_raise_rebound_post_init_no_credit",
+]

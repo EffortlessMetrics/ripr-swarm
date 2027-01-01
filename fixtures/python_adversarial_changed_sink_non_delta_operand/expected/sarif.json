@@ -35,14 +35,14 @@
       "results": [
         {
           "fingerprints": {
-            "riprFingerprintV1": "ripr.finding.static_unknown|probe:src_account.py:python_preview:c7d70a2d|probe:src_account.py:python_preview:c7d70a2d|src/account.py"
+            "riprFingerprintV1": "ripr.finding.static_unknown|probe:src_account.py:python_preview:c7d70a2d|probe:src_account.py:python_preview:c7d70a2d|fixtures/python_adversarial_changed_sink_non_delta_operand/input/src/account.py"
           },
           "level": "note",
           "locations": [
             {
               "physicalLocation": {
                 "artifactLocation": {
-                  "uri": "src/account.py"
+                  "uri": "fixtures/python_adversarial_changed_sink_non_delta_operand/input/src/account.py"
                 },
                 "region": {
                   "startColumn": 1,
@@ -52,10 +52,10 @@
             }
           ],
           "message": {
-            "text": "static_unknown static exposure for return_value probe:         return max(0, self._balance)"
+            "text": "Changed code `return max(0, self._balance)` could not be judged by static analysis."
           },
           "partialFingerprints": {
-            "riprFingerprintV1": "ripr.finding.static_unknown|probe:src_account.py:python_preview:c7d70a2d|probe:src_account.py:python_preview:c7d70a2d|src/account.py"
+            "riprFingerprintV1": "ripr.finding.static_unknown|probe:src_account.py:python_preview:c7d70a2d|probe:src_account.py:python_preview:c7d70a2d|fixtures/python_adversarial_changed_sink_non_delta_operand/input/src/account.py"
           },
           "properties": {
             "changed_expression": "        return max(0, self._balance)",
@@ -101,7 +101,7 @@
                 "command": null,
                 "status": "not_applicable_static_limit"
               },
-              "why_not_actionable": "Static limit `decorator_indirection`: owner `Account.balance` is decorated with `property`; syntax-first preview evidence does not resolve decorator-modified call behavior."
+              "why_not_actionable": "Static limit `decorator_indirection`: owner `Account.balance` is decorated with `property`; syntax-first preview evidence does not resolve decorator-modified call behavior. Reading the property runs the decorated getter; calling the undecorated function directly would not exercise the property read the test performs."
             },
             "related_tests": [],
             "related_tests_total": 0,

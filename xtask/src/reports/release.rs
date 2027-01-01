@@ -161,6 +161,7 @@ fn build_release_readiness_report(version: &str) -> ReleaseReadinessReport {
         init_pin_version_check(version),
         init_generator_self_pin_check(&installed_binary, version, crate_version.as_deref()),
         known_limits_docs_check(),
+        dependency_receipt_check(Path::new(DEPENDENCY_RECEIPT), Path::new(".")),
     ];
     let status = release_readiness_status(&checks).to_string();
     let next_commands = release_readiness_next_commands(&checks, version);
@@ -169,6 +170,38 @@ fn build_release_readiness_report(version: &str) -> ReleaseReadinessReport {
         status,
         checks,
         next_commands,
+    }
+}
+
+/// The receipt that records which dependency files the release was checked with.
+const DEPENDENCY_RECEIPT: &str = "docs/releases/0.11.0-dependency-graphs.md";
+
+/// The receipt says that a later change to one of its files makes it invalid.
+/// Those files change with ordinary development, so the claim is read here,
+/// where a release is cut, and not by the everyday `check-dependencies` gate.
+fn dependency_receipt_check(receipt: &Path, root: &Path) -> ReleaseReadinessCheck {
+    let id = "dependency-receipt";
+    let command = "record docs/releases/0.11.0-dependency-graphs.md again from this checkout";
+    let artifacts = vec![crate::normalize_path(receipt)];
+    match crate::policy::check_dependency_receipt_bound_files(receipt, root) {
+        Ok(()) => readiness_check(
+            id,
+            "pass",
+            true,
+            command,
+            "every file the dependency receipt names still has the recorded digest",
+            artifacts,
+            Vec::new(),
+        ),
+        Err(error) => readiness_check(
+            id,
+            "fail",
+            true,
+            command,
+            "the dependency receipt does not describe the files in this checkout",
+            artifacts,
+            error.lines().map(str::to_string).collect(),
+        ),
     }
 }
 
@@ -426,7 +459,7 @@ where
 
 fn package_install_check(version: &str, crate_version: Option<&str>) -> ReleaseReadinessCheck {
     let command = format!(
-        "cargo xtask publish-dry-run (vendored packaging) && cargo install --path <external-package-root>/ripr-{version} --root {INSTALL_ROOT} --force && installed ripr doctor --root <external-fixture> --json"
+        "cargo xtask publish-dry-run (staged multi-package packaging) && cargo install --path <external-package-root>/ripr-{version} --root {INSTALL_ROOT} --force && installed ripr doctor --root <external-fixture> --json"
     );
     let Some(crate_version) = crate_version else {
         return readiness_check(
@@ -539,14 +572,14 @@ pub(crate) fn run_packaged_install(
 
     // ADR 0027 lockstep: a bare `cargo package -p ripr` resolves the exact
     // `ripr-contract` requirement against crates.io and fails pre-publish.
-    // Package through the vendored rehearsal route instead.
+    // Package both from the publish stage in one multi-package invocation.
     let scratch = Path::new("target/ripr/release-readiness/package-scratch");
     let _ = fs::remove_dir_all(scratch);
     let (contract_crate, packaged_ripr) =
-        match crate::publish_rehearsal::vendored_ripr_crate(scratch, version) {
+        match crate::publish_rehearsal::staged_crates(scratch, version) {
             Ok(pair) => pair,
             Err(err) => {
-                details.push(format!("vendored packaging failed: {err}"));
+                details.push(format!("staged packaging failed: {err}"));
                 return Ok(PackageInstallResult {
                     success: false,
                     artifacts,
@@ -554,7 +587,7 @@ pub(crate) fn run_packaged_install(
                 });
             }
         };
-    details.push("packaged ripr against vendored ripr-contract".to_string());
+    details.push("packaged ripr with ripr-contract from the publish stage".to_string());
     if let Some(parent) = archive.parent() {
         fs::create_dir_all(parent)
             .map_err(|err| format!("create package archive directory failed: {err}"))?;
@@ -1700,18 +1733,7 @@ fn packaged_cli_journey_check(binary: &Path, crate_version: Option<&str>) -> Rel
                 details
             },
         ),
-        (Err(err), Ok(())) => readiness_check(
-            "packaged-cli-journey",
-            "fail",
-            true,
-            &command,
-            "installed packaged CLI external journey failed",
-            Vec::new(),
-            {
-                details.push(err);
-                details
-            },
-        ),
+        (Err(err), Ok(())) => packaged_journey_error_check(&command, err, details),
         (Err(err), Err(cleanup_err)) => readiness_check(
             "packaged-cli-journey",
             "fail",
@@ -1728,6 +1750,69 @@ fn packaged_cli_journey_check(binary: &Path, crate_version: Option<&str>) -> Rel
     }
 }
 
+/// Default `--timeout-ms` for the packaged-CLI pilot step. A native Windows
+/// developer host measured about 65 s for the six-seam pilot (#18033) while
+/// the hosted Windows run stays inside this limit, so the limit is kept. An
+/// overrun stays a required failure (a product hang must not pass the gate) but
+/// is worded as a deadline overrun, not as a product failure.
+const PACKAGED_PILOT_TIMEOUT_MS: u64 = 30_000;
+/// Optional override of the limit above, in milliseconds (an unparsable or
+/// zero value fails the journey rather than silently using the default).
+const PACKAGED_PILOT_TIMEOUT_ENV: &str = "RIPR_PACKAGED_PILOT_TIMEOUT_MS";
+/// Prefix of a journey error that is a pilot deadline overrun.
+const DEADLINE_OVERRUN_PREFIX: &str = "deadline overrun: ";
+
+fn packaged_pilot_timeout_ms(raw: Option<&str>) -> Result<u64, String> {
+    let Some(raw) = raw else {
+        return Ok(PACKAGED_PILOT_TIMEOUT_MS);
+    };
+    match raw.trim().parse::<u64>() {
+        Ok(value) if value > 0 => Ok(value),
+        _ => Err(format!(
+            "{PACKAGED_PILOT_TIMEOUT_ENV}={raw:?} is not a positive integer number of milliseconds"
+        )),
+    }
+}
+
+/// A pilot summary that `--timeout-ms` ended: `ripr pilot` exits 0 and writes a
+/// partial summary with `reason: timeout` (and no packet). A complete summary,
+/// a seam-limit stop or a malformed artifact does not match.
+fn pilot_summary_is_timeout(summary_text: &str) -> bool {
+    serde_json::from_str::<Value>(summary_text).is_ok_and(|value| {
+        value.get("status").and_then(Value::as_str) == Some("partial")
+            && value.get("reason").and_then(Value::as_str) == Some("timeout")
+    })
+}
+
+fn is_deadline_overrun_error(error: &str) -> bool {
+    error.starts_with(DEADLINE_OVERRUN_PREFIX)
+}
+
+/// A journey error as a required `fail`. A pilot deadline overrun is worded as
+/// such (this check cannot tell a slow host from a product slowdown) but still
+/// fails readiness, so a hang or slowdown never passes the release gate.
+fn packaged_journey_error_check(
+    command: &str,
+    error: String,
+    mut details: Vec<String>,
+) -> ReleaseReadinessCheck {
+    let summary = if is_deadline_overrun_error(&error) {
+        "installed packaged CLI journey reached its pilot deadline: a deadline overrun, not classified as a product failure or a pass"
+    } else {
+        "installed packaged CLI external journey failed"
+    };
+    details.push(error);
+    readiness_check(
+        "packaged-cli-journey",
+        "fail",
+        true,
+        command,
+        summary,
+        Vec::new(),
+        details,
+    )
+}
+
 /// The packaged-CLI pilot step: run the installed `ripr pilot`, validate its
 /// packet and summary artifacts, and retain them beside the readiness report.
 /// Split out so a fixture that makes the packet bound fire can drive the real
@@ -1741,6 +1826,8 @@ fn run_packaged_pilot(
     commands: &mut Vec<Value>,
     details: &mut Vec<String>,
 ) -> Result<(PathBuf, PathBuf), String> {
+    let timeout_ms =
+        packaged_pilot_timeout_ms(std::env::var(PACKAGED_PILOT_TIMEOUT_ENV).ok().as_deref())?;
     let pilot_out = fixture_root.join("pilot-output");
     let pilot_out_text = pilot_out.to_string_lossy().into_owned();
     let pilot_args = vec![
@@ -1750,7 +1837,7 @@ fn run_packaged_pilot(
         "--out".to_string(),
         pilot_out_text,
         "--timeout-ms".to_string(),
-        "30000".to_string(),
+        timeout_ms.to_string(),
     ];
     // The two budget controls are cleared so an ambient value cannot change
     // which status this step observes; `envs` re-sets what a caller needs.
@@ -1758,6 +1845,7 @@ fn run_packaged_pilot(
         .into_iter()
         .filter(|name| !envs.iter().any(|(set, _)| set == name))
         .collect();
+    let started = std::time::Instant::now();
     let output = crate::run::capture_output_in_dir_with_envs(
         binary_text,
         &pilot_args,
@@ -1772,9 +1860,17 @@ fn run_packaged_pilot(
         stdout: output.stdout,
         stderr: output.stderr,
     };
+    let elapsed_ms = started.elapsed().as_millis();
     record_journey_command(commands, "pilot", &pilot_args, &pilot);
     if !pilot.success {
         return Err("packaged CLI pilot failed".to_string());
+    }
+    let timed_out = fs::read_to_string(pilot_out.join("pilot-summary.json"))
+        .is_ok_and(|text| pilot_summary_is_timeout(&text));
+    if timed_out {
+        return Err(format!(
+            "{DEADLINE_OVERRUN_PREFIX}packaged pilot reached its {timeout_ms} ms limit after {elapsed_ms} ms; this check cannot tell a slow host from a product slowdown. On a slower host, rerun with {PACKAGED_PILOT_TIMEOUT_ENV}=<ms> to measure the pilot's real duration."
+        ));
     }
     let packet = pilot_out.join("agent-seam-packets.json");
     let summary = pilot_out.join("pilot-summary.json");
@@ -1877,6 +1973,16 @@ const RELEASE_LOOP_NEEDLES: &[&str] = &[
     "ripr calibrate cargo-mutants",
     "ripr agent verify",
     "ripr agent receipt",
+];
+
+/// Required needles in `ripr first-pr --help`, pinned to the shipped
+/// `FIRST_PR_HELP` constant by `repository_help_surfaces_satisfy_command_surface_needles`.
+const FIRST_PR_HELP_NEEDLES: &[&str] = &[
+    "Summarize what to fix in one PR",
+    "Usage: ripr first-pr",
+    "--gap-ledger",
+    "--receipts-dir",
+    "--output-dir",
 ];
 
 fn installed_command_surface_check(binary: &Path) -> ReleaseReadinessCheck {
@@ -2008,13 +2114,7 @@ fn installed_command_surface_check(binary: &Path) -> ReleaseReadinessCheck {
     ));
     missing.extend(missing_required_needles(
         &first_pr_help.stdout,
-        &[
-            "Summarize what to fix in one PR",
-            "Usage: ripr first-pr",
-            "--gap-ledger",
-            "--receipts-dir",
-            "--out-dir",
-        ],
+        FIRST_PR_HELP_NEEDLES,
     ));
     if missing.is_empty() {
         readiness_check(
@@ -3194,14 +3294,24 @@ pub(crate) fn init_generator_self_pin_problems(
 
 fn prepare_init_generator_self_pin_root() -> Result<PathBuf, String> {
     let root = Path::new(INIT_GENERATOR_SELF_PIN_ROOT);
-    if root.exists() {
-        fs::remove_dir_all(root)
-            .map_err(|err| format!("reset {INIT_GENERATOR_SELF_PIN_ROOT}: {err}"))?;
-    }
-    fs::create_dir_all(root)
-        .map_err(|err| format!("create {INIT_GENERATOR_SELF_PIN_ROOT}: {err}"))?;
-    run_git_output_in_dir(root, &["init", "--quiet"])?;
+    prepare_init_generator_self_pin_root_at(root)?;
     Ok(root.to_path_buf())
+}
+
+/// `ripr init` warns on stderr about a root with nothing to analyze, and the
+/// self-pin check requires an empty stderr, so the root holds a manifest.
+fn prepare_init_generator_self_pin_root_at(root: &Path) -> Result<(), String> {
+    let display = root.display();
+    if root.exists() {
+        fs::remove_dir_all(root).map_err(|err| format!("reset {display}: {err}"))?;
+    }
+    fs::create_dir_all(root).map_err(|err| format!("create {display}: {err}"))?;
+    fs::write(
+        root.join("Cargo.toml"),
+        "[package]\nname = \"init-self-pin\"\nversion = \"0.0.0\"\nedition = \"2024\"\n",
+    )
+    .map_err(|err| format!("write {display}/Cargo.toml: {err}"))?;
+    run_git_output_in_dir(root, &["init", "--quiet"]).map(drop)
 }
 
 fn init_generator_self_pin_check(
@@ -4006,7 +4116,25 @@ pub(crate) fn command_details(result: &CommandResult) -> Vec<String> {
     });
     push_trimmed_detail(&mut details, "stdout", &result.stdout);
     push_trimmed_detail(&mut details, "stderr", &result.stderr);
+    if !result.success {
+        push_last_stderr_line(&mut details, &result.stderr);
+    }
     details
+}
+
+/// A failed `cargo xtask` command opens stderr with Cargo's build output and
+/// ends it with the reason, so the first line alone never says what failed.
+fn push_last_stderr_line(details: &mut Vec<String>, stderr: &str) {
+    let mut lines = stderr
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty());
+    let first = lines.next();
+    if let Some(last) = lines.next_back()
+        && first != Some(last)
+    {
+        details.push(format!("stderr (last line): {last}"));
+    }
 }
 
 fn push_trimmed_detail(details: &mut Vec<String>, label: &str, text: &str) {
@@ -4208,18 +4336,19 @@ mod tests {
     #[cfg(unix)]
     use super::{CI_PACKET_STEP_NEEDLES, ci_packet_steps_missing, ci_summary_first_run_missing};
     use super::{
-        CommandResult, EditorVersion, FIRST_SCREEN_NEEDLES, PackageVersion, RELEASE_LOOP_NEEDLES,
-        ReleaseReadinessCheck, ReleaseReadinessReport, changelog_has_release_heading,
-        check_install_provenance, create_external_doctor_fixture, extension_version_check_from,
-        extract_packaged_crate, file_url_path, init_generator_self_pin_problems,
-        init_pin_version_check_from, latency_parity_contradiction, latency_readiness_from,
-        latest_released_version_in, missing_required_needles, package_version,
-        packaged_archive_commit, parse_release_readiness_args, read_crate_version, readiness_check,
-        records_ripr_bin, release_readiness_json, release_readiness_markdown,
-        release_readiness_status, repo_exposure_latency_output_parity,
-        repo_exposure_latency_status_reasons, validate_binary_identity, validate_doctor_result,
-        validate_install_provenance, validate_installed_version, validate_installed_version_result,
-        validate_package_entry, vsix_start_current_repair_command_present,
+        CommandResult, EditorVersion, FIRST_PR_HELP_NEEDLES, FIRST_SCREEN_NEEDLES, PackageVersion,
+        RELEASE_LOOP_NEEDLES, ReleaseReadinessCheck, ReleaseReadinessReport,
+        changelog_has_release_heading, check_install_provenance, command_details,
+        create_external_doctor_fixture, extension_version_check_from, extract_packaged_crate,
+        file_url_path, init_generator_self_pin_problems, init_pin_version_check_from,
+        latency_parity_contradiction, latency_readiness_from, latest_released_version_in,
+        missing_required_needles, package_version, packaged_archive_commit,
+        parse_release_readiness_args, read_crate_version, readiness_check, records_ripr_bin,
+        release_readiness_json, release_readiness_markdown, release_readiness_status,
+        repo_exposure_latency_output_parity, repo_exposure_latency_status_reasons,
+        validate_binary_identity, validate_doctor_result, validate_install_provenance,
+        validate_installed_version, validate_installed_version_result, validate_package_entry,
+        vsix_start_current_repair_command_present,
     };
     use serde_json::{Value, json};
     use std::fs;
@@ -4245,29 +4374,163 @@ mod tests {
         }
     }
 
-    /// Builds the real `ripr` binary next to the running test executable
-    /// (`target/<profile>/deps/xtask-*` -> `target/<profile>/ripr`).
+    #[test]
+    fn packaged_pilot_timeout_override_parses_and_rejects_invalid_values() {
+        use super::{PACKAGED_PILOT_TIMEOUT_MS, packaged_pilot_timeout_ms};
+        assert_eq!(
+            packaged_pilot_timeout_ms(None),
+            Ok(PACKAGED_PILOT_TIMEOUT_MS)
+        );
+        assert_eq!(packaged_pilot_timeout_ms(Some(" 90000 ")), Ok(90_000));
+        for bad in ["", "0", "abc", "-5"] {
+            let err = packaged_pilot_timeout_ms(Some(bad)).err();
+            assert!(
+                err.as_deref()
+                    .is_some_and(|text| text.contains("RIPR_PACKAGED_PILOT_TIMEOUT_MS")),
+                "{bad:?}: {err:?}"
+            );
+        }
+    }
+
+    /// The timeout arm of the packaged journey is a required `fail` that keeps
+    /// readiness red, worded as a deadline overrun; a product failure keeps its
+    /// own wording (#18033 review: not_run would have exited 0).
+    #[test]
+    fn packaged_journey_timeout_fails_readiness_with_overrun_wording() {
+        use super::{packaged_journey_error_check, release_readiness_status};
+        let overrun = packaged_journey_error_check(
+            "cmd",
+            format!(
+                "{}packaged pilot reached its 30000 ms limit",
+                super::DEADLINE_OVERRUN_PREFIX
+            ),
+            Vec::new(),
+        );
+        assert_eq!((overrun.status.as_str(), overrun.required), ("fail", true));
+        assert!(
+            overrun.summary.contains("deadline overrun"),
+            "{}",
+            overrun.summary
+        );
+        assert!(
+            overrun
+                .summary
+                .contains("not classified as a product failure or a pass"),
+            "{}",
+            overrun.summary
+        );
+        assert_eq!(release_readiness_status(&[overrun]), "fail");
+
+        let product = packaged_journey_error_check(
+            "cmd",
+            "packaged CLI pilot failed".to_string(),
+            Vec::new(),
+        );
+        assert_eq!((product.status.as_str(), product.required), ("fail", true));
+        assert_eq!(
+            product.summary,
+            "installed packaged CLI external journey failed"
+        );
+        assert_eq!(release_readiness_status(&[product]), "fail");
+    }
+
+    #[test]
+    fn pilot_summary_timeout_is_only_a_partial_timeout_summary() {
+        use super::pilot_summary_is_timeout;
+        assert!(pilot_summary_is_timeout(
+            r#"{"status":"partial","reason":"timeout","timeout_ms":30000}"#
+        ));
+        // Discriminating controls: complete, other partial reasons and junk.
+        assert!(!pilot_summary_is_timeout(r#"{"status":"complete"}"#));
+        assert!(!pilot_summary_is_timeout(
+            r#"{"status":"partial","reason":"seam_limit_applied"}"#
+        ));
+        assert!(!pilot_summary_is_timeout("not json"));
+    }
+
+    /// A pilot whose summary is a partial timeout is a deadline overrun with
+    /// the measured duration and the limit; any other incomplete outcome stays
+    /// a product failure (unix: the fake binary is a shell script).
+    #[cfg(unix)]
+    #[test]
+    fn packaged_pilot_step_classifies_a_timeout_summary_as_a_deadline_overrun() -> Result<(), String>
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let root = super::external_cli_fixture_root()?;
+        let result = (|| -> Result<(), String> {
+            fs::create_dir_all(&root).map_err(|err| err.to_string())?;
+            let root_text = root.to_string_lossy().into_owned();
+            let run = |summary: &str| -> Result<String, String> {
+                let script = root.join("fake-ripr.sh");
+                // Mirrors `ripr pilot`: write the summary under `--out`, exit 0.
+                fs::write(
+                    &script,
+                    format!(
+                        "#!/bin/sh\nwhile [ $# -gt 0 ]; do if [ \"$1\" = --out ]; then out=$2; fi; shift; done\nmkdir -p \"$out\"\nprintf '%s' '{summary}' > \"$out/pilot-summary.json\"\nexit 0\n"
+                    ),
+                )
+                .map_err(|err| err.to_string())?;
+                fs::set_permissions(&script, fs::Permissions::from_mode(0o755))
+                    .map_err(|err| err.to_string())?;
+                let mut commands = Vec::new();
+                let mut details = Vec::new();
+                super::run_packaged_pilot(
+                    &script.to_string_lossy(),
+                    &root_text,
+                    &root,
+                    &root,
+                    &[],
+                    &mut commands,
+                    &mut details,
+                )
+                .err()
+                .ok_or_else(|| "an incomplete pilot must return an error".to_string())
+            };
+            let overrun = run(r#"{"status":"partial","reason":"timeout"}"#)?;
+            assert!(super::is_deadline_overrun_error(&overrun), "{overrun}");
+            assert!(overrun.contains("limit after"), "{overrun}");
+            // Control: a non-timeout summary with no packet is not a deadline overrun.
+            let product = run(r#"{"status":"complete"}"#)?;
+            assert!(!super::is_deadline_overrun_error(&product), "{product}");
+            assert!(product.contains("did not write"), "{product}");
+            Ok(())
+        })();
+        let _ = fs::remove_dir_all(&root);
+        result
+    }
+
+    /// Builds the real `ripr` binary and consumes Cargo's artifact identity.
+    /// Cargo 1.100's test image no longer sits two parents below the profile.
     fn built_ripr_binary() -> Result<String, String> {
-        let exe = std::env::current_exe().map_err(|err| format!("resolve test binary: {err}"))?;
-        let profile_dir = exe
-            .parent()
-            .and_then(Path::parent)
-            .ok_or_else(|| "test binary has no profile directory".to_string())?
-            .to_path_buf();
-        let mut build_args = vec!["build", "-q", "-p", "ripr", "--bin", "ripr"];
-        if profile_dir
-            .file_name()
-            .is_some_and(|name| name == "release")
-        {
+        if let Some(path) = crate::test_binary::packed_ripr_binary()? {
+            return Ok(path);
+        }
+        let mut build_args = vec![
+            "build",
+            "--locked",
+            "-q",
+            "-p",
+            "ripr",
+            "--bin",
+            "ripr",
+            "--message-format=json-render-diagnostics",
+        ];
+        if !cfg!(debug_assertions) {
             build_args.push("--release");
         }
         let build = super::run_command("cargo", &build_args)
             .map_err(|err| format!("build ripr for the pilot gate test: {err}"))?;
         if !build.success {
-            return Err("cargo build -p ripr --bin ripr failed (instrument failure)".to_string());
+            return Err(format!(
+                "cargo build -p ripr --bin ripr failed (instrument failure): {}",
+                build.stderr
+            ));
         }
-        let name = if cfg!(windows) { "ripr.exe" } else { "ripr" };
-        let path = profile_dir.join(name);
+        let manifest = crate::repo_root()?
+            .join("crates/ripr/Cargo.toml")
+            .canonicalize()
+            .map_err(|err| format!("resolve ripr manifest: {err}"))?;
+        let path = crate::reports::dx_scoreboard::cargo_build_executable(&build.stdout, &manifest)?;
         if !path.is_file() {
             return Err(format!("built ripr binary not found at {}", path.display()));
         }
@@ -4840,6 +5103,36 @@ mod tests {
             return Err("invalid expected package commit was accepted".to_string());
         }
         Ok(())
+    }
+
+    /// The readiness report is what an operator reads when a gate fails, so a
+    /// failed nested `cargo xtask` command must carry its closing reason and
+    /// not only Cargo's opening build line.
+    #[test]
+    fn failed_command_details_carry_the_closing_stderr_line() {
+        let result = |success: bool, stderr: &str| CommandResult {
+            status: Some(i32::from(!success)),
+            success,
+            stdout: String::new(),
+            stderr: stderr.to_string(),
+        };
+        let built = "Finished `dev` profile\n     Running `xtask`\nxtask: clone failed\n\n";
+        assert_eq!(
+            command_details(&result(false, built)),
+            [
+                "exit code: 1",
+                "stderr: Finished `dev` profile",
+                "stderr (last line): xtask: clone failed",
+            ]
+        );
+        assert_eq!(
+            command_details(&result(true, built)),
+            ["exit code: 0", "stderr: Finished `dev` profile"]
+        );
+        for repeated in ["xtask: clone failed\n", "same\nmiddle\nsame\n"] {
+            assert_eq!(command_details(&result(false, repeated)).len(), 2);
+        }
+        assert_eq!(command_details(&result(false, "")), ["exit code: 1"]);
     }
 
     #[test]
@@ -5432,6 +5725,24 @@ mod tests {
                 value: lock.map(str::to_string),
             },
         ]
+    }
+
+    /// `ripr init` warns about a root with no manifest and no source, and the
+    /// self-pin check fails on any stderr, so an empty root fails the check on
+    /// a correctly bumped release commit.
+    #[test]
+    fn init_generator_self_pin_root_holds_a_manifest_in_a_git_work_tree() -> Result<(), String> {
+        let root = std::env::temp_dir().join(format!("ripr-self-pin-root-{}", std::process::id()));
+        let prepared = super::prepare_init_generator_self_pin_root_at(&root);
+        let manifest = root.join("Cargo.toml").is_file();
+        let repository = root.join(".git").is_dir();
+        let cleanup = fs::remove_dir_all(&root);
+        prepared?;
+        cleanup.map_err(|err| format!("remove {}: {err}", root.display()))?;
+        if !manifest || !repository {
+            return Err(format!("manifest: {manifest}, repository: {repository}"));
+        }
+        Ok(())
     }
 
     #[test]
@@ -6140,6 +6451,45 @@ mod tests {
     }
 
     #[test]
+    fn a_dependency_receipt_whose_file_changed_stops_the_release() -> Result<(), String> {
+        let root = std::env::temp_dir().join(format!(
+            "ripr-readiness-dependency-receipt-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).map_err(|error| error.to_string())?;
+        let receipt = root.join("receipt.md");
+        fs::write(root.join("Cargo.lock"), "lock\n").map_err(|error| error.to_string())?;
+        fs::write(
+            &receipt,
+            format!(
+                "## Bound files\n\n| File | SHA-256 |\n|---|---|\n| `Cargo.lock` | `{}` |\n",
+                crate::blind_journey::sha256_hex(b"lock\n")
+            ),
+        )
+        .map_err(|error| error.to_string())?;
+
+        let same = super::dependency_receipt_check(&receipt, &root);
+        fs::write(root.join("Cargo.lock"), "another\n").map_err(|error| error.to_string())?;
+        let changed = super::dependency_receipt_check(&receipt, &root);
+        let _ = fs::remove_dir_all(&root);
+
+        assert_eq!((same.status.as_str(), same.required), ("pass", true));
+        assert_eq!((changed.status.as_str(), changed.required), ("fail", true));
+        assert!(
+            changed
+                .details
+                .iter()
+                .any(|line| line.contains("Cargo.lock")),
+            "{:?}",
+            changed.details
+        );
+        assert_eq!(super::release_readiness_status(&[same]), "pass");
+        assert_eq!(super::release_readiness_status(&[changed]), "fail");
+        Ok(())
+    }
+
+    #[test]
     fn release_readiness_status_warns_for_not_run_but_fails_required_failures() -> Result<(), String>
     {
         let pass = readiness_check("pass", "pass", true, "cmd", "ok", Vec::new(), Vec::new());
@@ -6237,6 +6587,24 @@ mod tests {
                  the release gate would fail on this help text"
             ));
         }
+
+        let first_pr_path = root.join("crates/ripr/src/output/first_pr/options.rs");
+        let first_pr_text = crate::read_text_lossy(&first_pr_path)
+            .map_err(|err| format!("read {}: {err}", first_pr_path.display()))?;
+        let first_pr_help =
+            quoted_string_const(&first_pr_text, "FIRST_PR_HELP").ok_or_else(|| {
+                format!(
+                    "could not locate FIRST_PR_HELP in {}",
+                    first_pr_path.display()
+                )
+            })?;
+        let missing_first_pr = missing_required_needles(first_pr_help, FIRST_PR_HELP_NEEDLES);
+        if !missing_first_pr.is_empty() {
+            return Err(format!(
+                "`ripr first-pr --help` no longer documents {missing_first_pr:?}; \
+                 the release gate would fail on this help text"
+            ));
+        }
         Ok(())
     }
 
@@ -6251,6 +6619,29 @@ mod tests {
         let body = rest.get(open..)?;
         let close = body.find("\"#")?;
         body.get(..close)
+    }
+
+    /// Extract the body of `const <name>: &str = "...";` from Rust source,
+    /// skipping backslash-escaped quotes inside the literal.
+    fn quoted_string_const<'a>(text: &'a str, name: &str) -> Option<&'a str> {
+        let anchor = format!("const {name}:");
+        let after_name = text.find(&anchor)? + anchor.len();
+        let rest = text.get(after_name..)?;
+        let open = rest.find('"')? + 1;
+        let body = rest.get(open..)?;
+        let bytes = body.as_bytes();
+        let mut i = 0;
+        while i < bytes.len() {
+            if bytes[i] == b'\\' {
+                i += 2;
+                continue;
+            }
+            if bytes[i] == b'"' {
+                return body.get(..i);
+            }
+            i += 1;
+        }
+        None
     }
 
     #[test]

@@ -13,7 +13,7 @@ use crate::output::markdown::{PowershellForm, command_shell_disclosure, powershe
 /// repair is the expected state, not a loop step to run now. The generated
 /// CI summary prints the same text; it holds no single quote so the workflow
 /// can carry it in a single-quoted shell string.
-pub(crate) const NO_RECEIPT_BEFORE_REPAIR: &str = "No agent receipt yet. None is expected before a repair: the `--attempt ... --phase after` command writes it after the focused test edit.";
+pub(crate) const NO_RECEIPT_BEFORE_REPAIR: &str = "No agent receipt yet. None is expected before a repair: the after-phase command the before phase prints writes it after the focused test edit.";
 
 pub(crate) fn render_agent_review_summary_markdown(report: &AgentReviewSummaryReport) -> String {
     let mut rendered = String::new();
@@ -64,9 +64,8 @@ pub(crate) fn render_agent_review_summary_markdown(report: &AgentReviewSummaryRe
             }
         )),
         None if fresh => {
-            rendered.push_str(&format!(
-                "Analysis outcome: {FRESH_REVIEW_SUMMARY_HEADLINE}\n"
-            ));
+            // The Reviewer Focus headline says what is missing (#20589).
+            rendered.push_str("Analysis outcome: not available yet\n");
         }
         None if before_analysis => {
             rendered.push_str(&format!("Analysis outcome: {NO_ANALYSIS_YET}\n"));
@@ -116,7 +115,11 @@ pub(crate) fn render_agent_review_summary_markdown(report: &AgentReviewSummaryRe
     } else {
         report.reviewer_summary.what_changed.clone()
     };
-    rendered.push_str(&format!("What changed: {what_changed}\n"));
+    // #20589: with nothing to compare yet, the headline above is already the
+    // whole answer.
+    if what_changed != headline {
+        rendered.push_str(&format!("What changed: {what_changed}\n"));
+    }
     rendered.push_str(&format!("Evidence: {}\n", report.reviewer_summary.evidence));
     rendered.push_str(&format!(
         "Remaining: {}\n",

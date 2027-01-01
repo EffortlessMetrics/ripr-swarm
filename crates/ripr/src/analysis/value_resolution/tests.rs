@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::value_resolution"))]
 use super::*;
 use crate::analysis::seams::{ExpectedSink, RepoSeam, SeamKind};
 
@@ -1020,6 +1021,64 @@ fn extract_rstest_cases_maps_case_rows_to_case_marked_parameters_only() {
 }
 
 #[test]
+fn extract_rstest_cases_reads_named_case_rows() {
+    // rstest's `#[case::description(..)]` form carries the same positional
+    // row as `#[case(..)]`; only the generated test name differs.
+    let test = TestSummary {
+        name: "t".to_string(),
+        file: std::path::PathBuf::from("tests/t.rs"),
+        start_line: 1,
+        end_line: 1,
+        body: "fn t(#[case] amount: u32, #[case] expected: u32) { assert_eq!(discount(amount), expected); }".into(),
+        calls: crate::analysis::facts::SharedFactSlice::empty(),
+        assertions: Vec::new(),
+        literals: crate::analysis::facts::SharedFactSlice::empty(),
+        attrs: vec![
+            "#[rstest]".to_string(),
+            "#[case::below(50, 0)]".to_string(),
+            "#[case(100, 0)]".to_string(),
+            "#[case::r#above (200, 20)]".to_string(),
+            "#[case :: égal(100, 0)]".to_string(),
+            "#[case::two::parts(7, 7)]".to_string(),
+            "#[cases(9, 9)]".to_string(),
+        ]
+        .into(),
+        nested_fn_names: crate::analysis::facts::SharedFactSlice::empty(),
+        let_bindings: crate::analysis::facts::SharedFactSlice::empty(),
+        generated: None,
+    };
+
+    let (cases, params) = extract_rstest_cases(&test);
+
+    assert_eq!(params, vec!["amount", "expected"]);
+    assert_eq!(
+        cases,
+        vec![
+            vec!["50".to_string(), "0".to_string()],
+            vec!["100".to_string(), "0".to_string()],
+            vec!["200".to_string(), "20".to_string()],
+            vec!["100".to_string(), "0".to_string()],
+        ],
+        "named rows bind like plain rows; a multi-segment path or another attribute binds nothing"
+    );
+
+    // A bare `#[case::name]` carries no row.
+    let mut bare = test.clone();
+    bare.attrs = vec!["#[rstest]".to_string(), "#[case::name]".to_string()].into();
+    assert!(extract_rstest_cases(&bare).0.is_empty());
+
+    // A named rstest row beside `test_case` rows has no single binding rule,
+    // so the function binds nothing, as with a plain `#[case(..)]` row.
+    let mut mixed = test.clone();
+    mixed.attrs = vec![
+        "#[test_case(100, 0)]".to_string(),
+        "#[case::equal(100, 0)]".to_string(),
+    ]
+    .into();
+    assert_eq!(extract_rstest_cases(&mixed), (Vec::new(), Vec::new()));
+}
+
+#[test]
 fn case_columns_stay_aligned_past_a_pattern_parameter() {
     // Review of #4715: a `ref` case parameter was dropped from the list, so
     // `amount` took the first column (10, 9) instead of its own (100, 200).
@@ -1465,4 +1524,56 @@ fn test_case_rows_beside_rstest_rows_or_a_rebinding_bind_nothing() {
     // Another macro named like the crate's attribute is not read.
     let test = test_case_crate_test(body, &["#[my_test_case(10, 90)]"]);
     assert!(test_case_bound_literals(&test, "q").is_empty());
+}
+
+#[test]
+fn a_test_without_case_rows_is_not_parsed_for_its_arguments() {
+    // A long plain test asks about every argument it passes; parsing its body
+    // for each made the analysis time grow with the square of its length.
+    let lets: String = (0..200)
+        .map(|at| format!("    let v{at} = price({at});\n"))
+        .collect();
+    let test = facts_test("long", "src/lib.rs", &format!("fn long() {{\n{lets}}}"));
+    let before = crate::analysis::syntax::nesting_parse_calls();
+    for at in 0..200 {
+        assert!(test_case_bound_literals(&test, &format!("v{at}")).is_empty());
+    }
+    assert_eq!(crate::analysis::syntax::nesting_parse_calls(), before);
+
+    // A test with rows still reads its own parameter.
+    let rows = test_case_crate_test(
+        "fn prices(q: u32) { assert_eq!(price(q), 1); }",
+        &["#[test_case(3)]"],
+    );
+    assert_eq!(test_case_bound_literals(&rows, "q"), vec!["3"]);
+}
+
+#[test]
+fn one_scan_reports_every_rebinding_of_every_name() {
+    let body = "fn t() {\n    let (a, b) = pair;\n    for b in rows {}\n    if let Some(c) = a {}\n    each(|c, d| c);\n    match d { a => 1 };\n    let e = 1;\n}";
+    let shadowing = ShadowingPositions::scan(body, 10);
+    let lines = |positions: &[SourcePosition]| {
+        positions
+            .iter()
+            .map(|position| position.line)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(lines(shadowing.non_simple_lets("a")), [11]);
+    assert_eq!(lines(shadowing.non_simple_lets("b")), [11]);
+    assert_eq!(lines(shadowing.non_lets("b")), [12]);
+    assert_eq!(lines(shadowing.non_lets("c")), [13, 14]);
+    assert!(shadowing.rebinds("d"));
+    assert!(!shadowing.rebinds("e"), "a plain `let` is not a rebinding");
+    assert!(!shadowing.rebinds("rows"), "a loop's source is only read");
+}
+
+#[test]
+fn offset_positions_answer_any_order_of_offsets() {
+    let text = "a\n  bc\nd";
+    let mut positions = OffsetPositions::new(text, 5);
+    let place = |position: SourcePosition| (position.line, position.column);
+    assert_eq!(place(positions.at(7)), (7, 0));
+    assert_eq!(place(positions.at(5)), (6, 1));
+    assert_eq!(place(positions.at(0)), (5, 0));
+    assert_eq!(place(positions.at(99)), (7, 1));
 }

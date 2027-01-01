@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::perl"))]
 //! Focused controls for Perl v2 row-local miss mapping (#5562).
 
 use super::tests::{

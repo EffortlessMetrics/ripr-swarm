@@ -10,10 +10,13 @@
 The Slice B contract below first said a cancelled attempt is never committed.
 That was wrong: the server runs a refresh attempt to a terminal state and
 commits it when it finishes even when the client cancelled the MCP request
-(#5254 item 2, pinned by
-`refresh_limitations_distinguish_cancel_commit_from_teardown_abandon`). Only
+(#5254 item 2, pinned then by the test
+`refresh_limitations_distinguish_cancel_commit_from_teardown_abandon`, which
+no longer exists under that name). Only
 transport teardown abandons an attempt before it commits; a superseded attempt
 is never committed. The bullet below now states the corrected contract.
+#18022 later made cancellation abort the analysis, so a cancelled attempt is
+again never committed; the bullet below states the shipped contract.
 
 ## Context
 
@@ -193,10 +196,11 @@ shared RIPR authority:
   model-provider authority as none.
 - The session keeps one in-memory completed snapshot (content-addressed
   `snapshot:sha256:` identity over the typed `AnalysisOutcome` and the
-  canonical item identities). A cancelled attempt still commits as a
-  completed snapshot when it finishes and only transport teardown abandons
-  one before it commits, while a superseded attempt is never committed; a
-  failed attempt never replaces the last-known-good snapshot.
+  canonical item identities). A cancelled attempt (`notifications/cancelled`
+  for the running refresh, or stdin EOF during it) is aborted through the
+  bounded cancellation a termination signal uses, settles as failed and
+  commits nothing, and a superseded attempt is never committed either; a
+  failed attempt never replaces the last-known-good snapshot (#18022).
 - `ripr_list_gaps` serves the snapshot's stored shared diagnostic-budget
   selection (`lsp::diagnostic_budget`); the adapter never re-ranks and
   discloses every omitted identity and reason.

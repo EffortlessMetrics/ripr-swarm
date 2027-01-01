@@ -205,6 +205,7 @@
       "recommended_next_step": "",
       "suggested_next_action": "",
       "language": "rust",
+      "base_line": 4,
       "source_currentness": "base_deleted"
     }
   ]

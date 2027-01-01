@@ -1,0 +1,44 @@
+{
+  "case_id": "py-route-client-decorated-fixture",
+  "subject_id": "authored-py-pytest-route-client-patches",
+  "diff": "cases/py-route-client-decorated-fixture.diff",
+  "anchor": {
+    "file": "routeclients/stock.py",
+    "line": 8
+  },
+  "edit_kind": "behavior_change",
+  "behavior_family": "value_return",
+  "test_shape": "pytest_client_fixture_replaced_by_a_second_decorator",
+  "hard_case": "the conftest's client fixture body builds a client over the route's own app, but a second decorator replaces the registered value with a canned stub",
+  "truth": {
+    "state": "not_discriminated",
+    "method": "runtime_mutant_kill",
+    "test_command": "python -m pytest -q -p no:cacheprovider",
+    "toolchain": "Python 3.13.18, pytest 9.2.0, x86_64-linux",
+    "mutants": [
+      {
+        "replacement": "return {\"left\": 6}",
+        "mutated_line": null,
+        "outcome": "tests_passed",
+        "failing_test": null,
+        "equivalence_review": "not equivalent: the stock count changes, but the canned client never calls the route"
+      }
+    ]
+  },
+  "expected": {
+    "ideal_verdict": "gap",
+    "acceptable_verdicts": [
+      "gap",
+      "limited"
+    ]
+  },
+  "reasoning": "`tests/decorated/conftest.py` defines `client` as `return TestClient(app)` over `routeclients.stock.app`, the route owner's own application, but `@canned` sits under `@pytest.fixture` and replaces the registered value with a `Canned` stub whose `json()` always returns `{\"left\": 5}`. The exact assertion therefore never reads the route: the edit and the mutant both pass. Before #19385 the fixture body alone identified the application, so the relation kept its strong oracle and the finding read `weakly_exposed` with a repair card asking for a tighter pin. A fixture with a second decorator now leaves the application unidentified, so no oracle credit or card follows. The truth table allows either `gap` or `limited` for an undiscriminated edit. The row's job is to fail as `false_exposed` if route-response credit (#14149) ever promotes this patched client to `exposed`.",
+  "labeling_observation": {
+    "ripr_commit": "6a6017da",
+    "full_checkout_verdict": "limited",
+    "full_checkout_classifications": [
+      "static_unknown"
+    ],
+    "excerpt_parity": "matched"
+  }
+}

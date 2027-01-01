@@ -270,7 +270,10 @@ Promotion attempted by config only:
 
 ## Test Mapping
 
-Follow-up implementation should cover:
+- `crates/ripr/src/output/policy_readiness/tests.rs::preview_language_without_status_is_warning_not_gate_eligibility`
+- `crates/ripr/src/output/policy_operations/tests.rs::policy_operations_preview_boundary_violation_blocks_stricter_modes`
+
+The original coverage plan called for the following checks.
 
 - policy readiness fixtures with preview findings present and zero default
   gate/RIPR Zero/calibrated-confidence eligibility;

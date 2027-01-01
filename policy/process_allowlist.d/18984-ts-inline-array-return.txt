@@ -1,0 +1,1 @@
+crates/ripr/tests/typescript_inline_array_return.rs|Command::new|1|typescript-preview|#18984 runs the worktree-built ripr CLI on temporary TypeScript guarded-return fixtures without a shell, network access or changes to user repositories.

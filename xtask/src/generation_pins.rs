@@ -51,12 +51,13 @@ struct GenerationPin {
     constant: &'static str,
 }
 
-/// The ten cache-invalidation generation constants observed at
+/// The nine cache-invalidation generation constants observed at
 /// `origin/main` (re-verified 2026-11-02 at `be9d00de2d`: main had moved from
 /// the research snapshot 1.137/0.139/1.52 to 1.142/0.144/1.54 — the exact
-/// churn this gate exists to serialize). The compact and sharded classified
-/// seam constants are one allocation unit (they move in lockstep as the
-/// "0.x" family) but stay separate rows so a drifted lockstep is visible.
+/// churn this gate exists to serialize). Full and sharded classified seam
+/// constants are one allocation unit (they move in lockstep as the "0.x"
+/// family) but stay separate rows so a drifted lockstep is visible. The retired
+/// compact classified family is not pinned (#19764).
 const GENERATION_PINS: &[GenerationPin] = &[
     GenerationPin {
         family: "classified_seam_cache",
@@ -67,11 +68,6 @@ const GENERATION_PINS: &[GenerationPin] = &[
         family: "sharded_classified_seam_cache",
         defining_file: "crates/ripr/src/analysis/seam_cache.rs",
         constant: "SHARDED_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION",
-    },
-    GenerationPin {
-        family: "compact_classified_seam_cache",
-        defining_file: "crates/ripr/src/analysis/seam_cache.rs",
-        constant: "COMPACT_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION",
     },
     GenerationPin {
         family: "count_cache",
@@ -123,12 +119,14 @@ const CONSUMER_CHECKLIST: &[&str] = &[
     "Consumer checklist (refresh every consumer of a bumped family in the same PR):",
     "- literal pin tests: `schema_versions_pin_the_role_composition_generation` and",
     "  `file_fact_generation_before_property_quarantine_is_a_miss` in",
-    "  crates/ripr/src/analysis/seam_cache.rs; `schema_version_pins_ast_probe_shape_facts` in",
-    "  crates/ripr/src/analysis/language/typescript/fact_store.rs",
+    "  crates/ripr/src/analysis/seam_cache/tests.rs; `schema_version_pins_ast_probe_shape_facts` in",
+    "  crates/ripr/src/analysis/language/typescript/fact_store/tests.rs",
     "- the two independent CURRENT_CORPUS_CACHE_SCHEMA_VERSION copies:",
     "  xtask/src/tests/rust_corpus_projection.rs and",
     "  crates/ripr/tests/lsp_lifecycle/gap_corpus_currentness.rs",
     "- docs/OUTPUT_SCHEMA.md worked examples carrying the current value",
+    "- file_fact_cache: the `repo-file-facts/<version>` blocker paths in",
+    "  crates/ripr/tests/cache_clear_safety.rs (a stale path stops blocking the layer)",
     "- boundary_gap expected JSON fixtures carrying the current value",
     "  (fixtures/boundary_gap/expected/**); historical fixture values are never bumped",
     "Then run `cargo xtask check-generation-pins`; the hosted rust-gates lane enforces the",
@@ -1578,14 +1576,15 @@ mod tests {
         assert!(
             checklist.contains("xtask/src/tests/rust_corpus_projection.rs")
                 && checklist.contains("crates/ripr/tests/lsp_lifecycle/gap_corpus_currentness.rs")
-                && checklist.contains("docs/OUTPUT_SCHEMA.md"),
+                && checklist.contains("docs/OUTPUT_SCHEMA.md")
+                && checklist.contains("crates/ripr/tests/cache_clear_safety.rs"),
             "the checklist must name the two independent literal copies and the schema doc"
         );
     }
 
     #[test]
     fn registry_has_ten_unique_families() {
-        assert_eq!(GENERATION_PINS.len(), 10);
+        assert_eq!(GENERATION_PINS.len(), 9);
         let mut seen = std::collections::BTreeSet::new();
         for pin in GENERATION_PINS {
             assert!(seen.insert(pin.family), "duplicate family `{}`", pin.family);

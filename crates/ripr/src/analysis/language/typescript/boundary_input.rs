@@ -45,6 +45,11 @@ pub(crate) const TYPESCRIPT_BOUNDARY_INPUT_PREFIX: &str = "typescript_boundary_i
 /// (#4759), consumed by the same projection.
 pub(crate) const TYPESCRIPT_BOUNDARY_PARAMETERS_PREFIX: &str = "typescript_boundary_parameters: ";
 
+/// Evidence prefix for a changed comparison of an owner parameter with
+/// `null`, `undefined`, `true` or `false` (#21888), consumed by the same
+/// projection.
+pub(crate) const TYPESCRIPT_BOUNDARY_KEYWORD_PREFIX: &str = "typescript_boundary_keyword: ";
+
 /// The statically derived call input that hits a changed predicate boundary.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct TypeScriptBoundaryInput {
@@ -160,7 +165,8 @@ pub(crate) fn ts_boundary_fact_for_change(
         return None;
     }
     let root = workspace_root?;
-    let source = std::fs::read_to_string(root.join(&owner.file)).ok()?;
+    let source =
+        super::bounded_read::normalize_crlf(super::read_source_text(&root.join(&owner.file))?);
     ts_boundary_fact_in_source(&source, line, line_text, owner)
 }
 
@@ -295,6 +301,138 @@ pub(crate) fn ts_boundary_parameters_in_source(
     })
 }
 
+/// The evidence line for an edit that only puts a keyword in the place of one
+/// strictly compared literal (`value === "a"` to `value === null`), where the
+/// other side is a read-only owner parameter and `discriminator` is the missing
+/// check. A call then tells the versions apart only through an argument equal
+/// to one of the two values, so the projection can refuse any other. An edit
+/// of the operator, or of anything else on the line, gives no fact.
+pub(crate) fn ts_boundary_keyword_in_source(
+    source: &str,
+    line: usize,
+    line_text: &str,
+    old_line_text: &str,
+    discriminator: &str,
+    owner: &TypeScriptOwner,
+) -> Option<String> {
+    let (index, parameter, keyword) = keyword_comparison(discriminator, owner)?;
+    let replaced = replaced_operand(old_line_text, line_text, parameter, keyword)?;
+    // The tree under `--root` may not be the diff's post-image.
+    if source.lines().nth(line.checked_sub(1)?)?.trim() != line_text.trim() {
+        return None;
+    }
+    let request = ModuleRequest {
+        parameters: vec![parameter.to_string()],
+        owner_start_line: owner.start_line,
+        owner_end_line: owner.end_line,
+        constant: None,
+        changed_line: line,
+        changed_text: line_text.to_string(),
+    };
+    module_reads(owner, source, request, false)?;
+    Some(format!(
+        "{TYPESCRIPT_BOUNDARY_KEYWORD_PREFIX}parameter={parameter};index={index};operand={keyword};replaced={replaced}"
+    ))
+}
+
+/// The parameter's position, its name and the keyword of `value == null`.
+fn keyword_comparison<'d>(
+    discriminator: &'d str,
+    owner: &TypeScriptOwner,
+) -> Option<(usize, &'d str, &'d str)> {
+    let (left, right) = discriminator.split_once(" == ")?;
+    let (left, right) = (left.trim(), right.trim());
+    // `params` is recorded only for a fixed positional signature.
+    owner.arity?;
+    let (parameter, keyword) = match (is_keyword_value(left), is_keyword_value(right)) {
+        (false, true) => (left, right),
+        (true, false) => (right, left),
+        _ => return None,
+    };
+    let index = owner.params.iter().position(|param| param == parameter)?;
+    Some((index, parameter, keyword))
+}
+
+fn is_keyword_value(operand: &str) -> bool {
+    matches!(operand, "null" | "undefined" | "true" | "false")
+}
+
+/// The literal that stood where `new` has `keyword`, when that is the only
+/// difference between the lines and `parameter` is strictly compared with it.
+fn replaced_operand<'o>(
+    old: &'o str,
+    new: &str,
+    parameter: &str,
+    keyword: &str,
+) -> Option<&'o str> {
+    let operators = ["===", "!=="];
+    new.match_indices(keyword).find_map(|(at, _)| {
+        let (before, after) = (&new[..at], &new[at + keyword.len()..]);
+        // `true` in `true_value` is no keyword.
+        if before.ends_with(is_name_char) || after.starts_with(is_name_char) {
+            return None;
+        }
+        let replaced = old.strip_prefix(before)?.strip_suffix(after)?;
+        let whole = |text: &str| {
+            text.strip_suffix(parameter)
+                .is_some_and(|rest| !rest.ends_with(|c: char| is_name_char(c) || c == '.'))
+        };
+        let compared = operators.iter().any(|operator| {
+            before
+                .trim_end()
+                .strip_suffix(operator)
+                .is_some_and(|rest| whole(rest.trim_end()))
+                || after
+                    .trim_start()
+                    .strip_prefix(operator)
+                    .and_then(|rest| rest.trim_start().strip_prefix(parameter))
+                    .is_some_and(|rest| {
+                        !rest.starts_with(|c: char| is_name_char(c) || matches!(c, '.' | '[' | '('))
+                    })
+        });
+        (compared && is_primitive_literal(replaced)).then_some(replaced)
+    })
+}
+
+fn is_name_char(c: char) -> bool {
+    c.is_alphanumeric() || matches!(c, '_' | '$')
+}
+
+/// One keyword value, plain integer or quoted text without an escape.
+fn is_primitive_literal(text: &str) -> bool {
+    let quoted = |quote: char| {
+        text.strip_prefix(quote)
+            .and_then(|rest| rest.strip_suffix(quote))
+            .is_some_and(|inner| !inner.contains([quote, '\\']))
+    };
+    is_keyword_value(text) || integer_literal(text).is_some() || quoted('"') || quoted('\'')
+}
+
+/// [`ts_boundary_keyword_in_source`], read from the owner's module through the
+/// workspace root.
+pub(crate) fn ts_boundary_keyword_for_change(
+    line: usize,
+    line_text: &str,
+    old_line_text: &str,
+    discriminator: &str,
+    owner: &TypeScriptOwner,
+    workspace_root: Option<&Path>,
+) -> Option<String> {
+    // Do not read the module for a comparison without a keyword.
+    keyword_comparison(discriminator, owner)?;
+    let source = super::bounded_read::normalize_crlf(super::read_source_text(
+        &workspace_root?.join(&owner.file),
+    )?);
+    ts_boundary_keyword_in_source(
+        &source,
+        line,
+        line_text,
+        old_line_text,
+        discriminator,
+        owner,
+    )
+}
+
 /// Run the module rules for `request` on the owner's module token stream.
 /// `None` when any rule fails; otherwise the resolved constant value, if the
 /// request names a constant.
@@ -302,6 +440,17 @@ fn module_admits(
     owner: &TypeScriptOwner,
     source: &str,
     request: ModuleRequest,
+) -> Option<Option<i64>> {
+    module_reads(owner, source, request, true)
+}
+
+/// [`module_admits`], where `every_call` also asks that the changed line runs
+/// on every call.
+fn module_reads(
+    owner: &TypeScriptOwner,
+    source: &str,
+    request: ModuleRequest,
+    every_call: bool,
 ) -> Option<Option<i64>> {
     let file = owner.file.clone();
     let owned_source = source.to_string();
@@ -335,7 +484,7 @@ fn module_admits(
             .parameters
             .iter()
             .all(|parameter| parameter_is_read_only(source, &tokens, &request, parameter))
-            && changed_line_runs_on_every_call(source, &tokens, &request))
+            && (!every_call || changed_line_runs_on_every_call(source, &tokens, &request)))
         .then_some(constant)
     })
     .ok()?
@@ -350,8 +499,9 @@ const LINE_PUNCTUATORS: &[&str] = &[
 
 /// Split a changed line into identifier/number words and punctuators.
 /// Whitespace is dropped; `.` stays its own punctuator so a member read
-/// (`order.amount`) never passes for the bare parameter.
-fn line_tokens(line: &str) -> Vec<&str> {
+/// (`order.amount`) never passes for the bare parameter. A unary minus before
+/// an unsigned integer (`n < -1`) is kept on the literal token.
+fn line_tokens(line: &str) -> Vec<String> {
     let mut tokens = Vec::new();
     let mut rest = line;
     while let Some(ch) = rest.chars().next() {
@@ -361,7 +511,7 @@ fn line_tokens(line: &str) -> Vec<&str> {
         }
         let word_len = rest
             .char_indices()
-            .find(|(_, ch)| !(ch.is_alphanumeric() || *ch == '_' || *ch == '$'))
+            .find(|(_, ch)| !(crate::analysis::is_name_letter(ch) || *ch == '_' || *ch == '$'))
             .map_or(rest.len(), |(at, _)| at);
         let len = if word_len > 0 {
             word_len
@@ -371,19 +521,58 @@ fn line_tokens(line: &str) -> Vec<&str> {
                 .find(|punct| rest.starts_with(**punct))
                 .map_or(ch.len_utf8(), |punct| punct.len())
         };
-        tokens.push(&rest[..len]);
+        tokens.push(rest[..len].to_string());
         rest = &rest[len..];
     }
+    merge_unary_minus_integer_tokens(&mut tokens);
     tokens
 }
 
+fn is_unsigned_decimal_token(token: &str) -> bool {
+    !token.is_empty()
+        && token.starts_with(|ch: char| ch.is_ascii_digit())
+        && token.chars().all(|ch| ch.is_ascii_digit() || ch == '_')
+}
+
+/// Whether `tokens[minus_at] == "-"` is a sign on the following digits, not
+/// subtraction from the previous token (`amount - OFFSET`).
+fn unary_minus_may_prefix(tokens: &[String], minus_at: usize) -> bool {
+    if minus_at == 0 {
+        return true;
+    }
+    const UNARY_MINUS_AFTER: &[&str] = &[
+        "(", ",", "?", ":", ";", "{", "[", "return", "&&", "||", "??", "===", "!==", "==", "!=",
+        ">=", "<=", ">", "<", "+", "*", "/", "%", "=", "=>", "!", "~",
+    ];
+    UNARY_MINUS_AFTER.contains(&tokens[minus_at - 1].as_str())
+}
+
+fn merge_unary_minus_integer_tokens(tokens: &mut Vec<String>) {
+    let mut merged = Vec::with_capacity(tokens.len());
+    let mut index = 0;
+    while index < tokens.len() {
+        if tokens[index] == "-"
+            && index + 1 < tokens.len()
+            && is_unsigned_decimal_token(&tokens[index + 1])
+            && unary_minus_may_prefix(tokens, index)
+        {
+            merged.push(format!("-{}", tokens[index + 1]));
+            index += 2;
+        } else {
+            merged.push(tokens[index].clone());
+            index += 1;
+        }
+    }
+    *tokens = merged;
+}
+
 /// Whether the changed line compares `parameter` and `operand` as the whole
-/// operands of one relational or equality operator. Arithmetic, a sign, a
-/// member access, or a chained comparison on either side
-/// (`OFFSET + amount >= LIMIT`, `amount >= LIMIT + 1`, `amount >= -5`,
-/// `2 * amount > LIMIT`) moves the real boundary away from the operand's
-/// value, so the derivation fails closed. So does a side at the start or end
-/// of the line, since the expression may continue across a line break.
+/// operands of one relational or equality operator. Arithmetic, a member
+/// access, or a chained comparison on either side (`OFFSET + amount >= LIMIT`,
+/// `amount >= LIMIT + 1`, `2 * amount > LIMIT`) moves the real boundary away
+/// from the operand's value, so the derivation fails closed. So does a side at
+/// the start or end of the line, since the expression may continue across a
+/// line break.
 pub(super) fn comparison_has_whole_sides(line: &str, parameter: &str, operand: &str) -> bool {
     const COMPARISONS: &[&str] = &["===", "!==", "==", "!=", ">=", "<=", ">", "<"];
     const BEFORE: &[&str] = &[
@@ -401,7 +590,7 @@ pub(super) fn comparison_has_whole_sides(line: &str, parameter: &str, operand: &
     // the discriminator extraction cannot tell which one it paired.
     if tokens
         .iter()
-        .filter(|token| COMPARISONS.contains(*token))
+        .filter(|token| COMPARISONS.contains(&token.as_str()))
         .count()
         != 1
     {
@@ -409,29 +598,32 @@ pub(super) fn comparison_has_whole_sides(line: &str, parameter: &str, operand: &
     }
     let mut found = 0usize;
     for (at, token) in tokens.iter().enumerate() {
-        if !COMPARISONS.contains(token) || at == 0 {
+        if !COMPARISONS.contains(&token.as_str()) || at == 0 {
             continue;
         }
         let (Some(left), Some(right)) = (tokens.get(at - 1), tokens.get(at + 1)) else {
             continue;
         };
         let pair =
-            (*left == parameter && *right == operand) || (*left == operand && *right == parameter);
+            (left == parameter && right == operand) || (left == operand && right == parameter);
         if !pair {
             continue;
         }
         // Both edges must be visible on the changed line: a side that starts
         // or ends the line may continue on a neighbouring line
         // (`if (amount >= LIMIT` / `+ 1) {`), which this line cannot show.
-        let before_ok = at >= 2 && BEFORE.contains(&tokens[at - 2]);
-        let after_ok = tokens.get(at + 2).is_some_and(|next| AFTER.contains(next));
+        let before_ok = at >= 2 && BEFORE.contains(&tokens[at - 2].as_str());
+        let after_ok = tokens
+            .get(at + 2)
+            .is_some_and(|next| AFTER.contains(&next.as_str()));
         if !(before_ok && after_ok) {
             return false;
         }
         // The comparison must open the line's statement: anything else before
         // it (`ok || `, `c ? x : `, `if (skip) return 0;`, `else if (`, a
         // method or callback body) may skip evaluating it.
-        if !statement_opens_with_comparison(&tokens[..at - 1]) {
+        let prefix: Vec<&str> = tokens[..at - 1].iter().map(String::as_str).collect();
+        if !statement_opens_with_comparison(&prefix) {
             return false;
         }
         found += 1;
@@ -470,8 +662,9 @@ fn slashes_are_plain_division(line: &str) -> bool {
             let before = line[..at].trim_end();
             match before.chars().next_back() {
                 Some(')' | ']') => true,
-                Some(ch) if ch.is_alphanumeric() || ch == '_' || ch == '$' => {
-                    let is_word = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
+                Some(ch) if crate::analysis::is_name_letter(ch) || ch == '_' || ch == '$' => {
+                    let is_word =
+                        |c: char| crate::analysis::is_name_letter(c) || c == '_' || c == '$';
                     // `rfind` yields the separator's start byte; step over its
                     // whole UTF-8 width so a multibyte separator (`€`, `…`)
                     // cannot split a character.
@@ -492,10 +685,10 @@ fn slashes_are_plain_division(line: &str) -> bool {
 /// or `const|let|var NAME =`.
 fn statement_opens_with_comparison(prefix: &[&str]) -> bool {
     let is_name = |word: &str| {
-        word.starts_with(|ch: char| ch.is_ascii_alphabetic() || ch == '_' || ch == '$')
+        word.starts_with(|ch: char| ch.is_alphabetic() || ch == '_' || ch == '$')
             && word
                 .chars()
-                .all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '$')
+                .all(|ch| crate::analysis::is_name_letter(ch) || ch == '_' || ch == '$')
     };
     match prefix {
         ["if", "("] | ["return"] => true,
@@ -530,16 +723,21 @@ impl Tok {
     }
 }
 
-/// A plain decimal integer literal (`100`, `10_000`) as `i64`. Floats,
-/// exponents, bigints, radix prefixes, and signs are refused.
+/// A plain decimal integer literal (`100`, `10_000`, `-1`, `-0`) as `i64`.
+/// Floats, exponents, bigints, radix prefixes, unary `+`, and spaced signs
+/// (`- 1`) are refused.
 pub(super) fn integer_literal(raw: &str) -> Option<i64> {
     let raw = raw.trim();
-    if raw.is_empty()
-        || !raw.starts_with(|ch: char| ch.is_ascii_digit())
-        || !raw.chars().all(|ch| ch.is_ascii_digit() || ch == '_')
-        || raw.ends_with('_')
-        || raw.contains("__")
-        || (raw.len() > 1 && raw.starts_with('0'))
+    if raw.is_empty() || raw.starts_with('+') {
+        return None;
+    }
+    let unsigned = raw.strip_prefix('-').unwrap_or(raw);
+    if unsigned.is_empty()
+        || !unsigned.starts_with(|ch: char| ch.is_ascii_digit())
+        || !unsigned.chars().all(|ch| ch.is_ascii_digit() || ch == '_')
+        || unsigned.ends_with('_')
+        || unsigned.contains("__")
+        || (unsigned.len() > 1 && unsigned.starts_with('0'))
     {
         return None;
     }
@@ -587,6 +785,27 @@ fn resolve_module_constant(
     tokens: &[Tok],
     name: &str,
 ) -> Option<i64> {
+    resolve_module_constant_folding(body, source, tokens, name, None)
+}
+
+/// Longest chain of module constants one fold follows (`const h = m * 60`,
+/// `const m = s * 60`, ...). A longer or cyclic chain fails closed.
+const FOLD_DEPTH: u8 = 8;
+
+/// [`resolve_module_constant`] that, when `fold` is `Some(depth)`, also
+/// accepts an initializer built only from decimal integer literals, other
+/// module constants that resolve under these same rules, parentheses and the
+/// `*`, `+`, `-` operators (#15358). Every intermediate and the final value
+/// must be a non-negative safe integer, so an overflow, a negative result or
+/// any other operator, call, member read, cast or non-integer literal
+/// refuses.
+fn resolve_module_constant_folding(
+    body: &[Statement<'_>],
+    source: &str,
+    tokens: &[Tok],
+    name: &str,
+    fold: Option<u8>,
+) -> Option<i64> {
     if module_is_opaque(source, tokens) {
         return None;
     }
@@ -603,13 +822,10 @@ fn resolve_module_constant(
             if decl.kind != oxc_ast::ast::VariableDeclarationKind::Const || decl.declare {
                 return Some(None);
             }
-            let value = match &declarator.init {
-                Some(Expression::NumericLiteral(literal)) => literal
-                    .raw
-                    .as_ref()
-                    .and_then(|raw| integer_literal(raw.as_str())),
-                _ => None,
-            };
+            let value = declarator
+                .init
+                .as_ref()
+                .and_then(|init| fold_initializer(init, body, source, tokens, fold));
             Some(value.map(|value| (id.span.start as usize, value)))
         };
         let found = match statement {
@@ -664,6 +880,85 @@ fn resolve_module_constant(
         }
     }
     Some(value)
+}
+
+/// The value of a constant initializer: a decimal integer literal, or (only
+/// when `fold` is `Some`) literals, module constants and `*`/`+`/`-` joined by
+/// parentheses, every step a non-negative safe integer.
+fn fold_initializer(
+    expression: &Expression<'_>,
+    body: &[Statement<'_>],
+    source: &str,
+    tokens: &[Tok],
+    fold: Option<u8>,
+) -> Option<i64> {
+    if let Expression::NumericLiteral(literal) = expression {
+        let value = literal
+            .raw
+            .as_ref()
+            .and_then(|raw| integer_literal(raw.as_str()))?;
+        return (fold.is_none() || is_safe_number_integer(value)).then_some(value);
+    }
+    let depth = fold?;
+    let value = match expression {
+        Expression::ParenthesizedExpression(inner) => {
+            fold_initializer(&inner.expression, body, source, tokens, fold)?
+        }
+        Expression::Identifier(reference) => {
+            let remaining = depth.checked_sub(1)?;
+            resolve_module_constant_folding(
+                body,
+                source,
+                tokens,
+                reference.name.as_str(),
+                Some(remaining),
+            )?
+        }
+        Expression::BinaryExpression(binary) => {
+            let left = fold_initializer(&binary.left, body, source, tokens, fold)?;
+            let right = fold_initializer(&binary.right, body, source, tokens, fold)?;
+            match binary.operator {
+                oxc_ast::ast::BinaryOperator::Multiplication => left.checked_mul(right)?,
+                oxc_ast::ast::BinaryOperator::Addition => left.checked_add(right)?,
+                oxc_ast::ast::BinaryOperator::Subtraction => left.checked_sub(right)?,
+                _ => return None,
+            }
+        }
+        _ => return None,
+    };
+    (value >= 0 && is_safe_number_integer(value)).then_some(value)
+}
+
+/// The value of `name` in the module text `source` of `file` when it is a
+/// single immutable module `const` whose initializer folds from literals and
+/// other such constants (#15358): the [`ts_module_integer_constant`] rules
+/// plus `*`, `+`, `-` and parentheses. `None` for anything else.
+pub(super) fn ts_module_folded_integer_constant(
+    file: &Path,
+    source: &str,
+    name: &str,
+) -> Option<i64> {
+    let name = name.to_string();
+    parse_on_worker(file, source, move |file, source, allocator| {
+        let ret = Parser::new(allocator, source, source_type_for(file))
+            .with_config(TokensParserConfig)
+            .parse();
+        if ret.panicked || !ret.errors.is_empty() {
+            return None;
+        }
+        let tokens: Vec<Tok> = ret
+            .tokens
+            .iter()
+            .map(|token| Tok {
+                kind: token.kind(),
+                start: token.start() as usize,
+                end: token.end() as usize,
+                escaped: token.escaped(),
+            })
+            .collect();
+        resolve_module_constant_folding(&ret.program.body, source, &tokens, &name, Some(FOLD_DEPTH))
+    })
+    .ok()?
 }
 
 /// `eval`, `with`, or an escaped identifier anywhere in the module can bind
@@ -737,6 +1032,14 @@ fn parameter_is_read_only(
             continue;
         }
         if !occurrence_is_plain_read(source, tokens, at) {
+            return false;
+        }
+        let start = tokens[at].start;
+        let end = tokens[at].end;
+        if super::wrapped_identifier_write::wrapped_identifier_write(
+            source[..start].trim_end(),
+            source[end..].trim_start(),
+        ) {
             return false;
         }
     }
@@ -1034,7 +1337,21 @@ fn is_call_argument(source: &str, tokens: &[Tok], at: usize) -> bool {
         return false;
     };
     let callee_ok = match callee.kind {
-        Kind::RParen | Kind::RBrack => true,
+        // `pick((NAME))`: a group that is itself a whole argument of a call
+        // only groups its name. Nothing binds inside a parenthesized
+        // argument, and the outer group must still pass this same check.
+        Kind::LParen | Kind::Comma => {
+            return matching_close(tokens, open).is_some_and(|close| {
+                matches!(
+                    tokens.get(close + 1).map(|token| token.kind),
+                    Some(Kind::RParen | Kind::Comma)
+                )
+            }) && is_call_argument(source, tokens, open);
+        }
+        // `pick<number>(NAME)` (#18650): the type-argument list closes on
+        // `>` (or `>>` / `>>>` when lists nest). Nothing declares through
+        // `> (`, and in `a > (NAME)` the name is a read either way.
+        Kind::RParen | Kind::RBrack | Kind::RAngle | Kind::ShiftRight | Kind::ShiftRight3 => true,
         Kind::Ident => {
             // `function name(...)`, `get name(...)`, `async name(...)`, and a
             // generator `*name(...)` declare, they do not call.

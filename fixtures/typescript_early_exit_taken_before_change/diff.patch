@@ -1,0 +1,11 @@
+diff --git a/src/tier.ts b/src/tier.ts
+index 8c61caa..9a6528a 100644
+--- a/src/tier.ts
++++ b/src/tier.ts
+@@ -2,5 +2,5 @@ export function tier(p: number): string {
+   if (p < 10) {
+     return "base" + p;
+   }
+-  return "big" + p;
++  return "BIG" + p;
+ }

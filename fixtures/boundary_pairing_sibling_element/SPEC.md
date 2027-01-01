@@ -27,7 +27,9 @@ The public diff analysis examines the predicate on `src/lib.rs` line 3.
 ## Then
 
 The predicate is `weakly_exposed`, with `same_test_pairing_missing` and
-confidence 0.92. The honesty corpus independently prohibits `exposed`.
+confidence 0.92. The `return_value` finding on that line is `weakly_exposed`
+too: the far-input return pin cannot pair with the sibling's boundary
+assertion (#16114). The honesty corpus independently prohibits `exposed`.
 The integration control importing `a::gate` remains `exposed` and its
 runtime assertion detects the changed element result.
 

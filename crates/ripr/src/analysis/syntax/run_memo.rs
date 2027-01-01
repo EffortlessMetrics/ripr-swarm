@@ -10,11 +10,23 @@
 //!
 //! The memo is thread-local: a caller opts in on its own thread with
 //! [`enter`]. The analysis thread enters one, and each parallel classification
-//! worker enters its own (rayon `map_init` in the Rust language analysis), so
+//! worker holds its own for the whole pass (the Rust language analysis), so
 //! workers memoize independently and never share entries. A thread without a
 //! scope (tests, other analyses) computes every product directly, exactly as
-//! before. Nothing outlives the outermost scope, so no product can be served
-//! for content that changed between runs.
+//! before. In a one-shot command nothing outlives the outermost scope, so no
+//! product can be served for content that changed between runs.
+//!
+//! A long-lived server (`ripr lsp`) runs every refresh on one thread and
+//! builds the same indexes again on every save, almost all of it over
+//! unchanged text. It opts in to keeping, between scopes, the products whose
+//! answer is a function of exactly their key ([`Product::pure_in_its_key`]):
+//! the key digests the whole text, so a changed file asks under another key
+//! and an unchanged one gets the answer a fresh run would compute (#13754).
+//! A product that reads anything its key does not hold is still dropped at
+//! the end of every outermost scope, and a kept entry that no recent scope
+//! used is dropped too, so what a thread keeps follows its working set.
+//! Only a thread that lives across runs keeps anything: the server's
+//! analysis thread does, the classification workers of one pass do not.
 
 use sha2::{Digest, Sha256};
 use std::any::Any;
@@ -31,6 +43,7 @@ pub(crate) enum Product {
     FunctionOracles,
     ForeignEntryImport,
     SourceNamings,
+    ReachImportNames,
     CallMakingClosure,
     OwnerItemScan,
     ModuleScopes,
@@ -38,16 +51,50 @@ pub(crate) enum Product {
     InvokedCallbackParams,
     ReceiverLetBindings,
     MacroSites,
+    ClosedLocalMacros,
     DeclaredValueNames,
     IncludeDirectives,
     EmbedFileScan,
     StrippedFileImports,
     ItemSyntax,
+    TypeNameBindings,
     FnCfgGates,
     LocalMacroCalls,
     CfgGatesOfFn,
     OwnerFoldPlan,
     OwnerBranchIndex,
+    LocalAssertionPins,
+    ModuleDeclarationGate,
+    OwnerMatchArms,
+    /// Whole-body `match` layout for arm selection (#20763).
+    OwnerMatchLayout,
+    ClosedOwnerRead,
+    ExitRecordTypes,
+    ScalarReturnExits,
+    ReturnsLeaveTheFunction,
+    ModuleStaticsByFn,
+    /// The statements a `cfg` gates inside one function (#8629).
+    CfgGatedStatements,
+    /// Keyed by the names of the helper's nested functions (#8629).
+    InertNestedFns,
+    /// Whether a helper defers code past the await that runs it (#8629).
+    HelperDefersCode,
+    /// Keyed by the helper's name beside the test's text (#8629).
+    AwaitedMentions,
+    /// The parameters a helper may call as opaque values (#8629).
+    OpaqueCallableParams,
+    /// Keyed by the helper's called parameters (#8629).
+    LendableNames,
+    /// Keyed by the declaring file's directories beside its source (#20592).
+    LibraryModulePaths,
+    /// Whether source text may splice items the scan does not read (#22322).
+    SourceMaySpliceItems,
+    /// Not a syntax product: the workspace `cargo metadata` probe, keyed by
+    /// the workspace root (#18102).
+    CargoMetadataProbe,
+    /// Workspace discovery walk-prune rules (`git status` ignored prefixes),
+    /// keyed by the workspace root (#20757).
+    WalkPruneRules,
 }
 
 impl Product {
@@ -58,6 +105,7 @@ impl Product {
             Self::FunctionOracles => "function_oracles",
             Self::ForeignEntryImport => "foreign_entry_import",
             Self::SourceNamings => "source_namings",
+            Self::ReachImportNames => "reach_import_names",
             Self::CallMakingClosure => "call_making_closure",
             Self::OwnerItemScan => "owner_item_scan",
             Self::ModuleScopes => "module_scopes",
@@ -65,18 +113,150 @@ impl Product {
             Self::InvokedCallbackParams => "invoked_callback_params",
             Self::ReceiverLetBindings => "receiver_let_bindings",
             Self::MacroSites => "macro_sites",
+            Self::ClosedLocalMacros => "closed_local_macros",
             Self::DeclaredValueNames => "declared_value_names",
             Self::IncludeDirectives => "include_directives",
             Self::EmbedFileScan => "embed_file_scan",
             Self::StrippedFileImports => "stripped_file_imports",
             Self::ItemSyntax => "item_syntax",
+            Self::TypeNameBindings => "type_name_bindings",
             Self::FnCfgGates => "fn_cfg_gates",
             Self::LocalMacroCalls => "local_macro_calls",
             Self::CfgGatesOfFn => "cfg_gates_of_fn",
             Self::OwnerFoldPlan => "owner_fold_plan",
             Self::OwnerBranchIndex => "owner_branch_index",
+            Self::LocalAssertionPins => "local_assertion_pins",
+            Self::ModuleDeclarationGate => "module_declaration_gate",
+            Self::OwnerMatchArms => "owner_match_arms",
+            Self::OwnerMatchLayout => "owner_match_layout",
+            Self::ClosedOwnerRead => "closed_owner_read",
+            Self::ExitRecordTypes => "exit_record_types",
+            Self::ScalarReturnExits => "scalar_return_exits",
+            Self::ReturnsLeaveTheFunction => "returns_leave_the_function",
+            Self::ModuleStaticsByFn => "module_statics_by_fn",
+            Self::CfgGatedStatements => "cfg_gated_statements",
+            Self::InertNestedFns => "inert_nested_fns",
+            Self::HelperDefersCode => "helper_defers_code",
+            Self::AwaitedMentions => "awaited_mentions",
+            Self::OpaqueCallableParams => "opaque_callable_params",
+            Self::LendableNames => "lendable_names",
+            Self::LibraryModulePaths => "library_module_paths",
+            Self::SourceMaySpliceItems => "source_may_splice_items",
+            Self::CargoMetadataProbe => "cargo_metadata_probe",
+            Self::WalkPruneRules => "walk_prune_rules",
         }
     }
+}
+
+impl Product {
+    /// Whether the product is a function of exactly its key (product,
+    /// discriminator, extra text, source text) and so may outlive one run in
+    /// a long-lived server. Only the products judged here are kept: a new
+    /// one is computed again in every run until it is added to the list.
+    ///
+    /// Not listed, because they read state outside their key:
+    /// - `CargoMetadataProbe` runs `cargo metadata` and reads manifests, the
+    ///   toolchain and the filesystem, and stores a failed state when the
+    ///   probe is cancelled.
+    /// - `ForeignEntryImport` has one question keyed by an index identity
+    ///   (addresses and a per-index revision) that a later run's index can
+    ///   repeat while holding other functions.
+    pub(crate) fn pure_in_its_key(self) -> bool {
+        matches!(
+            self,
+            Self::ExternalDocs
+                | Self::LocalTestMacros
+                | Self::FunctionOracles
+                | Self::SourceNamings
+                | Self::ReachImportNames
+                | Self::CallMakingClosure
+                | Self::OwnerItemScan
+                | Self::ModuleScopes
+                | Self::ClosureArgumentPositions
+                | Self::InvokedCallbackParams
+                | Self::ReceiverLetBindings
+                | Self::MacroSites
+                | Self::DeclaredValueNames
+                | Self::IncludeDirectives
+                | Self::EmbedFileScan
+                | Self::StrippedFileImports
+                | Self::ItemSyntax
+                | Self::TypeNameBindings
+                | Self::FnCfgGates
+                | Self::LocalMacroCalls
+                | Self::CfgGatesOfFn
+                | Self::OwnerFoldPlan
+                | Self::OwnerBranchIndex
+                | Self::LocalAssertionPins
+                | Self::ModuleDeclarationGate
+                | Self::OwnerMatchArms
+                | Self::OwnerMatchLayout
+                | Self::ClosedOwnerRead
+                | Self::ExitRecordTypes
+                | Self::ScalarReturnExits
+                | Self::ReturnsLeaveTheFunction
+                | Self::ModuleStaticsByFn
+                | Self::LibraryModulePaths
+                | Self::SourceMaySpliceItems
+        )
+    }
+}
+
+/// Outermost scopes an unused entry survives on a keeping thread. An edited
+/// file leaves the entries of its earlier text behind; nothing asks for them
+/// again, so they age out and what a thread keeps follows what its recent
+/// runs used. More than one scope, so one cancelled or narrower run does not
+/// drop what the next full run needs. Every dropped entry is computed again
+/// when asked.
+const KEPT_SCOPES: u64 = 4;
+
+/// Entries one thread keeps between scopes before it drops them all: a
+/// backstop behind the ageing, for a run that leaves an unusual number.
+const MAX_KEPT_ENTRIES: usize = 400_000;
+
+static KEEP_BETWEEN_RUNS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Keep the products that are pure in their key between scopes, on every
+/// thread, for the rest of this process. Called once by `ripr lsp` before it
+/// serves; one-shot commands never call it.
+pub(crate) fn keep_pure_products_between_runs() {
+    KEEP_BETWEEN_RUNS.store(true, std::sync::atomic::Ordering::Release);
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Set by [`with_pure_products_kept`]: this thread keeps products as an
+    /// enabled process would, and the entry limit it keeps them under.
+    static KEPT_ON_THIS_THREAD: std::cell::Cell<Option<usize>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// Run `work` with this thread keeping pure products between scopes, under
+/// `limit` entries, and drop what it kept afterwards.
+#[cfg(test)]
+pub(crate) fn with_pure_products_kept<T>(limit: usize, work: impl FnOnce() -> T) -> T {
+    let earlier = KEPT_ON_THIS_THREAD.with(|kept| kept.replace(Some(limit)));
+    let result = work();
+    KEPT_ON_THIS_THREAD.with(|kept| kept.set(earlier));
+    MEMO.with(|memo| {
+        let mut memo = memo.borrow_mut();
+        if memo.depth == 0 {
+            memo.entries.clear();
+        }
+    });
+    result
+}
+
+/// The entry limit this thread keeps pure products under between scopes;
+/// `None` when it keeps nothing.
+fn kept_entry_limit() -> Option<usize> {
+    #[cfg(test)]
+    if let Some(limit) = KEPT_ON_THIS_THREAD.with(std::cell::Cell::get) {
+        return Some(limit);
+    }
+    KEEP_BETWEEN_RUNS
+        .load(std::sync::atomic::Ordering::Acquire)
+        .then_some(MAX_KEPT_ENTRIES)
 }
 
 type Key = (Product, [u8; 32]);
@@ -127,7 +307,48 @@ fn record_memo_outcome(hit: bool) {
 #[derive(Default)]
 struct Memo {
     depth: usize,
-    entries: HashMap<Key, Rc<dyn Any>>,
+    entries: HashMap<Key, Entry>,
+    /// Outermost scopes this thread has ended: the clock a keeping thread
+    /// ages its entries by.
+    ended_scopes: u64,
+}
+
+struct Entry {
+    value: Rc<dyn Any>,
+    /// [`Memo::ended_scopes`] when the entry was last stored or served.
+    used: std::cell::Cell<u64>,
+}
+
+impl Memo {
+    fn recall(&self, key: &Key) -> Option<Rc<dyn Any>> {
+        let entry = self.entries.get(key)?;
+        entry.used.set(self.ended_scopes);
+        Some(Rc::clone(&entry.value))
+    }
+
+    fn store(&mut self, key: Key, value: Rc<dyn Any>) {
+        let used = std::cell::Cell::new(self.ended_scopes);
+        self.entries.insert(key, Entry { value, used });
+    }
+
+    /// End an outermost scope. A thread that keeps nothing drops every
+    /// entry. A keeping thread drops the products that read outside their
+    /// key, the entries no scope used among its last [`KEPT_SCOPES`], and
+    /// everything when more than `limit` entries are left.
+    fn end_outermost_scope(&mut self, limit: Option<usize>) {
+        let Some(limit) = limit else {
+            self.entries.clear();
+            return;
+        };
+        let ended = self.ended_scopes;
+        self.entries.retain(|(product, _), entry| {
+            product.pure_in_its_key() && ended.saturating_sub(entry.used.get()) < KEPT_SCOPES
+        });
+        if self.entries.len() > limit {
+            self.entries.clear();
+        }
+        self.ended_scopes = ended.saturating_add(1);
+    }
 }
 
 thread_local! {
@@ -136,12 +357,17 @@ thread_local! {
 
 /// Keeps the calling thread's memo alive. The outermost scope's drop clears
 /// every entry; a nested scope shares the outer scope's entries.
-#[must_use = "the memo is cleared when the scope is dropped"]
+#[must_use = "the scope ends, and a one-shot run's memo is cleared, when this is dropped"]
 pub(crate) struct RunMemoScope(());
 
 pub(crate) fn enter() -> RunMemoScope {
     MEMO.with(|memo| memo.borrow_mut().depth += 1);
     RunMemoScope(())
+}
+
+/// Whether the current thread is inside at least one [`enter`] scope.
+pub(crate) fn scope_active() -> bool {
+    MEMO.with(|memo| memo.borrow().depth > 0)
 }
 
 impl Drop for RunMemoScope {
@@ -150,9 +376,13 @@ impl Drop for RunMemoScope {
             let mut memo = memo.borrow_mut();
             memo.depth = memo.depth.saturating_sub(1);
             if memo.depth == 0 {
-                memo.entries.clear();
+                memo.end_outermost_scope(kept_entry_limit());
             }
         });
+        if !scope_active() {
+            crate::analysis::committed_source::clear_ignored_directory_prefix_command_cache();
+            crate::analysis::workspace::clear_command_walk_prune_cache();
+        }
     }
 }
 
@@ -196,7 +426,7 @@ pub(crate) fn memoize_with<T: Clone + 'static>(
     }
     let key = key(product, discriminator, extra, source);
     crate::analysis::probe_read_trace::memo(product.name(), &key.1);
-    let cached = MEMO.with(|memo| memo.borrow().entries.get(&key).cloned());
+    let cached = MEMO.with(|memo| memo.borrow().recall(&key));
     if let Some(value) = cached.as_ref().and_then(|value| value.downcast_ref::<T>()) {
         record_memo_outcome(true);
         return value.clone();
@@ -204,9 +434,7 @@ pub(crate) fn memoize_with<T: Clone + 'static>(
     record_memo_outcome(false);
     let value = compute();
     MEMO.with(|memo| {
-        memo.borrow_mut()
-            .entries
-            .insert(key, Rc::new(value.clone()));
+        memo.borrow_mut().store(key, Rc::new(value.clone()));
     });
     value
 }
@@ -295,10 +523,8 @@ pub(crate) fn memoize_many_with<T: Clone + Send + 'static>(
     let recall = |key: &Key| {
         MEMO.with(|memo| {
             memo.borrow()
-                .entries
-                .get(key)
-                .and_then(|value| value.downcast_ref::<T>())
-                .cloned()
+                .recall(key)
+                .and_then(|value| value.downcast_ref::<T>().cloned())
         })
     };
     let mut seen = std::collections::HashSet::new();
@@ -323,7 +549,7 @@ pub(crate) fn memoize_many_with<T: Clone + Send + 'static>(
     MEMO.with(|memo| {
         let mut memo = memo.borrow_mut();
         for (position, value) in missing.iter().zip(computed) {
-            memo.entries.insert(keys[*position], Rc::new(value));
+            memo.store(keys[*position], Rc::new(value));
         }
     });
     // Every key is stored now; a query repeated in `queries` reads the one
@@ -335,189 +561,4 @@ pub(crate) fn memoize_many_with<T: Clone + Send + 'static>(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{Product, enter, memoize};
-    use std::cell::Cell;
-
-    fn counted(calls: &Cell<usize>, product: Product, line: usize, source: &str) -> usize {
-        memoize(product, line, source, || {
-            calls.set(calls.get() + 1);
-            source.len() + line
-        })
-    }
-
-    #[test]
-    fn computes_every_call_outside_a_scope() {
-        let calls = Cell::new(0);
-        for _ in 0..3 {
-            assert_eq!(counted(&calls, Product::ExternalDocs, 0, "abc"), 3);
-        }
-        assert_eq!(calls.get(), 3, "no scope means no memo");
-    }
-
-    #[test]
-    fn computes_once_per_source_within_a_scope() {
-        let calls = Cell::new(0);
-        let _scope = enter();
-        for _ in 0..3 {
-            assert_eq!(counted(&calls, Product::ExternalDocs, 0, "abc"), 3);
-        }
-        assert_eq!(calls.get(), 1);
-        assert_eq!(counted(&calls, Product::ExternalDocs, 0, "abcd"), 4);
-        assert_eq!(calls.get(), 2, "different text is a different entry");
-    }
-
-    #[test]
-    fn product_and_discriminator_are_part_of_the_key() {
-        let calls = Cell::new(0);
-        let _scope = enter();
-        counted(&calls, Product::ExternalDocs, 0, "abc");
-        counted(&calls, Product::LocalTestMacros, 0, "abc");
-        assert_eq!(counted(&calls, Product::FunctionOracles, 7, "abc"), 10);
-        assert_eq!(counted(&calls, Product::FunctionOracles, 8, "abc"), 11);
-        assert_eq!(calls.get(), 4);
-    }
-
-    #[test]
-    fn the_outermost_scope_clears_the_memo() {
-        let calls = Cell::new(0);
-        {
-            let _outer = enter();
-            {
-                let _inner = enter();
-                counted(&calls, Product::ExternalDocs, 0, "abc");
-            }
-            counted(&calls, Product::ExternalDocs, 0, "abc");
-            assert_eq!(calls.get(), 1, "a nested scope shares the outer entries");
-        }
-        let _next = enter();
-        counted(&calls, Product::ExternalDocs, 0, "abc");
-        assert_eq!(calls.get(), 2, "a later scope starts empty");
-    }
-
-    #[test]
-    fn a_stored_value_of_another_type_is_recomputed() {
-        let _scope = enter();
-        let first: u8 = memoize(Product::ExternalDocs, 0, "abc", || 1u8);
-        let second: u16 = memoize(Product::ExternalDocs, 0, "abc", || 2u16);
-        assert_eq!((first, second), (1, 2));
-    }
-
-    #[test]
-    fn memoize_many_matches_serial_memoize_and_fills_the_scope() {
-        let calls = std::sync::atomic::AtomicUsize::new(0);
-        let compute = |source: &str| {
-            calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            source.len()
-        };
-        let sources = ["a", "bb", "a", "ccc"];
-        // No scope: every call computes, like `memoize`.
-        let unscoped = super::memoize_many(Product::ExternalDocs, &sources, compute);
-        assert_eq!(unscoped, vec![1, 2, 1, 3]);
-        assert_eq!(calls.swap(0, std::sync::atomic::Ordering::Relaxed), 4);
-        let _scope = enter();
-        let scoped = super::memoize_many(Product::ExternalDocs, &sources, compute);
-        assert_eq!(scoped, vec![1, 2, 1, 3]);
-        assert_eq!(
-            calls.swap(0, std::sync::atomic::Ordering::Relaxed),
-            3,
-            "a repeated text is computed once"
-        );
-        // The products now sit in this thread's scope for the serial path.
-        let serial = Cell::new(0);
-        assert_eq!(counted(&serial, Product::ExternalDocs, 0, "bb"), 2);
-        assert_eq!(serial.get(), 0, "the batch stored its products");
-        let again = super::memoize_many(Product::ExternalDocs, &sources, compute);
-        assert_eq!(again, vec![1, 2, 1, 3]);
-        assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 0);
-        // A different product is a different entry.
-        let other = super::memoize_many(Product::LocalTestMacros, &["a"], compute);
-        assert_eq!(other, vec![1]);
-        assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 1);
-    }
-
-    #[test]
-    fn memoize_many_computes_in_line_on_a_pool_worker_and_shares_keys() {
-        let pool = rayon::ThreadPoolBuilder::new().num_threads(2).build();
-        assert!(pool.is_ok(), "test pool must build");
-        let Ok(pool) = pool else {
-            return;
-        };
-        let sources = ["a", "bb", "a", "ccc"];
-        let (answers, stored_threads) = pool.install(|| {
-            let _scope = enter();
-            let caller = std::thread::current().id();
-            let threads = std::sync::Mutex::new(Vec::new());
-            let answers = super::memoize_many(Product::ExternalDocs, &sources, |source| {
-                if let Ok(mut seen) = threads.lock() {
-                    seen.push(std::thread::current().id());
-                }
-                source.len()
-            });
-            // The worker's own scope now serves the serial and the `""`-extra forms.
-            let serial = Cell::new(0);
-            assert_eq!(counted(&serial, Product::ExternalDocs, 0, "bb"), 2);
-            assert_eq!(serial.get(), 0, "the batch stored under the plain key");
-            let extra = super::memoize_with(Product::ExternalDocs, 0, "", "ccc", || 99usize);
-            assert_eq!(extra, 3);
-            let seen = threads.lock().map(|seen| seen.clone()).unwrap_or_default();
-            (answers, (caller, seen))
-        });
-        assert_eq!(answers, vec![1, 2, 1, 3]);
-        let (caller, seen) = stored_threads;
-        assert_eq!(seen.len(), 3, "a repeated text is computed once");
-        assert!(
-            seen.iter().all(|id| *id == caller),
-            "a pool worker computes in line instead of fanning out"
-        );
-    }
-
-    #[test]
-    fn memo_stats_count_scoped_hits_and_misses_only() {
-        // Deltas, not absolutes: parallel tests share the process counters,
-        // and other activity can only add to a delta. Calls outside a scope
-        // return before any counter is touched (see `memoize_with`), so
-        // only the scoped sequence below is asserted.
-        let calls = Cell::new(0);
-        let before = super::memo_stats();
-        {
-            let _scope = enter();
-            counted(&calls, Product::SourceNamings, 41, "scoped-9575");
-            counted(&calls, Product::SourceNamings, 41, "scoped-9575");
-            counted(&calls, Product::SourceNamings, 41, "scoped-other-9575");
-            let batch = super::memoize_many(
-                Product::SourceNamings,
-                &["scoped-9575", "batch-9575", "batch-9575"],
-                |source| source.len(),
-            );
-            assert_eq!(batch.len(), 3);
-        }
-        let delta = super::memo_stats().since(before);
-        // Serial: 1 miss + 1 hit + 1 miss. Batch: "scoped-9575" hits under
-        // the plain key only if discriminator/extra match — it does not
-        // (serial used discriminator 41), so the batch pays 2 misses and
-        // the repeated text is 1 hit.
-        assert!(delta.misses >= 4, "misses: {delta:?}");
-        assert!(delta.hits >= 2, "hits: {delta:?}");
-    }
-
-    #[test]
-    fn the_query_beside_the_source_is_part_of_the_key() {
-        let calls = Cell::new(0);
-        let _scope = enter();
-        let ask = |extra: &str| {
-            super::memoize_with(Product::ForeignEntryImport, 0, extra, "src", || {
-                calls.set(calls.get() + 1);
-                extra.len()
-            })
-        };
-        assert_eq!((ask("a"), ask("a"), ask("bcd")), (1, 1, 3));
-        assert_eq!(calls.get(), 2, "same query reuses, another query computes");
-        // An empty query is the plain form's entry.
-        assert_eq!(counted(&calls, Product::ForeignEntryImport, 0, "src"), 3);
-        assert_eq!(
-            super::memoize_with(Product::ForeignEntryImport, 0, "", "src", || 99usize),
-            3
-        );
-    }
-}
+mod tests;

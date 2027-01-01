@@ -2,7 +2,9 @@
 //! the paste can reach (#14116). Before, one such `include!` anywhere plus one
 //! private glob of a foreign crate anywhere refused every assertion in the
 //! workspace. Every row changes `score` in `src/b.rs` from `x + 1` to `x + 2`
-//! beside a sibling module holding `use rayon::prelude::*;`.
+//! beside a sibling module holding `use rayon::prelude::*;`. Each test calls
+//! `vec!`, a name a glob can bind; a glob cannot rebind the bare
+//! `assert_eq!` (#16060).
 
 use ripr::{CheckInput, ExposureClass, Finding, Mode, OutputFormat, check_workspace};
 use std::path::PathBuf;
@@ -27,7 +29,7 @@ index 1111111..2222222 100644
 /// `src/b.rs` with a unit test that reaches `score` through `imports`.
 fn unit(imports: &str, call: &str) -> String {
     format!(
-        "{OWNER}#[cfg(test)]\nmod tests {{\n{imports}\n    #[test]\n    fn pins() {{ assert_eq!({call}, 4); }}\n}}\n"
+        "{OWNER}#[cfg(test)]\nmod tests {{\n{imports}\n    #[test]\n    fn pins() {{ let _ = vec![0u8]; assert_eq!({call}, 4); }}\n}}\n"
     )
 }
 
@@ -38,7 +40,7 @@ fn own_unit() -> String {
 
 /// An integration test file: `head`, then one test asserting `score(2)`.
 fn integration(head: &str) -> String {
-    format!("{head}\n#[test]\nfn t() {{ assert_eq!(score(2), 4); }}\n")
+    format!("{head}\n#[test]\nfn t() {{ let _ = vec![0u8]; assert_eq!(score(2), 4); }}\n")
 }
 
 struct TempRepo {
@@ -245,6 +247,50 @@ fn a_read_inert_fragment_in_the_library_leaves_its_tests_credited() -> Result<()
     )
 }
 
+/// gix-fsmonitor pastes one `message.rs` into its blocking and its async
+/// module. Two includers leave the fragment without one parent, but it is
+/// read all the same, so it reaches no further than a fragment with one.
+#[test]
+fn a_fragment_two_modules_include_is_judged_like_any_other() -> Result<(), String> {
+    let files = |fragment: &str| {
+        let paste = "include!(\"message.rs\");\n".to_string();
+        vec![
+            (
+                "src/lib.rs",
+                "pub mod a;\npub mod b;\npub mod blocking;\npub mod gen;\n".to_string(),
+            ),
+            ("src/b.rs", own_unit()),
+            ("src/blocking.rs", paste.clone()),
+            ("src/gen.rs", paste),
+            ("src/message.rs", fragment.to_string()),
+        ]
+    };
+    check(
+        &[("an inert fragment", files(PLAIN))],
+        &ExposureClass::Exposed,
+    )?;
+    check(
+        &[
+            ("it declares a module", files("mod y;\n")),
+            (
+                "it mounts a file by path",
+                files("#[path = \"b.rs\"] mod again;\n"),
+            ),
+            ("it globs a foreign crate", files(GLOB)),
+        ],
+        &ExposureClass::StaticUnknown,
+    )?;
+    // As with one includer: the definition is read, so the test's assertion
+    // is known to be a different macro.
+    check(
+        &[(
+            "it exports an assertion macro",
+            files("#[macro_export]\nmacro_rules! assert_eq { ($($t:tt)*) => {} }\n"),
+        )],
+        &ExposureClass::ReachableUnrevealed,
+    )
+}
+
 #[test]
 fn an_unread_mounting_or_binding_fragment_keeps_the_refusal() -> Result<(), String> {
     let nested = "mod frag { include!(\"fixtures/frag.rs\"); }\n";
@@ -428,7 +474,7 @@ fn a_separate_placement_failure_keeps_the_direct_glob_explanation() -> Result<()
             "src/lib.rs",
             "pub mod a;\npub mod b;\npub mod broken;\npub mod gen;\n",
         ),
-        ("src/broken.rs", "fn broken(\n"),
+        ("src/broken.rs", "fn broken(\nmod child;\n"),
         ("src/b.rs", &own_unit()),
         ("src/gen.rs", NESTED),
         ("src/generated/g.rs", "mod y;\n"),

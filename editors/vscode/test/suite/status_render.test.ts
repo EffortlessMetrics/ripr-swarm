@@ -1,12 +1,14 @@
 import * as assert from 'assert';
 import * as vscode from 'vscode';
-import { RiprClientController, RiprClientRuntime } from '../../src/client';
+import { RiprClientController, RiprClientRuntime, statusForRunStatus } from '../../src/client';
 import { RiprConfig } from '../../src/config';
 import {
+  canProjectFirstUsefulAction,
   shouldShowMainStatusBar,
   statusBarColors,
   statusText,
   workspaceStatusDeliveryBudgetLines,
+  type FirstUsefulActionStatus,
   type RiprStatusKind
 } from '../../src/statusRender';
 import { compatibleLspEvidence } from './testCompatibility';
@@ -59,6 +61,126 @@ suite('Passive stale status presentation (#5319)', () => {
     assert.strictEqual(statusBarColors('stale'), undefined);
   });
 
+  test('after-save deferred spot inventory is disclosed without warning styling (#17414)', () => {
+    const text = statusText('analysisDeferred');
+    assert.strictEqual(text, '$(history) ripr: changes checked');
+    assert.ok(!text.includes('$(warning)'), text);
+    assert.ok(!text.includes('$(check)'), 'deferred must not read as the healthy completed state');
+    assert.strictEqual(statusBarColors('analysisDeferred'), undefined);
+    assert.strictEqual(canProjectFirstUsefulAction('analysisDeferred'), false);
+  });
+
+  test('an empty diff does not claim that changes were checked', () => {
+    for (const outcomeKind of ['no_scope', 'no_changed_lines', 'no_behavioral_candidates']) {
+      for (const runStatus of ['seams_deferred', 'full']) {
+        const status = statusForRunStatus(runStatus, { outcomeKind });
+        assert.strictEqual(status.kind, 'analysisNothingToCheck', `${runStatus} ${outcomeKind}`);
+        assert.ok((status.detail ?? '').includes('not an all-clear'), status.detail);
+      }
+    }
+    // The payload is only shallowly validated.
+    for (const components of [{}, [null]]) {
+      const status = statusForRunStatus('full', { outcomeKind: 'no_scope', components: components as never });
+      assert.strictEqual(status.kind, 'analysisNothingToCheck', JSON.stringify(components));
+    }
+    assert.strictEqual(statusText('analysisNothingToCheck'), '$(dash) ripr: nothing to check');
+    assert.strictEqual(statusBarColors('analysisNothingToCheck'), undefined);
+    assert.strictEqual(canProjectFirstUsefulAction('analysisNothingToCheck'), false);
+    // A real answer, a degraded run, unsaved edits and an unread language keep
+    // their own states.
+    assert.strictEqual(
+      statusForRunStatus('seams_deferred', { outcomeKind: 'complete_no_findings' }).kind,
+      'analysisDeferred'
+    );
+    assert.strictEqual(statusForRunStatus('limited', { outcomeKind: 'no_scope' }).kind, 'analysisLimited');
+    assert.strictEqual(
+      statusForRunStatus('full', { outcomeKind: 'no_scope', dirtyRoutedDocuments: ['src/lib.rs'] }).kind,
+      'stale'
+    );
+    assert.strictEqual(
+      statusForRunStatus('full', { outcomeKind: 'no_scope', unavailableLanguages: [{ language: 'python' }] }).kind,
+      'languageNotEnabled'
+    );
+    // A finished spot inventory can list gaps in a clean checkout, so "nothing
+    // to check" would contradict the Problems panel. A deferred one did not run.
+    const inventory = (state: string) => [{ component: 'seam_inventory', state }];
+    assert.notStrictEqual(
+      statusForRunStatus('full', { outcomeKind: 'no_scope', components: inventory('complete') }).kind,
+      'analysisNothingToCheck'
+    );
+    assert.strictEqual(
+      statusForRunStatus('full', { outcomeKind: 'no_scope', components: inventory('unavailable') }).kind,
+      'analysisNothingToCheck'
+    );
+  });
+
+  test('a finding-level static limit is disclosed without warning styling (#19689)', () => {
+    const text = statusText('analysisStaticLimit');
+    assert.strictEqual(text, '$(info) ripr: static limit');
+    assert.ok(!text.includes('$(warning)'), text);
+    assert.ok(!text.includes('$(check)'), 'a static limit must not read as the healthy completed state');
+    assert.notStrictEqual(text, statusText('analysisLimited'));
+    assert.strictEqual(statusBarColors('analysisStaticLimit'), undefined);
+    assert.ok(statusBarColors('analysisLimited'), 'a degraded limited run keeps its warning colours');
+    assert.strictEqual(canProjectFirstUsefulAction('analysisStaticLimit'), false);
+  });
+
+  test('filtered findings keep a persistent distinct status', () => {
+    assert.strictEqual(statusText('analysisFiltered'), '$(filter) ripr: findings hidden');
+    assert.strictEqual(statusBarColors('analysisFiltered'), undefined, 'hidden findings can be the steady state');
+    const filtered = statusForRunStatus('full', { withheldCount: 3 });
+    assert.strictEqual(filtered.kind, 'analysisFiltered');
+    assert.ok(filtered.summary.includes('3 finding(s) are hidden'));
+    assert.ok((filtered.nextStep ?? '').includes('diagnosticProfile'));
+    // Zero withheld on a complete run stays the ordinary ready status, and
+    // an incomplete run never claims the filtered state.
+    assert.strictEqual(statusForRunStatus('full', { withheldCount: 0 }).kind, 'analysisReady');
+    assert.notStrictEqual(statusForRunStatus('limited', { withheldCount: 3 }).kind, 'analysisFiltered');
+  });
+
+  test('a trusted status names the finding to look at first (#21212)', () => {
+    const startHere = { file: 'src/prefix.rs', line: 203, class: 'weakly_exposed' };
+    const place = 'Look at src/prefix.rs:203 first. ';
+    for (const [runStatus, input, kind] of [
+      ['full', { withheldCount: 3 }, 'analysisFiltered'],
+      ['full', {}, 'analysisReady'],
+      ['seams_deferred', { withheldCount: 3 }, 'analysisDeferred']
+    ] as const) {
+      const plain = statusForRunStatus(runStatus, input);
+      const led = statusForRunStatus(runStatus, { ...input, startHere });
+      assert.strictEqual(led.kind, kind);
+      assert.strictEqual(led.nextStep, `${place}${plain.nextStep}`);
+      assert.strictEqual(led.summary, plain.summary);
+    }
+    // A degraded or stale run keeps its recovery as the only step, and a
+    // malformed place is ignored.
+    for (const [runStatus, input] of [
+      ['stale', {}],
+      ['limited_incomplete_input', {}],
+      ['full', { dirtyRoutedDocuments: ['src/prefix.rs'] }]
+    ] as const) {
+      assert.deepStrictEqual(
+        statusForRunStatus(runStatus, { ...input, startHere }),
+        statusForRunStatus(runStatus, input)
+      );
+    }
+    // A run that covered part of a large change names the first finding of
+    // that part, and keeps the step that covers more.
+    const retryRecovery = 'raise RIPR_PARTIAL_DIFF_LINE_BUDGET to at least 1028';
+    assert.strictEqual(
+      statusForRunStatus('limited_partial_scope', { retryRecovery, startHere }).nextStep,
+      `Look at src/prefix.rs:203 first, of the part ripr analyzed. ${retryRecovery}`
+    );
+    assert.strictEqual(
+      statusForRunStatus('limited_partial_scope', { retryRecovery, dirtyRoutedDocuments: ['src/prefix.rs'], startHere }).kind,
+      'stale'
+    );
+    assert.deepStrictEqual(
+      statusForRunStatus('full', { startHere: { file: ' ', line: 3 } }),
+      statusForRunStatus('full', {})
+    );
+  });
+
   test('degraded and failure kinds keep warning or error styling', () => {
     assert.ok(statusBarColors('analysisLimited'));
     assert.ok(statusText('analysisLimited').includes('$(warning)'));
@@ -78,13 +200,52 @@ suite('Passive stale status presentation (#5319)', () => {
       reportPath: '/tmp/report.json',
       warningCount: 0
     });
-    assert.strictEqual(text, '$(warning) ripr: first action');
+    assert.strictEqual(text, '$(warning) ripr: first action needs attention');
+  });
+
+  test('no two status states share their words (#17835)', () => {
+    // The icon and background repeat the state; they must not be the only
+    // thing that tells two states apart.
+    const words = (text: string): string => text.replace(/\$\([^)]*\)\s*/g, '');
+    const firstAction = (status: string): FirstUsefulActionStatus => ({
+      status,
+      actionKind: 'write_focused_test',
+      title: 'Add test',
+      reportPath: '/tmp/report.json',
+      warningCount: 0
+    });
+    const seen = new Map<string, string>();
+    const record = (label: string, text: string): void => {
+      const spoken = words(text);
+      assert.ok(spoken.startsWith('ripr: '), `${label} must carry words: ${text}`);
+      const earlier = seen.get(spoken);
+      assert.strictEqual(earlier, undefined, `${label} and ${earlier} both read "${spoken}"`);
+      seen.set(spoken, label);
+    };
+    for (const kind of Object.keys(MAIN_STATUS_BAR_VISIBILITY) as RiprStatusKind[]) {
+      if (kind === 'stopped') {
+        assert.strictEqual(statusText(kind), 'ripr: stopped');
+        continue;
+      }
+      record(kind, statusText(kind));
+    }
+    record('first action: stale', statusText('analysisReady', firstAction('stale')));
+    record('first action: already_improved', statusText('analysisReady', firstAction('already_improved')));
+    record('first action: actionable', statusText('analysisReady', firstAction('actionable')));
+    assert.strictEqual(
+      words(statusText('analysisReady', firstAction('missing_required_artifact'))),
+      'ripr: first action needs attention'
+    );
+    assert.strictEqual(words(statusText('analysisReady', firstAction('waived'))), 'ripr: no repair needed');
+    assert.strictEqual(words(statusText('analysisReady', firstAction('actionable'))), 'ripr: first action ready');
+    assert.strictEqual(words(statusText('circuitOpen')), 'ripr: server stopped');
   });
 });
 
 const MAIN_STATUS_BAR_VISIBILITY: Record<RiprStatusKind, boolean> = {
   disabled: false,
   noWorkspace: true,
+  noProject: true,
   workspaceUntrusted: true,
   workspaceAmbiguous: true,
   resolvingServer: true,
@@ -96,7 +257,11 @@ const MAIN_STATUS_BAR_VISIBILITY: Record<RiprStatusKind, boolean> = {
   ready: true,
   analysisRunning: true,
   analysisReady: true,
+  analysisNothingToCheck: true,
+  analysisFiltered: true,
   analysisLimited: true,
+  analysisDeferred: true,
+  analysisStaticLimit: true,
   languageNotEnabled: true,
   gapActionable: true,
   gapNoAction: true,
@@ -181,7 +346,7 @@ suite('Show Status command (#5319)', () => {
         start: async () => undefined,
         stop: async () => undefined
       }),
-      createFileSystemWatcher: () => ({} as unknown as vscode.FileSystemWatcher),
+      createFileSystemWatcher: () => ({ dispose: () => undefined } as unknown as vscode.FileSystemWatcher),
       readFile: async () => undefined,
       runRipr: async () => '',
       writeClipboard: async () => undefined,
@@ -253,6 +418,10 @@ suite('Show Status command (#5319)', () => {
                 omitted: [{ reason: 'document_item_limit' }],
                 continuation_or_inspect_route: 'ripr/listActionableItems',
               },
+              top_limitation: {
+                limitation_category: 'canonical_static_limitation',
+                repair_route: 'inspect_full_evidence',
+              },
             };
           }
           throw new Error(`unexpected request ${method}`);
@@ -261,7 +430,7 @@ suite('Show Status command (#5319)', () => {
         start: async () => undefined,
         stop: async () => undefined
       }),
-      createFileSystemWatcher: () => ({} as unknown as vscode.FileSystemWatcher),
+      createFileSystemWatcher: () => ({ dispose: () => undefined } as unknown as vscode.FileSystemWatcher),
       readFile: async () => undefined,
       runRipr: async () => '',
       writeClipboard: async () => undefined,
@@ -287,12 +456,26 @@ suite('Show Status command (#5319)', () => {
       outputLines.some((line) => line.includes('50 selected, 1 omitted')),
       outputLines.join('\n')
     );
+    // #17414: the limit line names its next step inline, because Show Main
+    // Analysis Limit is hidden from the Command Palette (#17161).
+    assert.ok(
+      outputLines.some((line) => line.startsWith('ripr top limitation: Some findings hit a static analysis limit')),
+      outputLines.join('\n')
+    );
+    assert.ok(
+      outputLines.some((line) => line.includes('What to do: Hover the affected finding')),
+      outputLines.join('\n')
+    );
+    assert.ok(
+      !outputLines.some((line) => line.includes('Show Main Analysis Limit for what to do')),
+      outputLines.join('\n')
+    );
     await controller.stop();
   });
 });
 
 suite('Workspace status delivery budget disclosure (#2596)', () => {
-  test('overflowed budget status names omitted counts and the retrieval route', () => {
+  test('overflowed budget status names omitted counts and a command the user can run (#21107)', () => {
     const lines = workspaceStatusDeliveryBudgetLines({
       diagnostic_budget: {
         overflowed: true,
@@ -305,7 +488,8 @@ suite('Workspace status delivery budget disclosure (#2596)', () => {
     assert.strictEqual(lines.length, 2);
     assert.ok(lines[0].includes('50 selected, 1 omitted'));
     assert.ok(lines[0].includes('bounded subset'));
-    assert.ok(lines[1].includes('ripr/listActionableItems'));
+    assert.ok(lines[1].includes('ripr check --format human-full'), lines[1]);
+    assert.ok(!lines[1].includes('ripr/listActionableItems'), lines[1]);
   });
 
   test('profile-only omitted entries do not inflate delivery omission counts', () => {

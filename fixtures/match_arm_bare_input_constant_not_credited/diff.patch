@@ -1,0 +1,12 @@
+diff --git a/src/lib.rs b/src/lib.rs
+index 3b1c2a1..9d8e4f2 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -1,6 +1,6 @@
+ pub fn reason(value: Option<u32>) -> u32 {
+     match value {
+         Some(_) => 1,
+-        _ => 6,
++        _ => 7,
+     }
+ }

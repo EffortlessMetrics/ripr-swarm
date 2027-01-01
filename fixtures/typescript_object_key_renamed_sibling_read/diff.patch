@@ -1,0 +1,9 @@
+diff --git a/src/settings.ts b/src/settings.ts
+index 67fe147..11fadd0 100644
+--- a/src/settings.ts
++++ b/src/settings.ts
+@@ -1,3 +1,3 @@
+ export function settings(n: number) {
+-  return { retries: n, mode: "slow" };
++  return { retries: n, speed: "slow" };
+ }

@@ -1,0 +1,23 @@
+{
+  "id": "python_class_body_if_method_other_method_tested",
+  "language": "python",
+  "tier": "pure",
+  "source_fixture": "fixtures/python_class_body_if_method_other_method_tested",
+  "vector": "an edited method under an `if` in the class body, and a test of another method",
+  "assertions": [
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "expected_class",
+      "class": "no_static_path"
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "must_not_report_clean"
+    }
+  ]
+}

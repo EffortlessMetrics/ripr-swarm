@@ -3,5 +3,5 @@
 [[extend]]
 id = "RIPR-SPEC-0001"
 tests = [
-  "crates/ripr/src/analysis/classify/infection.rs::tests::an_input_equal_to_an_appended_string_arm_reaches_the_change",
+  "crates/ripr/src/analysis/classify/infection/tests.rs::an_input_equal_to_an_appended_string_arm_reaches_the_change",
 ]

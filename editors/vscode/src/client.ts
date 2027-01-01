@@ -20,15 +20,29 @@ import {
   ResolveFailure,
   ResolveFailureKind,
   ResolvedServer,
+  isWindowsBatchShim,
   resolutionFailureRecovery,
-  serverLaunchCommand
+  serverLaunchCommand,
+  windowsBatchShimCommandLine
 } from './serverResolver';
-import { windowsShellArguments } from './lspCompatibility';
-import { setupFilePath, hasUnsafeShellMetacharacter, redirectTargetMatches, redirectStaysInWorkspace, serverShellArg, isWindowsHost, normalizePath, sameWorkspaceRoot, rootMatchesWorkspace, objectField, stringField, boundedStringField, arrayLength, numberFieldValue, TEST_RUNNER_VERIFY_COMMAND_PREFIXES, testRunnerCommandLeavesScope } from './packetJson';
-import { riprDocumentSelectorsForWorkspace, integerSetting, extensionVersion, traceFromConfig, currentWorkspaceRootState, workspaceRootStateNoWorkspace, workspaceRootStateLabel, workspaceRootStateDetail, workspaceRootPickItems } from './workspaceHelpers';
+import { PROBE_STDERR_LIMIT, windowsShellArguments } from './lspCompatibility';
+import { setupFilePath, hasUnsafeShellMetacharacter, redirectStaysInWorkspace, serverShellArg, isWindowsHost, normalizePath, sameWorkspaceRoot, rootMatchesWorkspace, objectField, stringField, boundedStringField, arrayLength, numberFieldValue, TEST_RUNNER_VERIFY_COMMAND_PREFIXES, testRunnerCommandLeavesScope } from './packetJson';
+import { riprDocumentSelectorsForWorkspace, integerSetting, extensionVersion, traceFromConfig, currentWorkspaceRootState, workspaceRootStateNoWorkspace, workspaceRootStateLabel, workspaceRootStateDetail, workspaceRootPickItems, ANALYZABLE_PROJECT_MARKERS, NESTED_PROJECT_MARKER_MAX_DEPTH } from './workspaceHelpers';
 import type { WorkspaceRootPickItem } from './workspaceHelpers';
-import { statusText, statusSummary, statusBarColors, canProjectFirstUsefulAction, shouldShowMainStatusBar, workspaceStatusDeliveryBudgetLines } from './statusRender';
-import type { RiprStatusKind, RiprStatusState, FirstUsefulActionStatus, StatusBarColors } from './statusRender';
+import { statusText, statusSummary, canProjectFirstUsefulAction, workspaceStatusDeliveryBudgetLines } from './statusRender';
+import type { RiprStatusKind, RiprStatusState, FirstUsefulActionStatus } from './statusRender';
+import { RiprStatusBarController } from './statusBar';
+import {
+  missingRepairQueueLeadLine,
+  noSnapshotWorkspaceStatusLine,
+  routeQualityLine,
+  workspaceRunStatusLine,
+  repairCockpitLeadsStatus,
+  topLimitationHeadline,
+  topLimitationNextStep,
+  topLimitationReportLines
+} from './statusPlainLanguage';
+import { isFileNotFound, readReportFile } from './reportFile';
 import {
   validateFirstPrPacket,
   firstPrSummaryPacket,
@@ -36,16 +50,26 @@ import {
   firstPrRegenerationGuidance,
   firstPrTopRepairableGapLines,
   firstPrBlockedPacketLines,
+  firstPrManualReviewLines,
   firstPrSuppressedMessage,
   firstPrHasRepairPacket,
   firstPrPacketAllowsSummary,
   firstPrPacketAllowsOpen,
   firstPrPacketCanBecomeStale,
   firstPrPacketStoredInTarget,
-  diagnosticMatchesFirstPrPacket,
-  firstPrPathIsWorkspaceLocal
+  diagnosticMatchesFirstPrPacket
 } from './firstPrProjection';
 import type { RiprFirstPrPacketState, RiprFirstPrPacketStatus } from './firstPrProjection';
+import {
+  ACTIONABLE_GAP_QUEUE_RELATIVE_PATH,
+  actionableGapQueueCanBecomeStale,
+  actionableGapQueueStatusLines,
+  actionableGapQueueStoredInTarget,
+  currentFileActionableState,
+  readActionableGapQueueStatus,
+  workspaceActionableState,
+} from './gapQueue';
+import type { RiprActionableGapQueueState, RiprActionableGapQueueStatus } from './gapQueue';
 import {
   DEFAULT_LIFECYCLE_SETTLE_BUDGET_MS,
   RiprClientLifecycleTimeoutError,
@@ -100,11 +124,24 @@ import {
   parseAfterPhaseRepairFinish,
   resolveLiveAttemptForFinish,
 } from './repairFinish';
+import {
+  AnalysisStatusResolvedFindings,
+  resolvedFindingsAnnouncement,
+  resolvedFindingsMessage,
+  resolvedFindingsNote,
+} from './resolvedFindings';
 
 // Re-export for backward compatibility: the picker test imports these symbols
 // from '../../src/client'. They now live in workspaceHelpers.ts (#2553).
 export { workspaceRootPickItems };
 export type { WorkspaceRootPickItem };
+
+// Re-export actionable-gap queue symbols that moved to gapQueue.ts (#2952).
+export {
+  readActionableGapQueueStatus,
+  ACTIONABLE_GAP_QUEUE_RELATIVE_PATH
+};
+export type { RiprActionableGapQueueState, RiprActionableGapQueueStatus };
 
 // Re-export public first-PR types that moved to firstPrProjection.ts (#2543).
 export type { RiprFirstPrPacketState, RiprFirstPrPacketStatus };
@@ -128,32 +165,6 @@ function disabledStatus(): RiprStatusState {
     detail: 'Set ripr.enabled to true to start saved-workspace diagnostics.',
     nextStep: 'Set ripr.enabled to true, then run ripr: Restart Server.'
   };
-}
-
-/**
- * Status-bar colour pair for one attempt-status tone, or `undefined` for the
- * theme default (pass/info). Mirrors the main status bar's convention:
- * `statusBarItem.*Background`, error for refused/failed, warning for degraded
- * or historical states. Never invoked with a stronger tone than the typed
- * class carries.
- */
-function attemptStatusBarColors(
-  tone: AttemptStatusPresentation['tone']
-): StatusBarColors | undefined {
-  switch (tone) {
-    case 'error':
-      return {
-        background: new vscode.ThemeColor('statusBarItem.errorBackground'),
-        foreground: new vscode.ThemeColor('statusBarItem.errorForeground')
-      };
-    case 'warning':
-      return {
-        background: new vscode.ThemeColor('statusBarItem.warningBackground'),
-        foreground: new vscode.ThemeColor('statusBarItem.warningForeground')
-      };
-    default:
-      return undefined;
-  }
 }
 
 export const RIPR_DOCUMENT_SELECTORS: Array<{ language: string; scheme: 'file' }> = [
@@ -226,23 +237,47 @@ const RIPR_RELATED_TEST_LANGUAGE_BY_EXTENSION = new Map<string, 'rust' | 'typesc
   ['.rs', 'rust'],
   ['.ts', 'typescript'],
   ['.tsx', 'typescript'],
+  ['.mts', 'typescript'],
+  ['.cts', 'typescript'],
   ['.js', 'typescript'],
   ['.jsx', 'typescript'],
+  ['.mjs', 'typescript'],
+  ['.cjs', 'typescript'],
   ['.py', 'python']
 ]);
 const RIPR_CONFIG_RELATIVE_PATH = 'ripr.toml';
 
-function lspConfigurationForResource(scopeUri: string | undefined): Record<string, unknown> {
+/** The `ripr` section answer to a server `workspace/configuration` pull.
+ * Exported so the wire values are testable without a live server. */
+export function lspConfigurationForResource(scopeUri: string | undefined): Record<string, unknown> {
   const resource = scopeUri ? vscode.Uri.parse(scopeUri) : undefined;
   const config = vscode.workspace.getConfiguration('ripr', resource);
   return {
     baseRef: config.get<string>('baseRef'),
-    checkMode: config.get<string>('check.mode'),
-    includeUnchangedTests: config.get<boolean>('includeUnchangedTests'),
+    // Sent only when a settings layer sets them, so `ripr.toml` `[analysis]`
+    // applies otherwise (#15897).
+    checkMode: explicitSetting<string>(config, 'check.mode'),
+    includeUnchangedTests: explicitSetting<boolean>(config, 'includeUnchangedTests'),
     seamDiagnostics: explicitSetting<boolean>(config, 'seamDiagnostics'),
     diagnosticProfile: explicitSetting<string>(config, 'diagnosticProfile'),
     gitTimeoutMs: integerSetting(config.get<number>('gitTimeoutMs')),
     refreshDeadlineMs: integerSetting(config.get<number>('refreshDeadlineMs'))
+  };
+}
+
+// Settings forwarded only when a VS Code settings layer sets them; unset, the
+// repository's ripr.toml decides (#4717, #15897).
+type OptionalSessionSettings = Pick<
+  RiprConfig,
+  'checkMode' | 'includeUnchangedTests' | 'seamDiagnostics' | 'diagnosticProfile'
+>;
+
+function optionalSessionSettings(config: RiprConfig): OptionalSessionSettings {
+  return {
+    checkMode: config.checkMode,
+    includeUnchangedTests: config.includeUnchangedTests,
+    seamDiagnostics: config.seamDiagnostics,
+    diagnosticProfile: config.diagnosticProfile
   };
 }
 
@@ -259,6 +294,7 @@ const RIPR_CLIENT_COMMANDS: readonly string[] = [
   'ripr.copyAgentReceiptCommand',
   'ripr.copyAgentRepairCommand',
   'ripr.copyAgentVerifyCommand',
+  'ripr.copyBeforeSnapshotCommand',
   'ripr.copyContext',
   'ripr.copyCurrentRepairPacket',
   'ripr.copyFirstPrReceiptCommand',
@@ -372,7 +408,6 @@ const RIPR_FIRST_PR_PACKET_ARTIFACTS = [
     markdownRelativePath: 'target/ripr/first-pr/start-here.md'
   }
 ];
-const ACTIONABLE_GAP_QUEUE_RELATIVE_PATH = 'target/ripr/reports/actionable-gaps.json';
 
 export interface RiprContextTarget {
   uri?: string;
@@ -400,6 +435,8 @@ export interface RiprTargetedTestBriefTarget {
 }
 
 export interface RiprAgentLoopCommandTarget {
+  project_verify?: unknown;
+  shell?: unknown;
   command?: string;
   label?: string;
   root?: string;
@@ -432,6 +469,7 @@ interface StartRepairAction {
 export interface RiprLanguageClient {
   onNotification(method: string, handler: (params: unknown) => void): vscode.Disposable;
   sendRequest(method: string, params: unknown): Promise<unknown>;
+  sendNotification?(method: string, params: unknown): Promise<void>;
   setTrace(trace: Trace): void;
   start(): Promise<void>;
   stop(): Promise<void>;
@@ -477,6 +515,10 @@ export interface RiprClientRuntime {
   ): RiprLanguageClient;
   createFileSystemWatcher(pattern: vscode.GlobPattern): vscode.FileSystemWatcher;
   readFile(filePath: string): Promise<string | undefined>;
+  /** Existence probe that does not read the file (`ripr.openReport`, #15318). */
+  fileExists?(filePath: string): Promise<boolean>;
+  /** Opens a file in an editor; the default uses the VS Code document APIs. */
+  openFileInEditor?(filePath: string): Promise<void>;
   runRipr(command: string, args: string[], cwd: string): Promise<string>;
   runRiprProcess?(
     command: string,
@@ -485,7 +527,7 @@ export interface RiprClientRuntime {
   ): Promise<{ exitCode: number; stdout: string; stderr: string }>;
   writeClipboard(text: string): Promise<void>;
   isWorkspaceTrusted(): boolean;
-  showInformationMessage(message: string): Thenable<string | undefined>;
+  showInformationMessage(message: string, ...items: string[]): Thenable<string | undefined>;
   showWarningMessage(message: string, ...items: string[]): Thenable<string | undefined>;
   showErrorMessage(message: string, ...items: string[]): Thenable<string | undefined>;
   waitForLifecycle?: RiprClientLifecycleWait;
@@ -522,14 +564,16 @@ const defaultRuntime: RiprClientRuntime = {
         )
       : new LanguageClient('ripr', 'ripr', serverOptions, clientOptions),
   createFileSystemWatcher: (pattern) => vscode.workspace.createFileSystemWatcher(pattern),
-  readFile: readOptionalFile,
+  readFile: readReportFile,
+  fileExists: fileExistsOnDisk,
+  openFileInEditor: openFileInVsCodeEditor,
   runRipr,
   writeClipboard: async (text) => {
     await vscode.env.clipboard.writeText(text);
     await writeTestClipboardCapture(text);
   },
   isWorkspaceTrusted: () => vscode.workspace.isTrusted,
-  showInformationMessage: (message) => vscode.window.showInformationMessage(message),
+  showInformationMessage: (message, ...items) => vscode.window.showInformationMessage(message, ...items),
   showWarningMessage: (message, ...items) => vscode.window.showWarningMessage(message, ...items),
   showErrorMessage: (message, ...items) => vscode.window.showErrorMessage(message, ...items)
 };
@@ -555,8 +599,21 @@ export class RiprClientController {
   private crashStabilityTimer: ReturnType<typeof setTimeout> | undefined;
   private stoppingClient = false;
   private receivedTypedAnalysisStatus = false;
+  /**
+   * Enabled languages from the last `refresh completed` server log of this
+   * session. The typed `ripr/analysisStatus` owns the visible status but
+   * carries no enabled-language list, so Show Status and Diagnose Setup read
+   * the list from here when the status itself has none.
+   */
+  private reportedEnabledLanguages: string[] | undefined;
   private typedAnalysisStatusState: RiprAnalysisStatusPayload['state'] | undefined;
   private readonly dirtyRiprDocuments = new Set<string>();
+  /**
+   * The status `markWorkspaceClean` restored, and for which document. VS Code
+   * reports a buffer clean just before it reports the save that cleaned it, so
+   * the save still replaces exactly this status with the queued one.
+   */
+  private cleanWithoutSave: { uri: string; status: RiprStatusState } | undefined;
   private firstUsefulAction: FirstUsefulActionStatus | undefined;
   private setupStatus: RiprSetupStatus = setupStatusWithoutWorkspace();
   private workspaceRootState: RiprWorkspaceRootState = workspaceRootStateNoWorkspace();
@@ -574,6 +631,8 @@ export class RiprClientController {
    * start. Reset whenever the session stops.
    */
   private lastCompletedStatus: RiprStatusState | undefined;
+  /** Row set whose now-exposed findings were last announced (#13636). */
+  private lastResolvedFindingsSnapshot: string | undefined;
   /**
    * True while the main status shows a rejected configuration pull (#9917).
    * An accepted pull in a state that paints no status of its own (`stopped`)
@@ -607,6 +666,8 @@ export class RiprClientController {
    * review feedback.)
    */
   private startingPromise: Promise<void> | undefined;
+  /** Activation found no project here and nothing has started a server since. */
+  private noProjectIdle = false;
   /** In-flight start-failure toast; coalesced while `start()` awaits `startOnce`. (#5315) */
   private startFailureNotification: Promise<void> | undefined;
   /** Stale-server warnings already shown this session, so restarts do not repeat them (#13638). */
@@ -622,16 +683,31 @@ export class RiprClientController {
    * server-leak race described in #2123.
    */
   private startGeneration = 0;
+  // What the current session's initialize handshake carried (#15897).
+  private initializedSessionSettings: OptionalSessionSettings = {
+    checkMode: undefined,
+    includeUnchangedTests: undefined,
+    seamDiagnostics: undefined,
+    diagnosticProfile: undefined
+  };
   private readonly agentHandoff: AgentHandoffController;
+  private readonly statusBarController: RiprStatusBarController;
+  // Wired items stay visible for extension smoke tests that observe the real
+  // status-bar surface (#9917); painting is owned by statusBarController.
+  readonly statusBar?: vscode.StatusBarItem;
+  readonly attemptStatusBar?: vscode.StatusBarItem;
 
   constructor(
     private readonly context: vscode.ExtensionContext,
     private readonly output: vscode.LogOutputChannel,
     private readonly runtime: RiprClientRuntime = defaultRuntime,
-    private readonly statusBar?: vscode.StatusBarItem,
-    private readonly attemptStatusBar?: vscode.StatusBarItem,
+    statusBar?: vscode.StatusBarItem,
+    attemptStatusBar?: vscode.StatusBarItem,
     crashRecovery?: CrashRecoveryController
   ) {
+    this.statusBar = statusBar;
+    this.attemptStatusBar = attemptStatusBar;
+    this.statusBarController = new RiprStatusBarController(statusBar, attemptStatusBar);
     this.crashRecovery = crashRecovery ?? new CrashRecoveryController();
     this.agentHandoff = new AgentHandoffController({
       runtime: this.runtime,
@@ -731,6 +807,47 @@ export class RiprClientController {
     }
   }
 
+  /**
+   * Activation found no project marker, so no server was started (#5315).
+   * Say so, instead of leaving the constructor's "not open" placeholder. With
+   * no folder open at all that placeholder is already accurate.
+   */
+  async showNoAnalyzableProject(): Promise<void> {
+    if (this.client || this.startingPromise) {
+      return;
+    }
+    const state = this.resolveWorkspaceRootState();
+    if (state.roots.length === 0) {
+      return;
+    }
+    this.noProjectIdle = true;
+    if (!this.runtime.getConfig(state.root ? vscode.Uri.file(state.root) : undefined).enabled) {
+      this.updateStatus(disabledStatus());
+      return;
+    }
+    const where = state.roots.length === 1 ? 'the open folder' : 'the open folders';
+    this.updateStatus({
+      kind: 'noProject',
+      summary: `ripr found no project it recognizes in ${where}, so it has not started analysis.`,
+      detail: `Looked for ${ANALYZABLE_PROJECT_MARKERS.join(', ')} at each folder root (some of them also up to ${NESTED_PROJECT_MARKER_MAX_DEPTH} folders down). A package.json or source files alone do not start ripr automatically.`,
+      nextStep: 'Open the project root folder, or run ripr: Restart Server to start analysis here anyway (clicking the ripr status bar item does the same).'
+    });
+    await this.refreshSetupStatusFiles();
+  }
+
+  /** Whether the window is idle because it holds no recognized project. */
+  idleWithoutProject(): boolean {
+    return this.noProjectIdle;
+  }
+
+  /**
+   * The root that status surfaces describe. A session records its own; the
+   * idle no-project state has none, so it reads the folders open now.
+   */
+  private reportedRootState(): RiprWorkspaceRootState {
+    return this.status.kind === 'noProject' ? this.resolveWorkspaceRootState() : this.workspaceRootState;
+  }
+
   private async runStartOnceWithFailureNotification(startGeneration: number): Promise<void> {
     try {
       await this.startOnce(startGeneration);
@@ -747,6 +864,7 @@ export class RiprClientController {
       return;
     }
 
+    this.noProjectIdle = false;
     this.workspaceRootState = this.resolveWorkspaceRootState();
     this.workspaceRoot = this.workspaceRootState.root;
     const config = this.runtime.getConfig(
@@ -810,9 +928,11 @@ export class RiprClientController {
     });
     const server = await this.runtime.resolveServer(this.context, config, this.output);
     if (!('command' in server)) {
+      // "Server missing" is only true when none was found (#8587 covered
+      // the same mislabel after launch).
       this.updateStatus({
-        kind: 'serverUnavailable',
-        summary: 'ripr server is not available.',
+        kind: server.startProblem ? 'serverFailed' : 'serverUnavailable',
+        summary: server.startProblem ? server.message : 'ripr server is not available.',
         detail: server.detail,
         nextStep: `${resolutionFailureGuidance(server, config.autoDownload)} Then run ripr: Restart Server.`
       });
@@ -849,6 +969,11 @@ export class RiprClientController {
     };
 
     const workspaceRoot = this.workspaceRoot;
+    const sessionSettings = optionalSessionSettings(config);
+    this.initializedSessionSettings = sessionSettings;
+    // The client this attempt creates, so its close events can be told apart
+    // from those of a released or replacement client.
+    let sessionClient: RiprLanguageClient | undefined;
     const clientOptions: LanguageClientOptions = {
       documentSelector: riprDocumentSelectorsForWorkspace(workspaceRoot),
       // Bind the session to the one folder this controller selected. Without
@@ -860,10 +985,7 @@ export class RiprClientController {
       ),
       initializationOptions: {
         baseRef: config.baseRef,
-        checkMode: config.checkMode,
-        includeUnchangedTests: config.includeUnchangedTests,
-        seamDiagnostics: config.seamDiagnostics,
-        diagnosticProfile: config.diagnosticProfile
+        ...sessionSettings
       },
       outputChannel: this.output,
       traceOutputChannel: this.output,
@@ -893,12 +1015,6 @@ export class RiprClientController {
           }
         }
       },
-      synchronize: {
-        configurationSection: 'ripr',
-        fileEvents: this.runtime.createFileSystemWatcher(
-          new vscode.RelativePattern(this.workspaceRoot, '**/{Cargo.toml,ripr.toml}')
-        )
-      },
       errorHandler: {
         error: (_error, _message, count) => {
           if (count !== undefined && count <= 3) {
@@ -906,7 +1022,7 @@ export class RiprClientController {
           }
           return { action: ErrorAction.Shutdown };
         },
-        closed: () => this.handleLanguageClientClosed()
+        closed: () => this.handleLanguageClientClosed(sessionClient)
       }
     };
 
@@ -921,23 +1037,52 @@ export class RiprClientController {
       this.output.appendLine('ripr server start aborted: stop() ran during setup.');
       return;
     }
-    const client = this.runtime.createLanguageClient(
-      serverOptions,
-      clientOptions,
-      riprExperimentalClientCapabilities(extensionVersion(this.context))
+    // vscode-languageclient only detaches its listeners from a watcher passed
+    // in synchronize.fileEvents; it never disposes the watcher. Each client
+    // therefore owns its watcher and releases it with its registrations (#2977).
+    const fileWatcher = this.runtime.createFileSystemWatcher(
+      new vscode.RelativePattern(workspaceRoot, '**/{Cargo.toml,ripr.toml}')
     );
+    // No `configurationSection`: the library's own listener would send
+    // didChangeConfiguration to a client a restart-triggering change is
+    // about to stop, and report the failed send as an error popup.
+    // notifyConfigurationChanged() owns that notification.
+    clientOptions.synchronize = { fileEvents: fileWatcher };
+    const registrations: vscode.Disposable[] = [fileWatcher];
+    let client: RiprLanguageClient;
+    try {
+      client = this.runtime.createLanguageClient(
+        serverOptions,
+        clientOptions,
+        riprExperimentalClientCapabilities(extensionVersion(this.context))
+      );
+      client.setTrace(traceFromConfig(config.traceServer));
+      registrations.push(
+        client.onNotification('ripr/analysisStatus', (params) => this.handleAnalysisStatus(params)),
+        client.onNotification('window/logMessage', (params) => this.handleServerLog(params))
+      );
+      if (client.onDidChangeState) {
+        registrations.push(client.onDidChangeState((event) => this.handleClientStateChange(client, event)));
+      }
+    } catch (error) {
+      for (const registration of registrations) {
+        registration.dispose();
+      }
+      throw error;
+    }
+    // A retry left over from an earlier failed session must not restart the
+    // session this attempt is about to create.
+    this.crashRecovery.cancelPendingRetry();
+    sessionClient = client;
     this.client = client;
-    client.setTrace(traceFromConfig(config.traceServer));
-    const stateListener = client.onDidChangeState
-      ? client.onDidChangeState((event) => this.handleClientStateChange(client, event))
-      : undefined;
-    this.notificationDisposables.set(client, [
-      client.onNotification('ripr/analysisStatus', (params) => this.handleAnalysisStatus(params)),
-      client.onNotification('window/logMessage', (params) => this.handleServerLog(params)),
-      ...(stateListener ? [stateListener] : [])
-    ]);
+    this.notificationDisposables.set(client, registrations);
     try {
       await client.start();
+      // start() can resolve although the handshake failed: when the server
+      // exits during initialize, the library's close handling wins the race.
+      if (client.state === State.StartFailed) {
+        throw new Error('The ripr server connection closed during startup.');
+      }
       // Re-apply the configured trace level after the handshake (#2082
       // review): a ripr.trace change that landed while start() was in
       // flight (before this.client was assigned, so the live path was a
@@ -945,7 +1090,8 @@ export class RiprClientController {
       // with any live update that already ran.
       this.setTraceFromConfig();
     } catch (error) {
-      if (startGeneration === this.startGeneration) {
+      // An open crash-recovery circuit already painted the more specific status.
+      if (startGeneration === this.startGeneration && !this.crashRecovery.isCircuitOpen()) {
         // Without this the status bar keeps spinning on "starting" for a
         // server that already died at the handshake.
         const reason = error instanceof Error ? error.message : String(error);
@@ -962,7 +1108,7 @@ export class RiprClientController {
       // if it still points at OUR client — a replacement start() may have
       // already installed a different one (the restart race, #2123).
       try {
-        await client.stop();
+        await this.stopLanguageClient(client);
       } catch (stopError) {
         // A failed cleanup may still own a process. Keep its client visible
         // for an explicit stop retry, and report both failed transitions.
@@ -988,6 +1134,9 @@ export class RiprClientController {
       this.output.appendLine('ripr server start completed but stop() ran during startup; aborting setup.');
       return;
     }
+    // A settings change that landed during start() may have missed the
+    // server's first configuration pull; ask it to pull again.
+    void this.notifyConfigurationChanged();
     await this.refreshSetupStatusFiles();
     if (this.startGeneration !== startGeneration) {
       return;
@@ -1017,6 +1166,51 @@ export class RiprClientController {
     this.resetCrashRecoveryForExplicitRestart();
     await this.stop();
     await this.start();
+  }
+
+  /**
+   * Tell the running server that `ripr.*` settings changed, so it pulls them
+   * again. Callers must not call this for a change that restarts the server:
+   * the replacement session reads the settings when it starts.
+   */
+  async notifyConfigurationChanged(): Promise<void> {
+    const client = this.client;
+    if (!client?.sendNotification || this.stoppingClient
+      || (client.state !== undefined && client.state !== State.Running)) {
+      return;
+    }
+    const resource = this.workspaceRoot ? vscode.Uri.file(this.workspaceRoot) : undefined;
+    try {
+      await client.sendNotification('workspace/didChangeConfiguration', {
+        settings: { ripr: vscode.workspace.getConfiguration(undefined, resource).get('ripr') }
+      });
+    } catch (error) {
+      // A stop or restart that overtook the send makes it moot.
+      if (this.client !== client || this.stoppingClient) {
+        return;
+      }
+      const message = error instanceof Error ? error.message : String(error);
+      this.output.appendLine(`ripr could not send the changed settings to the server: ${message}`);
+    }
+  }
+
+  /**
+   * Whether a setting the running session sent at initialize has since been
+   * unset. The server keeps an initialization option as the fallback for a
+   * key the configuration pull stops returning (RIPR-SPEC-0136), so the
+   * removed value stays in effect until a restart hands the key back to
+   * ripr.toml (#15897).
+   */
+  initializedSettingWasUnset(): boolean {
+    if (!this.client) {
+      return false;
+    }
+    const current = optionalSessionSettings(
+      this.runtime.getConfig(this.workspaceRoot ? vscode.Uri.file(this.workspaceRoot) : undefined)
+    );
+    return (Object.keys(current) as Array<keyof OptionalSessionSettings>).some(
+      (key) => this.initializedSessionSettings[key] !== undefined && current[key] === undefined
+    );
   }
 
   /** User-initiated restart clears an open crash-recovery circuit (#1744). */
@@ -1269,8 +1463,10 @@ export class RiprClientController {
     return client.state === State.Running || client.state === State.Starting;
   }
 
-  private handleLanguageClientClosed(): { action: CloseAction; handled?: boolean } {
-    if (this.stoppingClient || this.client === undefined) {
+  private handleLanguageClientClosed(
+    client: RiprLanguageClient | undefined
+  ): { action: CloseAction; handled?: boolean } {
+    if (this.stoppingClient || this.client === undefined || this.client !== client) {
       return { action: CloseAction.DoNotRestart, handled: true };
     }
     this.maybeChargeUnexpectedSessionEnd();
@@ -1379,7 +1575,7 @@ export class RiprClientController {
     }
     this.output.appendLine(
       outcome === 'circuit_open'
-        ? 'ripr server stopped unexpectedly too many times; circuit is open.'
+        ? 'ripr server stopped unexpectedly too many times; automatic restarts are paused.'
         : 'ripr server stopped unexpectedly; scheduling bounded retry.'
     );
     this.paintCrashRecoveryStatus(outcome);
@@ -1443,6 +1639,22 @@ export class RiprClientController {
       });
   }
 
+  /**
+   * Stop a client. vscode-languageclient 10.1.2 rejects stop() for a client
+   * whose start failed; there is no session left to stop (the library ends the
+   * server process itself), so the caller must still release the client.
+   * Any other rejection propagates and the client stays owned for a retry.
+   */
+  private async stopLanguageClient(client: RiprLanguageClient): Promise<void> {
+    try {
+      await client.stop();
+    } catch (error) {
+      if (client.state !== State.StartFailed) {
+        throw error;
+      }
+    }
+  }
+
   private disposeNotifications(client: RiprLanguageClient): void {
     const registrations = this.notificationDisposables.get(client);
     this.notificationDisposables.delete(client);
@@ -1497,7 +1709,7 @@ export class RiprClientController {
       this.stoppingClient = true;
       try {
         if (client) {
-          await client.stop();
+          await this.stopLanguageClient(client);
           this.client = undefined;
           this.disposeNotifications(client);
         }
@@ -1506,6 +1718,7 @@ export class RiprClientController {
       }
       this.server = undefined;
       this.receivedTypedAnalysisStatus = false;
+      this.reportedEnabledLanguages = undefined;
       this.workspaceRoot = undefined;
       this.workspaceRootState = workspaceRootStateNoWorkspace();
       this.setupStatus = setupStatusWithoutWorkspace();
@@ -1513,6 +1726,7 @@ export class RiprClientController {
       this.firstUsefulAction = undefined;
       this.dirtyRiprDocuments.clear();
       this.lastCompletedStatus = undefined;
+      this.lastResolvedFindingsSnapshot = undefined;
       this.configurationFailurePainted = false;
       this.configurationFailureStatus = undefined;
       this.clearAttemptStatusBar();
@@ -1555,8 +1769,11 @@ export class RiprClientController {
     if (!this.client || !isRiprFileDocument(document)) {
       return;
     }
-    this.dirtyRiprDocuments.delete(document.uri.toString());
-    if (this.dirtyRiprDocuments.size === 0 && this.status.kind === 'stale') {
+    const uri = document.uri.toString();
+    this.dirtyRiprDocuments.delete(uri);
+    const cleanedBySave = this.cleanWithoutSave?.uri === uri && this.cleanWithoutSave.status === this.status;
+    this.cleanWithoutSave = undefined;
+    if (this.dirtyRiprDocuments.size === 0 && (this.status.kind === 'stale' || cleanedBySave)) {
       this.updateStatus({
         kind: 'analysisQueued',
         summary: 'ripr saved-workspace analysis is queued after save.',
@@ -1570,35 +1787,61 @@ export class RiprClientController {
     if (!isRiprFileDocument(document)) {
       return;
     }
-    const closedWasDirty = this.dirtyRiprDocuments.delete(document.uri.toString());
-    if (this.client && closedWasDirty && this.dirtyRiprDocuments.size === 0 && this.status.kind === 'stale') {
-      // #7340: for a no-save close the on-disk file is byte-identical to the
-      // analyzed snapshot, so the last completed state still describes current
-      // diagnostics. Restore it instead of claiming a queued analysis: the
-      // did_close-triggered refresh is debounced and can silently no-op (no
-      // configured root, configuration failure), in which case a 'queued'
-      // claim would spin until an unrelated event overwrote it — the defect
-      // this fixes. A typed cancelled or superseded refresh can also leave
-      // 'stale' with no dirty buffer, so only a close that actually discards
-      // a dirty buffer restores the completed state. When the close-triggered
-      // refresh does run, its started/completed log lines supersede this
-      // restored status. Before the first completed refresh there is nothing
-      // to restore, so report the paused state with the real refresh
-      // triggers.
-      const closedUnsaved = `Closed unsaved ${document.languageId} buffer without saving: ${document.uri.fsPath}`;
-      const restored = this.lastCompletedStatus;
-      this.updateStatus(restored
-        ? {
-            ...restored,
-            detail: [restored.detail, closedUnsaved].filter((line): line is string => Boolean(line)).join('\n')
-          }
-        : {
-            kind: 'ready',
-            summary: 'ripr diagnostics describe the saved workspace.',
-            detail: closedUnsaved,
-            nextStep: 'Open or save a Rust or enabled preview-language file to refresh diagnostics.'
-          });
+    this.restoreCompletedStatusAfterDiscard(
+      document,
+      `Closed unsaved ${document.languageId} buffer without saving: ${document.uri.fsPath}`
+    );
+  }
+
+  /**
+   * An open buffer matches its saved file again with no `didSave`: the edit
+   * was undone, or the file was reverted or renamed away. Without this the
+   * "unsaved changes" status outlived the edit and every later analysis until
+   * that file was saved.
+   */
+  markWorkspaceClean(document: vscode.TextDocument): void {
+    if (!isRiprFileDocument(document)) {
+      return;
     }
+    const uri = document.uri.toString();
+    if (this.restoreCompletedStatusAfterDiscard(
+      document,
+      `No unsaved changes remain: ${document.uri.fsPath}`
+    )) {
+      this.cleanWithoutSave = { uri, status: this.status };
+    }
+  }
+
+  /** Returns whether the last completed status was restored. */
+  private restoreCompletedStatusAfterDiscard(document: vscode.TextDocument, note: string): boolean {
+    const wasDirty = this.dirtyRiprDocuments.delete(document.uri.toString());
+    if (!this.client || !wasDirty || this.dirtyRiprDocuments.size > 0 || this.status.kind !== 'stale') {
+      return false;
+    }
+    // #7340: the on-disk file is byte-identical to the analyzed snapshot, so
+    // the last completed state still describes current diagnostics. Restore it
+    // instead of claiming a queued analysis: the did_close-triggered refresh
+    // is debounced and can silently no-op (no configured root, configuration
+    // failure), in which case a 'queued' claim would spin until an unrelated
+    // event overwrote it — the defect this fixes. A typed cancelled or
+    // superseded refresh can also leave 'stale' with no dirty buffer, so only
+    // discarding a dirty buffer restores the completed state. When a refresh
+    // does run, its started/completed log lines supersede this restored
+    // status. Before the first completed refresh there is nothing to restore,
+    // so report the paused state with the real refresh triggers.
+    const restored = this.lastCompletedStatus;
+    this.updateStatus(restored
+      ? {
+          ...restored,
+          detail: [restored.detail, note].filter((line): line is string => Boolean(line)).join('\n')
+        }
+      : {
+          kind: 'ready',
+          summary: 'ripr diagnostics describe the saved workspace.',
+          detail: note,
+          nextStep: 'Open or save a Rust or enabled preview-language file to refresh diagnostics.'
+        });
+    return true;
   }
 
   async copyContext(target?: RiprContextTarget): Promise<void> {
@@ -1653,9 +1896,13 @@ export class RiprClientController {
     if (generation !== this.startGeneration) {
       return true;
     }
+    if (inventory !== undefined && 'refusal' in inventory) {
+      this.runtime.showErrorMessage(inventory.refusal);
+      return true;
+    }
     if (!inventory) {
       this.runtime.showInformationMessage(
-        'ripr could not read the repair attempt inventory; Start Current Repair is unavailable until agent status is readable.'
+        'ripr could not read the repair attempt inventory; starting a repair is unavailable until agent status is readable.'
       );
       return true;
     }
@@ -1764,6 +2011,10 @@ export class RiprClientController {
     const generation = this.startGeneration;
     const rows = await this.readAttemptInventory(server.command, root);
     if (generation !== this.startGeneration) {
+      return;
+    }
+    if (rows !== undefined && 'refusal' in rows) {
+      this.runtime.showErrorMessage(rows.refusal);
       return;
     }
     if (rows === undefined) {
@@ -1887,8 +2138,8 @@ export class RiprClientController {
     return this.agentHandoff.copyTargetedTestBrief(target);
   }
 
-  async copyAgentLoopCommand(target?: RiprAgentLoopCommandTarget): Promise<void> {
-    return this.agentHandoff.copyAgentLoopCommand(target);
+  async copyAgentLoopCommand(target?: RiprAgentLoopCommandTarget, commandId?: string): Promise<void> {
+    return this.agentHandoff.copyAgentLoopCommand(target, commandId);
   }
 
   async copyCurrentRepairPacket(): Promise<void> {
@@ -1978,7 +2229,7 @@ export class RiprClientController {
     }
     const diagnostic = containingGapDiagnostic(editor);
     if (!diagnostic) {
-      this.runtime.showInformationMessage('No ripr repair gap diagnostic contains the active selection.');
+      await this.agentHandoff.explainNoRepairPacket(editor, 'No ripr repair gap diagnostic contains the active selection.');
       return;
     }
 
@@ -2003,7 +2254,7 @@ export class RiprClientController {
         (firstArgumentLabelIs(command, 'first_repair_packet') || firstArgumentLabelIs(command, 'gap_repair_packet'))
       );
     if (!packetCommand) {
-      this.runtime.showInformationMessage('No validated ripr repair packet is available for the diagnostic at the cursor.');
+      await this.agentHandoff.explainNoRepairPacket(editor, 'No validated ripr repair packet is available for the diagnostic at the cursor.');
       return;
     }
     await vscode.commands.executeCommand(packetCommand.command, ...(packetCommand.arguments ?? []));
@@ -2036,63 +2287,80 @@ export class RiprClientController {
     await this.copyFirstPrText(firstPrRegenerationGuidance(packet), 'regeneration guidance');
   }
 
-  async openRelatedTest(target?: RiprRelatedTestTarget): Promise<void> {
+  /**
+   * Opens the related test and reports whether it is now showing. A refusal
+   * shows its own message and returns `false`, so a caller never claims the
+   * test was opened when it was not (#18817).
+   */
+  async openRelatedTest(target?: RiprRelatedTestTarget): Promise<boolean> {
     if (!target) {
-      this.runtime.showInformationMessage(DIAGNOSTIC_SCOPED_COMMAND_GUIDANCE);
-      return;
+      // From the Command Palette: the test the cursor line's quick fix or
+      // CodeLens would open.
+      const offered = await this.agentHandoff.commandAtCursorOf(vscode.window.activeTextEditor, {
+        command: 'ripr.openRelatedTest',
+        noun: 'related test to open',
+        fallback: DIAGNOSTIC_SCOPED_COMMAND_GUIDANCE,
+        lens: true,
+      });
+      target = offered?.arguments?.[0] as RiprRelatedTestTarget | undefined;
+      if (!target) {
+        return false;
+      }
     }
     const uri = uriFromTarget(target);
     if (!uri) {
       this.runtime.showInformationMessage('No ripr related test location is available for this diagnostic.');
-      return;
+      return false;
     }
     if (uri.scheme !== 'file') {
       this.runtime.showInformationMessage('ripr related test navigation requires a file URI.');
-      return;
+      return false;
     }
     const rootBlocker = this.sessionRootBlocker();
     if (rootBlocker) {
       this.runtime.showInformationMessage(rootBlocker);
-      return;
+      return false;
     }
     const workspaceFolder = this.workspaceFolderForUri(uri);
     if (!workspaceFolder) {
       this.runtime.showInformationMessage('ripr related test must be inside the current workspace.');
-      return;
+      return false;
     }
     if (this.workspaceRoot && !sameWorkspaceRoot(workspaceFolder.uri.fsPath, this.workspaceRoot)) {
       this.runtime.showInformationMessage('ripr related test belongs to a different workspace root than the active ripr session.');
-      return;
+      return false;
     }
     const language = riprRelatedTestLanguage(uri.fsPath);
     if (!language) {
       this.runtime.showInformationMessage('ripr related test must be a Rust, TypeScript/JavaScript, or Python file.');
-      return;
+      return false;
     }
     if (this.status.kind === 'stale') {
       this.runtime.showInformationMessage('ripr related test navigation requires current saved-workspace analysis; save or refresh first.');
-      return;
+      return false;
     }
     if (this.status.enabledLanguages && !this.status.enabledLanguages.includes(language)) {
       this.runtime.showInformationMessage(`ripr related test language is disabled by current analysis status: ${language}.`);
-      return;
+      return false;
     }
     try {
       const generation = this.startGeneration;
       const document = await (this.runtime.openTextDocument?.(uri) ?? vscode.workspace.openTextDocument(uri));
       if (generation !== this.startGeneration || this.sessionRootBlocker()) {
         this.runtime.showInformationMessage('ripr related test navigation requires a running server with the current workspace root.');
-        return;
+        return false;
       }
       const editor = await vscode.window.showTextDocument(document);
       const line = lineFromTarget(target) ?? 1;
       const position = new vscode.Position(Math.max(0, line - 1), 0);
       editor.selection = new vscode.Selection(position, position);
       editor.revealRange(new vscode.Range(position, position), vscode.TextEditorRevealType.InCenter);
+      return true;
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       this.output.appendLine(`ripr open related test failed: ${message}`);
       this.warnWithOutput('ripr could not open the related test.');
+      return false;
     }
   }
 
@@ -2100,6 +2368,14 @@ export class RiprClientController {
     const client = this.client;
     if (!client) {
       this.runtime.showInformationMessage('ripr diagnostics refresh requires a running server.');
+      return;
+    }
+    // A stopped client can stay bound after the crash circuit opens (#15303);
+    // a request to it can only fail, so name the command that helps (#21109).
+    if (!this.clientIsActivelyRunning(client)) {
+      this.warnWithOutput(
+        'ripr could not refresh diagnostics: the server is not running. Run ripr: Restart Server, then try again.'
+      );
       return;
     }
     // #8733: the server answers `ripr.refresh` only after the accepted
@@ -2235,6 +2511,14 @@ export class RiprClientController {
     const message = serverLogMessage(params);
     if (!message) {
       return;
+    }
+    if (message.startsWith('ripr analysis refresh completed')) {
+      // Read before the typed-status suppression below: the list is a fact
+      // about the completed refresh whichever notification paints the status.
+      const reported = enabledLanguagesFromRefreshCompletedMessage(message);
+      if (reported) {
+        this.reportedEnabledLanguages = reported;
+      }
     }
     if (this.shouldSuppressRefreshLifecycleLog(message)) {
       return;
@@ -2373,11 +2657,12 @@ export class RiprClientController {
       case 'failed':
         this.updateStatus({
           kind: 'analysisFailed',
-          summary: 'ripr analysis failed; last-known-good evidence is retained.',
+          // #21109: before the first completed analysis there is nothing to retain.
+          summary: status.snapshot_id
+            ? 'ripr analysis failed; last-known-good evidence is retained.'
+            : 'ripr analysis failed; no analysis of this workspace has completed yet.',
           detail: `${analysisStatusDetail(status)}\n${failureMessage}${retained}`,
-          nextStep: isBaseUnresolvableFailure(failure?.kind, failureMessage)
-            ? 'Set ripr.baseRef to a ref this repository has (for example main), then run ripr: Refresh Full Analysis.'
-            : `Run ${retry} to retry the saved-workspace analysis.`
+          nextStep: failedAnalysisNextStep(failure, failureMessage, retry)
         });
         return;
       case 'cancelled':
@@ -2390,10 +2675,26 @@ export class RiprClientController {
         });
         return;
       case 'succeeded': {
+        // #13636: gaps a saved test now appears to expose. Their diagnostics
+        // stop being published, so name them instead of going quiet; once
+        // per row set, since the same status can be re-sent. The server
+        // recomputes the rows at each commit (a repeat commit has none), so
+        // the rows alone identify one transition.
+        const resolved = resolvedFindingsNote(status.resolved_findings);
+        const announcement = resolvedFindingsAnnouncement(this.lastResolvedFindingsSnapshot, resolved);
+        this.lastResolvedFindingsSnapshot = announcement.key;
+        if (resolved && announcement.announce) {
+          for (const line of resolved.lines) {
+            this.output.appendLine(`ripr now exposed: ${line}`);
+          }
+          void this.runtime.showInformationMessage(resolvedFindingsMessage(resolved));
+        }
         // The clean saved-workspace form (no dirty overlay) is what closing
         // an unsaved buffer restores (#7340, #8585).
         const cleanInput = {
-          detail: analysisStatusDetail(status),
+          detail: resolved
+            ? `${analysisStatusDetail(status)}\nNow exposed since the last analysis:\n${resolved.lines.join('\n')}`
+            : analysisStatusDetail(status),
           retryCommand: typeof status.retry_command === 'string' ? status.retry_command : undefined,
           // #5999: the server's budget-bound recovery replaces the canned
           // refresh tail — refreshing a running sidecar cannot read a raised
@@ -2403,7 +2704,13 @@ export class RiprClientController {
             ? status.retry_recovery.detail
             : undefined,
           components: status.components,
-          unavailableLanguages: status.unavailable_languages
+          outcomeLimitations: status.analysis_outcome?.limitations,
+          unavailableLanguages: status.unavailable_languages,
+          outcomeKind: status.analysis_outcome?.kind,
+          withheldCount: typeof status.withheld_findings?.count === 'number'
+            ? status.withheld_findings.count
+            : undefined,
+          startHere: status.start_here ?? undefined
         };
         this.lastCompletedStatus = statusForRunStatus(status.run_status, cleanInput);
         this.updateStatus(statusForRunStatus(status.run_status, {
@@ -2470,34 +2777,22 @@ export class RiprClientController {
     if (!this.statusBar) {
       return;
     }
-    this.statusBar.text = statusText(this.status.kind, this.firstUsefulAction);
-    this.statusBar.tooltip = statusTooltip(this.status, this.firstUsefulAction, this.statusContext());
-    this.statusBar.command = 'ripr.showStatus';
-    // Set background and foreground colors so error and warning states are
-    // visible at a glance — otherwise `ripr: failed` and `ripr: ready` differ
-    // only in codicon, which is hard to read in peripheral vision. VS Code's
-    // documented convention is red for errors, yellow for warnings. When no
-    // color applies (idle/OK/transient), both are cleared so the theme
-    // default re-applies.
-    const colors = statusBarColors(this.status.kind);
-    this.statusBar.backgroundColor = colors?.background;
-    this.statusBar.color = colors?.foreground;
-    if (shouldShowMainStatusBar(this.status.kind)) {
-      this.statusBar.show();
-    } else {
-      this.statusBar.hide();
-    }
+    this.statusBarController.renderMain({
+      kind: this.status.kind,
+      firstUsefulAction: this.firstUsefulAction,
+      tooltip: statusTooltip(this.status, this.firstUsefulAction, this.statusContext()),
+    });
   }
 
   private async showStatusAsync(): Promise<void> {
     await this.refreshSetupStatusFiles();
     await this.refreshFirstUsefulActionStatus();
-    this.output.appendLine(`ripr status: ${statusSummary(this.status, this.firstUsefulAction)}`);
+    const summaryLine = `ripr status: ${statusSummary(this.status, this.firstUsefulAction)}`;
     const detail = statusTooltip(this.status, this.firstUsefulAction, this.statusContext());
-    if (detail) {
-      this.output.appendLine(detail);
-    }
-    // Augment with live workspace status from the LSP server.
+    // Augment with live workspace status from the LSP server. #17414: these
+    // run-state lines print right after the summary line, before the longer
+    // setup/artifact detail, so the user reads the run state first.
+    const liveLines: string[] = [];
     const client = this.client;
     if (client) {
       try {
@@ -2506,14 +2801,17 @@ export class RiprClientController {
           arguments: []
         });
         if (wsStatus === null || wsStatus === undefined) {
-          this.output.appendLine('ripr server did not respond to collectWorkspaceStatus.');
+          liveLines.push('ripr server did not respond to collectWorkspaceStatus.');
         } else if (typeof wsStatus === 'object') {
           const s = wsStatus as Record<string, unknown>;
           const runStatus = typeof s['run_status'] === 'string' ? s['run_status'] : undefined;
           if (runStatus === 'no_snapshot') {
-            this.output.appendLine('ripr workspace status: No analysis snapshot yet — save a Rust file to trigger analysis.');
+            const inProgress = this.status.kind === 'analysisRunning'
+              || this.status.kind === 'analysisQueued'
+              || this.status.kind === 'starting';
+            liveLines.push(noSnapshotWorkspaceStatusLine(inProgress, REFRESH_DIAGNOSTICS_COMMAND_TITLE));
           } else if (runStatus) {
-            this.output.appendLine(`ripr workspace status: ${runStatus}`);
+            liveLines.push(workspaceRunStatusLine(runStatus));
           }
           // Summarise top actionable packet if present.
           const packet = s['top_actionable_packet'];
@@ -2526,7 +2824,7 @@ export class RiprClientController {
             const repairKind = typeof p['repair_kind'] === 'string' ? p['repair_kind'] : '';
             const parts = [gapId, loc, repairKind].filter(Boolean);
             if (parts.length > 0) {
-              this.output.appendLine(`ripr top actionable packet: ${parts.join(' | ')}`);
+              liveLines.push(`ripr top actionable packet: ${parts.join(' | ')}`);
             }
           }
           // Summarise top limitation if present.
@@ -2536,18 +2834,34 @@ export class RiprClientController {
             const cat = typeof l['limitation_category'] === 'string' ? l['limitation_category'] : '';
             const route = typeof l['repair_route'] === 'string' ? l['repair_route'] : '';
             const parts = [cat, route].filter(Boolean);
-            if (parts.length > 0) {
-              this.output.appendLine(`ripr top limitation: ${parts.join(' | ')}`);
+            const headline = topLimitationHeadline({ category: cat, repairRoute: route });
+            if (headline && parts.length > 0) {
+              // Show Main Analysis Limit is hidden from the Command Palette
+              // (#17161), so name the next step here instead of the command.
+              const next = topLimitationNextStep(route, REFRESH_DIAGNOSTICS_COMMAND_TITLE);
+              liveLines.push(`ripr top limitation: ${headline} (${parts.join(' | ')})`);
+              if (next) {
+                liveLines.push(`  What to do: ${next}`);
+              }
+            } else if (parts.length > 0) {
+              liveLines.push(`ripr top limitation: ${parts.join(' | ')}`);
             }
           }
           for (const line of workspaceStatusDeliveryBudgetLines(s)) {
-            this.output.appendLine(line);
+            liveLines.push(line);
           }
         }
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
-        this.output.appendLine(`ripr collectWorkspaceStatus failed: ${message}`);
+        liveLines.push(`ripr collectWorkspaceStatus failed: ${message}`);
       }
+    }
+    this.output.appendLine(summaryLine);
+    for (const line of liveLines) {
+      this.output.appendLine(line);
+    }
+    if (detail) {
+      this.output.appendLine(detail);
     }
     // One surface: the output channel already has the status summary. A toast
     // would duplicate the same line (#5319).
@@ -2596,6 +2910,10 @@ export class RiprClientController {
     const rows = await this.readAttemptInventory(server.command, root);
     if (generation !== this.startGeneration) {
       this.output.appendLine('ripr attempt status read abandoned: the server session stopped during the inventory read.');
+      return;
+    }
+    if (rows !== undefined && 'refusal' in rows) {
+      this.failAttemptStatus(rows.refusal);
       return;
     }
     if (rows === undefined) {
@@ -2657,6 +2975,10 @@ export class RiprClientController {
       this.output.appendLine('ripr attempt status read abandoned: the server session stopped during the selected read.');
       return;
     }
+    if (status !== undefined && 'refusal' in status) {
+      this.failAttemptStatus(status.refusal);
+      return;
+    }
     if (!status) {
       this.failAttemptStatus(`ripr could not read the selected repair attempt ${resolution.attemptId}.`);
       return;
@@ -2684,13 +3006,13 @@ export class RiprClientController {
   private async readAttemptInventory(
     command: string,
     root: string
-  ): Promise<AttemptInventoryRow[] | undefined> {
+  ): Promise<AttemptInventoryRow[] | AttemptReadRefusal | undefined> {
     let raw: string;
     try {
       raw = await this.runtime.runRipr(command, ['agent', 'status', '--root', root, '--json'], root);
     } catch (error) {
       this.output.appendLine(`ripr agent status inventory failed: ${errorMessage(error)}`);
-      return undefined;
+      return error instanceof BatchShimRefusal ? { refusal: error.message } : undefined;
     }
     return this.parseAttemptDocument(raw, parseAttemptInventory);
   }
@@ -2699,7 +3021,7 @@ export class RiprClientController {
     command: string,
     root: string,
     attemptId: string
-  ): Promise<AgentAttemptStatus | undefined> {
+  ): Promise<AgentAttemptStatus | AttemptReadRefusal | undefined> {
     let raw: string;
     try {
       raw = await this.runtime.runRipr(
@@ -2709,7 +3031,7 @@ export class RiprClientController {
       );
     } catch (error) {
       this.output.appendLine(`ripr agent status --attempt failed: ${errorMessage(error)}`);
-      return undefined;
+      return error instanceof BatchShimRefusal ? { refusal: error.message } : undefined;
     }
     return this.parseAttemptDocument(raw, parseAgentAttemptStatus);
   }
@@ -2775,33 +3097,17 @@ export class RiprClientController {
   }
 
   private renderAttemptStatusBar(presentation: AttemptStatusPresentation): void {
-    if (!this.attemptStatusBar) {
-      return;
-    }
-    this.attemptStatusBar.text = presentation.statusBarText;
-    this.attemptStatusBar.tooltip = presentation.summaryLines.join('\n');
-    this.attemptStatusBar.command = 'ripr.showAttemptStatus';
-    const colors = attemptStatusBarColors(presentation.tone);
-    this.attemptStatusBar.backgroundColor = colors?.background;
-    this.attemptStatusBar.color = colors?.foreground;
-    this.attemptStatusBar.show();
+    this.statusBarController.renderAttempt(presentation);
   }
 
   private failAttemptStatus(message: string): void {
     this.output.appendLine(message);
-    if (this.attemptStatusBar) {
-      this.attemptStatusBar.text = '$(warning) ripr: attempt status unavailable';
-      this.attemptStatusBar.tooltip = message;
-      this.attemptStatusBar.command = 'ripr.showAttemptStatus';
-      this.attemptStatusBar.backgroundColor = new vscode.ThemeColor('statusBarItem.warningBackground');
-      this.attemptStatusBar.color = new vscode.ThemeColor('statusBarItem.warningForeground');
-      this.attemptStatusBar.show();
-    }
+    this.statusBarController.showAttemptUnavailable(message);
     this.warnWithOutput(message);
   }
 
   private clearAttemptStatusBar(): void {
-    this.attemptStatusBar?.hide();
+    this.statusBarController.clearAttempt();
   }
 
   // ---------------------------------------------------------------------------
@@ -2844,29 +3150,36 @@ export class RiprClientController {
   async openReport(): Promise<void> {
     const workspaceRoot = this.workspaceRoot;
     if (!workspaceRoot) {
-      this.runtime.showInformationMessage('Open a workspace before using ripr: Open Report.');
+      this.runtime.showInformationMessage('Open a workspace before opening the ripr report.');
       return;
     }
-    const primaryPath = path.join(workspaceRoot, 'target', 'ripr', 'reports', 'pr-evidence-summary.md');
-    const fallbackPath = path.join(workspaceRoot, 'target', 'ripr', 'reports', 'start-here.md');
+    const reportsDir = riprReportsDir(workspaceRoot);
+    const fileExists = this.runtime.fileExists ?? fileExistsOnDisk;
     let resolvedPath: string | undefined;
-    for (const candidate of [primaryPath, fallbackPath]) {
-      const content = await this.runtime.readFile(candidate);
-      if (content !== undefined) {
-        resolvedPath = candidate;
-        break;
+    try {
+      for (const name of OPEN_REPORT_CANDIDATES) {
+        const candidate = path.join(reportsDir, name);
+        if (await fileExists(candidate)) {
+          resolvedPath = candidate;
+          break;
+        }
       }
+    } catch (error) {
+      // A stat error other than "not found" (EACCES, ENOTDIR) is not a missing
+      // report; say so instead of leaving an unhandled command rejection.
+      const message = error instanceof Error ? error.message : String(error);
+      this.output.appendLine(`ripr open report could not check ${reportsDir}: ${message}`);
+      this.warnWithOutput(`ripr could not check ${reportsDir} for a report.`);
+      return;
     }
     if (!resolvedPath) {
       this.runtime.showInformationMessage(
-        'No report yet. Run `ripr pr-summary` in this workspace to generate one.'
+        `No ripr report found in ${reportsDir}. Run \`ripr pr-summary\` in this workspace to generate one.`
       );
       return;
     }
     try {
-      const document = await vscode.workspace.openTextDocument(vscode.Uri.file(resolvedPath));
-      await vscode.window.showTextDocument(document);
-      this.runtime.showInformationMessage('Opened ripr report.');
+      await (this.runtime.openFileInEditor ?? openFileInVsCodeEditor)(resolvedPath);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       this.output.appendLine(`ripr open report failed: ${message}`);
@@ -2917,22 +3230,16 @@ export class RiprClientController {
     const repairRoute = typeof response['repair_route'] === 'string' ? response['repair_route'] : '';
     const whyNot = typeof response['why_not_actionable'] === 'string' ? response['why_not_actionable'] : '';
     const unlock = typeof response['unlock_condition'] === 'string' ? response['unlock_condition'] : '';
-    this.output.appendLine('ripr top limitation:');
-    if (category) {
-      this.output.appendLine(`  limitation_category: ${category}`);
-    }
-    if (repairRoute) {
-      this.output.appendLine(`  repair_route: ${repairRoute}`);
-    }
-    if (whyNot) {
-      this.output.appendLine(`  why_not_actionable: ${whyNot}`);
-    }
-    if (unlock) {
-      this.output.appendLine(`  unlock_condition: ${unlock}`);
+    // #17414: lead with a plain sentence and next step; the raw server
+    // fields stay unchanged under a labelled Details part.
+    const fields = { status, category, repairRoute, whyNotActionable: whyNot, unlockCondition: unlock };
+    for (const line of topLimitationReportLines(fields, REFRESH_DIAGNOSTICS_COMMAND_TITLE)) {
+      this.output.appendLine(line);
     }
     this.output.show();
     const rawSummary = status || category || repairRoute;
-    const summary = rawSummary ? rawSummary.replace(/_/g, ' ') : 'See ripr output for limitation details.';
+    const summary = topLimitationHeadline(fields)
+      ?? (rawSummary ? rawSummary.replace(/_/g, ' ') : 'See ripr output for limitation details.');
     this.runtime.showInformationMessage(`ripr top limitation: ${summary}`);
   }
 
@@ -2967,15 +3274,11 @@ export class RiprClientController {
       this.showCockpitUnavailable(response, 'No route quality available — server not responding.');
       return;
     }
-    const routeQualitySummary = formatRouteQualitySummary(response.value['route_quality_summary']) ?? 'not_available';
+    const line = routeQualityLine(formatRouteQualitySummary(response.value['route_quality_summary']));
 
-    this.output.appendLine(`ripr route quality: ${routeQualitySummary}`);
+    this.output.appendLine(line);
     this.output.show();
-
-    const summary = routeQualitySummary !== 'not_available'
-      ? `ripr route quality: ${routeQualitySummary}`
-      : 'ripr route quality: not_available — no route quality report found.';
-    this.runtime.showInformationMessage(summary);
+    this.runtime.showInformationMessage(line);
   }
 
   private async diagnoseSetupAsync(): Promise<void> {
@@ -3010,7 +3313,7 @@ export class RiprClientController {
   }
 
   private async refreshSetupStatusFiles(): Promise<void> {
-    this.setupStatus = await readSetupStatusFiles(this.workspaceRoot, this.runtime.readFile);
+    this.setupStatus = await readSetupStatusFiles(this.reportedRootState().root, this.runtime.readFile);
     this.renderStatusBar();
   }
 
@@ -3033,6 +3336,12 @@ export class RiprClientController {
     const detail = failure.detail;
     this.output.appendLine(summary);
     this.output.appendLine(detail);
+    const stderr = failure.serverStderr
+      ? `ripr server stderr (first ${PROBE_STDERR_LIMIT} characters):\n${failure.serverStderr}`
+      : undefined;
+    if (stderr) {
+      this.output.appendLine(stderr);
+    }
     // Name the actual failure (HTTP/checksum/manifest) in the popup body —
     // the hard-coded generic message alone sent users down Retry loops and
     // install paths that could not fix it (#2078). When resolution fell all
@@ -3052,7 +3361,9 @@ export class RiprClientController {
       await vscode.commands.executeCommand('workbench.action.openSettings', 'ripr.server');
     } else if (selection === COPY_DIAGNOSTIC_ACTION) {
       try {
-        await this.runtime.writeClipboard(`ripr server is not available\n${summary}\n${detail}`);
+        await this.runtime.writeClipboard(
+          ['ripr server is not available', summary, detail, stderr].filter(Boolean).join('\n')
+        );
         this.runtime.showInformationMessage('Copied the ripr server diagnostic to the clipboard.');
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
@@ -3074,14 +3385,17 @@ export class RiprClientController {
     const config = this.runtime.getConfig();
     return {
       extensionVersion: extensionVersion(this.context),
-      expectedServerVersion: requestedServerVersion(this.context, config),
+      ...expectedServerVersion(this.context, config),
       workspaceTrusted: this.runtime.isWorkspaceTrusted(),
-      workspaceRootState: this.workspaceRootState,
-      workspaceRoot: this.workspaceRoot,
-      activeDocumentRelativePath: activeDocumentRelativePath(this.workspaceRoot),
+      workspaceRootState: this.reportedRootState(),
+      workspaceRoot: this.reportedRootState().root,
+      activeDocumentRelativePath: activeDocumentRelativePath(this.reportedRootState().root),
+      serverNotStarted: this.status.kind === 'noProject' && !this.server,
       server: this.server,
+      serverUnusable: this.status.kind === 'serverFailed' && !this.server,
       documentLanguages: RIPR_DOCUMENT_SELECTORS.map((selector) => selector.language),
-      setupStatus: this.setupStatus
+      setupStatus: this.setupStatus,
+      reportedEnabledLanguages: this.reportedEnabledLanguages
     };
   }
 
@@ -3171,16 +3485,42 @@ interface RiprSetupArtifactDefinition {
   relativePath: string;
 }
 
+/**
+ * The expected server version for status text. Every status update needs it, so
+ * an unusable `ripr.server.version` must be reported here, never thrown:
+ * throwing stopped the extension from activating, with no command left to
+ * explain or repair the setting.
+ */
+function expectedServerVersion(
+  context: vscode.ExtensionContext,
+  config: RiprConfig
+): Pick<RiprStatusContext, 'expectedServerVersion' | 'expectedServerVersionProblem'> {
+  try {
+    return { expectedServerVersion: requestedServerVersion(context, config) };
+  } catch (error) {
+    return { expectedServerVersion: undefined, expectedServerVersionProblem: errorMessage(error) };
+  }
+}
+
 export interface RiprStatusContext {
   extensionVersion: string;
-  expectedServerVersion: string;
+  /** Undefined when it cannot be told; `expectedServerVersionProblem` says why. */
+  expectedServerVersion: string | undefined;
+  expectedServerVersionProblem?: string;
   workspaceTrusted: boolean;
   workspaceRootState: RiprWorkspaceRootState;
   workspaceRoot?: string;
   activeDocumentRelativePath?: string;
+  /** True while idle with no project: no server was looked up. */
+  serverNotStarted?: boolean;
   server?: ResolvedServer;
+  /** True when a server was found but could not start or serve. */
+  serverUnusable?: boolean;
   documentLanguages: string[];
   setupStatus: RiprSetupStatus;
+  /** Enabled languages the server last reported for this session, used when
+   * the visible status carries none (typed analysis status). */
+  reportedEnabledLanguages?: readonly string[];
 }
 
 type RiprSetupFileState = 'found' | 'missing' | 'unreadable' | 'noWorkspace';
@@ -3201,52 +3541,6 @@ export interface RiprSetupStatus {
   firstPr: RiprFirstPrPacketStatus;
 }
 
-export type RiprActionableGapQueueState =
-  | 'topActionableGap'
-  | 'noAction'
-  | 'reportOnly'
-  | 'staticLimitOnly'
-  | 'blocked'
-  | 'missing'
-  | 'malformed'
-  | 'unsupportedSchema'
-  | 'wrongRoot'
-  | 'stale'
-  | 'unsafePath'
-  | 'unsafeCommand'
-  | 'noWorkspace';
-
-export interface RiprActionableGapQueueStatus {
-  relativePath: string;
-  path?: string;
-  state: RiprActionableGapQueueState;
-  detail?: string;
-  repoRoot?: string;
-  actionableGaps?: number;
-  packetsEmitted?: number;
-  reportOnlyGaps?: number;
-  staticLimitOnlyGaps?: number;
-  topRepair?: string;
-  sourceFile?: string;
-  evidenceClass?: string;
-  actionability?: string;
-  changedBehavior?: string;
-  missingDiscriminator?: string;
-  focusedProofIntent?: string;
-  why?: string;
-  canonicalGapId?: string;
-  seamId?: string;
-  findingId?: string;
-  language?: string;
-  languageStatus?: string;
-  relatedTest?: string;
-  targetTestType?: string;
-  assertionShape?: string;
-  verifyCommand?: string;
-  receiptCommandOrPath?: string;
-  confidenceBasis?: string;
-  projectionExclusionReasons?: string[];
-}
 
 type RiprReceiptArtifactState =
   | 'found'
@@ -3274,17 +3568,33 @@ function statusTooltip(
   context?: RiprStatusContext
 ): string {
   const lines = [status.summary];
-  if (context) {
-    lines.push('', ...repairFirstStatusLines(status, firstAction, context));
+  // #17414: the cockpit leads only when it carries something the user must
+  // see (a saved queue, a fail-closed reason, or a setup blocker). On a normal
+  // first run with no saved gap report one plain line takes its place: every
+  // cockpit field would only repeat that there is no report (#21100).
+  // With no project there is no evidence to report: the reason, the next
+  // step and the setup context are the whole story.
+  if (status.kind === 'noProject') {
+    lines.push(...[status.detail, `Next safe action: ${status.nextStep}`].filter((line): line is string => Boolean(line)));
+    return context ? [...lines, '', ...statusContextLines(status, context)].join('\n') : lines.join('\n');
+  }
+  const cockpitLines = context ? repairFirstStatusLines(status, firstAction, context) : [];
+  const queue = context?.setupStatus.actionableQueue;
+  const cockpitLeads = context !== undefined && queue !== undefined
+    && repairCockpitLeadsStatus(queue.state, setupRepairBlocker(context) !== undefined);
+  if (cockpitLeads) {
+    lines.push('', ...cockpitLines);
+  } else if (queue && queue.state === 'missing') {
+    lines.push('', missingRepairQueueLeadLine(queue.relativePath));
   }
   if (status.detail) {
     lines.push(status.detail);
   }
-  if (context) {
-    lines.push('', ...statusContextLines(status, context));
-  }
   if (status.nextStep) {
     lines.push(`Next safe action: ${status.nextStep}`);
+  }
+  if (context) {
+    lines.push('', ...statusContextLines(status, context));
   }
   if (firstAction && canProjectFirstUsefulAction(status.kind)) {
     lines.push('', ...firstUsefulActionLines(firstAction));
@@ -3297,7 +3607,7 @@ function statusTooltip(
     );
   }
   if (context) {
-    const queueLines = actionableGapQueueStatusLines(status, context);
+    const queueLines = actionableGapQueueStatusLines(status.kind, context.setupStatus.actionableQueue, context.workspaceRoot);
     if (queueLines.length > 0) {
       lines.push('', ...queueLines);
     }
@@ -3339,7 +3649,7 @@ function setupDiagnosisReport(
     );
   }
   const receiptLines = receiptStatusLines(status, firstAction, context);
-  const queueLines = actionableGapQueueStatusLines(status, context);
+  const queueLines = actionableGapQueueStatusLines(status.kind, context.setupStatus.actionableQueue, context.workspaceRoot);
   if (queueLines.length > 0) {
     lines.push('', ...queueLines);
   }
@@ -3358,7 +3668,8 @@ function setupDiagnosisReport(
 }
 
 function statusContextLines(status: RiprStatusState, context: RiprStatusContext): string[] {
-  const lines = [`Workspace: ${context.workspaceRoot ?? 'not open'}`];
+  const openRoots = context.workspaceRootState.roots.join(', ');
+  const lines = [`Workspace: ${context.workspaceRoot ?? (openRoots || 'not open')}`];
   lines.push(`Workspace root state: ${workspaceRootStateLabel(context.workspaceRootState)}`);
   lines.push(...setupCompatibilityLines(context));
   if (context.server) {
@@ -3371,8 +3682,9 @@ function statusContextLines(status: RiprStatusState, context: RiprStatusContext)
   }
   lines.push(`Server started: ${serverStartedSummary(status.kind)}`);
   lines.push(setupFileLine('Config', context.setupStatus.config));
-  if (status.enabledLanguages) {
-    lines.push(`Enabled languages: ${status.enabledLanguages.length > 0 ? status.enabledLanguages.join(', ') : 'none'}`);
+  const enabledLanguages = status.enabledLanguages ?? context.reportedEnabledLanguages;
+  if (enabledLanguages) {
+    lines.push(`Enabled languages: ${enabledLanguages.length > 0 ? enabledLanguages.join(', ') : 'none'}`);
   } else {
     lines.push('Enabled languages: not reported yet; read from ripr.toml by the server refresh.');
   }
@@ -3398,6 +3710,8 @@ function statusContextLines(status: RiprStatusState, context: RiprStatusContext)
 type RiprSetupState =
   | 'extension_version_ok'
   | 'ripr_missing'
+  | 'ripr_unusable'
+  | 'ripr_not_started'
   | 'ripr_version_ok'
   | 'ripr_version_too_old'
   | 'ripr_version_unknown'
@@ -3416,7 +3730,7 @@ function setupCompatibilityLines(context: RiprStatusContext): string[] {
   const serverState = riprServerVersionState(context);
   return [
     `Extension state: extension_version_ok (${context.extensionVersion})`,
-    `Expected ripr server version: ${context.expectedServerVersion}`,
+    `Expected ripr server version: ${context.expectedServerVersion ?? `unknown (${context.expectedServerVersionProblem ?? 'not reported'})`}`,
     `ripr server state: ${serverState.state}${serverState.detail ? ` (${serverState.detail})` : ''}`,
     `Workspace trust state: ${workspaceTrustState(context)}`,
     `Config state: ${configSetupState(context.setupStatus.config)}`,
@@ -3432,8 +3746,14 @@ function setupRepairBlocker(context: RiprStatusContext): string | undefined {
     return 'ripr setup is not trusted for repair actions: workspace_untrusted. Trust the workspace, then rerun ripr: Diagnose Setup.';
   }
   const serverState = riprServerVersionState(context);
+  if (serverState.state === 'ripr_not_started') {
+    return 'ripr setup is not ready for repair actions: ripr_not_started. Run ripr: Restart Server to start analysis in this folder.';
+  }
   if (serverState.state === 'ripr_missing') {
     return 'ripr setup is not ready for repair actions: ripr_missing. Run ripr: Diagnose Setup for install and server path guidance.';
+  }
+  if (serverState.state === 'ripr_unusable') {
+    return 'ripr setup is not ready for repair actions: ripr_unusable. Run ripr: Show Output to see why the server could not start, then ripr: Restart Server.';
   }
   if (serverState.state === 'ripr_version_too_old') {
     return 'ripr setup is not ready for repair actions: ripr_version_too_old. Update the ripr server or pin a compatible ripr.server.version.';
@@ -3475,21 +3795,21 @@ function artifactDirectoryState(setup: RiprSetupStatus): RiprSetupState {
   return trackedArtifactFound ? 'artifact_dir_present' : 'artifact_dir_missing';
 }
 
-function actionableGapQueueStoredInTarget(queue: RiprActionableGapQueueStatus): boolean {
-  return queue.state !== 'missing'
-    && queue.state !== 'noWorkspace'
-    && queue.relativePath.startsWith('target/ripr/');
-}
 
 function riprServerVersionState(context: RiprStatusContext): { state: RiprSetupState; detail?: string } {
   const version = context.server?.binaryVersion;
+  if (context.serverNotStarted) {
+    return { state: 'ripr_not_started', detail: 'no project found, so no server has been looked up' };
+  }
   if (!context.server) {
-    return { state: 'ripr_missing' };
+    return { state: context.serverUnusable ? 'ripr_unusable' : 'ripr_missing' };
   }
   if (!version || version.trim() === '') {
     return { state: 'ripr_version_unknown', detail: 'server did not report --version output' };
   }
-  const order = compareReportedVersions(version, context.expectedServerVersion);
+  const order = context.expectedServerVersion === undefined
+    ? undefined
+    : compareReportedVersions(version, context.expectedServerVersion);
   if (order === undefined) {
     return { state: 'ripr_version_unknown', detail: `reported ${version}` };
   }
@@ -3522,7 +3842,11 @@ function serverStartedSummary(kind: RiprStatusKind): string {
     case 'analysisQueued':
     case 'analysisRunning':
     case 'analysisReady':
+    case 'analysisNothingToCheck':
+    case 'analysisFiltered':
     case 'analysisLimited':
+    case 'analysisDeferred':
+    case 'analysisStaticLimit':
     case 'languageNotEnabled':
     case 'gapActionable':
     case 'gapNoAction':
@@ -3545,6 +3869,8 @@ function serverStartedSummary(kind: RiprStatusKind): string {
       return 'no; extension disabled';
     case 'noWorkspace':
       return 'no; workspace unavailable';
+    case 'noProject':
+      return 'no; not started because no project was found';
     case 'workspaceAmbiguous':
       return 'no; workspace root is ambiguous';
     case 'stopped':
@@ -3558,7 +3884,13 @@ function evidenceFreshnessSummary(kind: RiprStatusKind): string {
     case 'stale':
       return 'stale; save or refresh before acting';
     case 'analysisLimited':
-      return 'limited; run ripr: Refresh Full Analysis for full evidence';
+      return 'limited; evidence is incomplete, see the next safe action';
+    case 'analysisDeferred':
+      return 'diagnostics current for the saved workspace; spot and gap evidence deferred until ripr: Refresh Full Analysis';
+    case 'analysisNothingToCheck':
+      return 'current for the saved workspace; its diff against the base holds no changed behavior ripr checks';
+    case 'analysisStaticLimit':
+      return 'current saved-workspace status reported by server refresh; some findings name a static analysis limit, which a refresh does not change';
     case 'analysisQueued':
     case 'analysisRunning':
     case 'starting':
@@ -3570,6 +3902,8 @@ function evidenceFreshnessSummary(kind: RiprStatusKind): string {
     case 'gapArtifactWarning':
     case 'noActionableSeams':
       return 'current saved-workspace status reported by server refresh';
+    case 'analysisFiltered':
+      return 'current saved-workspace status reported by server refresh; the diagnostic profile hides some findings';
     case 'noEnabledLanguages':
       return 'not projected; languages are disabled';
     case 'languageNotEnabled':
@@ -3577,6 +3911,7 @@ function evidenceFreshnessSummary(kind: RiprStatusKind): string {
     case 'serverUnavailable':
     case 'serverFailed':
     case 'noWorkspace':
+    case 'noProject':
     case 'workspaceAmbiguous':
     case 'disabled':
     case 'stopped':
@@ -3631,69 +3966,27 @@ function repairFirstStatusLines(
   context: RiprStatusContext
 ): string[] {
   const queue = context.setupStatus.actionableQueue;
-  const lines = ['Editor repair cockpit:'];
-  lines.push(`Workspace actionable state: ${workspaceActionableState(queue)}`);
-  lines.push(`Current-file actionable state: ${currentFileActionableState(queue, context.activeDocumentRelativePath)}`);
+  const lines = ['Repair:'];
+  lines.push(`Saved gap report: ${workspaceActionableState(queue)}`);
+  lines.push(`This file: ${currentFileActionableState(queue, context.activeDocumentRelativePath)}`);
   if (queue.state === 'topActionableGap') {
-    lines.push(`Top repair item: ${queue.topRepair ?? 'not_available'}`);
+    lines.push(`Repair first: ${queue.topRepair ?? 'not reported'}`);
     const identity = queue.canonicalGapId ?? queue.seamId ?? queue.findingId;
     if (identity) {
       lines.push(`Top repair gap: ${identity}`);
     }
-    lines.push(`Related test or target: ${queue.relatedTest ?? queue.sourceFile ?? 'not_available'}`);
-    lines.push(`Verify command: ${queue.verifyCommand ?? 'not_available'}`);
+    lines.push(`Related test or target: ${queue.relatedTest ?? queue.sourceFile ?? 'not reported'}`);
+    lines.push(`Verify command: ${queue.verifyCommand ?? 'not reported'}`);
     lines.push(`Receipt state: ${receiptStateForRepairFirst(context.setupStatus.receipt, firstAction, queue)}`);
-    lines.push('Next safe command: run ripr: Start Current Repair, or ripr: Copy Current Repair Packet.');
+    lines.push('Next safe command: run ripr: Start or Continue Repair.');
   } else {
-    lines.push('Top repair item: not_available');
-    lines.push('Related test or target: not_available');
-    lines.push('Verify command: not_available');
     lines.push(`Receipt state: ${receiptStateForRepairFirst(context.setupStatus.receipt, firstAction, queue)}`);
     lines.push(`Next safe command: ${repairFirstFailClosedCommand(status, queue, context)}`);
   }
-  lines.push('Boundary: advisory static projection only; no source edits, generated tests, provider calls, mutation execution, gate decision, or merge approval.');
+  lines.push('This is advice from reading the code. ripr edits no files and runs no tests here, and this approves nothing.');
   return lines;
 }
 
-function workspaceActionableState(queue: RiprActionableGapQueueStatus): string {
-  switch (queue.state) {
-    case 'topActionableGap':
-      return `repairable (${queue.actionableGaps ?? 1} actionable; ${queue.relativePath})`;
-    case 'noAction':
-      return `no_action (${queue.relativePath})`;
-    case 'reportOnly':
-      return `report_only (${queue.reportOnlyGaps ?? 0} report-only; ${queue.relativePath})`;
-    case 'staticLimitOnly':
-      return `static_limit_only (${queue.staticLimitOnlyGaps ?? 0} static-limited; ${queue.relativePath})`;
-    case 'blocked':
-    case 'missing':
-    case 'malformed':
-    case 'unsupportedSchema':
-    case 'wrongRoot':
-    case 'stale':
-    case 'unsafePath':
-    case 'unsafeCommand':
-      return `fail_closed (${queue.state}; ${queue.relativePath})`;
-    case 'noWorkspace':
-      return 'fail_closed (no workspace)';
-  }
-}
-
-function currentFileActionableState(
-  queue: RiprActionableGapQueueStatus,
-  activeRelativePath: string | undefined
-): string {
-  if (!activeRelativePath) {
-    return 'fail_closed (no active workspace file)';
-  }
-  if (queue.state !== 'topActionableGap') {
-    return `fail_closed (${queue.state}; ${activeRelativePath})`;
-  }
-  if (queue.sourceFile && sameWorkspaceRelativePath(activeRelativePath, queue.sourceFile)) {
-    return `repairable (${activeRelativePath})`;
-  }
-  return `no_matching_gap (${activeRelativePath}; top repair source ${queue.sourceFile ?? 'not_available'})`;
-}
 
 function receiptStateForRepairFirst(
   receipt: RiprReceiptArtifactStatus,
@@ -3730,145 +4023,7 @@ function repairFirstFailClosedCommand(
   return actionableGapQueueSuppressedMessage(queue);
 }
 
-function sameWorkspaceRelativePath(left: string, right: string): boolean {
-  return normalizePath(left) === normalizePath(right);
-}
 
-function actionableGapQueueStatusLines(
-  status: RiprStatusState,
-  context: RiprStatusContext
-): string[] {
-  const queue = context.setupStatus.actionableQueue;
-  if (queue.state === 'noWorkspace') {
-    return [];
-  }
-  if (status.kind === 'stale' && actionableGapQueueCanBecomeStale(queue.state)) {
-    return [
-      `Actionable gap queue: stale; ${queue.relativePath} exists, but editor evidence is stale.`,
-      'Refresh saved-workspace evidence before acting on the queue.',
-      'Actionable gap queue is advisory static evidence only; it does not prove runtime adequacy, mutation coverage, policy eligibility, or gate status.'
-    ];
-  }
-  switch (queue.state) {
-    case 'missing':
-      return [
-        `Actionable gap queue: missing; ${queue.relativePath} was not found.`,
-        'Next safe queue action: none required. The queue is optional repository evidence; ripr diagnostics, hover and code actions work without it.'
-      ];
-    case 'malformed':
-      return [
-        `Actionable gap queue: malformed; ${queue.relativePath} could not be parsed as an actionable-gaps packet.`,
-        queue.detail ?? 'No parser detail was reported.',
-        'Queue repair actions are suppressed.'
-      ];
-    case 'unsupportedSchema':
-      return [
-        `Actionable gap queue: malformed; ${queue.relativePath} uses an unsupported actionable-gaps schema.`,
-        queue.detail ?? 'No schema detail was reported.',
-        'Queue repair actions are suppressed.'
-      ];
-    case 'wrongRoot':
-      return [
-        `Actionable gap queue: wrong root; queue root ${queue.repoRoot ?? 'unknown'} does not match this workspace.`,
-        `Expected workspace root: ${context.workspaceRoot ?? 'unknown'}.`,
-        'Queue repair actions are suppressed.'
-      ];
-    case 'stale':
-      return [
-        `Actionable gap queue: stale; ${queue.relativePath} reports stale upstream evidence.`,
-        queue.detail ?? 'Refresh saved-workspace evidence before acting on the queue.',
-        'Queue repair actions are suppressed.'
-      ];
-    case 'unsafePath':
-      return [
-        `Actionable gap queue: unsafe path; ${queue.relativePath} references a path outside this workspace.`,
-        queue.detail ?? 'No path detail was reported.',
-        'Queue repair actions are suppressed.'
-      ];
-    case 'unsafeCommand':
-      return [
-        `Actionable gap queue: unsafe command; ${queue.relativePath} contains a command payload outside the editor safety contract.`,
-        queue.detail ?? 'No command detail was reported.',
-        'Queue repair actions are suppressed.'
-      ];
-    case 'blocked':
-      return [
-        `Actionable gap queue: blocked; ${queue.relativePath} has bounded run limitations or producer exclusion reasons.`,
-        queue.detail ?? 'No limitation detail was reported.',
-        'Queue repair actions are suppressed.'
-      ];
-    case 'topActionableGap':
-      return actionableGapQueueTopLines(queue);
-    case 'reportOnly':
-      return [
-        `Actionable gap queue: report-only; ${queue.relativePath} has no repairable queue item.`,
-        `Report-only gaps: ${queue.reportOnlyGaps ?? 0}. Static-limit-only gaps: ${queue.staticLimitOnlyGaps ?? 0}.`,
-        'No local queue repair action is projected from report-only evidence.'
-      ];
-    case 'staticLimitOnly':
-      return [
-        `Actionable gap queue: static-limit-only; ${queue.relativePath} has no repairable queue item.`,
-        `Static-limit-only gaps: ${queue.staticLimitOnlyGaps ?? 0}.`,
-        'Static-limit-only evidence is advisory and must not become a repair packet without a typed repair route.'
-      ];
-    case 'noAction':
-      return [
-        `Actionable gap queue: no actionable gap; ${queue.relativePath} reports zero safe repair packets.`,
-        'No local queue repair action is projected from this packet.',
-        'No-action queue state does not prove runtime adequacy, mutation coverage, policy eligibility, or gate status.'
-      ];
-  }
-}
-
-function actionableGapQueueTopLines(queue: RiprActionableGapQueueStatus): string[] {
-  const lines = [
-    `Actionable gap queue: top repair ready; ${queue.relativePath} is advisory.`,
-    `Actionable gaps: ${queue.actionableGaps ?? 1}. Report-only gaps: ${queue.reportOnlyGaps ?? 0}. Static-limit-only gaps: ${queue.staticLimitOnlyGaps ?? 0}.`
-  ];
-  if (queue.topRepair) {
-    lines.push(`Top repair: ${queue.topRepair}`);
-  }
-  const identity = queue.canonicalGapId ?? queue.seamId ?? queue.findingId;
-  if (identity) {
-    lines.push(`Gap identity: ${identity}`);
-  }
-  if (queue.changedBehavior) {
-    lines.push(`Changed behavior: ${queue.changedBehavior}`);
-  }
-  if (queue.why) {
-    lines.push(`Why this matters: ${queue.why}`);
-  }
-  if (queue.missingDiscriminator) {
-    lines.push(`Missing check: ${queue.missingDiscriminator}`);
-  }
-  if (queue.focusedProofIntent) {
-    lines.push(`Focused proof intent: ${queue.focusedProofIntent}`);
-  }
-  if (queue.language) {
-    lines.push(`Language: ${queue.language}${queue.languageStatus ? ` (${queue.languageStatus})` : ''}`);
-  }
-  if (queue.relatedTest) {
-    lines.push(`Related test: ${queue.relatedTest}`);
-  }
-  if (queue.targetTestType) {
-    lines.push(`Target test type: ${queue.targetTestType}`);
-  }
-  if (queue.assertionShape) {
-    lines.push(`Target assertion: ${queue.assertionShape}`);
-  }
-  if (queue.verifyCommand) {
-    lines.push(`Verify: ${queue.verifyCommand}`);
-  }
-  if (queue.receiptCommandOrPath) {
-    lines.push(`Receipt: ${queue.receiptCommandOrPath}`);
-  }
-  if (queue.confidenceBasis) {
-    lines.push(`Confidence basis: ${queue.confidenceBasis}`);
-  }
-  lines.push('Next safe queue action: inspect the related test or matching diagnostic; Copy Current Repair Packet is a later queue action.');
-  lines.push('Actionable gap queue is advisory static evidence only; it does not prove runtime adequacy, mutation coverage, policy eligibility, or gate status.');
-  return lines;
-}
 
 function pushOptionalLine(lines: string[], label: string, value: string | undefined): void {
   if (value) {
@@ -3894,8 +4049,8 @@ function firstPrPacketStatusLines(
   switch (packet.state) {
     case 'missing':
       return [
-        `First PR packet: missing; ${packet.relativePath} was not found.`,
-        'Next safe first-pr action: run ripr first-pr --root . for the current workspace after verify/receipt artifacts exist.'
+        `First PR packet: missing (not created yet; optional); ${packet.relativePath} was not found.`,
+        'To create one later: after a repair has verify and receipt results, run ripr first-pr --root . for this workspace.'
       ];
     case 'unreadable':
       return [
@@ -3943,6 +4098,8 @@ function firstPrPacketStatusLines(
       ];
     case 'blocked':
       return firstPrBlockedPacketLines(packet);
+    case 'manualReview':
+      return firstPrManualReviewLines(packet);
     case 'found':
       return [
         `First PR packet: found; ${packet.relativePath} is advisory.`,
@@ -3952,13 +4109,6 @@ function firstPrPacketStatusLines(
   }
 }
 
-function actionableGapQueueCanBecomeStale(state: RiprActionableGapQueueState): boolean {
-  return state === 'topActionableGap'
-    || state === 'noAction'
-    || state === 'reportOnly'
-    || state === 'staticLimitOnly'
-    || state === 'blocked';
-}
 
 function receiptStatusLines(
   status: RiprStatusState,
@@ -4109,6 +4259,26 @@ function isBaseUnresolvableFailure(kind: unknown, message: string): boolean {
 }
 
 /**
+ * The next step after a failed analysis (#21109). The server names one that
+ * can work in this repository, because it has the Git facts. Without it (an
+ * older server, or facts that name none) the client names no branch: `main`
+ * may not exist here.
+ */
+function failedAnalysisNextStep(
+  failure: Record<string, unknown> | undefined,
+  failureMessage: string,
+  retry: string
+): string {
+  const step = typeof failure?.next_step === 'string' ? failure.next_step.trim() : '';
+  if (step) {
+    return `${step} Then run ${retry}.`;
+  }
+  return isBaseUnresolvableFailure(failure?.kind, failureMessage)
+    ? `Set ripr.baseRef to a ref this repository has (git branch --all lists them), then run ${retry}.`
+    : `Run ${retry} to retry the saved-workspace analysis.`;
+}
+
+/**
  * One typed per-component outcome record from the server's
  * `ripr/analysisStatus` payload (#5004). The shape is the server's authority
  * (`crates/ripr/src/lsp/component_outcome.rs::status_payload`); the client
@@ -4122,6 +4292,10 @@ interface AnalysisStatusComponent {
   findings_trustworthy?: boolean;
   recovery?: string | null;
   snapshot_identity?: string | null;
+}
+
+interface AnalysisStatusLimitation {
+  recovery?: { kind?: string | null; detail?: string | null } | null;
 }
 
 interface RiprAnalysisStatusPayload {
@@ -4157,6 +4331,29 @@ interface RiprAnalysisStatusPayload {
   /** #8585: changed-file languages skipped because their adapter is not
    * enabled; the server's typed row, not the limitation's detail text. */
   unavailable_languages?: AnalysisStatusUnavailableLanguage[];
+  /** #13636: gaps the committed snapshot now finds exposed; the server's rows. */
+  resolved_findings?: AnalysisStatusResolvedFindings | null;
+  /** The run's typed outcome; only its `kind` and limitations are read here. */
+  analysis_outcome?: { kind?: string; limitations?: AnalysisStatusLimitation[] } | null;
+  /** Profile-withheld findings from the committed snapshot (#5276): present
+   * with a zero count when nothing is withheld, null without a snapshot. */
+  withheld_findings?: {
+    count?: number;
+    preview_count?: number;
+    gap_count?: number;
+    classes?: string[];
+    recovery_route?: string | null;
+  } | null;
+  /** #21212: the place of the finding `ripr check` leads with, in either
+   * profile; null without a snapshot or when no finding asks for a look. */
+  start_here?: AnalysisStatusStartHere | null;
+}
+
+/** The `start_here` place from `ripr/analysisStatus` (#21212). */
+export interface AnalysisStatusStartHere {
+  file?: string;
+  line?: number;
+  class?: string;
 }
 
 /** One typed `unavailable_languages` row from `ripr/analysisStatus` (#8585, #2962). */
@@ -4239,6 +4436,14 @@ function analysisStatusDetail(status: RiprAnalysisStatusPayload): string {
 const REFRESH_DIAGNOSTICS_COMMAND_TITLE = 'ripr: Refresh Full Analysis';
 
 /**
+ * A server recovery route as a person can follow it (#21100). The wire text
+ * names the command id; the Command Palette only finds the title.
+ */
+function readableRecovery(recovery: string): string {
+  return recovery.replaceAll('ripr.refreshDiagnostics', REFRESH_DIAGNOSTICS_COMMAND_TITLE);
+}
+
+/**
  * Per-status disclosure for the limited run-status family (#4326). The server
  * derives these statuses in `crates/ripr/src/lsp/diagnostics.rs`
  * (`derive_run_status_with_outcome`); each one means the refresh completed but
@@ -4269,6 +4474,37 @@ const LIMITED_RUN_STATUS_PRESENTATIONS: Record<string, { summary: string; detail
     nextStep: `Run ${REFRESH_DIAGNOSTICS_COMMAND_TITLE} to retry the analysis and restore the missing evidence.`
   }
 };
+
+/**
+ * `limited` without a degraded component: the server derives `limited` from a
+ * finding or gap artifact that names a static limit (for example an
+ * integration-test call path ripr cannot trace) as well as from a degraded
+ * component such as a git timeout (`derive_run_status_with_outcome`). When
+ * every reported component completed, the limit belongs to the findings
+ * themselves; a retry re-derives the identical result, so the canned "retry
+ * to restore the missing evidence" text would send the user in a loop and
+ * wrongly suggest findings are missing (seen on a real crate, semver).
+ */
+const STATIC_LIMIT_RUN_STATUS_PRESENTATION = {
+  summary: 'ripr analysis completed; some changed behavior is beyond what ripr can trace statically.',
+  detail: 'At least one finding names a static analysis limit, such as a test call path ripr cannot follow. Running the analysis again gives the same result. This is a limit of static reading, not evidence that tests miss the change.',
+  nextStep: `Run ripr: Show Main Analysis Limit to see which limit applies. Findings the default actionable profile hides appear after setting ripr.diagnosticProfile to "full".`
+};
+
+/**
+ * True when the typed component outcomes are present and none degraded, so a
+ * `limited` run status comes from finding-level static limits. A missing or
+ * malformed payload keeps the canned presentation (fail closed).
+ */
+function limitedByFindingStaticLimitOnly(
+  runStatus: string | undefined,
+  components: readonly AnalysisStatusComponent[] | undefined
+): boolean {
+  return runStatus === 'limited'
+    && Array.isArray(components)
+    && components.length > 0
+    && degradedAnalysisComponents(components).length === 0;
+}
 
 /**
  * The components whose outcome degraded this run (`limited` or `failed`),
@@ -4342,9 +4578,16 @@ function capitalizeFirst(value: string): string {
  *   explicit line that the published findings are not trustworthy evidence
  *   for this snapshot. Run statuses without component detail keep the canned
  *   presentations unchanged;
- * - `'seams_deferred'` additionally gets its own disclosure: interactive saves
- *   defer the seam inventory, so the summary says seam/gap evidence is deferred
- *   and the recovery is the full refresh;
+ * - `'seams_deferred'` gets its own `analysisDeferred` kind instead: interactive
+ *   saves defer the seam inventory on every save, so this is the normal
+ *   after-save state and renders in the default colour with its own
+ *   `$(history)` icon (#17414 finding 7). The summary still says seam/gap
+ *   evidence is deferred and the recovery is the full refresh;
+ * - a `limited` run whose typed components are present and none degraded gets
+ *   its own `analysisStaticLimit` kind: the limit comes from findings that name
+ *   a static analysis limit, a refresh re-derives it, and it renders in the
+ *   default colour so the warning is not this workspace's steady state
+ *   (#19689 finding 1);
  * - `'full'`, a missing run_status, and any unknown value keep today's healthy
  *   `analysisReady` presentation.
  */
@@ -4356,10 +4599,18 @@ export function statusForRunStatus(
     retryRecovery?: string;
     dirtyRoutedDocuments?: readonly string[];
     components?: readonly AnalysisStatusComponent[];
+    /** Typed limitations of the run's analysis outcome. */
+    outcomeLimitations?: readonly AnalysisStatusLimitation[];
     unavailableLanguages?: readonly AnalysisStatusUnavailableLanguage[];
+    /** `analysis_outcome.kind` of the committed snapshot. */
+    outcomeKind?: string;
+    /** Canonical findings the diagnostic profile withheld (#5276). */
+    withheldCount?: number;
+    /** The finding to look at first (#21212). */
+    startHere?: AnalysisStatusStartHere;
   } = {}
 ): RiprStatusState {
-  const status = presentRunStatus(runStatus, input);
+  const status = withStartHere(runStatus, presentRunStatus(runStatus, input), input.startHere);
   // #2962: the validated unavailable-language rows ride on every status, not
   // only the `languageNotEnabled` presentation, so Diagnose Setup still prints
   // their availability state and remediation when a stale, deferred, cache,
@@ -4373,6 +4624,37 @@ export function statusForRunStatus(
     : status;
 }
 
+/**
+ * #21212: the Problems list is sorted by severity and line, so the topmost row
+ * is often one ripr could not classify. Name the finding `ripr check` leads
+ * with in front of the next step. A run that covered only part of a large
+ * change names it too, as `ripr check` does: its findings hold, and many files
+ * have one. A stale or otherwise degraded run keeps its recovery as the only
+ * step.
+ */
+function withStartHere(
+  runStatus: string | undefined,
+  status: RiprStatusState,
+  startHere: AnalysisStatusStartHere | undefined
+): RiprStatusState {
+  const partial = status.kind === 'analysisLimited' && runStatus === 'limited_partial_scope';
+  const trusted = partial
+    || status.kind === 'analysisReady'
+    || status.kind === 'analysisDeferred'
+    || status.kind === 'analysisFiltered'
+    || status.kind === 'analysisStaticLimit';
+  if (
+    !trusted
+    || typeof startHere?.file !== 'string'
+    || startHere.file.trim().length === 0
+    || typeof startHere.line !== 'number'
+  ) {
+    return status;
+  }
+  const place = `Look at ${startHere.file}:${startHere.line} first${partial ? ', of the part ripr analyzed' : ''}.`;
+  return { ...status, nextStep: status.nextStep ? `${place} ${status.nextStep}` : place };
+}
+
 function presentRunStatus(
   runStatus: string | undefined,
   input: {
@@ -4381,7 +4663,10 @@ function presentRunStatus(
     retryRecovery?: string;
     dirtyRoutedDocuments?: readonly string[];
     components?: readonly AnalysisStatusComponent[];
+    outcomeLimitations?: readonly AnalysisStatusLimitation[];
     unavailableLanguages?: readonly AnalysisStatusUnavailableLanguage[];
+    withheldCount?: number;
+    outcomeKind?: string;
   }
 ): RiprStatusState {
   const dirty = input.dirtyRoutedDocuments ?? [];
@@ -4405,15 +4690,47 @@ function presentRunStatus(
       nextStep: `Run ${input.retryCommand ?? 'ripr: Restart Server'} after resolving the reported limitation.`
     };
   }
-  if (runStatus === 'seams_deferred') {
+  // A clean checkout, or a diff with no changed behavior: "changes checked"
+  // would claim work the run did not do. An unavailable language explains the
+  // empty scope better, and names what to do about it. A run that completed the
+  // spot inventory checked the whole workspace, and may list gaps beside an
+  // empty diff.
+  if (
+    (runStatus === 'seams_deferred' || runStatus === 'full')
+    && EMPTY_SCOPE_OUTCOME_KINDS.has(input.outcomeKind ?? '')
+    && !(runStatus === 'full' && Array.isArray(input.components) && input.components.some(
+      (component) => component?.component === 'seam_inventory' && component.state === 'complete'
+    ))
+    && validUnavailableLanguages(input.unavailableLanguages).length === 0
+  ) {
     return {
-      kind: 'analysisLimited',
-      summary: 'ripr analysis completed; spot and gap evidence is deferred.',
+      kind: 'analysisNothingToCheck',
+      summary: 'ripr found no changed behavior to check in the saved diff against the base.',
+      detail: [
+        input.detail,
+        'This describes the diff ripr read, not the tests: it is not an all-clear. Untracked files are not part of the diff.'
+      ].filter((line): line is string => Boolean(line)).join('\n'),
+      nextStep: 'Change and save a file ripr reads, or set ripr.baseRef to the revision your change branches from.'
+    };
+  }
+  if (runStatus === 'seams_deferred') {
+    // #19689 finding 4: a save defers spots on every run, so this is the
+    // status most users see. Findings the actionable profile hid are the same
+    // ones a full refresh reports as `analysisFiltered`; name their count here
+    // too, or it only appears after a full refresh.
+    const hidden = input.withheldCount ?? 0;
+    return {
+      kind: 'analysisDeferred',
+      summary: hidden > 0
+        ? `ripr analysis completed; spot and gap evidence is deferred, and ${hidden} finding(s) are hidden by the actionable diagnostic profile.`
+        : 'ripr analysis completed; spot and gap evidence is deferred.',
       detail: [
         input.detail,
         'Interactive saves defer the spot inventory to keep saves fast, so spot and gap evidence is absent until a full refresh.'
       ].filter((line): line is string => Boolean(line)).join('\n'),
-      nextStep: `Run ${REFRESH_DIAGNOSTICS_COMMAND_TITLE} to compute the full spot inventory.`
+      nextStep: hidden > 0
+        ? `Run ${REFRESH_DIAGNOSTICS_COMMAND_TITLE} to compute the full spot inventory. To see the hidden findings, set ripr.diagnosticProfile to "full".`
+        : `Run ${REFRESH_DIAGNOSTICS_COMMAND_TITLE} to compute the full spot inventory.`
     };
   }
   // #8585: changed files of a language whose adapter is not enabled were not
@@ -4432,6 +4749,16 @@ function presentRunStatus(
     const base = presentRunStatus(runStatus, { ...input, unavailableLanguages: undefined });
     return statusForUnavailableLanguages(unavailable, base);
   }
+  if (limitedByFindingStaticLimitOnly(runStatus, input.components)) {
+    return {
+      kind: 'analysisStaticLimit',
+      summary: STATIC_LIMIT_RUN_STATUS_PRESENTATION.summary,
+      detail: [input.detail, STATIC_LIMIT_RUN_STATUS_PRESENTATION.detail]
+        .filter((line): line is string => Boolean(line))
+        .join('\n'),
+      nextStep: STATIC_LIMIT_RUN_STATUS_PRESENTATION.nextStep
+    };
+  }
   const limited = LIMITED_RUN_STATUS_PRESENTATIONS[runStatus ?? ''];
   if (limited) {
     // #5004: the typed per-component outcomes are the authority. A degraded
@@ -4447,7 +4774,7 @@ function presentRunStatus(
     const recoveries = uniqueStrings(
       degraded.map((component) => component.recovery)
     );
-    const recoveryStep = recoveries.map(capitalizeFirst).join('; ');
+    const recoveryStep = recoveries.map(readableRecovery).map(capitalizeFirst).join('; ');
     const detail = [
       input.detail,
       limited.detail,
@@ -4469,7 +4796,26 @@ function presentRunStatus(
       // it: the canned tail ends in a same-process refresh that provably
       // re-runs the identical partition, and the server detail names the
       // raise + restart route that actually widens it.
-      nextStep: composeLimitedNextStep(runStatus ?? '', limited.nextStep, recoveryStep, input.retryRecovery)
+      nextStep: composeLimitedNextStep(
+        runStatus ?? '',
+        // An incomplete input names its own recovery, which a refresh alone
+        // may not be able to perform (a folder below the Cargo root).
+        (runStatus === 'limited_incomplete_input' && outcomeRecoveryStep(input.outcomeLimitations)) || limited.nextStep,
+        recoveryStep,
+        input.retryRecovery
+      )
+    };
+  }
+  // A complete run whose actionable profile withheld findings must not
+  // read as "no findings": the persistent status names the hidden count
+  // and the full-profile route, distinct from zero findings, incomplete,
+  // failed and stale states.
+  if (runStatus === 'full' && (input.withheldCount ?? 0) > 0) {
+    return {
+      kind: 'analysisFiltered',
+      summary: `ripr analysis completed; ${input.withheldCount} finding(s) are hidden by the actionable diagnostic profile.`,
+      detail: input.detail,
+      nextStep: 'Set ripr.diagnosticProfile to "full" to publish them. [lsp] diagnostic_profile = "full" in ripr.toml applies only when the ripr.diagnosticProfile editor setting is inherit or not set.'
     };
   }
   return {
@@ -4478,6 +4824,29 @@ function presentRunStatus(
     detail: input.detail,
     nextStep: 'Inspect diagnostics, then use bounded ripr hover and code actions for one focused test.'
   };
+}
+
+/**
+ * The server's recovery sentences for the run's limitations, or `undefined`
+ * when it sent none. Adapter enablement is left to the unavailable-language
+ * rows, which already state it. The payload crosses a process boundary.
+ */
+function outcomeRecoveryStep(
+  limitations: readonly AnalysisStatusLimitation[] | undefined
+): string | undefined {
+  if (!Array.isArray(limitations)) {
+    return undefined;
+  }
+  const details = uniqueStrings(
+    limitations.map((limitation) => {
+      const recovery = limitation?.recovery;
+      return recovery?.kind !== 'enable_language' && typeof recovery?.detail === 'string'
+        ? recovery.detail
+        : undefined;
+    })
+  );
+  // Per-file limitations can carry different sentences; keep the line readable.
+  return details.length > 0 ? details.slice(0, 3).map(capitalizeFirst).join(' ') : undefined;
 }
 
 /** Drop malformed rows: the payload crosses a process boundary. */
@@ -4525,7 +4894,9 @@ function statusForUnavailableLanguages(
     : 'Add the language to ripr.toml [languages] enabled, then run ripr: Restart Server.';
   // A degraded base (incomplete input with component recoveries) keeps its
   // own detail and next step after the language disclosure.
-  const degradedBase = base.kind === 'analysisLimited';
+  const degradedBase = base.kind === 'analysisLimited'
+    || base.kind === 'analysisDeferred'
+    || base.kind === 'analysisStaticLimit';
   return {
     kind: 'languageNotEnabled',
     summary: `ripr did not analyze changed ${described.join(', ')}: the language adapter is not enabled.`,
@@ -4539,6 +4910,13 @@ function statusForUnavailableLanguages(
       : languageStep
   };
 }
+
+/** `AnalysisOutcomeKind::is_empty_scope` in ripr-contract. */
+const EMPTY_SCOPE_OUTCOME_KINDS: ReadonlySet<string> = new Set([
+  'no_scope',
+  'no_changed_lines',
+  'no_behavioral_candidates'
+]);
 
 /**
  * Compose the next safe action for a limited-family run (#5004, #5999).
@@ -4752,6 +5130,17 @@ function numberField(message: string, field: string): number | undefined {
   return match ? Number.parseInt(match[1], 10) : undefined;
 }
 
+/**
+ * The enabled-language list a `refresh completed` log line reports, or
+ * undefined when the line does not say (an older server).
+ */
+export function enabledLanguagesFromRefreshCompletedMessage(message: string): string[] | undefined {
+  if (numberField(message, 'enabled_languages') === 0) {
+    return [];
+  }
+  return stringListField(message, 'enabled_language_names');
+}
+
 function stringListField(message: string, field: string): string[] | undefined {
   const match = message.match(new RegExp(`${field}=([^,\\s]*)`));
   if (!match) {
@@ -4861,299 +5250,6 @@ function setupNoWorkspaceFile(label: string, relativePath: string): RiprSetupFil
   };
 }
 
-export async function readActionableGapQueueStatus(
-  workspaceRoot: string,
-  readFile: RiprClientRuntime['readFile']
-): Promise<RiprActionableGapQueueStatus> {
-  const filePath = setupFilePath(workspaceRoot, ACTIONABLE_GAP_QUEUE_RELATIVE_PATH);
-  let raw: string | undefined;
-  try {
-    raw = await readFile(filePath);
-  } catch (error) {
-    return {
-      relativePath: ACTIONABLE_GAP_QUEUE_RELATIVE_PATH,
-      path: filePath,
-      state: 'malformed',
-      detail: error instanceof Error ? error.message : String(error)
-    };
-  }
-  if (raw === undefined) {
-    return {
-      relativePath: ACTIONABLE_GAP_QUEUE_RELATIVE_PATH,
-      path: filePath,
-      state: 'missing',
-      detail: 'actionable-gaps queue not generated; optional repository evidence'
-    };
-  }
-  return validateActionableGapQueue(raw, workspaceRoot, filePath, await workspaceRedirectRoots(workspaceRoot));
-}
-
-function validateActionableGapQueue(
-  raw: string,
-  workspaceRoot: string,
-  filePath: string,
-  redirectRoots: readonly string[]
-): RiprActionableGapQueueStatus {
-  const base = {
-    relativePath: ACTIONABLE_GAP_QUEUE_RELATIVE_PATH,
-    path: filePath
-  };
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(raw);
-  } catch (error) {
-    return {
-      ...base,
-      state: 'malformed',
-      detail: error instanceof Error ? error.message : String(error)
-    };
-  }
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-    return {
-      ...base,
-      state: 'malformed',
-      detail: 'actionable-gaps JSON root is not an object'
-    };
-  }
-  const queue = parsed as Record<string, unknown>;
-  if (
-    stringField(queue, 'schema_version') !== '0.1' ||
-    stringField(queue, 'tool') !== 'ripr' ||
-    stringField(queue, 'report') !== 'actionable-gaps'
-  ) {
-    return {
-      ...base,
-      state: 'unsupportedSchema',
-      detail: 'expected ripr actionable-gaps report schema_version 0.1'
-    };
-  }
-  const repoRoot = stringField(queue, 'root');
-  if (!rootMatchesWorkspace(repoRoot, workspaceRoot)) {
-    return {
-      ...base,
-      state: 'wrongRoot',
-      repoRoot,
-      detail: 'actionable-gaps root does not match the active workspace'
-    };
-  }
-  if (stringField(queue, 'status') === 'stale' || staleFreshness(queue)) {
-    return {
-      ...base,
-      state: 'stale',
-      detail: 'actionable-gaps report freshness is stale'
-    };
-  }
-  const runLimitations = queue['run_limitations'];
-  if (Array.isArray(runLimitations) && runLimitations.length > 0) {
-    return {
-      ...base,
-      state: 'blocked',
-      detail: 'actionable-gaps report carries run_limitations, so counts are not complete repo truth'
-    };
-  }
-  const packets = queue['packets'];
-  if (!Array.isArray(packets)) {
-    return {
-      ...base,
-      state: 'malformed',
-      detail: 'actionable-gaps report must contain packets[]'
-    };
-  }
-  const summary = objectField(queue, 'summary');
-  const actionableGaps = summary ? numberFieldValue(summary, 'actionable_gaps') : undefined;
-  const packetsEmitted = summary ? numberFieldValue(summary, 'packets_emitted') : undefined;
-  if (packets.length === 0) {
-    if (actionableGaps === 0 && packetsEmitted === 0) {
-      return {
-        ...base,
-        state: 'noAction',
-        actionableGaps,
-        packetsEmitted
-      };
-    }
-    return {
-      ...base,
-      state: 'malformed',
-      detail: 'empty actionable-gaps report must carry completed zero-count summary'
-    };
-  }
-
-  let reportOnlyGaps = 0;
-  let staticLimitOnlyGaps = 0;
-  let noActionGaps = 0;
-  let topActionable: Record<string, unknown> | undefined;
-  for (const packet of packets) {
-    if (!packet || typeof packet !== 'object' || Array.isArray(packet)) {
-      return {
-        ...base,
-        state: 'malformed',
-        detail: 'actionable-gaps packets must be objects'
-      };
-    }
-    const packetObject = packet as Record<string, unknown>;
-    const packetPaths = actionableGapQueuePacketPaths(packetObject);
-    if (packetPaths.some((packetPath) => !firstPrPathIsWorkspaceLocal(packetPath))) {
-      return {
-        ...base,
-        state: 'unsafePath',
-        detail: 'actionable-gaps packet path is outside the workspace'
-      };
-    }
-    const relatedVerifyIsBounded = actionableGapQueueRelatedVerifyIsBounded(packetObject);
-    for (const { command, role } of actionableGapQueuePacketCommands(packetObject)) {
-      if (
-        !actionableGapQueueCommandIsSafe(command, redirectRoots)
-        && !(role === 'verify' && relatedVerifyIsBounded)
-      ) {
-        return {
-          ...base,
-          state: 'unsafeCommand',
-          detail: 'actionable-gaps packet command payload is not safe for editor projection'
-        };
-      }
-    }
-    if (stringField(packetObject, 'gap_state') === 'actionable') {
-      const exclusions = packetObject.projection_exclusion_reasons;
-      if (
-        stringField(packetObject, 'repair_route_source') !== 'canonical_item.repair_route'
-        || !(stringField(packetObject, 'verify_command_source') === 'canonical_item.verify_command' || relatedVerifyIsBounded)
-        || packetObject.public_projection_eligible !== true
-        || !Array.isArray(exclusions)
-        || !exclusions.every(reason => typeof reason === 'string')
-        || exclusions.length > 0
-      ) {
-        return {
-          ...base, state: 'blocked',
-          detail: Array.isArray(exclusions) && exclusions.length > 0
-            && exclusions.every(reason => typeof reason === 'string')
-            ? `producer excluded packet from projection: ${exclusions.join(', ')}`
-            : 'producer did not mark every actionable packet safe for public projection'
-        };
-      }
-      if (!stringField(packetObject, 'canonical_gap_id')) {
-        return {
-          ...base,
-          state: 'blocked',
-          detail: 'actionable packet is missing canonical_gap_id'
-        };
-      }
-      if (!stringField(packetObject, 'verify_command') || !stringField(packetObject, 'receipt_command_or_path')) {
-        return {
-          ...base,
-          state: 'malformed',
-          detail: 'actionable packet is missing verify or receipt payload'
-        };
-      }
-      topActionable ??= packetObject;
-    } else if (packetIsStaticLimitOnly(packetObject)) {
-      staticLimitOnlyGaps += 1;
-    } else if (packetIsReportOnly(packetObject)) {
-      reportOnlyGaps += 1;
-    } else if (packetIsNoAction(packetObject)) {
-      noActionGaps += 1;
-    }
-  }
-
-  if (!topActionable) {
-    if (staticLimitOnlyGaps > 0) {
-      return {
-        ...base,
-        state: 'staticLimitOnly',
-        actionableGaps,
-        packetsEmitted,
-        reportOnlyGaps,
-        staticLimitOnlyGaps
-      };
-    }
-    if (reportOnlyGaps > 0) {
-      return {
-        ...base,
-        state: 'reportOnly',
-        actionableGaps,
-        packetsEmitted,
-        reportOnlyGaps,
-        staticLimitOnlyGaps
-      };
-    }
-    if (noActionGaps === packets.length) {
-      return {
-        ...base,
-        state: 'noAction',
-        actionableGaps,
-        packetsEmitted,
-        reportOnlyGaps,
-        staticLimitOnlyGaps
-      };
-    }
-    return {
-      ...base,
-      state: 'blocked',
-      detail: 'actionable-gaps report has no validated actionable packet'
-    };
-  }
-
-  const verifyCommand = stringField(topActionable, 'verify_command');
-  const receiptCommandOrPath = stringField(topActionable, 'receipt_command_or_path');
-  const canonicalGapId = stringField(topActionable, 'canonical_gap_id');
-  return {
-    ...base,
-    state: 'topActionableGap',
-    actionableGaps,
-    packetsEmitted,
-    reportOnlyGaps,
-    staticLimitOnlyGaps,
-    topRepair: stringField(topActionable, 'repair_kind'),
-    sourceFile: stringField(topActionable, 'source_file'),
-    evidenceClass: stringField(topActionable, 'evidence_class'),
-    actionability: stringField(topActionable, 'actionability'),
-    changedBehavior: stringField(topActionable, 'changed_behavior'),
-    missingDiscriminator: actionableGapPacketMissingDiscriminator(topActionable),
-    focusedProofIntent: actionableGapPacketFocusedProofIntent(topActionable),
-    why: stringField(topActionable, 'why'),
-    canonicalGapId,
-    seamId: stringField(topActionable, 'seam_id'),
-    findingId: stringField(topActionable, 'finding_id'),
-    language: actionableGapPacketLanguage(topActionable),
-    languageStatus: actionableGapPacketLanguageStatus(topActionable),
-    relatedTest: actionableGapPacketRelatedTest(topActionable),
-    targetTestType: stringField(topActionable, 'target_test_type'),
-    assertionShape: stringField(topActionable, 'assertion_shape'),
-    verifyCommand,
-    receiptCommandOrPath,
-    confidenceBasis: stringField(topActionable, 'confidence_basis')
-  };
-}
-
-function actionableGapPacketMissingDiscriminator(packet: Record<string, unknown>): string | undefined {
-  return stringField(packet, 'missing_discriminator')
-    ?? firstMissingDiscriminatorValue(packet)
-    ?? stringField(packet, 'candidate_value_or_observer')
-    ?? stringField(packet, 'assertion_shape');
-}
-
-function firstMissingDiscriminatorValue(packet: Record<string, unknown>): string | undefined {
-  const discriminators = packet.missing_discriminators;
-  if (!Array.isArray(discriminators)) {
-    return undefined;
-  }
-  const first = discriminators[0];
-  if (!first || typeof first !== 'object' || Array.isArray(first)) {
-    return undefined;
-  }
-  return stringField(first as Record<string, unknown>, 'value');
-}
-
-function actionableGapPacketFocusedProofIntent(packet: Record<string, unknown>): string | undefined {
-  return stringField(packet, 'focused_proof_intent')
-    ?? stringField(packet, 'recommended_repair')
-    ?? assertionShapeFocusedProofIntent(packet);
-}
-
-function assertionShapeFocusedProofIntent(packet: Record<string, unknown>): string | undefined {
-  const assertionShape = stringField(packet, 'assertion_shape');
-  return assertionShape ? `Add or strengthen \`${assertionShape}\`.` : undefined;
-}
-
 export async function readFirstPrPacketStatus(
   workspaceRoot: string,
   readFile: RiprClientRuntime['readFile']
@@ -5195,191 +5291,6 @@ export async function readFirstPrPacketStatus(
     detail: 'first-pr start-here packet missing; run ripr first-pr --root . for the current workspace'
   };
 }
-
-function staleFreshness(value: Record<string, unknown>): boolean {
-  const freshness = stringField(value, 'freshness');
-  if (freshness === 'stale') {
-    return true;
-  }
-  const editorContext = objectField(value, 'editor_context');
-  return editorContext ? stringField(editorContext, 'freshness') === 'stale' : false;
-}
-
-function actionableGapQueuePacketPaths(packet: Record<string, unknown>): string[] {
-  const observer = objectField(packet, 'related_test_or_observer');
-  const anchor = objectField(packet, 'primary_anchor');
-  const receiptPath = actionableGapQueueReceiptPath(packet);
-  return [
-    stringField(packet, 'source_file'),
-    stringField(packet, 'target_test'),
-    stringField(packet, 'target_file'),
-    anchor ? stringField(anchor, 'file') : undefined,
-    observer ? stringField(observer, 'file') : undefined,
-    observer ? stringField(observer, 'path') : undefined,
-    observer ? stringField(observer, 'related_test') : undefined,
-    observer ? stringField(observer, 'test') : undefined,
-    observer ? stringField(observer, 'target_file') : undefined,
-    receiptPath
-  ].filter((value): value is string => value !== undefined);
-}
-
-function actionableGapQueuePacketCommands(packet: Record<string, unknown>): Array<{
-  command: string; role: 'verify' | 'receipt';
-}> {
-  // Preserve raw bytes for the safety check; trimming first could hide a
-  // leading/trailing line break in a copied shell command.
-  const rawString = (field: string): string | undefined => {
-    const value = packet[field];
-    return typeof value === 'string' && value.trim() !== '' ? value : undefined;
-  };
-  const commands: Array<{ command: string; role: 'verify' | 'receipt' }> = [];
-  const verify = rawString('verify_command');
-  if (verify) {
-    commands.push({ command: verify, role: 'verify' });
-  }
-  const receipt = rawString('receipt_command_or_path');
-  if (receipt && looksLikeActionableQueueCommand(receipt)) {
-    commands.push({ command: receipt, role: 'receipt' });
-  }
-  return commands;
-}
-
-function actionableGapQueueReceiptPath(packet: Record<string, unknown>): string | undefined {
-  const receipt = stringField(packet, 'receipt_command_or_path');
-  return receipt && !looksLikeActionableQueueCommand(receipt) ? receipt : undefined;
-}
-
-function looksLikeActionableQueueCommand(value: string): boolean {
-  const normalized = value.trim();
-  return normalized.startsWith('cargo ') || normalized.startsWith('ripr ');
-}
-
-function packetIsStaticLimitOnly(packet: Record<string, unknown>): boolean {
-  return stringField(packet, 'gap_state') === 'static_limit_only'
-    || stringField(packet, 'actionability') === 'static_limit_only';
-}
-
-function packetIsReportOnly(packet: Record<string, unknown>): boolean {
-  return stringField(packet, 'gap_state') === 'report_only'
-    || stringField(packet, 'actionability') === 'report_only';
-}
-
-function packetIsNoAction(packet: Record<string, unknown>): boolean {
-  const state = stringField(packet, 'gap_state');
-  const actionability = stringField(packet, 'actionability');
-  return actionability === 'no_action'
-    || state === 'already_improved'
-    || state === 'already_observed'
-    || state === 'baseline_only'
-    || state === 'internal'
-    || state === 'internal_only'
-    || state === 'no_actionable_seam'
-    || state === 'not_policy_targeted'
-    || state === 'resolved'
-    || state === 'suppressed'
-    || state === 'acknowledged'
-    || state === 'waived';
-}
-
-function actionableGapPacketLanguage(packet: Record<string, unknown>): string | undefined {
-  const direct = stringField(packet, 'language');
-  if (direct) {
-    return direct;
-  }
-  return firstRawFindingString(packet, 'language');
-}
-
-function actionableGapPacketLanguageStatus(packet: Record<string, unknown>): string | undefined {
-  const direct = stringField(packet, 'language_status');
-  if (direct) {
-    return direct;
-  }
-  return firstRawFindingString(packet, 'language_status');
-}
-
-function actionableGapPacketRelatedTest(packet: Record<string, unknown>): string | undefined {
-  const observer = objectField(packet, 'related_test_or_observer');
-  return stringField(packet, 'target_test')
-    ?? (observer ? stringField(observer, 'related_test') : undefined)
-    ?? (observer ? stringField(observer, 'test') : undefined)
-    ?? (observer ? stringField(observer, 'file') : undefined);
-}
-
-function firstRawFindingString(packet: Record<string, unknown>, field: string): string | undefined {
-  const findings = packet['raw_findings'];
-  if (!Array.isArray(findings)) {
-    return undefined;
-  }
-  for (const finding of findings) {
-    if (finding && typeof finding === 'object' && !Array.isArray(finding)) {
-      const value = stringField(finding as Record<string, unknown>, field);
-      if (value) {
-        return value;
-      }
-    }
-  }
-  return undefined;
-}
-
-function actionableGapQueueCommandIsSafe(command: string, redirectRoots: readonly string[]): boolean {
-  const windowsQuoting = isWindowsHost();
-  if (hasUnsafeShellMetacharacter(command, windowsQuoting)) {
-    return false;
-  }
-  const normalized = command.trim().replace(/\s+/g, ' ');
-  // Decode the quoted words permitted by the existing passive safety grammar
-  // (single quotes, and the server's console double quotes on Windows),
-  // including quoted fragments of flags. This is display admission, not a
-  // shell evaluator or command-execution authority.
-  const words = (command.match(/(?:'[^']*'|"(?:[^"]|"")*"|[^\s'"])+/g) ?? [])
-    .map(word => word.replace(/'/g, '').replace(/""/g, '\0').replace(/"/g, '').replace(/\0/g, '"'));
-  const decoded = words.join(' ').replace(/\\/g, '/');
-  const broadSnapshot = decoded.includes('ripr agent verify')
-    && decoded.includes('--before') && decoded.includes('--after')
-    && decoded.includes('repo-exposure.json');
-  return normalized !== ''
-    && !broadSnapshot
-    && !testRunnerCommandLeavesScope(normalized)
-    && redirectStaysInWorkspace(normalized, redirectRoots, windowsQuoting)
-    && ACTIONABLE_QUEUE_SAFE_COMMAND_PREFIXES.some((prefix) =>
-      normalized === prefix || normalized.startsWith(`${prefix} `)
-    );
-}
-
-function actionableGapQueueRelatedVerifyIsBounded(packet: Record<string, unknown>): boolean {
-  if (stringField(packet, 'verify_command_source') !== 'related_test_or_observer.name') {
-    return false;
-  }
-  const related = objectField(packet, 'related_test_or_observer');
-  const file = related ? stringField(related, 'file') : undefined;
-  const name = related ? stringField(related, 'name') : undefined;
-  const command = packet.verify_command;
-  if (!file || !name || typeof command !== 'string' || hasUnsafeShellMetacharacter(command, isWindowsHost())) {
-    return false;
-  }
-  // RIPR-SPEC-0057's existing typed-target fallback: the projector derives
-  // exactly this package/filter pair from its related target. Do not broaden
-  // the command-prefix list to all Cargo tests or infer another proof route.
-  const target = file.replace(/\\/g, '/');
-  const packageName = target.startsWith('crates/') ? target.split('/')[1]
-    : target.startsWith('xtask/') ? 'xtask' : undefined;
-  return Boolean(packageName && /^[A-Za-z0-9_][A-Za-z0-9_.-]*$/.test(packageName)
-    && /^[A-Za-z0-9_][A-Za-z0-9_:-]*$/.test(name)
-    && command.trim() === `cargo test -p ${packageName} ${name}`);
-}
-
-const ACTIONABLE_QUEUE_SAFE_COMMAND_PREFIXES = [
-  'cargo xtask evidence-quality-audit',
-  'cargo xtask evidence-quality-scorecard',
-  'cargo xtask fixtures',
-  'cargo xtask goldens check',
-  'ripr agent verify',
-  'ripr agent receipt',
-  'ripr outcome',
-  'ripr first-pr',
-  'ripr start-here',
-  ...TEST_RUNNER_VERIFY_COMMAND_PREFIXES
-];
 
 async function readReceiptStatus(
   workspaceRoot: string,
@@ -5458,20 +5369,34 @@ async function readReceiptStatus(
   };
 }
 
-async function readOptionalFile(filePath: string): Promise<string | undefined> {
+/** Report names `ripr.openReport` tries, in order. */
+const OPEN_REPORT_CANDIDATES = ['pr-evidence-summary.md', 'start-here.md'];
+
+/**
+ * Where the ripr server and CLI write reports: `<workspace>/target/ripr/reports`.
+ * The Rust side hardcodes this workspace-relative root (`DEFAULT_OUTPUT_ROOT` in
+ * `atomic_file.rs`) and does not consult `CARGO_TARGET_DIR` or
+ * `build.target-dir`, so the extension must not either, or it would look
+ * somewhere the server never writes (#15318).
+ */
+export function riprReportsDir(workspaceRoot: string): string {
+  return path.join(workspaceRoot, 'target', 'ripr', 'reports');
+}
+
+async function openFileInVsCodeEditor(filePath: string): Promise<void> {
+  const document = await vscode.workspace.openTextDocument(vscode.Uri.file(filePath));
+  await vscode.window.showTextDocument(document);
+}
+
+async function fileExistsOnDisk(filePath: string): Promise<boolean> {
   try {
-    return await fs.readFile(filePath, 'utf8');
+    return (await fs.stat(filePath)).isFile();
   } catch (error) {
     if (isFileNotFound(error)) {
-      return undefined;
+      return false;
     }
     throw error;
   }
-}
-
-function isFileNotFound(error: unknown): boolean {
-  return typeof error === 'object' && error !== null && 'code' in error
-    && (error as { code?: unknown }).code === 'ENOENT';
 }
 
 function parseFirstUsefulAction(
@@ -5660,13 +5585,22 @@ async function writeTestClipboardCapture(text: string): Promise<void> {
   }
 }
 
+/**
+ * A command line the extension refused to hand to cmd.exe (#17823). Callers
+ * that would otherwise turn a failed CLI read into a schema or availability
+ * message show this message instead, since it names the remedy.
+ */
+export class BatchShimRefusal extends Error {}
+
+type AttemptReadRefusal = { readonly refusal: string };
+
 function execRiprProcess(
   command: string,
   args: string[],
   cwd: string
 ): Promise<{ exitCode: number; stdout: string; stderr: string }> {
   return new Promise((resolve, reject) => {
-    cp.execFile(command, args, { cwd, maxBuffer: 1024 * 1024 }, (error, stdout, stderr) => {
+    const settle = (error: cp.ExecFileException | null, stdout: string, stderr: string): void => {
       if (error && (error as NodeJS.ErrnoException).code === 'ENOENT') {
         reject(error);
         return;
@@ -5689,7 +5623,19 @@ function execRiprProcess(
         stdout: typeof stdout === 'string' ? stdout : String(stdout),
         stderr: typeof stderr === 'string' ? stderr : String(stderr),
       });
-    });
+    };
+    // Node refuses a shell-less spawn of a .bat/.cmd shim, so a PATH or
+    // configured shim runs through cmd.exe with the launch's quoting (#17823).
+    if (isWindowsBatchShim(command)) {
+      const shim = windowsBatchShimCommandLine(command, args);
+      if ('refusal' in shim) {
+        reject(new BatchShimRefusal(shim.refusal));
+        return;
+      }
+      cp.exec(shim.commandLine, { cwd, maxBuffer: 1024 * 1024 }, settle);
+      return;
+    }
+    cp.execFile(command, args, { cwd, maxBuffer: 1024 * 1024 }, settle);
   });
 }
 

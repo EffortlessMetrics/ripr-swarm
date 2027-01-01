@@ -386,15 +386,9 @@ fn unattributable_local_macros_grant_nothing() -> Result<(), Box<dyn Error>> {
 }
 
 #[test]
-fn macro_defined_inside_the_test_or_exported_twice_grants_nothing() -> Result<(), Box<dyn Error>> {
+fn macro_exported_twice_grants_nothing() -> Result<(), Box<dyn Error>> {
     let definition =
         "macro_rules! assert_gate {\n        ($x:expr) => { assert_eq!(gate($x), true); };\n    }";
-    // Defined inside the test function: not at item position.
-    let index = index_for(&module_with(
-        "",
-        &format!("{definition}\n        assert_gate!(11);"),
-    ))?;
-    assert!(test_named(&index, "probe")?.assertions.is_empty());
     // A second `#[macro_export]` definition of the name makes it ambiguous.
     let index = index_for(&module_with(
         &format!(
@@ -535,5 +529,131 @@ fn prefixed_argument_is_parenthesized_so_a_receiver_keeps_its_meaning() -> Resul
         assertion_texts(test_named(&index, "probe")?),
         vec!["assert_eq!((&gate_items).len(), 3);".to_string()]
     );
+    Ok(())
+}
+
+// #17763: a `macro_rules!` defined inside a test function is read like a
+// module-level one, but reaches only its own function's body.
+fn local_macro_source(first_body: &str, second_body: &str, module_macro: &str) -> String {
+    format!(
+        "{GATE}#[cfg(test)]\nmod tests {{\n    use super::*;\n{module_macro}\n    #[test]\n    fn first() {{\n{first_body}\n    }}\n\n    #[test]\n    fn second() {{\n{second_body}\n    }}\n}}\n"
+    )
+}
+
+const LOCAL_CHECK: &str = "        macro_rules! check {\n            ($x:expr, $want:expr) => {\n                assert_eq!(gate($x), $want);\n            };\n        }";
+
+#[test]
+fn function_local_assertion_macro_earns_the_expanded_grade_in_its_own_body()
+-> Result<(), Box<dyn Error>> {
+    let index = index_for(&local_macro_source(
+        &format!("{LOCAL_CHECK}\n        check!(11, true);"),
+        "        let _ = gate(1);",
+        "",
+    ))?;
+    assert_eq!(
+        strengths(&index, "first")?,
+        vec![OracleStrength::Strong],
+        "the local macro reads as the module-level one does"
+    );
+    assert!(test_named(&index, "second")?.assertions.is_empty());
+    Ok(())
+}
+
+#[test]
+fn function_local_macro_does_not_leak_into_a_sibling_test() -> Result<(), Box<dyn Error>> {
+    // `second` calls `check!` with none in scope: nothing is read.
+    let index = index_for(&local_macro_source(
+        &format!("{LOCAL_CHECK}\n        check!(11, true);"),
+        "        check!(11, true);",
+        "",
+    ))?;
+    assert_eq!(strengths(&index, "first")?.len(), 1);
+    assert!(test_named(&index, "second")?.assertions.is_empty());
+    // A quiet module-level macro of the same name beside a local one is
+    // ambiguous: neither test is credited.
+    let quiet =
+        "    macro_rules! check {\n        ($x:expr, $want:expr) => { let _ = gate($x); };\n    }";
+    let index = index_for(&local_macro_source(
+        &format!("{LOCAL_CHECK}\n        check!(11, true);"),
+        "        check!(11, true);",
+        quiet,
+    ))?;
+    assert!(test_named(&index, "first")?.assertions.is_empty());
+    assert!(test_named(&index, "second")?.assertions.is_empty());
+    Ok(())
+}
+
+#[test]
+fn same_named_function_local_macros_resolve_per_body() -> Result<(), Box<dyn Error>> {
+    let quiet_local = "        macro_rules! check {\n            ($x:expr, $want:expr) => { let _ = gate($x); };\n        }";
+    let index = index_for(&local_macro_source(
+        &format!("{LOCAL_CHECK}\n        check!(11, true);"),
+        &format!("{quiet_local}\n        check!(11, true);"),
+        "",
+    ))?;
+    assert_eq!(strengths(&index, "first")?.len(), 1);
+    assert!(test_named(&index, "second")?.assertions.is_empty());
+    // A second definition in scope at once shadows the first: not read.
+    let index = index_for(&local_macro_source(
+        &format!("{LOCAL_CHECK}\n{quiet_local}\n        check!(11, true);"),
+        "        let _ = gate(1);",
+        "",
+    ))?;
+    assert!(test_named(&index, "first")?.assertions.is_empty());
+    Ok(())
+}
+
+#[test]
+fn function_local_macro_without_an_assertion_grants_nothing() -> Result<(), Box<dyn Error>> {
+    let quiet_local = "        macro_rules! check {\n            ($x:expr, $want:expr) => { let _ = gate($x); };\n        }";
+    let index = index_for(&local_macro_source(
+        &format!("{quiet_local}\n        check!(11, true);"),
+        "        let _ = gate(1);",
+        "",
+    ))?;
+    assert!(test_named(&index, "first")?.assertions.is_empty());
+    Ok(())
+}
+
+#[test]
+fn a_later_unread_function_local_definition_shadows_the_read_one() -> Result<(), Box<dyn Error>> {
+    // #17763: a later local definition this reader refuses (an attribute
+    // that may gate it, or keeps it) still shadows the earlier asserting one
+    // in rustc, so the call reads nothing.
+    for attribute in ["#[allow(unused_macros)]", "#[cfg(feature = \"x\")]"] {
+        let quiet_local = format!(
+            "        {attribute}\n        macro_rules! check {{\n            ($x:expr, $want:expr) => {{ let _ = gate($x); }};\n        }}"
+        );
+        let index = index_for(&local_macro_source(
+            &format!("{LOCAL_CHECK}\n{quiet_local}\n        check!(11, true);"),
+            "        let _ = gate(1);",
+            "",
+        ))?;
+        assert!(
+            test_named(&index, "first")?.assertions.is_empty(),
+            "{attribute}: the shadowing definition is not read"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn function_local_macro_in_a_nested_block_or_before_its_definition_grants_nothing()
+-> Result<(), Box<dyn Error>> {
+    // #17763: only a definition that is a direct statement of the fn body is
+    // read; one inside a nested block is refused.
+    let index = index_for(&local_macro_source(
+        &format!("        {{\n{LOCAL_CHECK}\n        check!(11, true);\n        }}"),
+        "        let _ = gate(1);",
+        "",
+    ))?;
+    assert!(test_named(&index, "first")?.assertions.is_empty());
+    // A call before the local definition has no macro in textual scope.
+    let index = index_for(&local_macro_source(
+        &format!("        check!(11, true);\n{LOCAL_CHECK}"),
+        "        let _ = gate(1);",
+        "",
+    ))?;
+    assert!(test_named(&index, "first")?.assertions.is_empty());
     Ok(())
 }

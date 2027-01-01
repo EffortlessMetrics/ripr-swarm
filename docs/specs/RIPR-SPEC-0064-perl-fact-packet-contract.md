@@ -145,6 +145,18 @@ settlement. Library callers retain their own signal policy; only the explicit
 standalone process entry registers handlers. Linux fixture execution does not
 qualify other native platforms, arbitrary descendants or real exporter parity.
 
+On Unix the exporter stays in RIPR's process group, so a terminal interrupt
+reaches it directly and RIPR's own timeout or cancellation kill reaches only
+the exporter process. That kill first stops and kills the exporter's
+descendants found through their parent chain, so a wrapper's children do not
+outlive the timeout (#19412). Linux reads the parent chain from `/proc`. macOS
+and the other Unix platforms read it from one bounded `/bin/ps -A -o pid=,ppid=`
+listing per discovery round (#19417); when no `ps` answers within its budget
+they keep the direct kill. A process already re-parented away (a double-forked
+daemon) is not found. Windows contains the tree through its Job Object. Linux
+and macOS runners execute the sweep; the other Unix platforms share the macOS
+route without a runner of their own.
+
 
 ### Packet status
 
@@ -603,7 +615,7 @@ packet and existing RIPR context:
 - `canonical_gap_id`
 - changed owner
 - RIPR evidence
-- missing discriminator
+- concrete missing discriminator from the change field or compatibility digest prefix
 - repair kind
 - target `Test::More`, `Test2`, `Test::Exception`, or `Test::Fatal` shape
 - suggested test location
@@ -679,7 +691,10 @@ The `missing_discriminator` component comes from the change fact's
 [Changes](#changes)); packets that instead use the compatibility
 `discriminator:`-prefixed `changed_text_digest` form the identical key. A
 packet that supplies neither carries only the generic behavior-hint label in
-that component, and RIPR must not present such a gap as producer-grounded.
+that component for advisory guidance. Strict actionability requires a nonblank
+discriminator from one of those channels. If both are absent or blank, RIPR
+refuses strict actionability with `MissingConcreteDiscriminator` and emits
+neither a strict repair card nor an agent packet.
 
 The key must not include line ranges, array positions, `change_id`, test IDs,
 host paths, temp paths, or timestamps. A line move or changed `change_id` for
@@ -751,24 +766,31 @@ The first public projection is narrower than that private repair card:
 structured `findings[].perl_preview_card` in `ripr check --format json`, a
 matching human CLI advisory section, additive `properties.perl_preview_card` in
 diff-scoped SARIF, and compact GitHub annotation guidance rendered from the
-same card. `ripr reports gap-ledger --check-output <check.json>` may also
-derive a Markdown-only advisory Perl `GapRecord` from the same card so humans
-can see the next missing proof in the gap-ledger Markdown report. It must keep
+same shared `Finding`/`GapRecord` projection. The card carries a redacted
+advisory `gap_record`; `ripr reports gap-ledger --check-output <check.json>`
+rehydrates that producer-owned record so humans can see the next missing proof
+in the gap-ledger Markdown report without reconstructing Perl semantics. It must keep
 `card_version = "perl_preview_card.v1"`,
 `surface_scope = "check_json_human_sarif_github_gap_ledger_markdown"`,
 `language_status = "preview"`,
 `authority_boundary = "preview_advisory_only"`,
 `public_repair_packet = false`, `repair_packet_ready = false`,
 `agent_packet_ready = false`, `gate_candidate = false`,
-`badge_candidate = false`, and `ripr_zero_candidate = false`. It may echo the
-fact-packet verify command as `verify.command` with
-`verify.status = "fact_only_not_delegated"`, but it must render
-`receipt.command = null`, `receipt.status = "available_not_delegated"`, and
+`badge_candidate = false`, `baseline_candidate = false`,
+`ripr_zero_candidate = false`, and `ripr_plus_candidate = false`. It may echo
+the fact-packet verify command as `verify.command` with
+`verify.status = "preview_fact_only_not_delegated"`, but it must render
+`receipt.command = null`, `receipt.status = "preview_available_not_delegated"`, and
 must not expose receipt argv, allowed edit surfaces, forbidden files, PR, CI,
-LSP, or swarm routing. The derived gap-ledger record may set
+LSP, or swarm routing. The embedded gap-ledger record may set
 `projection_eligibility.markdown_advisory = true`; it must keep
 `agent_packet`, `pr_comment`, `gate_candidate`, `ripr_zero_count`, and
-`ripr_plus_count` ineligible and must not synthesize a receipt command.
+`ripr_plus_count` ineligible and must not synthesize a receipt command. The
+ledger rehydrates only a fully redacted record: it rejects an embedded record
+that carries a seam id, source currentness, typed command specs, receipt
+command, regeneration commands, receipt, safe gate predicate, inspection
+command, proposed repair target, TypeScript package root, verify cwd, or any
+projection entry beyond those six.
 
 ### Smoke-only ok evidence
 
@@ -814,7 +836,18 @@ Expected RIPR behavior:
 
 ## Test Mapping
 
-Follow-up implementation tests should map as:
+The adapter tests require the opt-in Perl feature.
+
+```bash
+cargo test -p ripr --lib --features lang-perl analysis::language::perl::tests::
+```
+
+- `crates/ripr/src/analysis/language/perl/tests.rs::perl_fact_packet_adapter_accepts_v1_and_v2_schema_versions`
+- `crates/ripr/src/analysis/language/perl/tests.rs::perl_fact_packet_adapter_rejects_unknown_schema_version`
+- `crates/ripr/src/analysis/language/perl/tests.rs::perl_fact_packet_adapter_keeps_verify_command_as_fact_not_result`
+- `crates/ripr/src/analysis/language/perl/tests.rs::h1_dynamic_dispatch_limitation_suppresses_concrete_repair_gap`
+
+The original coverage plan grouped these concerns by work item.
 
 - `spec/ripr-perl-facts-v1`: packet parse, schema version, enum validation,
   deterministic sort, and fixture roundtrip.
@@ -835,7 +868,11 @@ Follow-up implementation tests should map as:
 
 ## Implementation Mapping
 
-The next PRs are:
+- `crates/ripr/src/analysis/language/perl/mod.rs` owns the opt-in adapter.
+  It consumes packet facts. A supplied verification command is data until
+  a separate runner executes it.
+
+The original implementation sequence was as follows.
 
 1. Add packet model and parser tests for canned fixtures.
 2. Add fixture-only `PerlAdapter` consuming the packet.

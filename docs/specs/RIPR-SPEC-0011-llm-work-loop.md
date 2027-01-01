@@ -54,7 +54,8 @@ spelling, while any genuinely different directory is refused with exit 2 and
 silently ignored (#10542). Lexical equivalence is not trusted when a `..`
 follows a symlink: the filesystem resolves `..` after the symlink target, so
 such a spelling is refused even when lexical cleaning would make it match
-(#10624 review).
+(#10624 review). With a relative `--root`, status also accepts the absolute
+path to that root's default workflow directory, even before it exists (#16354).
 
 General inventory continuation and missing-artifact commands bind the selected
 root from its native filesystem spelling. UTF-8 Unix directory names containing
@@ -112,6 +113,11 @@ target/ripr/workflow/commands.md
 target/ripr/workflow/agent-brief.json
 ```
 
+`commands.md` prints each command once, under its step. Its `Missing Inputs`
+list names each file that did not exist when `commands.md` was written and the
+step that writes it; only a file that no printed step writes carries its own
+command (#20589).
+
 The command may run the same static seam selection used by
 `ripr agent brief --seam-id`, because the manifest needs the selected seam's
 missing discriminator, suggested assertion shape, related-test target, and
@@ -130,9 +136,9 @@ Receipt provenance records:
 
 - `ripr_version`;
 - `repo_root`;
-- `config_fingerprint` when `ripr.toml` exists and can be read without running
-  analysis; a present but unreadable `ripr.toml` (including a dangling
-  symlink) is an error, not a missing fingerprint;
+- `config_fingerprint` over the original UTF-8 bytes of the root `ripr.toml`,
+  or `null` if absent. The file must be regular, readable and at most 2 MiB.
+  A dangling link, a named pipe or an oversized file prevents issuance (#19238).
 - `command_template_version`;
 - `generated_at`;
 - before, after, and verify artifact paths plus SHA-256 hashes;
@@ -486,7 +492,10 @@ after phase applies) and selects `next_command` in this order:
    any routed language. For an enabled route the warning names the recorded
    check command; for a route with `enabled: false` it names the enable step
    (add the language to `[languages] enabled` in `ripr.toml`) instead. It
-   also says to rerun pilot if the workspace changed since that run. For an
+   also says to rerun pilot if the workspace changed since that run. A
+   summary whose routes are all blocked because `ripr check` cannot run at the
+   root warns `pilot_check_blocked_no_repair_target` with pilot's next step
+   for that root (#21095). For an
    enabled TypeScript-family route, the warning uses the same gap-start
    admission as the routed `ripr check` (#10001): when `ripr check` would print
    a gap-bound start, the warning names that start and offers adding or
@@ -540,6 +549,11 @@ interprets it through the receipt owner (`output::agent_receipt`):
   that attempt; the reading is `unconfirmed`, because the earlier outcome cannot
   be reconstructed, and the warning names the new-attempt command for the seam
   in case its gap is still open.
+
+When an advisory receipt reports unchanged movement after a focused test edit,
+the human after-phase summary uses the restart admitted for that attempt by
+status. It tells the caller to set aside the uncommitted test edit, start the
+same gap again, and restore and strengthen the test in the fresh attempt.
 
 One `agent status` call takes at most one successful worktree observation per
 (root, whole edit-cage policy) and reuses it for every finished attempt it
@@ -809,6 +823,195 @@ naming `ripr check` for detail, instead of the repository-wide `ripr pilot`
 route. When every candidate was dropped as already noticed, the outcome is the nothing-to-do one instead. Without a diff scope the repository route is kept. Eligibility and the
 `no_eligible_seam` code are unchanged.
 
+## Amendment (#15615): changed spots lead the capped refusal list
+
+The no-eligible reason list stays capped at three rows. Rows about the change
+are listed before rows counting spots outside it. When the rows overflow the
+cap and both kinds are present, the outside counts fold into one row
+("outside your changed lines, N repairable spots are not offered, ...") that
+follows at most two leading rows (framing notes, then changed rows), so a changed spot is never hidden behind
+outside counts. For an open change the lead reads "none is ready for an
+automatic repair on your changed lines", and changed rows past the cap are
+disclosed as "(and N more on your changed lines; `ripr check ...` shows the
+change's findings)" with the same base. Rows that fit keep their own wording.
+
+A change with an already-gripped spot and no open spot takes the
+nothing-to-do outcome directly only when no repair candidate sits on the
+changed lines. A candidate is
+open until `ripr check`'s closure decides it: one that check cannot judge
+leaves the change open (and keeps the outside counts), and one that check reads
+as noticed ends on the nothing-to-do outcome with the gripped spots named
+directly and, as in the shortcut, no spot outside the change listed.
+
+## Amendment (#17045): a scoped repair start examines only the changed files
+
+When the diff changes Rust production lines, a bare `ripr repair` classifies
+only the seams in the files the diff touches, plus every seam in each file that
+holds a reader of a changed constant (whole files, so same-file sibling rules
+see everything they read). Discovery and indexing still walk the whole Rust
+corpus and count every seam, so the seam-limit refusal and the total are those
+of the whole-repository walk; only evidence and classification, the dominant
+cost on large repositories, follow the diff. Spots in other files are not classified; the
+refusal says so ("N other spots outside your changed lines, in files your change does not
+touch, were not examined (`ripr pilot` explores the whole repository)") instead of counting them as
+repairable, blocked or already noticed. Spots outside the changed lines but
+inside a changed file are still classified and counted as before. Each seam's
+evidence is independent of the others, so the verdict and start for changed
+seams are unchanged. An explicit `ripr repair <seam-id>`, the agent gate state
+and the selector keep the whole-repository inventory, and so does a diff with
+no Rust production change or a scoped discovery that fails for a reason other
+than cancellation or expiry. A cancelled or expired run stops with its error
+instead of starting a second, whole-repository pass. The headline reads
+"ripr found N spots" (the whole-repository total), not "looked at".
+
+## Amendment (#15926): check's open gaps lead, and no-path reads as no-path
+
+Among the rows about the change, the spots `ripr check` itself leaves open
+(it offers no start for them) come first. When check's top gap (the finding
+its human triage selects) is one of them, it leads, so the cap does not hide
+it; the others follow check's report order. A spot check reads as `no_static_path` says that no test
+reaches the changed code and points to `ripr check` for the detail and a stub
+command when it can draft one, instead of the unknown wording ("cannot tell
+from reading the code").
+
+## Amendment (#15926, decision): an unreferenced new function is a repair start
+
+A `no_static_path` finding whose owner nothing in the workspace calls
+(`Finding::is_unreferenced_no_static_path`, RIPR-SPEC-0219: reach `no`, the
+`(unreferenced in workspace)` marker, and no named static limit) is a
+test-side gap, not a static limit: ripr knows no test reaches it, and the work
+is writing that test. Check's human triage already reads it so (#14919). The
+repair route now agrees: `gap_bound_repair::finding_is_static_limited` exempts
+it, so when its seam passes the shared repair-packet flip with an admitted test
+target (an existing file or a producer-owned proposal), `ripr check` prints its
+`ripr repair <id>` line, bare `ripr repair` starts it, `ripr pilot` prints the
+same start, and the repair card's next action runs the route. The card reads
+the seam flip for this finding instead of the check witness, which names no fix
+site for a function no test calls. A no-path finding whose owner other
+workspace code calls, any unknown class, and any named static limitation stay
+no-start, with the refusal reasons above. When the current change binds such a
+no-path finding to an exact seam and the inventory independently finds no test
+path, both `ripr repair <id>` and `ripr agent repair --seam-id <id> --phase before`
+refuse before writing a workflow or attempt. The inspection card still names
+an admitted proposed test target. The facade uses the same comparison base
+for selection and Start admission. Start eligibility is separate from
+what check knows about reach: wording and ranking that speak to reach
+(`finding_reads_unreached_or_limited`) still read the unreferenced finding as
+unreached. On a seam the inventory reads as gripped, a reached gap leads it, and
+its own reason says no test reaches the code and that check prints the repair
+start when it can offer one, never that check offers none.
+
+## Amendment (#20755): the unreferenced start covers a changed return value
+
+The decision above reached only a changed boundary: a boundary seam carries
+its value fact with no test call, while a return-value seam got one only from
+an existing direct test call, which an unreferenced function cannot have. A
+changed plain return value of an owner that
+`owner_unreferenced_in_workspace` admits now carries the fact too (reach
+`no`, no other fact), so the same start applies. The fact is withheld for:
+
+- a struct literal, a generic or opaque return type, or a non-plain `Drop` type;
+- a function that declares no returned value (`()`, `!` or none);
+- a tail that names a panic, an exit or an abort, or an `Err`, by a whole word;
+- a function written inside a block: another function's body, also through an
+  `impl`, or a `const` initializer;
+- a function in a build script or under a `bin` directory, which `check` never
+  calls unreferenced.
+
+A match arm or error variant of such an owner stays no-start for its own
+reasons. A `fn r#name` is named by `name` as well as `r#name`.
+
+A changed constant whose single reader returns it directly (RIPR-SPEC-0048) is
+read through that function. When nothing calls the reader and it meets the
+other start conditions, the start is on the value it returns: a test of that
+value notices the changed constant. A reader that other code calls, or that
+returns the constant through a binding, stays no-start.
+
+The reading is workspace-wide, so an index built from a few files never offers
+this start by itself. The route lookup inside `ripr check` passes the finding's
+own `is_unreferenced_no_static_path` reading, and withholds the fact without
+it. Before it offers a start that rests on the fact, it also reads that one
+seam over the whole workspace, as `ripr repair` does: a test the bounded lookup
+did not read can leave the seam undecided, and then `check` names that refusal
+instead of printing a command that refuses. That read spends the check time
+budget; when it runs out, `check` says so and offers no start.
+
+`check` can index fewer files than the whole workspace (its default run leaves
+out a member that does not depend on the changed one; `--mode instant` reads
+less still), and then does not say nothing calls the function. That narrower
+reading does not refuse a start whose seam carries the fact from the
+whole-workspace inventory, so the command `ripr pilot` prints is accepted.
+
+## Amendment (#20863): skipped files are read before "unreferenced"
+
+`(unreferenced in workspace)` is a claim about every compiled source. File
+discovery skips some paths that a `mod` declaration still mounts
+(`src/generated.rs`, `src/fixtures/mod.rs`, a file headed `// @generated`, a
+linked source file, a member whose sources are all such files), and code there
+may call the function. Before the label is given, every `*.rs` file on disk
+below the workspace root that discovery skipped is read as text and scanned
+for the function's name, by the same whole-word rule as the indexed sources.
+A file that names it withholds the label and the unreferenced start.
+
+Discovery-skipped means generated by naming convention, configured pattern
+or generator header; below a directory the workspace walk never enters
+(`fixtures`, `node_modules`, `target`, ...) that sits inside a `src`,
+`tests`, `benches` or `examples` tree; reached through a directory or file
+link that resolves inside the root (discovery follows neither), unless the
+link only gives a second name to an indexed file; or spelled with an
+upper-case `.RS` extension. The generated rules apply wherever the file
+lies, so a generated-named file in a vendored crate or a root-level corpus
+is read as well, while an ordinary-named file there is read only when a link
+leads to it. A directory is walked under its own name and once more when a
+directory link leads to it. An ordinary file that no target compiles (an
+orphan, a module under `#[cfg(any())]`) and that no link leads to is not
+discovery-skipped and keeps its reading under RIPR-SPEC-0153 and
+RIPR-SPEC-0197.
+
+No module resolution is attempted: a skipped file counts whether or not a
+target mounts it, which can withhold the label for a name that only dead text
+spells. That includes text a link makes reachable: a package-manager store
+link, a link to a vendored tree or to the repository root. A directory named
+`.git` and any directory that itself holds a `CACHEDIR.TAG` (Cargo's build
+directories) are not entered; a link under another name that points below
+either is walked. A linked directory or file is read only when it resolves
+inside the workspace root. A file reached by several names is read and
+counted once. A tree past 500,000 entries, more than 16 MiB of skipped text,
+or an unreadable configuration, directory or file withholds the label. The
+few-file view of the route lookup defers to the finding's own reading, as in
+the #20755 amendment.
+
+No cache key covers the skipped files, so a stored repo-wide result that calls
+a function uncalled is read against them again before it is served. A skipped
+file that now names the function makes the stored result a miss. The files
+that define those functions stand in for the index in that reading, so a link
+that only renames one of them does not reject the stored result. A link to a
+whole source tree makes the other indexed files count as skipped text in that
+reading; past the bounds above the stored result is computed again on each
+load, which costs time and changes no answer. The other way
+round is a known limit: when the last such file stops naming the function, the
+stored refusal stays until an indexed file or the configuration changes.
+
+Known limits, where a caller is still not seen: a file outside the workspace
+root (an out-of-tree `#[path]` or a link that leaves the repository), a
+mounted file whose name does not end in `.rs`, a non-`.rs` `include!`
+fragment, a documentation file that a skipped source includes
+(`#![doc = include_str!("d.md")]`, whose code fence can call the function),
+a gitignored file with an ordinary name, an ordinary-named file
+that a `#[path]` mounts from a root-level ignored directory
+(`#[path = "../fixtures/h.rs"]`), a workspace member below
+a root-level ignored directory, a source below a directory that holds a
+`CACHEDIR.TAG`, a file Git tracks that the working tree does not hold (a
+sparse checkout, or a file deleted on disk while `--committed` reads the
+commit), and a call built by a macro that never spells the name. Two more
+follow from where the read looks. It reads the working tree, so under
+`--committed` a skipped file with uncommitted edits is read as edited, not
+as committed: an uncommitted caller withholds the label, and a caller removed
+only locally is not seen. It reads the settings on disk, so a library caller
+that passes its own `generated_file_patterns` to `check_workspace_with_config`
+without a matching `ripr.toml` gets no read of the files only that pattern
+skips.
+
 ## Amendment (#12867): no start whose handoff card cannot be produced
 
 A start publishes an attempt and then renders the handoff card, which names the
@@ -839,10 +1042,10 @@ generated or vendored, wrong package, private owner, colliding file, stale
 source, cross-language, path escape) still has no proposal and refuses as
 before; a proposal without an identity or one the evidence does not hold keeps
 the no-target text. `ripr check` and `ripr repair` read the same gate; a
-`no path` (static-limited) finding keeps the F3 rule (#12888) and prints no
-runnable repair line even where bare `ripr repair <id>` starts the
-proposal-only seam, so the F3 silence is unchanged. Starting does not create the
-proposed file, generate a test body or grant production-source permission.
+`no path` (static-limited) finding bound to an unreached seam keeps the F3 rule
+(#12888) and offers no Start even with an admitted proposal. The #15926 decision
+above allows the unreferenced case, where check prints the start. Starting does
+not create the proposed file, generate a test body or grant production-source permission.
 
 ## Amendment (#13203 A): an attempt binds the proposal it follows
 
@@ -881,7 +1084,93 @@ exactly those bytes and the record is for this attempt. The two axes stay
 separate: the receipt's `verification.status` remains `verification_not_run`
 (ripr ran nothing), and static movement is whatever the static comparison
 found, so a reported failure can sit beside `improved`. The receipt-owned
-`next:` line is unchanged. MCP documents do not project the record yet.
+`next:` line is unchanged. MCP receipt status projects it since #16251.
+
+## Amendment (#23045): a finished repair says when `ripr check` disagrees
+
+The receipt compares one spot in the new source before and after the test edit.
+It has no old version of the code, so an exact test at an input where the old
+and the new code agree still reads `improved`. When an advisory receipt reads
+`improved` and `strongly_gripped`, the after phase asks the default `ripr check`
+about that seam and prints its answer directly under the movement line:
+
+- `Not closed yet:` when check reads the changed code as a gap, with check's
+  class and the advice to use an input where the two versions differ.
+- `Not settled yet:` when check cannot tell.
+- `Not confirmed:` when check could not run.
+
+Nothing is printed when check has nothing against the result, when the change is
+not one a bare `ripr check` reads (for example a commit on the default branch
+itself), or for a gap-bound attempt, whose closure is check's own reading. The
+line is display only. The receipt, its movement, the `--json` document and the
+exit code are unchanged; with `--json` the line is on stderr with the other
+summary lines.
+
+The repair brief of a repair that can start, and has no assertion to suggest,
+asks for an input whose result would be different if the changed code were wrong.
+
+## Amendment (#16311): a reported run says whether it covered the edited test
+
+The focused-run gate credits any executed test defined in the selected file,
+so a passing run of an untouched sibling satisfied it. The retained record now
+carries `edited_test`. It compares the selected file's executable test
+functions at attempt start with those at finish, by name and body, and asks
+whether a ran test is among the added or changed ones:
+
+- `covered`: a ran test is one the edit added or changed.
+- `not_covered`: those tests are known and none of them ran.
+- `unknown`: ripr could not tell. The start text is the baseline index blob,
+  used only when it hashes to the baseline worktree digest. Otherwise, or when
+  either text does not parse, or when the edit changed no test function, the
+  reading is `unknown`.
+
+CLI status and MCP receipt status project it in `test_run`. A record retained
+before this amendment omits it. The finish's next step credits the edited test
+only on `covered`, names the missing run on `not_covered` (after a failing run
+too, so a failing sibling never hides it), and asks the caller to confirm
+otherwise. ripr runs nothing, and the reading never changes `status`.
+
+The reading attributes each counted test the way the focused-run gate counted
+it, so a test target declared outside `tests/` reads like a conventional one.
+A file whose start or finish text defines an ambiguous duplicate test identity,
+such as `cfg` twins of one test, reads `unknown`: removing one twin must not
+make the survivor look added. An interrupted finish retained before this
+amendment carries no reading; its retry matches a supplied record that differs
+only by `edited_test`, and every other field must still be equal.
+
+## Amendment (#16263): the finish's next step reads the reported run back
+
+When `ripr agent repair --phase after --test-result FILE` records a caller's
+focused run and the receipt is `advisory` with movement `improved`, the
+after-phase summary's `Next:` line no longer forwards the receipt's "Run the
+focused test" step. After a reported pass it asks the caller to confirm that
+the run included the added or edited test before including the receipt in
+review: the finish validates the test file, not the test names. After a
+reported failure it says to make the test pass before keeping it, and that a
+fix which edits the patch leaves the receipt stale, so the gap is re-checked
+instead of submitting that receipt. Both say ripr ran nothing. The shared
+`app::agent_status::test_run` owner derives the line. The digest-bound receipt,
+its `recommended_action` and every other receipt status keep their own step
+unchanged.
+
+## Amendment (#16251): MCP receipt status carries the same test-run reading
+
+`ripr_get_receipt_status` and `ripr://receipt/{receipt_id}` add an optional
+`test_run` object for a finished durable attempt whose issued receipt records
+`verification_not_run`. It is the object `ripr agent status --attempt <id>
+--json` emits for the same attempt, built by the same owner from the same
+retained record: `not_recorded` when the caller reported no run,
+`caller_reported` with the counts and next step when the finish retained one.
+It is absent for session transactions and for attempts without an issued
+receipt. It never changes the document's `status`; ripr ran nothing either way.
+
+## Aggregate status for gap-bound repairs (#10984)
+
+The human and JSON reports can ignore missing legacy workflow artifacts when
+the inventory contains at least one attempt and every attempt is a current,
+finished, non-legacy gap repair with its own retained receipt showing closure.
+If one member is stale, the missing artifacts count toward `incomplete` in
+either inventory order. The receipt's test-run disclosure remains independent.
 
 ## Amendment (#14146): the aggregate test-run reading names its attempt
 
@@ -1035,7 +1324,9 @@ refuses, before issuing anything and leaving the attempt awaiting its edit,
 when no `--test-result` is passed, when the result counted no test, or when it
 reports any failed test (`failed == 0` is required; a failed test counts as
 having ran but not as a pass). Each refusal names the command to run and the
-flag to pass, and counts against the after-phase retry budget. A proposal
+flag to pass. A refused supplied result (zero-count, failing, or not new)
+counts against the after-phase retry budget; a missing result does not (see
+the #16164 amendment below). A proposal
 whose file was never created is left to the cage verdict
 (`selected_target_not_changed`) rather than this gate. The finish authority
 re-checks this from its own evaluated cage state: a proposal attempt whose cage
@@ -1044,11 +1335,9 @@ proposed file created after the gate looked cannot finish compliant unrecorded.
 It also re-applies the passing-run check to the result it would retain, so a
 failing or zero-count run that the gate did not check is refused there (#15033).
 Attempts that follow an
-existing test target keep `--test-result` optional. `ripr continue` and the printed `--phase after` next commands do not
-pass `--test-result`; for a proposal attempt they reach this refusal, whose text
-names the explicit `ripr agent repair --phase after --attempt <id> --test-result
-FILE` command. Teaching `continue` and the printed command to carry the flag is
-left to a follow-up. Attribution of the events to
+existing test target keep `--test-result` optional. How a proposal attempt's
+printed next commands state the requirement is the #16164 amendment below.
+Attribution of the events to
 the file stays the caller's claim (see the B amendment).
 
 For an inline new-test proposal the new test goes into a file that already
@@ -1071,6 +1360,61 @@ normalized-record equality; older normalized records alone lost suite framing.
 This does not prove that the supplied raw bytes are the original events. A failed historical result is not
 promoted; status inspection and a new attempt are required. Existing-target
 attempts retain B's optional-result and visible-failure behavior.
+
+## Amendment (#16164): a proposal attempt states its focused-result requirement up front, and a missing result charges no retry
+
+A new-test proposal attempt must not have to fail once to learn that it needs
+a focused result. When the attempt begins, its committed after command (the
+manifest `next_command`, the `--json` `repair_attempt.next_command`, and the
+human `Next, after the test edit:` line) ends with `--test-result FILE`, and
+the start states, in the finish gate's own words, that the attempt follows a
+new-test proposal and how to produce FILE (run the new test on a nightly
+toolchain for its own package and target, for example
+`cargo +nightly test -p PACKAGE --test TARGET -- -Z unstable-options --format json` or `--lib` for an inline test, and pass its events in a
+`focused_test_result` document saved outside the checkout). The `--json`
+continuation carries that text as the additive `focused_result_requirement`
+member, present only for a proposal attempt. `ripr agent status` (default and
+`--attempt`) offers the same flag-bearing command, because `ripr continue`
+cannot pass a result, and adds the same requirement to its reason. An attempt
+that follows an existing test target is unchanged: its command stays the plain
+`--phase after` form (rendered as `ripr continue` for people) with no new text.
+
+Running the after phase of a proposal attempt with no `--test-result` at all
+(for example through `ripr continue`, or the retained packet's
+`repair_after_command`, which is rendered before the cage policy exists and
+does not carry the flag) is a usage refusal, not a failed attempt. It stays a
+typed refusal (exit 3) with the same narration (the explicit
+`ripr agent repair --phase after --attempt <id> --test-result FILE` command and
+how to produce FILE) and leaves the attempt awaiting its edit, but it records
+no refusal: `after_refusal_count`, `last_after_refusal` and the refusal history
+do not move, so it never spends the retry budget. The finish authority's own
+missing-result refusal is the same class and is treated the same way. Status
+explains the requirement from the committed command rather than from a
+recorded refusal. A supplied result that the gate refuses still counts as a
+retry exactly as before.
+
+Limits: an attempt begun before this amendment keeps its old committed command
+without the flag, so status does not name the requirement for it (its
+missing-result refusals are still uncharged). The retained packet's
+`repair_after_command` and the repair card's next action do not carry the flag;
+following either reaches the uncharged refusal, which names it.
+
+Amendment (#16186): where the proposed file is a Rust integration test whose
+package manifest and cargo target resolve (`app::test_stub::focused_result_run_command`),
+the start names the exact command that produces FILE:
+`cargo +nightly test --manifest-path M -p P --test T -- -Z unstable-options --format json`.
+It runs through the package's own manifest and names the package with `-p`, so
+a package outside the workspace default members still runs, including a root
+package whose own manifest declares other default members. It carries no test-name
+filter, because the name the agent writes may differ from the suggested one.
+The resolved requirement also names the exact `test_file` value the result
+must carry (the proposal's file as committed), and resolution applies only to
+an integration proposal. A proposed flat file whose `tests/NAME/main.rs`
+directory target already exists gets the generic form, because creating the
+file makes that target name ambiguous to Cargo.
+An inline test or an unresolved target keeps the generic form, and so do
+`ripr agent status` and the gate's missing-result refusal, which do not
+resolve the target.
 
 ## Amendment (#13205): a proposed new-test target is preflighted read-only
 
@@ -1169,6 +1513,27 @@ a stray positional argument) under `--json` keeps exit 2 and its stderr prose
 and writes the standalone `cli_refusal` document to stdout (#6834 decision);
 other argv usage errors keep empty stdout.
 
+## Amendment (#14931, #15265): typed start refusals print `cli_refusal` under `--json`
+
+The empty-stdout rule above holds for untyped refusals and operational errors.
+A `ripr repair` or `ripr continue` refusal that carries a typed
+`ripr: refusal code=` line at exit `3` (see `docs/EXIT_CODES.md`) also writes
+the `cli_refusal` document with that `code` and its `disposition` on stdout
+under `--json`. That includes the not-started start holds: an uncommitted
+focused test target (`start_refused_uncommitted_target`) and uncommitted
+changes outside the allowed edit surface (`start_refused_dirty_premise`).
+Their stderr prose is unchanged.
+
+## Amendment (#15282): continue on a complete attempt prints a short summary
+
+Without `--json`, `ripr continue` on a confirmed-complete attempt prints a
+short summary on stdout instead of the full attempt status page: the attempt
+and its status class, the gap, the receipt, the test-run line, `ripr repair`
+for the next gap, and the `ripr status --attempt` command that prints the full
+page. A command whose PowerShell spelling differs gets a `(PowerShell)` line.
+Exit 0, the stderr already-complete line and the `--json` status document are
+unchanged.
+
 ## Amendment (#13833): line-ending-only files are named, not silently dropped
 
 A path whose before and after states differ only in line endings, on a path
@@ -1181,9 +1546,9 @@ digest, the stored verdict and the receipt binding do not include the list. A
 flip on a path Git does not normalize, a real content change, and a path a
 committed change also touches are not listed.
 
-- `crates/ripr/src/edit_cage/mod.rs::tests::eol_only_flip_of_a_forbidden_file_is_not_an_edit` (the flipped file is reported exactly; its real-edit control is not)
-- `crates/ripr/src/edit_cage/mod.rs::tests::eol_flip_without_git_normalization_remains_an_edit` (a git-visible flip is not reported)
-- `crates/ripr/src/cli/commands/agent.rs::tests::line_ending_only_note_names_skipped_files_and_stays_silent_without_them` (narration, bound, escaping, manifest round-trip)
+- `crates/ripr/src/edit_cage/tests.rs::eol_only_flip_of_a_forbidden_file_is_not_an_edit` (the flipped file is reported exactly; its real-edit control is not)
+- `crates/ripr/src/edit_cage/tests.rs::eol_flip_without_git_normalization_remains_an_edit` (a git-visible flip is not reported)
+- `crates/ripr/src/cli/commands/agent_tests.rs::line_ending_only_note_names_skipped_files_and_stays_silent_without_them` (narration, bound, escaping, manifest round-trip)
 
 ## Amendment (#14271): a refused production edit names the start that follows the undo
 
@@ -1201,7 +1566,7 @@ wording.
 ## Test Mapping
 
 - `crates/ripr/tests/repair_refused_production_edit_recovery.rs::refused_production_edit_recovery_points_at_a_start_that_then_works` (#14271)
-- `crates/ripr/src/app/task_first.rs::tests::held_by_uncommitted_target_reads_only_the_held_inline_reason` (#14271)
+- `crates/ripr/src/app/task_first/tests.rs::held_by_uncommitted_target_reads_only_the_held_inline_reason` (#14271)
 
 ## Amendment (#14084): no start the before phase would withhold
 
@@ -1223,12 +1588,23 @@ own limitation guidance stands and no repair advisory is added. The brief owns
 the decision; the gate only words it. Whether such a gap should start a repair
 is not decided here.
 
+## Amendment (#20589): a bare continue leaves the reasons to repair
+
+With no attempt to continue and no eligible spot, `ripr continue` prints the
+count and the next step, and names the `ripr repair` command that lists the
+reasons instead of repeating the list. It keeps the reasons where they are the
+only answer: when the code under the root has no spot at all, and under a
+subdirectory root, where `ripr repair` refuses before it lists anything
+(#15488). When no change was readable it still says so once. Which spots are
+eligible, the reasons `ripr repair` lists and the refusal codes are unchanged;
+a reason names the missing test link in plain words.
+
 ## Test Mapping
 
 - `crates/ripr/tests/check_repair_agree.rs::no_assertion_gap_is_not_offered_a_start_the_before_phase_refuses` (#14084)
 - `crates/ripr/tests/check_repair_agree.rs::weak_assertion_gap_start_offered_by_check_starts` (#14084 control)
 - `crates/ripr/tests/check_repair_agree.rs::unclear_finding_on_a_withheld_seam_adds_no_repair_advisory` (#14084)
-- `crates/ripr/src/app/task_first.rs::tests::evidence_limited_reason_names_the_first_unclear_stage` (#14084)
+- `crates/ripr/src/app/task_first/tests.rs::evidence_limited_reason_names_the_first_unclear_stage` (#14084)
 - `crates/ripr/tests/cli_help_hierarchy.rs::agent_help_and_missing_seam_refusal_agree_that_finding_ids_resolve` (agent group help, the missing-`--seam-id` refusal and the workflow catalog agree that `--phase before` resolves `ripr check` finding IDs)
 - `crates/ripr/tests/repair_check_recommended_start.rs::boundary_change_starts_the_seam_check_recommends` (#12831)
 - `crates/ripr/tests/repair_check_recommended_start.rs::error_variant_change_starts_the_changed_branch_check_recommends` (#12831)
@@ -1237,22 +1613,25 @@ is not decided here.
 - `crates/ripr/tests/repair_check_recommended_start.rs::open_spots_on_the_change_close_on_the_per_spot_reasons` (#12861)
 - `crates/ripr/tests/repair_check_recommended_start.rs::a_start_whose_card_cannot_be_produced_creates_no_attempt` (#12867)
 - `crates/ripr/tests/repair_check_recommended_start.rs::a_refused_field_seam_names_the_stub_or_why_there_is_none` (#12959)
-- `crates/ripr/tests/mcp_cli_repair_parity.rs::six_step_agent_contract_holds_through_cli_and_mcp` (#14079: gap, one unit, one test edit, re-recorded static evidence, the caller's run as a separate axis, durable read-back from a new MCP process)
-- `crates/ripr/src/app/focused_run.rs::tests::a_retained_record_reads_back_only_for_its_own_attempt_and_kind` (#14079)
-- `crates/ripr/src/cli/commands/agent.rs::repair_summary_tests::repair_summary_reports_a_recorded_caller_run_instead_of_none_recorded` (#14079)
-- `crates/ripr/src/app/agent_status/test_run.rs::tests::a_reported_run_is_read_back_with_its_counts_and_a_failure_is_named` (#14079)
-- `crates/ripr/src/app/agent_status.rs::tests::aggregate_test_run_names_each_attempt_and_never_hides_a_reported_failure` (#14146)
+- `crates/ripr/tests/mcp_cli_repair_parity.rs::six_step_agent_contract_holds_through_cli_and_mcp` (#14079: gap, one unit, one test edit, re-recorded static evidence, the caller's run as a separate axis, durable read-back from a new MCP process; #16251: the MCP receipt `test_run` equals CLI status; #16263: the finish's `Next:` line reads the reported run back; #16311: a sibling-only run reads `edited_test: not_covered`)
+- `crates/ripr/tests/focused_test_result.rs::a_legacy_pending_claim_without_edited_test_resumes` (#16320: a simulated legacy pending record without `edited_test` resumes before receipt publication; a changed claim refuses)
+- `crates/ripr/src/app/focused_run/tests.rs::a_retained_record_reads_back_only_for_its_own_attempt_and_kind` (#14079)
+- `crates/ripr/src/cli/commands/agent_repair_summary_tests.rs::repair_summary_reports_a_recorded_caller_run_instead_of_none_recorded` (#14079)
+- `crates/ripr/src/app/agent_status/test_run/tests.rs::a_reported_run_is_read_back_with_its_counts_and_a_failure_is_named` (#14079)
+- `crates/ripr/src/app/agent_status.rs::tests::finished_gap_attempt_is_not_incomplete_for_absent_legacy_artifacts` (#10984)
+- `crates/ripr/src/app/agent_status/tests.rs::aggregate_test_run_names_each_attempt_and_never_hides_a_reported_failure` (#14146)
 - `crates/ripr/tests/proposal_only_repair_start.rs::integration_proposal_only_seam_starts_with_the_proposed_file_as_its_cage` (#13203)
 - `crates/ripr/tests/proposal_only_repair_start.rs::inline_proposal_only_seam_starts_confined_to_its_governed_module` (#13203)
 - `crates/ripr/tests/proposal_only_repair_start.rs::seam_without_any_proposal_still_refuses` (#13203)
 - `crates/ripr/tests/proposal_only_repair_start.rs::ambiguous_inline_modules_still_refuse` (#13203)
 - `crates/ripr/tests/proposal_only_repair_start.rs::colliding_integration_files_still_refuse` (#13203)
-- `crates/ripr/src/app/repair_card_handoff.rs::tests::a_proposal_names_the_workspace_only_when_the_evidence_admitted_it` (#13203)
+- `crates/ripr/src/app/repair_card_handoff/tests.rs::a_proposal_names_the_workspace_only_when_the_evidence_admitted_it` (#13203)
 - `crates/ripr/tests/new_test_proposal_attempt.rs::created_proposed_file_binds_the_attempt_to_its_proposal` (#13203)
 - `crates/ripr/tests/new_test_proposal_attempt.rs::edit_outside_the_proposals_cage_is_refused` (#13203)
+- `crates/ripr/tests/new_test_proposal_attempt.rs::a_proposal_made_stale_before_the_baseline_is_captured_binds_nothing` (#13203)
 - `crates/ripr/tests/proposal_only_repair_start.rs::inline_proposal_with_an_invalid_package_identity_leaves_no_attempt` (#13205)
 - `crates/ripr/tests/proposal_only_repair_start.rs::package_name_preflight_agrees_with_cargo_metadata` (#13205)
-- `crates/ripr/src/output/agent_seam_packets.rs::tests::selected_proposal_reads_the_same_in_card_packet_and_mcp` (#13204)
+- `crates/ripr/src/output/agent_seam_packets_tests.rs::selected_proposal_reads_the_same_in_card_packet_and_mcp` (#13204)
 - `crates/ripr/tests/new_test_proposal_attempt.rs::a_proposal_attempt_says_no_test_exists_yet` (#13205)
 - `crates/ripr/tests/new_test_proposal_attempt.rs::an_existing_test_target_attempt_has_no_not_yet_disclosure` (#13205)
 - `crates/ripr/src/analysis/new_test_target/preflight_tests.rs::a_plain_integration_path_with_no_file_has_no_test_yet` (#13205)
@@ -1266,12 +1645,12 @@ is not decided here.
 - `crates/ripr/src/analysis/new_test_target/preflight_tests.rs::an_empty_test_file_name_is_refused` (#13205)
 - `crates/ripr/src/analysis/new_test_target/preflight_tests.rs::a_symlinked_production_file_is_refused_for_an_inline_module` (#13205)
 - `crates/ripr/src/analysis/new_test_target/preflight_tests.rs::a_broken_member_manifest_refuses_instead_of_falling_to_the_parent` (#13205)
-- `crates/ripr/src/edit_cage/mod.rs::tests::integration_proposal_is_bound_only_by_the_created_proposed_file` (#13203)
-- `crates/ripr/src/edit_cage/mod.rs::tests::integration_proposal_for_an_existing_file_is_stale` (#13203)
-- `crates/ripr/src/edit_cage/mod.rs::tests::proposal_kind_must_agree_with_the_cage_shape` (#13203)
-- `crates/ripr/src/edit_cage/mod.rs::tests::inline_proposal_for_a_missing_file_is_stale` (#13203)
-- `crates/ripr/src/edit_cage/mod.rs::tests::integration_proposal_over_a_symlink_is_stale` (#13203)
-- `crates/ripr/src/output/agent_seam_packets.rs::tests::recommended_test_matches_only_the_exact_proposed_file` (#13203)
+- `crates/ripr/src/edit_cage/tests.rs::integration_proposal_is_bound_only_by_the_created_proposed_file` (#13203)
+- `crates/ripr/src/edit_cage/tests.rs::integration_proposal_for_an_existing_file_is_stale` (#13203)
+- `crates/ripr/src/edit_cage/tests.rs::proposal_kind_must_agree_with_the_cage_shape` (#13203)
+- `crates/ripr/src/edit_cage/tests.rs::inline_proposal_for_a_missing_file_is_stale` (#13203)
+- `crates/ripr/src/edit_cage/tests.rs::integration_proposal_over_a_symlink_is_stale` (#13203)
+- `crates/ripr/src/output/agent_seam_packets_tests.rs::recommended_test_matches_only_the_exact_proposed_file` (#13203)
 - `crates/ripr/tests/focused_test_result.rs::a_bound_result_with_a_ran_test_is_validated_and_recorded` (#13203)
 - `crates/ripr/tests/focused_test_result.rs::a_result_where_no_test_ran_in_the_changed_file_is_not_counted` (#13203)
 - `crates/ripr/tests/focused_test_result.rs::a_result_bound_to_another_attempt_or_head_is_refused` (#13203)
@@ -1287,13 +1666,13 @@ is not decided here.
 - `crates/ripr/tests/focused_test_result.rs::an_inline_proposal_in_a_module_file_refuses_a_test_it_began_with` (#13203)
 - `crates/ripr/tests/focused_test_result.rs::proposal_recovery_refuses_a_finish_without_a_retained_focused_claim` (#13203)
 - `crates/ripr/tests/focused_test_result.rs::proposal_recovery_refuses_a_retained_claim_that_is_not_a_passing_run` (#13203)
-- `crates/ripr/src/app/focused_run.rs::tests::the_new_test_check_compares_file_internal_paths_exactly` (#13203)
+- `crates/ripr/src/app/focused_run/tests.rs::the_new_test_check_compares_file_internal_paths_exactly` (#13203)
 - `crates/ripr/tests/focused_test_result.rs::review_continue_refusal_recovers_on_the_same_attempt` (#13203)
 - `crates/ripr/tests/focused_test_result.rs::review_printed_focused_retry_preserves_explicit_store` (#13203)
-- `crates/ripr/src/app/focused_run.rs::tests::the_finish_gate_needs_a_counted_passing_run` (#13203)
-- `crates/ripr/src/app/focused_run.rs::tests::a_failure_the_file_does_not_explain_is_refused` (#13203)
+- `crates/ripr/src/app/focused_run/tests.rs::the_finish_gate_needs_a_counted_passing_run` (#13203)
+- `crates/ripr/src/app/focused_run/tests.rs::a_failure_the_file_does_not_explain_is_refused` (#13203)
 - `crates/ripr/tests/focused_test_result.rs::a_result_saved_inside_the_checkout_is_refused_up_front` (#13203)
-- `crates/ripr/src/app/focused_run.rs::tests::a_non_rust_selected_file_is_refused_up_front` (#13203)
+- `crates/ripr/src/app/focused_run/tests.rs::a_non_rust_selected_file_is_refused_up_front` (#13203)
 - `crates/ripr/tests/focused_test_result.rs::failed_focused_result_publication_restores_the_attempt_for_retry` (#13203)
 - `crates/ripr/tests/focused_test_result.rs::failed_receipt_publication_restores_focused_finish_for_retry` (#13203)
 - `crates/ripr/tests/focused_test_result.rs::receipt_surface_decision_is_not_mislabeled_as_publication_failure` (#13203)
@@ -1314,9 +1693,9 @@ is not decided here.
 - `crates/ripr/tests/focused_test_result.rs::proposal_recovery_revalidates_reported_completion` (#13203)
 - `crates/ripr/tests/focused_test_result.rs::pending_promotion_rejects_an_interposed_receipt_replacement` (#13203)
 - `crates/ripr/tests/focused_test_result.rs::accepted_focused_finish_recovery_requires_the_same_result` (#13203)
-- `crates/ripr/src/app/agent_status.rs::tests::trust_bound_focused_retry_is_withheld_when_the_apply_record_path_is_occupied` (#13203)
+- `crates/ripr/src/app/agent_status/tests.rs::trust_bound_focused_retry_is_withheld_when_the_apply_record_path_is_occupied` (#13203)
 - `crates/ripr/tests/focused_test_result.rs::review_fifth_focused_refusal_requires_restart` (#13203)
-- `crates/ripr/src/app/repair_attempt/mod.rs::tests::focused_restore_refuses_another_finish_or_committed_evidence` (#13203)
+- `crates/ripr/src/app/repair_attempt/tests.rs::focused_restore_refuses_another_finish_or_committed_evidence` (#13203)
 - `crates/ripr/tests/python_repair_attempt.rs::failed_focused_apply_record_publication_stays_retryable` (#13203)
 - `crates/ripr/tests/python_repair_attempt.rs::focused_trust_interruption_after_receipt_retries_apply` (#13203)
 - `crates/ripr/tests/python_repair_attempt.rs::focused_pending_promotion_reports_replaced_trust_manifest_as_decision` (#13203)
@@ -1326,83 +1705,83 @@ is not decided here.
 - `crates/ripr/tests/focused_test_result.rs::focused_result_does_not_bind_an_intervening_descendant_commit` (#13203)
 - `crates/ripr/tests/focused_test_result.rs::focused_result_accepts_a_descendant_committed_before_validation` (#13203)
 - `crates/ripr/tests/focused_test_result.rs::finish_without_a_focused_result_remains_supported` (#13203)
-- `crates/ripr/src/app/focused_run.rs::tests::inline_result_requires_the_named_test_to_be_in_the_governed_module` (#13203)
-- `crates/ripr/src/app/focused_run.rs::tests::an_inline_module_is_attributed_through_the_files_own_module_path` (#13203)
-- `crates/ripr/src/app/focused_run.rs::tests::an_inline_module_whose_path_cannot_be_derived_counts_nothing` (#13203)
-- `crates/ripr/src/app/focused_run.rs::tests::a_timeout_event_is_not_terminal_and_never_counts_by_itself` (#13203)
-- `crates/ripr/src/app/focused_run.rs::tests::zero_in_scope_tests_are_not_counted` (#13203)
-- `crates/ripr/src/app/task_first.rs::tests::closure_outcome_says_nothing_to_do_when_everything_was_noticed` (#12861)
-- `crates/ripr/src/cli/commands/task_first.rs::tests::open_on_change_closes_on_the_reasons_not_the_repository_tour` (#12861)
-- `crates/ripr/src/app/task_first.rs::tests::both_check_consumers_share_one_check_run` (#12831)
-- `crates/ripr/src/app/task_first.rs::tests::check_pick_narrows_only_when_eligible_and_committed` (#12831)
+- `crates/ripr/src/app/focused_run/tests.rs::inline_result_requires_the_named_test_to_be_in_the_governed_module` (#13203)
+- `crates/ripr/src/app/focused_run/tests.rs::an_inline_module_is_attributed_through_the_files_own_module_path` (#13203)
+- `crates/ripr/src/app/focused_run/tests.rs::an_inline_module_whose_path_cannot_be_derived_counts_nothing` (#13203)
+- `crates/ripr/src/app/focused_run/tests.rs::a_timeout_event_is_not_terminal_and_never_counts_by_itself` (#13203)
+- `crates/ripr/src/app/focused_run/tests.rs::zero_in_scope_tests_are_not_counted` (#13203)
+- `crates/ripr/src/app/task_first/tests.rs::closure_outcome_says_nothing_to_do_when_everything_was_noticed` (#12861)
+- `crates/ripr/src/cli/commands/task_first_tests.rs::open_on_change_closes_on_the_reasons_not_the_repository_tour` (#12861)
+- `crates/ripr/src/app/task_first/tests.rs::both_check_consumers_share_one_check_run` (#12831)
+- `crates/ripr/src/app/task_first/tests.rs::check_pick_narrows_only_when_eligible_and_committed` (#12831)
 - `crates/ripr/tests/cli_smoke/repair_orderfile.rs::repair_completes_despite_user_orderfile`
 - `crates/ripr/tests/cli_smoke/repair_orderfile.rs::dirty_production_requires_recovery_despite_user_orderfile`
 
-- `crates/ripr/src/app/agent_status.rs::tests::agent_status_reports_missing_artifacts_and_next_commands`
-- `crates/ripr/src/app/agent_status.rs::tests::agent_status_recovers_seam_id_from_receipt`
-- `crates/ripr/src/app/agent_status.rs::tests::agent_status_recovers_seam_id_from_verify_packet_or_brief`
-- `crates/ripr/src/app/agent_status.rs::tests::agent_status_warns_when_verify_or_receipt_look_stale`
-- `crates/ripr/src/app/agent_status.rs::tests::agent_status_quotes_paths_with_spaces`
-- `crates/ripr/src/app/agent_status.rs::tests::agent_status_refuses_to_choose_between_open_seams`
-- `crates/ripr/src/app/agent_status.rs::tests::agent_status_does_not_restart_a_seam_that_finished`
-- `crates/ripr/src/app/agent_status.rs::tests::agent_status_never_redirects_into_a_missing_workflow_directory`
-- `crates/ripr/src/app/agent_status.rs::tests::agent_status_stops_when_pilot_routed_changed_code_to_check`
+- `crates/ripr/src/app/agent_status/tests.rs::agent_status_reports_missing_artifacts_and_next_commands`
+- `crates/ripr/src/app/agent_status/tests.rs::agent_status_recovers_seam_id_from_receipt`
+- `crates/ripr/src/app/agent_status/tests.rs::agent_status_recovers_seam_id_from_verify_packet_or_brief`
+- `crates/ripr/src/app/agent_status/tests.rs::agent_status_warns_when_verify_or_receipt_look_stale`
+- `crates/ripr/src/app/agent_status/tests.rs::agent_status_quotes_paths_with_spaces`
+- `crates/ripr/src/app/agent_status/tests.rs::agent_status_refuses_to_choose_between_open_seams`
+- `crates/ripr/src/app/agent_status/tests.rs::agent_status_does_not_restart_a_seam_that_finished`
+- `crates/ripr/src/app/agent_status/tests.rs::agent_status_never_redirects_into_a_missing_workflow_directory`
+- `crates/ripr/src/app/agent_status/tests.rs::agent_status_stops_when_pilot_routed_changed_code_to_check`
 - `crates/ripr/tests/cli_smoke.rs::agent_status_routes_a_fresh_workspace_to_pilot`
 - `crates/ripr/tests/cli_smoke.rs::agent_status_resumes_the_current_awaiting_repair_attempt`
 - `crates/ripr/tests/cli_smoke.rs::agent_status_resumes_only_the_current_attempt_and_refuses_to_guess`
 - `crates/ripr/tests/cli_smoke.rs::agent_status_restarts_a_failed_attempt_and_completes_a_finished_one`
 - `crates/ripr/tests/cli_smoke.rs::agent_status_selects_nothing_past_an_unreadable_attempt`
-- `crates/ripr/src/app/agent_workflow.rs::tests::workflow_manifest_extracts_seam_and_commands`
-- `crates/ripr/src/app/agent_workflow.rs::tests::workflow_manifest_errors_when_brief_does_not_return_seam`
-- `crates/ripr/src/cli/agent.rs::tests::agent_status_parses_root_and_json`
+- `crates/ripr/src/app/agent_workflow/tests.rs::workflow_manifest_extracts_seam_and_commands`
+- `crates/ripr/src/app/agent_workflow/tests.rs::workflow_manifest_errors_when_brief_does_not_return_seam`
+- `crates/ripr/src/cli/agent/tests.rs::agent_status_parses_root_and_json`
 - `crates/ripr/src/cli/agent.rs::tests::agent_status_requires_json_and_rejects_unknown_arguments`
-- `crates/ripr/src/cli/agent.rs::tests::agent_args_parse_start_request`
-- `crates/ripr/src/cli/agent.rs::tests::agent_start_defaults_out_dir_and_requires_seam_id`
+- `crates/ripr/src/cli/agent/tests.rs::agent_args_parse_start_request`
+- `crates/ripr/src/cli/agent/tests.rs::agent_start_defaults_out_dir_and_requires_seam_id`
 - `crates/ripr/src/cli/commands.rs::tests::agent_status_rejects_missing_root_before_reading_artifacts`
 - `crates/ripr/src/cli/commands.rs::tests::agent_start_rejects_missing_root_before_analysis`
-- `crates/ripr/src/agent/loop_commands.rs::tests::workflow_commands_match_existing_status_templates`
-- `crates/ripr/src/agent/loop_commands.rs::tests::editor_commands_match_existing_lsp_templates`
-- `crates/ripr/src/agent/loop_commands.rs::tests::anchored_redirect_target_roots_relative_outputs_at_root`
-- `crates/ripr/src/agent/loop_commands.rs::tests::bound_roots_render_absolute_and_relative_roots_stay_portable`
-- `crates/ripr/src/agent/loop_commands.rs::tests::bound_root_keeps_a_unix_backslash_directory_name`
+- `crates/ripr/src/agent/loop_commands_tests.rs::workflow_commands_match_existing_status_templates`
+- `crates/ripr/src/agent/loop_commands_tests.rs::editor_commands_match_existing_lsp_templates`
+- `crates/ripr/src/agent/loop_commands_tests.rs::anchored_redirect_target_roots_relative_outputs_at_root`
+- `crates/ripr/src/agent/loop_commands_tests.rs::bound_roots_render_absolute_and_relative_roots_stay_portable`
+- `crates/ripr/src/agent/loop_commands_tests.rs::bound_root_keeps_a_unix_backslash_directory_name`
 - `crates/ripr/src/mcp/repair_root_tests.rs::durable_inventory_awaiting_and_missing_commands_retain_literal_unix_root`
 - `crates/ripr/src/mcp/repair_root_tests.rs::durable_inventory_failed_restart_retains_literal_unix_root`
 - `crates/ripr/src/mcp/repair_root_tests.rs::durable_inventory_open_gap_restart_retains_literal_unix_root`
-- `crates/ripr/src/app/agent_status.rs::tests::pilot_select_command_binds_raw_and_bound_roots_once`
-- `crates/ripr/tests/generated_review_workflow.rs::generated_status_command_runs_from_a_foreign_working_directory`
+- `crates/ripr/src/app/agent_status/tests.rs::pilot_select_command_binds_raw_and_bound_roots_once`
+- `crates/ripr/tests/generated_review_workflow/main.rs::generated_status_command_runs_from_a_foreign_working_directory`
 - `crates/ripr/src/lsp/tests.rs::agent_loop_command_payloads_stay_root_anchored_for_platform_roots`
 - `editors/vscode/test/suite/extension.test.ts::agent loop commands must equal the body the server renders from the payload (#4225)`
 - `editors/vscode/test/suite/extension.test.ts::real server surfaces seam diagnostic, hover provider, and agent actions`
-- `crates/ripr/src/output/agent_workflow.rs::tests::workflow_json_is_structured_and_advisory`
-- `crates/ripr/src/output/agent_workflow.rs::tests::workflow_markdown_lists_commands_and_boundaries`
-- `crates/ripr/src/output/agent_receipt.rs::tests::agent_receipt_json_selects_changed_seam`
-- `crates/ripr/src/cli/commands_agent_support.rs::tests::dangling_ripr_toml_symlink_is_present_not_built_in_defaults`
-- `crates/ripr/src/cli/commands_agent_support.rs::tests::unreadable_ripr_toml_lookup_is_not_built_in_defaults`
-- `crates/ripr/src/output/agent_receipt.rs::tests::agent_receipt_guidance_covers_improved_state`
-- `crates/ripr/src/output/agent_receipt.rs::tests::agent_receipt_guidance_covers_changed_state`
-- `crates/ripr/src/output/agent_receipt.rs::tests::agent_receipt_guidance_covers_regressed_state`
-- `crates/ripr/src/output/agent_receipt.rs::tests::agent_receipt_guidance_covers_unchanged_state`
-- `crates/ripr/src/output/agent_receipt.rs::tests::agent_receipt_guidance_covers_new_gap_state`
-- `crates/ripr/src/output/agent_receipt.rs::tests::agent_receipt_guidance_covers_resolved_state`
-- `crates/ripr/src/output/agent_receipt.rs::tests::agent_receipt_input_paths_extracts_verify_snapshot_paths`
-- `crates/ripr/src/agent/provenance.rs::tests::sha256_file_hashes_artifact_bytes`
-- `crates/ripr/src/app/agent_review_summary.rs::tests::agent_review_summary_joins_status_receipt_cockpit_repo_and_lsp`
-- `crates/ripr/src/app/agent_review_summary.rs::tests::agent_llm_work_loop_review_summary_fixtures_pin_core_states`
-- `crates/ripr/src/app/agent_review_summary.rs::tests::agent_llm_work_loop_review_summary_fixture_pins_missing_artifact`
-- `crates/ripr/src/app/agent_review_summary.rs::tests::agent_llm_work_loop_review_summary_fixture_pins_stale_artifact`
-- `crates/ripr/src/app/agent_review_summary.rs::tests::agent_llm_work_loop_review_summary_fixtures_pin_path_arguments`
+- `crates/ripr/src/output/agent_workflow/tests.rs::workflow_json_is_structured_and_advisory`
+- `crates/ripr/src/output/agent_workflow/tests.rs::workflow_markdown_lists_commands_and_boundaries`
+- `crates/ripr/src/output/agent_receipt/tests.rs::agent_receipt_json_selects_changed_seam`
+- `crates/ripr/src/cli/commands_agent_support/tests.rs::dangling_ripr_toml_symlink_is_present_not_built_in_defaults`
+- `crates/ripr/src/cli/commands_agent_support/tests.rs::unreadable_ripr_toml_lookup_is_not_built_in_defaults`
+- `crates/ripr/src/output/agent_receipt/tests.rs::agent_receipt_guidance_covers_improved_state`
+- `crates/ripr/src/output/agent_receipt/tests.rs::agent_receipt_guidance_covers_changed_state`
+- `crates/ripr/src/output/agent_receipt/tests.rs::agent_receipt_guidance_covers_regressed_state`
+- `crates/ripr/src/output/agent_receipt/tests.rs::agent_receipt_guidance_covers_unchanged_state`
+- `crates/ripr/src/output/agent_receipt/tests.rs::agent_receipt_guidance_covers_new_gap_state`
+- `crates/ripr/src/output/agent_receipt/tests.rs::agent_receipt_guidance_covers_resolved_state`
+- `crates/ripr/src/output/agent_receipt/tests.rs::agent_receipt_input_paths_extracts_verify_snapshot_paths`
+- `crates/ripr/src/agent/provenance/tests.rs::sha256_file_hashes_artifact_bytes`
+- `crates/ripr/src/app/agent_review_summary/tests.rs::agent_review_summary_joins_status_receipt_cockpit_repo_and_lsp`
+- `crates/ripr/src/app/agent_review_summary/tests.rs::agent_llm_work_loop_review_summary_fixtures_pin_core_states`
+- `crates/ripr/src/app/agent_review_summary/tests.rs::agent_llm_work_loop_review_summary_fixture_pins_missing_artifact`
+- `crates/ripr/src/app/agent_review_summary/tests.rs::agent_llm_work_loop_review_summary_fixture_pins_stale_artifact`
+- `crates/ripr/src/app/agent_review_summary/tests.rs::agent_llm_work_loop_review_summary_fixtures_pin_path_arguments`
 - `crates/ripr/src/app/agent_review_summary/root_tests.rs::review_summary_commands_retain_literal_unix_root_and_redirect`
-- `crates/ripr/src/app/agent_review_summary.rs::tests::agent_review_summary_reports_missing_receipt_with_next_command`
-- `crates/ripr/src/app/agent_review_summary.rs::tests::agent_review_summary_markdown_names_review_focus_and_limits`
-- `crates/ripr/src/cli/agent.rs::tests::agent_review_summary_parses_root_json_and_human_default`
-- `crates/ripr/src/cli/agent.rs::tests::agent_review_summary_requires_values_and_rejects_unknown_arguments`
+- `crates/ripr/src/app/agent_review_summary/tests.rs::agent_review_summary_reports_missing_receipt_with_next_command`
+- `crates/ripr/src/app/agent_review_summary/tests.rs::agent_review_summary_markdown_names_review_focus_and_limits`
+- `crates/ripr/src/cli/agent/tests.rs::agent_review_summary_parses_root_json_and_human_default`
+- `crates/ripr/src/cli/agent/tests.rs::agent_review_summary_requires_values_and_rejects_unknown_arguments`
 - `crates/ripr/src/cli/commands.rs::tests::agent_review_summary_rejects_missing_root_before_reading_artifacts`
 - `crates/ripr/tests/cli_smoke.rs::agent_receipt_writes_one_seam_handoff_json`
+- `crates/ripr/tests/cli_smoke/implicit_inputs.rs::agent_receipt_fingerprints_only_readable_regular_config`
 - `crates/ripr/tests/cli_smoke.rs::agent_start_writes_source_edit_free_workflow_packet`
 - `crates/ripr/tests/cli_smoke.rs::agent_start_unknown_seam_id_exits_3_while_other_failures_exit_2`
 - `crates/ripr/tests/cli_smoke.rs::agent_start_config_hidden_known_seam_is_a_policy_refusal`
 - `crates/ripr/tests/cli_smoke.rs::agent_packet_rejects_configured_off_seam`
-- `crates/ripr/src/lsp/tests.rs::agent_loop_command_payloads_stay_workspace_relative_for_platform_roots`
 - `xtask/src/reports/operator.rs::tests::operator_cockpit_matches_editor_agent_loop_fixture`
 - `crates/ripr/tests/task_first_facade.rs::repair_json_prints_the_packet_with_the_attempt_id` (#11584)
 - `crates/ripr/tests/task_first_facade.rs::continue_json_prints_its_after_phase_document` (#11584)

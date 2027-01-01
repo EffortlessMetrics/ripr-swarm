@@ -72,3 +72,26 @@ Command:
 
 Updated:
 - `expected/human-full.txt`
+
+## Pending — typescript_snapshot_effect_unrelated_import_binding (7)
+
+Reason:
+RIPR-SPEC-0122: #15336 human-full Terms line stops claiming test reach for weakly_exposed and reachable_unrevealed
+
+Command:
+`cargo xtask goldens bless typescript_snapshot_effect_unrelated_import_binding --reason "..."`
+
+Updated:
+- `expected/human.txt`
+- `expected/human-full.txt`
+
+## Pending — typescript_snapshot_effect_unrelated_import_binding (8)
+
+Reason:
+RIPR-SPEC-0088 (#16710). The snapshot calls enqueue from src/other.ts. The changed src/lib.ts export is imported as real. Preserve the finding and record unresolved ownership for a repair of the changed export.
+
+Command:
+`cargo xtask goldens bless typescript_snapshot_effect_unrelated_import_binding --reason "..."`
+
+Updated:
+- `expected/check.json`

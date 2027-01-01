@@ -18,15 +18,13 @@ import {
   probeProcessExitCode,
   probeProcessStartFailure,
   probeStandardLspCompatibility,
+  captureProbeStderr,
   probeWrapperReportedExitCode,
+  SERVER_START_TIMEOUT_MS,
   spawnProbeProcess,
-  terminateProbeProcessTree
+  terminateProbeProcessTree,
+  windowsShellArguments
 } from './lspCompatibility';
-
-// The Windows probe timed out at 10s on a cold runner and failed activation in
-// #9526. Where that time goes (PowerShell start, the Add-Type compile, or the
-// server itself) is not measured yet; #9631 tracks it.
-const START_TIMEOUT_MS = process.platform === 'win32' ? 30_000 : 10_000;
 
 /**
  * Guidance for a failed configured-path candidate. The generic remedy tells
@@ -34,7 +32,18 @@ const START_TIMEOUT_MS = process.platform === 'win32' ? 30_000 : 10_000;
  * setting is already present but its target does not resolve (#5891).
  */
 const CONFIGURED_PATH_REMEDY =
-  'Fix or clear ripr.server.path so it points at an existing ripr server executable.';
+  'Fix or clear ripr.server.path so it points at a working ripr server executable.';
+
+const OLD_CONFIGURED_SERVER_REMEDY =
+  'Update that binary with cargo install ripr --locked, or clear ripr.server.path.';
+
+const OLD_PINNED_SERVER_REMEDY =
+  'Clear ripr.server.version to use the server that matches the extension.';
+
+function oldPathServerRemedy(autoDownload: boolean): string {
+  const update = 'Update it with cargo install ripr --locked';
+  return autoDownload ? `${update}.` : `${update}, or enable ripr.server.autoDownload.`;
+}
 
 /**
  * Why a non-empty `ripr.server.downloadBaseUrl` cannot serve a download, or
@@ -180,6 +189,15 @@ export type ResolveFailureKind =
   | 'manifest'
   | 'other';
 
+/** Why a server file that was found could not serve the editor. */
+export type ServerStartProblem =
+  | 'not_executable'
+  | 'could_not_start'
+  | 'exited'
+  | 'timed_out'
+  | 'not_ripr'
+  | 'incompatible';
+
 export interface ResolveFailure {
   readonly message: string;
   readonly detail: string;
@@ -190,6 +208,18 @@ export interface ResolveFailure {
    * present but its target failed resolution (#5891).
    */
   readonly remedy?: string;
+  /** Set only when a server was found and probed; absent means there was none. */
+  readonly startProblem?: ServerStartProblem;
+  /** The `--version` line, when that check passed and the LSP check did not. */
+  readonly binaryVersion?: string;
+  /** Bounded stderr of the failed probe, for the output channel. */
+  readonly serverStderr?: string;
+  /**
+   * The version a server reported before it was refused for lacking a
+   * capability this extension needs. `explainOldServer` uses it to say the
+   * server is too old instead of naming protocol fields.
+   */
+  readonly refusedVersion?: string;
 }
 
 export interface ServerResolverRuntime {
@@ -201,9 +231,81 @@ export interface ServerResolverRuntime {
     installationState?: ResolvedServer['installationState'],
     serverArgs?: readonly string[]
   ) => Promise<ResolvedServer | ResolveFailure>;
+  /**
+   * Resolve the bare `ripr` command to the file that will run. On Windows
+   * this is an absolute path, so the launch with `cwd: workspaceRoot` cannot
+   * pick a workspace `ripr.bat`/`ripr.exe` ahead of PATH (#17823); undefined
+   * means no PATH directory holds one. Runtimes that leave it out probe the
+   * bare command, which only test stubs do.
+   */
+  readonly resolvePathCommand?: (command: string) => string | undefined;
 }
 
-const defaultResolverRuntime: ServerResolverRuntime = { probeCandidate };
+const defaultResolverRuntime: ServerResolverRuntime = {
+  probeCandidate,
+  resolvePathCommand: (command) =>
+    process.platform === 'win32'
+      ? resolveWindowsPathExecutable(command, process.env.PATH, process.env.PATHEXT, isRegularFile)
+      : command
+};
+
+// The launchable extensions cmd.exe and CreateProcess honor for a server
+// shim. PATHEXT entries outside this set (.vbs, .js, .ps1 ...) would run
+// through another host, so they are never selected (#17823).
+const WINDOWS_LAUNCHABLE_EXTENSIONS = ['.com', '.exe', '.bat', '.cmd'];
+const WINDOWS_DEFAULT_PATHEXT = '.COM;.EXE;.BAT;.CMD';
+
+/**
+ * Resolve a bare command name the way cmd.exe would search PATH, minus the
+ * current-directory step: each absolute PATH directory in order, each
+ * launchable PATHEXT extension in PATHEXT order. Empty, `.` and relative
+ * entries are skipped because they resolve against the launch cwd, which is
+ * the workspace root (#17823). Returns undefined when nothing matches.
+ */
+export function resolveWindowsPathExecutable(
+  command: string,
+  pathValue: string | undefined,
+  pathExt: string | undefined,
+  isFile: (candidate: string) => boolean
+): string | undefined {
+  const pathExtValue = pathExt && pathExt.trim().length > 0 ? pathExt : WINDOWS_DEFAULT_PATHEXT;
+  const extensions = pathExtValue
+    .split(';')
+    .map((extension) => extension.trim().toLowerCase())
+    .filter((extension, index, all) => WINDOWS_LAUNCHABLE_EXTENSIONS.includes(extension) && all.indexOf(extension) === index);
+  const ownExtension = path.win32.extname(command).toLowerCase();
+  const names = WINDOWS_LAUNCHABLE_EXTENSIONS.includes(ownExtension)
+    ? [command]
+    : extensions.map((extension) => `${command}${extension}`);
+  for (const rawEntry of (pathValue ?? '').split(';')) {
+    const entry = rawEntry.trim().replace(/^"(.*)"$/, '$1');
+    if (!isAbsoluteWindowsDirectory(entry)) {
+      continue;
+    }
+    for (const name of names) {
+      const candidate = path.win32.join(entry, name);
+      if (isFile(candidate)) {
+        return candidate;
+      }
+    }
+  }
+  return undefined;
+}
+
+// A drive-qualified (drive letter, colon, separator) or UNC (`\\host\share`)
+// directory. A root-relative `\bin` or drive-relative `C:bin` depends on the current drive
+// or directory, so it does not count as absolute here.
+function isAbsoluteWindowsDirectory(entry: string): boolean {
+  return /^[A-Za-z]:[\\/]/.test(entry) || /^[\\/]{2}[^\\/]/.test(entry);
+}
+
+function isRegularFile(candidate: string): boolean {
+  try {
+    return fs.statSync(candidate).isFile();
+  } catch {
+    return false;
+  }
+}
 
 export async function resolveServer(
   context: vscode.ExtensionContext,
@@ -217,12 +319,25 @@ export async function resolveServer(
     if (relativeFailure) {
       return relativeFailure;
     }
+    // A bare configured command (`ripr`, `ripr.cmd`) on Windows resolves
+    // through PATH like the PATH fallback, so the probe, the launch and the
+    // repair/status actions all run one absolute file, and the actions can see
+    // that it is a .cmd/.bat shim (#17823).
+    const configuredCommand = configuredWindowsBareCommand(configuredPath, runtime);
+    if (configuredCommand === undefined) {
+      return {
+        message: `configured ripr.server.path ${configuredPath} was not found on PATH.`,
+        detail: `No ${configuredPath} (.com, .exe, .bat or .cmd) is in an absolute PATH directory.`,
+        kind: 'missing_binary',
+        remedy: CONFIGURED_PATH_REMEDY
+      };
+    }
     // On Windows, explicit paths may point to .cmd/.bat shims (e.g. npm global
     // or Scoop wrappers), which require cmd.exe shell resolution (#14647).
     // Direct .exe paths do not need a shell and retain native spawn errors.
-    const probeWithShell = process.platform === 'win32' && !/\.exe$/i.test(configuredPath);
+    const probeWithShell = process.platform === 'win32' && !/\.(exe|com)$/i.test(configuredCommand);
     const configuredResult = await runtime.probeCandidate(
-      configuredPath,
+      configuredCommand,
       'configured',
       `configured ripr.server.path ${configuredPath}`,
       probeWithShell,
@@ -240,7 +355,21 @@ export async function resolveServer(
       }
       return expected ? withStaleVersionWarning(resolved, expected, output) : resolved;
     }
-    return { ...configuredResult, remedy: CONFIGURED_PATH_REMEDY };
+    let expected: string | undefined;
+    try {
+      expected = requestedServerVersion(context, config);
+    } catch {
+      expected = undefined;
+    }
+    return withExpectedVersion(
+      explainOldServer(
+        context,
+        { ...configuredResult, remedy: CONFIGURED_PATH_REMEDY },
+        `the server at ripr.server.path (${configuredPath}) is`,
+        OLD_CONFIGURED_SERVER_REMEDY
+      ),
+      expected
+    );
   }
 
   const platform = currentRiprPlatform();
@@ -249,15 +378,31 @@ export async function resolveServer(
     version = requestedServerVersion(context, config);
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error);
-    const message =
-      config.serverVersion.trim().length > 0
-        ? 'ripr.server.version is invalid.'
-        : 'The matching ripr server version is unknown.';
-    return { message, detail, kind: 'other' };
+    return config.serverVersion.trim().length > 0
+      ? { message: 'ripr.server.version is invalid.', detail, kind: 'other', remedy: INVALID_VERSION_REMEDY }
+      : { message: 'The matching ripr server version is unknown.', detail, kind: 'other' };
   }
   let downloadFailure: string | undefined;
   let downloadRemedy: string | undefined;
   let earlyPathResult: ResolvedServer | ResolveFailure | undefined;
+  const probePath = async (): Promise<ResolvedServer | ResolveFailure> => {
+    const result = await probePathServer(runtime, config.serverArgs);
+    if (isResolved(result)) {
+      return result;
+    }
+    const explained = explainOldServer(context, result, 'ripr on PATH is', oldPathServerRemedy(config.autoDownload));
+    // Only the detail of a PATH failure is shown, so put the reason there.
+    return explained === result ? result : { ...explained, detail: `${explained.message}\n${explained.detail}` };
+  };
+  const explainPinnedServer = (failure: ResolveFailure): ResolveFailure =>
+    config.serverVersion.trim().length > 0
+      ? explainOldServer(
+        context,
+        failure,
+        'ripr.server.version pins',
+        OLD_PINNED_SERVER_REMEDY
+      )
+      : failure;
 
   if (platform) {
     const bundled = bundledServerPath(context, platform);
@@ -288,7 +433,12 @@ export async function resolveServer(
       if (isResolved(cachedResult)) {
         return withManagedIdentity(cachedResult, cached);
       }
-      output.appendLine(`Skipping completed cached server: ${cachedResult.detail}`);
+      const explained = explainPinnedServer(cachedResult);
+      output.appendLine(`Skipping completed cached server: ${explained.remedy ? explained.message : explained.detail}`);
+      if (explained.remedy) {
+        downloadFailure = explained.message;
+        downloadRemedy = explained.remedy;
+      }
     }
 
     // An unpinned configuration prefers a compatible `ripr` already on PATH
@@ -296,7 +446,7 @@ export async function resolveServer(
     // (#5314). Pinning `ripr.server.version` asks for that exact managed
     // release, so the download keeps its place there.
     if (config.autoDownload && config.serverVersion.trim().length === 0) {
-      earlyPathResult = await probePathServer(runtime, config.serverArgs);
+      earlyPathResult = await probePath();
       if (isResolved(earlyPathResult)) {
         // A PATH binary older than the requested release must not silently
         // win over the download that would replace it (#13638). It stays the
@@ -333,7 +483,9 @@ export async function resolveServer(
         if (isResolved(downloadedResult)) {
           return withManagedIdentity(downloadedResult, downloaded);
         }
-        downloadFailure = downloadedResult.detail;
+        const explained = explainPinnedServer(downloadedResult);
+        downloadFailure = explained.remedy ? explained.message : explained.detail;
+        downloadRemedy = explained.remedy;
         output.appendLine(`Skipping downloaded server: ${downloadFailure}`);
       } catch (error) {
         downloadFailure = error instanceof Error ? error.message : String(error);
@@ -344,7 +496,7 @@ export async function resolveServer(
     downloadFailure = `No prebuilt ripr server target is known for ${process.platform}/${process.arch}.`;
   }
 
-  const pathResult = earlyPathResult ?? (await probePathServer(runtime, config.serverArgs));
+  const pathResult = earlyPathResult ?? (await probePath());
   if (isResolved(pathResult)) {
     if (downloadFailure) {
       output.appendLine(`Using PATH fallback after managed server resolution failed: ${downloadFailure}`);
@@ -358,22 +510,56 @@ export async function resolveServer(
   // A PATH probe of an installed-but-unusable binary is `other`, not a
   // missing executable. Copy Install Command is only honest for a binary
   // that was not found (#8588 CodeRabbit).
-  const kind = downloadRemedy
+  const remedy = downloadRemedy ?? (downloadFailure ? undefined : pathResult.remedy);
+  const kind = remedy
     ? 'other'
     : downloadFailure
       ? classifyDownloadFailureKind(downloadFailure)
       : pathResult.kind;
+  // A PATH server that was found but cannot serve is the headline unless a
+  // download failure is what the user has to fix.
+  const unusable = !downloadRemedy && !downloadFailure && pathResult.startProblem
+    ? withExpectedVersion(pathResult, version)
+    : undefined;
   return {
-    message: 'ripr server is not available.',
+    ...(unusable
+      ? { startProblem: unusable.startProblem, binaryVersion: unusable.binaryVersion }
+      : {}),
+    ...(pathResult.serverStderr ? { serverStderr: pathResult.serverStderr } : {}),
+    message: unusable ? unusable.message : 'ripr server is not available.',
     detail: [
       downloadFailure,
       pathResult.detail,
-      `${autoDownloadHint} ${resolutionFailureRecovery(kind, config.autoDownload, downloadRemedy)}`
+      `${autoDownloadHint} ${resolutionFailureRecovery(kind, config.autoDownload, remedy)}`
     ]
       .filter((line): line is string => Boolean(line))
       .join('\n'),
     kind,
-    ...(downloadRemedy ? { remedy: downloadRemedy } : {})
+    ...(remedy ? { remedy } : {})
+  };
+}
+
+/**
+ * Name both versions on a failed server that passed `--version` with a
+ * different release than the extension expects.
+ */
+function withExpectedVersion(failure: ResolveFailure, expectedVersion: string | undefined): ResolveFailure {
+  if (expectedVersion && serverVersionOlderThan(failure.refusedVersion, expectedVersion)) {
+    // `explainOldServer` already names both versions.
+    return failure;
+  }
+  const reported = failure.binaryVersion;
+  if (!reported || !expectedVersion || !/^ripr\b/.test(reported)) {
+    return failure;
+  }
+  const order = compareReportedVersions(reported, expectedVersion);
+  if (order === undefined || order === 0) {
+    return failure;
+  }
+  const version = reported.replace(/\s*\(.*\)$/, '');
+  return {
+    ...failure,
+    message: `${failure.message} It reports ${version}, but this extension expects ripr ${expectedVersion}.`
   };
 }
 
@@ -390,16 +576,40 @@ function withStaleVersionWarning(
   return { ...resolved, versionWarning };
 }
 
+export function configuredWindowsBareCommand(
+  configuredPath: string,
+  runtime: ServerResolverRuntime,
+  platform: NodeJS.Platform = process.platform
+): string | undefined {
+  if (platform !== 'win32' || /[\\/:]/.test(configuredPath) || !runtime.resolvePathCommand) {
+    return configuredPath;
+  }
+  return runtime.resolvePathCommand(configuredPath);
+}
+
 async function probePathServer(
   runtime: ServerResolverRuntime,
   serverArgs?: readonly string[]
 ): Promise<ResolvedServer | ResolveFailure> {
-  // On Windows, spawning with shell: false does no PATHEXT resolution, so
-  // ripr.bat/ripr.cmd shims (Scoop, Chocolatey, manual PATH) fail to start
-  // even though `ripr` works in a terminal (#2079). The command is the
-  // constant string 'ripr --version' — no user input reaches the shell.
-  const probeWithShell = process.platform === 'win32';
-  const pathResult = await runtime.probeCandidate('ripr', 'path', 'ripr on PATH', probeWithShell, 'unmanaged', serverArgs);
+  // The probe and the launch must run the same file. The launch uses
+  // `cwd: workspaceRoot`, and on Windows both cmd.exe and a shell-less spawn
+  // look in that directory before PATH, so a bare `ripr` there could start a
+  // workspace `ripr.bat` the probe never checked (#17823). Probe and launch
+  // the resolved absolute path instead.
+  const command = runtime.resolvePathCommand ? runtime.resolvePathCommand('ripr') : 'ripr';
+  if (command === undefined) {
+    return {
+      message: 'ripr on PATH was not found.',
+      detail: 'No ripr.com, ripr.exe, ripr.bat or ripr.cmd is in an absolute PATH directory.',
+      kind: 'missing_binary'
+    };
+  }
+  // A shell-less spawn runs no .bat/.cmd shim (Scoop, Chocolatey, npm), so
+  // those keep shell semantics (#2079); an .exe/.com starts directly. The
+  // shell never sees user input: the command is a resolved path quoted by
+  // serverLaunchCommand.
+  const probeWithShell = process.platform === 'win32' && !/\.(exe|com)$/i.test(command);
+  const pathResult = await runtime.probeCandidate(command, 'path', 'ripr on PATH', probeWithShell, 'unmanaged', serverArgs);
   return isResolved(pathResult) && probeWithShell ? { ...pathResult, needsShell: true } : pathResult;
 }
 
@@ -412,6 +622,44 @@ export function serverLaunchCommand(command: string, needsShell?: boolean): stri
     && !/^".*"$/.test(command)
     && (/\s/.test(command) || hasUnsafeShellMetacharacter(command, true) || /[<>]/.test(command));
   return needsQuoting ? `"${command}"` : command;
+}
+
+/**
+ * A Windows `.bat`/`.cmd` server shim (Scoop, Chocolatey, npm) cannot run
+ * without cmd.exe: Node refuses to spawn one shell-less. cmd.exe expands
+ * `%VAR%` and, with delayed expansion, `!VAR!` even inside double quotes, and
+ * the shim re-parses its arguments when it forwards them, so an argument
+ * holding `%`, `!`, `"`, `^` or a line break cannot pass through intact. Such
+ * a call is refused with the setting that avoids the shim instead of letting
+ * cmd.exe rewrite it.
+ */
+export function windowsBatchShimCommandLine(
+  command: string,
+  args: readonly string[]
+): { readonly commandLine: string } | { readonly refusal: string } {
+  // The shim path is read by cmd.exe too, so it gets the same check.
+  const rewritten = (value: string) => /[%!"^\r\n\0]/.test(value);
+  if (rewritten(command)) {
+    return {
+      refusal:
+        `ripr at ${JSON.stringify(command)} is a batch-file shim whose path cmd.exe would rewrite. ` +
+        'Set ripr.server.path to the ripr.exe the shim starts.'
+    };
+  }
+  const unsafe = args.find(rewritten);
+  if (unsafe !== undefined) {
+    return {
+      refusal:
+        `ripr at ${command} is a batch-file shim, and cmd.exe would rewrite the argument ${JSON.stringify(unsafe)}. ` +
+        'Set ripr.server.path to the ripr.exe the shim starts.'
+    };
+  }
+  return { commandLine: [serverLaunchCommand(command, true), ...windowsShellArguments(args)].join(' ') };
+}
+
+/** True for a server command that only runs through cmd.exe on Windows. */
+export function isWindowsBatchShim(command: string, platform: NodeJS.Platform = process.platform): boolean {
+  return platform === 'win32' && /\.(bat|cmd)$/i.test(command);
 }
 
 /**
@@ -431,7 +679,8 @@ export function missingServerRemedy(autoDownload: boolean): string {
  * binary through `ripr.server.path`, or a reachable mirror (#13638).
  */
 export const NETWORK_FAILURE_REMEDY =
-  'The download host could not be reached; check the network connection or proxy, then retry. ' +
+  'The download host could not be reached; check the network connection, then retry. ' +
+  'Behind a proxy, set VS Code http.proxy and keep http.proxySupport on. ' +
   'To work offline, set ripr.server.path to a ripr binary already on this machine ' +
   '(ripr.server.downloadBaseUrl for a mirror).';
 
@@ -466,8 +715,9 @@ export function resolutionFailureRecovery(
  * Map a managed-download error string onto a resolution-failure kind.
  * A request that never got an HTTP answer is `network`. Unknown download
  * errors stay `download` (no install command) rather than `missing_binary`.
- * A missing prebuilt target is the one download-adjacent case where
- * `cargo install ripr` is the documented recovery.
+ * A missing prebuilt target, or a version whose release publishes no server
+ * manifest, are the download-adjacent cases where `cargo install ripr` is
+ * the documented recovery.
  */
 export function classifyDownloadFailureKind(message: string): ResolveFailureKind {
   if (/checksum mismatch/i.test(message) || /admitted manifest SHA-256/i.test(message)) {
@@ -481,6 +731,14 @@ export function classifyDownloadFailureKind(message: string): ResolveFailureKind
   if (NETWORK_FAILURE_PATTERN.test(message)) {
     return 'network';
   }
+  // The release host answered that this version publishes no server manifest
+  // at all (authoritative 404, no admitted RC fallback): no prebuilt server
+  // exists to download, for example before a release's assets are uploaded.
+  // That is a missing binary, and installing ripr is the recovery (#17414).
+  // A manifest that exists but is malformed stays `manifest`.
+  if (/Stable server manifest is absent/i.test(message)) {
+    return 'missing_binary';
+  }
   if (/manifest/i.test(message)) {
     return 'manifest';
   }
@@ -489,6 +747,9 @@ export function classifyDownloadFailureKind(message: string): ResolveFailureKind
   }
   return 'download';
 }
+
+const INVALID_VERSION_REMEDY =
+  'Set ripr.server.version to a full version such as 1.2.3, or clear it to match the extension version.';
 
 export function requestedServerVersion(context: vscode.ExtensionContext, config: RiprConfig): string {
   const configured = config.serverVersion.trim();
@@ -538,9 +799,14 @@ function probeCandidate(
     if ('message' in versionResult) {
       return versionResult;
     }
-    const compatibility = await probeStandardLspCompatibility(command, useShell, START_TIMEOUT_MS, undefined, serverArgs);
+    const compatibility = await probeStandardLspCompatibility(command, useShell, SERVER_START_TIMEOUT_MS, undefined, serverArgs);
     if (compatibility.status === 'incompatible') {
-      return compatibilityFailure(detail, compatibility);
+      return {
+        ...compatibilityFailure(detail, compatibility, versionResult.binaryVersion),
+        ...(compatibility.kind === 'missing_required_capability' && versionResult.binaryVersion
+          ? { refusedVersion: versionResult.binaryVersion }
+          : {})
+      };
     }
     return {
       command,
@@ -557,14 +823,24 @@ export function probeServerVersion(
   command: string,
   detail: string,
   useShell: boolean,
-  timeoutMs = START_TIMEOUT_MS
+  timeoutMs = SERVER_START_TIMEOUT_MS
 ): Promise<{ readonly binaryVersion?: string } | ResolveFailure> {
+  // cmd.exe itself starts and exits 1 when its target does not exist, which
+  // would read as a server that was found and failed (#21079). Look first.
+  if (useShell && process.platform === 'win32' && windowsShellTargetMissing(command)) {
+    return Promise.resolve({
+      message: `${detail} could not start.`,
+      detail: `${command} does not exist.`,
+      kind: 'missing_binary'
+    });
+  }
   return new Promise((resolve) => {
     // On POSIX the child leads a fresh process group so timeout cleanup can
     // terminate descendants as one bounded unit. Windows uses taskkill /T.
     const child = spawnProbeProcess(command, ['--version'], useShell);
     const stdoutChunks: Buffer[] = [];
     const stderrChunks: Buffer[] = [];
+    const stderrText = captureProbeStderr(child);
     let settled = false;
     const finish = (result: { readonly binaryVersion?: string } | ResolveFailure): void => {
       if (settled) {
@@ -573,13 +849,15 @@ export function probeServerVersion(
       settled = true;
       clearTimeout(timer);
       terminateProbeProcessTree(child);
-      resolve(result);
+      const serverStderr = 'message' in result ? stderrText() : undefined;
+      resolve(serverStderr ? { ...result, serverStderr } : result);
     };
     const timer = setTimeout(() => {
       finish({
         message: `${detail} did not respond.`,
         detail: `Timed out after ${timeoutMs}ms while running ${command} --version.`,
-        kind: 'other'
+        kind: 'other',
+        startProblem: 'timed_out'
       });
     }, timeoutMs);
 
@@ -587,11 +865,7 @@ export function probeServerVersion(
     child.stderr?.on('data', (chunk: Buffer) => stderrChunks.push(chunk));
 
     child.once('error', (error) => {
-      finish({
-        message: `${detail} could not start.`,
-        detail: error.message,
-        kind: spawnErrorKind(error)
-      });
+      finish(startFailureResult(command, detail, error.message, spawnErrorKind(error)));
     });
 
     // Classify on 'close', not 'exit': the win32 wrapper reports the exit
@@ -605,11 +879,12 @@ export function probeServerVersion(
       // typed marker; name the real cause instead of a bogus exit code (#5891).
       const startFailure = probeProcessStartFailure(child);
       if (startFailure) {
-        finish({
-          message: `${detail} could not start.`,
-          detail: startFailure,
-          kind: missingExecutableMessage(startFailure) ? 'missing_binary' : 'other'
-        });
+        finish(startFailureResult(
+          command,
+          detail,
+          startFailure,
+          missingExecutableMessage(startFailure) ? 'missing_binary' : 'other'
+        ));
         return;
       }
       if (code === 0) {
@@ -620,7 +895,8 @@ export function probeServerVersion(
           finish({
             message: `${detail} could not start.`,
             detail: `The ${command} --version check exited with code 0 but never reported a result, so it did not finish running.`,
-            kind: 'other'
+            kind: 'other',
+            startProblem: 'could_not_start'
           });
           return;
         }
@@ -631,18 +907,124 @@ export function probeServerVersion(
         finish({
           message: `${detail} failed version check.`,
           detail: `${command} --version exited with code ${code}.`,
-          kind: 'other'
+          kind: 'other',
+          startProblem: 'exited'
         });
       }
     });
   });
 }
 
-function compatibilityFailure(detail: string, failure: LspCompatibilityFailure): ResolveFailure {
+/**
+ * Reword a refusal whose real cause is a server from an older release, such as
+ * a path or version pinned before the extension updated itself. Any other
+ * failure is returned as it is.
+ */
+function explainOldServer(
+  context: vscode.ExtensionContext,
+  failure: ResolveFailure,
+  lead: string,
+  remedy: string
+): ResolveFailure {
+  const expected = knownExtensionVersion(context);
+  if (expected === undefined || !serverVersionOlderThan(failure.refusedVersion, expected)) {
+    return failure;
+  }
+  const message = `${lead} ${failure.refusedVersion}, too old for this extension (${expected}).`;
+  return { ...failure, message, remedy };
+}
+
+/**
+ * True when cmd.exe has no file to run for a path: neither the name as written
+ * nor the name with a PATHEXT ending. Only a definite "no such file" or a
+ * folder counts; a file that cannot be inspected is left to the probe. So is a
+ * bare name (a PATH lookup) and a name holding `%`, which cmd.exe expands.
+ */
+function windowsShellTargetMissing(command: string): boolean {
+  if (!/[\\/]/.test(command) || command.includes('%')) {
+    return false;
+  }
+  const pathExt = process.env.PATHEXT?.trim() || WINDOWS_DEFAULT_PATHEXT;
+  const endings = ['', ...pathExt.split(';').map((ending) => ending.trim())];
+  return endings.every((ending) => {
+    try {
+      return fs.statSync(`${command}${ending}`).isDirectory();
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      return code === 'ENOENT' || code === 'ENOTDIR';
+    }
+  });
+}
+
+/** True when a POSIX PATH search for the bare `command` can see a regular file. */
+function isFileOnPosixPath(command: string): boolean {
+  return (process.env.PATH ?? '').split(':').some((entry) => isRegularFile(path.join(entry, command)));
+}
+
+/**
+ * A start error for `command`. ENOENT also comes from a script whose
+ * interpreter is missing, so a file that exists is never a missing binary.
+ * A PATH search also ends in EACCES when it only met an unreadable folder or a
+ * folder of that name, so a bare command with no file on PATH is missing.
+ */
+function startFailureResult(
+  command: string,
+  detail: string,
+  cause: string,
+  kind: ResolveFailureKind
+): ResolveFailure {
+  const notExecutable = /\b(EACCES|EPERM)\b/.test(cause);
+  const bareOnPosix = process.platform !== 'win32' && !command.includes('/');
+  const found = bareOnPosix ? isFileOnPosixPath(command) : /[\\/]/.test(command) && fs.existsSync(command);
+  if (!found && (kind === 'missing_binary' || (bareOnPosix && notExecutable))) {
+    return { message: `${detail} could not start.`, detail: cause, kind: 'missing_binary' };
+  }
   return {
-    message: `${detail} is not LSP compatible.`,
+    message: `${detail} ${notExecutable ? 'is not executable' : 'could not start'}.`,
+    detail: cause,
+    kind: 'other',
+    startProblem: notExecutable ? 'not_executable' : 'could_not_start'
+  };
+}
+
+const START_PROBLEM_SENTENCES: Readonly<Record<ServerStartProblem, string>> = {
+  not_executable: 'is not executable',
+  could_not_start: 'could not start',
+  exited: 'exited before it could serve the editor',
+  timed_out: 'did not respond to the language server check',
+  not_ripr: 'is not a ripr language server',
+  incompatible: 'is not LSP compatible'
+};
+
+function compatibilityProblem(
+  failure: LspCompatibilityFailure,
+  binaryVersion: string | undefined
+): ServerStartProblem {
+  if (failure.kind === 'spawn_failure') {
+    return 'could_not_start';
+  }
+  if (failure.kind === 'server_identity_mismatch' || !/^ripr\b/.test(binaryVersion ?? '')) {
+    return 'not_ripr';
+  }
+  if (failure.kind === 'initialize_timeout') {
+    return 'timed_out';
+  }
+  return failure.kind === 'process_failure' ? 'exited' : 'incompatible';
+}
+
+function compatibilityFailure(
+  detail: string,
+  failure: LspCompatibilityFailure,
+  binaryVersion: string | undefined
+): ResolveFailure {
+  const startProblem = compatibilityProblem(failure, binaryVersion);
+  return {
+    message: `${detail} ${START_PROBLEM_SENTENCES[startProblem]}.`,
     detail: `[${failure.kind}] ${failure.detail}`,
-    kind: 'other'
+    kind: 'other',
+    startProblem,
+    ...(binaryVersion ? { binaryVersion } : {}),
+    ...(failure.stderr ? { serverStderr: failure.stderr } : {})
   };
 }
 

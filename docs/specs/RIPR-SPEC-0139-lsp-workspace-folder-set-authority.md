@@ -154,6 +154,24 @@ authority stays quarantined behind the typed `workspace_root_removed` block
 reason. Adding the first valid folder after a no-workspace state produces
 exactly one transition to `selected_single_root`.
 
+### Open documents after a transition
+
+A transition clears what every open document showed, and no open or save
+follows it. When at least one document is open, the handler therefore enters
+the interactive refresh path itself after the transition and the
+configuration reload. A transition to `selected_single_root` analyzes the new
+root. A transition to a state that blocks analysis starts none, and a push
+client gets the pending marker with its recovery route on each open document,
+so an empty list is never left to read as a clean result. With no document
+open nothing starts until the first open, as before.
+
+An interactive refresh that is waiting out its debounce reads the effective
+root again when it wakes, with the root epoch it submits. A root removed and a
+different folder added inside that window lands directly on
+`selected_single_root`, so the parked refresh still passes the
+analysis-allowed check; it then requests the new root, never the root it
+sampled before the debounce paired with the new root's epoch (#17025).
+
 ## Required Evidence
 
 - `WorkspaceFolderSet` with canonical entries, folder-set epoch, last
@@ -267,17 +285,17 @@ and no duplicate analysis runs.
 
 ## Test Mapping
 
-- `crates/ripr/src/lsp/state.rs::tests::workspace_folder_set_canonicalizes_order_and_duplicates`
+- `crates/ripr/src/lsp/state/tests.rs::workspace_folder_set_canonicalizes_order_and_duplicates`
   — canonical ordering, dedup, and selection reasons.
-- `crates/ripr/src/lsp/state.rs::tests::workspace_folder_set_rejects_invalid_file_uri`
+- `crates/ripr/src/lsp/state/tests.rs::workspace_folder_set_rejects_invalid_file_uri`
   — non-file URI rejection.
-- `crates/ripr/src/lsp/state.rs::tests::workspace_folder_set_apply_event_validates_before_mutating`
+- `crates/ripr/src/lsp/state/tests.rs::workspace_folder_set_apply_event_validates_before_mutating`
   — duplicate, contradictory, and unknown-removal rejections leave the set
   untouched.
-- `crates/ripr/src/lsp/state.rs::tests::workspace_folder_set_apply_event_tracks_epoch_and_event_identity`
+- `crates/ripr/src/lsp/state/tests.rs::workspace_folder_set_apply_event_tracks_epoch_and_event_identity`
   — folder-set epoch and last applied event identity bookkeeping, including
   the no-op empty delta and the equivalent reconciliation.
-- `crates/ripr/src/lsp/state.rs::tests::workspace_folder_set_reconciliation_with_equivalent_uri_spelling_is_noop`
+- `crates/ripr/src/lsp/state/tests.rs::workspace_folder_set_reconciliation_with_equivalent_uri_spelling_is_noop`
   — path-identity reconciliation: a byte-different but path-equivalent URI
   spelling is a no-op; consistency checks are path-based.
 - `crates/ripr/src/lsp/tests.rs::workspace_folder_transitions_first_folder_after_none_starts_single_fresh_transition`
@@ -295,6 +313,9 @@ and no duplicate analysis runs.
   — fixture 4.
 - `crates/ripr/src/lsp/tests.rs::workspace_folder_transitions_remove_active_root_quarantines_repair_authority`
   — fixture 5: removal quarantines projections and repair authority.
+- `crates/ripr/tests/lsp_lifecycle/workspace_folder_reselection.rs::removing_the_extra_folder_analyzes_the_file_already_open`
+  and `::switching_the_folder_leaves_a_marker_on_the_file_already_open`
+  — over stdio, an open document after a transition gets findings or a marker.
 - `crates/ripr/src/lsp/tests.rs::workspace_folder_transitions_non_active_folder_removal_keeps_ambiguous_selection`
   — fixture 6.
 - `crates/ripr/src/lsp/tests.rs::workspace_folder_transitions_duplicate_and_contradictory_events_rejected_typed`
@@ -328,10 +349,12 @@ and no duplicate analysis runs.
 - `crates/ripr/src/lsp/capabilities.rs` —
   `workspace_folder_set_from_initialize_params`.
 - `crates/ripr/src/lsp/backend.rs` — stored set on `Backend`, delta-driven
-  `did_change_workspace_folders`, `reject_workspace_folder_update`,
-  `apply_workspace_folder_set_authority` (folder-set-epoch-bound
-  application), and the byte-identical no-bump guard in
-  `apply_workspace_root_authority_locked`.
+  `did_change_workspace_folders` and `reject_workspace_folder_update`.
+- `crates/ripr/src/lsp/backend/root_transition.rs` —
+  `WorkspaceRootTransition::for_folder_set` binds the proposed authority
+  to its folder-set epoch. `apply_locked` rejects stale proposals and
+  skips byte-identical transitions. `apply` synchronizes input watches
+  and issues any lens refresh and configuration pull after guard release.
 - `crates/ripr/src/lsp/backend.rs` — `kept_root_for_added_folders` and
   `disclose_kept_root` (#4459 generic-client kept root).
 

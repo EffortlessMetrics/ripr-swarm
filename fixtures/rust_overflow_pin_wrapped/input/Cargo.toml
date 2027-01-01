@@ -1,0 +1,8 @@
+[package]
+name = "overflow_pin_wrapped"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+name = "overflow_pin_wrapped"
+path = "src/lib.rs"

@@ -6,9 +6,11 @@
 //!
 //! Credit needs one test call that sits on the boundary value while holding
 //! every guard, paired with an exact assertion on that call. A boundary row
-//! that misses a guard never pairs, and a guarded boundary no row reaches
-//! stays unknown with the guard named; it is never promoted to an actionable
-//! gap.
+//! that misses a guard never pairs. When no guard-holding row sits on the
+//! boundary and no test row holds every guard, the boundary stays unknown with
+//! the guard named (#13037). When every guard-holding row passes a resolved
+//! boundary operand away from the boundary, the missing boundary
+//! discriminator reads like the single-operand case (#18044).
 
 use ripr::{CheckInput, ExposureClass, Finding, Mode, OutputFormat, ProbeFamily, check_workspace};
 use std::path::PathBuf;
@@ -211,15 +213,19 @@ fn boundary_rows_that_miss_the_guard_stay_unknown_with_the_guard_named() -> Resu
 }
 
 #[test]
-fn no_row_on_the_boundary_stays_unknown_not_weak() -> Result<(), String> {
+fn no_guard_holding_row_on_the_boundary_reads_weakly_exposed() -> Result<(), String> {
     let tests = test_fn(
         "near",
         "assert_eq!(shipping_cost(100, 4999, false), 100);\n        assert_eq!(shipping_cost(100, 9000, false), 0);",
     );
     let finding = TempRepo::create(AFTER, &tests)?.guarded_finding()?;
-    assert_eq!(
-        finding.class,
-        ExposureClass::InfectionUnknown,
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
+    assert!(
+        finding
+            .activation
+            .missing_discriminators
+            .iter()
+            .any(|fact| fact.value.contains("order_cents == FREE_OVER_CENTS")),
         "{finding:?}"
     );
     Ok(())
@@ -366,17 +372,21 @@ fn a_moved_threshold_is_not_credited_from_the_new_boundary_row() -> Result<(), S
 
 #[test]
 fn operators_that_agree_at_the_boundary_are_not_credited() -> Result<(), String> {
-    // `<=` to `>=` both hold at 5000.
+    // `<=` to `>=` both hold at 5000. They differ at 4999, which only the
+    // second test passes.
     let patch = PATCH.replace(
         "-    if order_cents > FREE_OVER_CENTS && !express {",
         "-    if order_cents <= FREE_OVER_CENTS && !express {",
     );
-    let tests = test_fn(
-        "pins",
-        "assert_eq!(shipping_cost(100, 5000, false), 0);\n        assert_eq!(shipping_cost(100, 4999, false), 100);",
-    );
+    let on_boundary = "assert_eq!(shipping_cost(100, 5000, false), 0);";
+    let tests = test_fn("pins", on_boundary);
     let finding = TempRepo::create_with(AFTER, &patch, &tests)?.guarded_finding()?;
     assert_ne!(finding.class, ExposureClass::Exposed, "{finding:?}");
+
+    let below = "assert_eq!(shipping_cost(100, 4999, false), 100);";
+    let tests = test_fn("pins", &format!("{on_boundary}\n        {below}"));
+    let finding = TempRepo::create_with(AFTER, &patch, &tests)?.guarded_finding()?;
+    assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
     Ok(())
 }
 
@@ -419,12 +429,6 @@ fn a_declined_guarded_shape_is_unknown_with_the_guards_named() -> Result<(), Str
         "pins",
         "assert_eq!(shipping_cost(100, 5000, false), 0);\n        assert_eq!(shipping_cost(100, 4999, false), 100);",
     );
-    // Operators that agree at the boundary.
-    let agree = PATCH.replace(
-        "-    if order_cents > FREE_OVER_CENTS && !express {",
-        "-    if order_cents <= FREE_OVER_CENTS && !express {",
-    );
-    assert_declined_and_named(&TempRepo::create_with(AFTER, &agree, &tests)?.guarded_finding()?);
     // A guard that is not the caller's argument by the changed line.
     let rebound = AFTER.replace("express: bool", "mut express: bool");
     let rebound_patch = PATCH.replace("express: bool", "mut express: bool");

@@ -17,6 +17,40 @@ spec -> test -> code
 See [Spec-test-code traceability](SPEC_TEST_CODE.md) for the expected mapping.
 See [Test taxonomy](TEST_TAXONOMY.md) for required proof levels by change type.
 
+## Where unit tests live
+
+Unit tests in the published crates (`crates/ripr/src`, `crates/ripr-contract/src`)
+live in owner-local out-of-line modules, not inline in the production file:
+
+```rust
+// crates/ripr/src/output/foo.rs
+#[cfg(test)]
+mod tests;
+```
+
+The body goes in the file Rust resolves for that declaration,
+`crates/ripr/src/output/foo/tests.rs` (`<dir>/tests.rs` for a `mod.rs`). The
+module path (`output::foo::tests::name`), `use super::*;` and private access are
+the same as an inline module. A module with another name uses
+`#[path = "<name>_tests.rs"]` so its file matches the manifest exclusions.
+
+Cargo packages whole files, so an inline `mod tests { .. }` ships in the
+`.crate` even though no ordinary build compiles it. Both manifests leave out
+`src/**/tests.rs`, `src/**/tests/**` and `src/**/*_tests.rs` (#15193):
+`ripr-contract` through `exclude`, `ripr` through negated `include` patterns
+that re-include the production modules whose names end in `_tests.rs`. In an
+out-of-line test file, relative `include_str!` paths resolve from the test
+file's directory, one level below the owner.
+
+A module gated `cfg(any(test, feature = ..))`, such as the `test-fixtures`
+support in `ripr-contract`, also compiles outside tests. Its file must keep a
+name the manifest packages, or a feature build of the published crate fails.
+
+`cargo xtask check-architecture` refuses a new inline test module. Existing ones
+are counted per file in `policy/inline-test-modules.txt`, and the count only
+falls: after moving a module out of line, lower or remove its entry. The check
+refuses inline bodies only; choosing an excluded file name is up to the move.
+
 Prepare the pinned fallible owner-return fixture before offline analyzer tests
 or fixture/golden checks. Its anyhow 1.0.100 dependency is separate from the
 workspace dependency graph; a workspace build does not fetch it. Cargo performs
@@ -29,9 +63,9 @@ command when preparation is missing.
 cargo fetch --locked --manifest-path fixtures/owner_return_pin_fallible_literal/input/Cargo.toml
 ```
 
-The literal-JSON owner-return fixture pins serde_json 1.0.151, which the audited
-expansion in `assertion_dependency.rs` requires and the workspace lock no longer
-carries. Prepare it the same way before the owner-pin JSON tests:
+The literal-JSON owner-return fixture pins serde_json 1.0.151, one of the audited
+releases in `assertion_dependency/registry.rs`, which the workspace lock no longer
+carries (it locks a later audited release, 1.0.157). Prepare it the same way before the owner-pin JSON tests:
 
 ```bash
 cargo fetch --locked --manifest-path fixtures/owner_return_pin_json_real_literal/input/Cargo.toml
@@ -43,35 +77,146 @@ fixture manifest. CI's Rust, coverage, analytics and advisory test paths run
 this step before offline checks. Missing preparation fails the positive; it is
 never treated as a skip or a reason to lower exposure assertions.
 
+## Integration test suites
+
+Most files directly under `crates/ripr/tests/` are not their own test program.
+Eleven suite programs, `crates/ripr/tests/suite_*.rs`, mount them as modules
+(#12914). One program per file cost about 250 MB of disk and one link each;
+built that way, 647 files took 9.5 minutes and about 165 GB, and the eleven
+suites that hold the same tests build in 44 seconds and take 3.3 GB (4 CPUs,
+product library already built).
+
+A file's name selects its suite:
+
+| Suite | Files |
+| --- | --- |
+| `suite_typescript` | `typescript_*`, `javascript_*` |
+| `suite_python` | `python_*` |
+| `suite_a_b`, `suite_c`, `suite_d_f`, `suite_g_i`, `suite_j_l`, `suite_m`, `suite_n_p`, `suite_q_r`, `suite_s_z` | every other file, by its first letter |
+
+Run one file's tests, or one test, through its suite. The file name is the
+first part of the test name:
+
+```bash
+cargo test -p ripr --test suite_m mcp_stdio::
+cargo nextest run -p ripr -E 'binary(suite_m) & test(/^mcp_stdio::/)'
+```
+
+`cargo test -p ripr --test mcp_stdio` still works. It builds that one file as
+its own program, with the test names it had before, which is the quicker build
+while you edit one file.
+
+To add an integration test file `crates/ripr/tests/<name>.rs` to its suite:
+
+1. Add `#[path = "<name>.rs"]` and `mod <name>;` to the suite root its name
+   selects, in sorted order.
+2. Add `{ name = "<name>", path = "tests/<name>.rs", test = false },` to the
+   member list at the top of `crates/ripr/Cargo.toml`, in sorted order.
+3. Run `cargo test -p ripr --test integration_suite_membership`. It names any
+   file that is in one list and not the other, or in the wrong suite.
+
+A file that is in neither list still works: Cargo builds and runs it as its own
+program. That keeps a branch written before the suites existed passing, but
+each such file costs a link and about 250 MB in every build, so add new files
+to a suite. `cargo xtask check-workspace-shape` fails once there are more than 250
+such programs, before they can fill a merge run's disk (#21160).
+
+Write a suite member so that it builds both ways. Name items in the same file
+with `super::` or `self::`, not `crate::`, because `crate` is the suite root
+when the file is a module. Mount shared helpers the way the other files do,
+for example `#[path = "common/mod.rs"] mod common;`.
+
+Under `cargo test` the tests of a suite share one process (nextest starts one
+process per test). Two members that name scratch directories from the process
+id and a per-file counter therefore need different name prefixes.
+
+Keep a file as its own program when it needs its own process: it runs its own
+test executable again with `std::env::current_exe`, compares that executable's
+`--list` output with a frozen inventory, changes the process environment or
+working directory, or owns process-wide state such as a child subreaper. Add
+such a file to `STANDALONE` in
+`crates/ripr/tests/integration_suite_membership.rs` with the reason.
+
 ## Focused local iteration
 
 Select the package, Cargo target, and language features before applying a test
 name filter. A filter such as `structural_workspace_markers` selects tests to
 execute; by itself it does not limit which integration-test targets Cargo
 compiles. `--test cli_smoke` selects that integration target and its required
-product binary. Use `--lib` for library-only tests.
+product binary. Use `--lib` for library-only tests, but note that the
+unit-test build of the `ripr` library needs about 13-14 GB of memory, so on a
+smaller machine prefer `--test <name>` integration targets.
 
-Keep an isolated `CARGO_TARGET_DIR` stable for repeated runs of the same
-candidate. From the repository root in Bash, place it below the checkout's
-`target/` and create it before invoking Cargo:
+Keep one worktree-private `CARGO_TARGET_DIR` stable for repeated runs of the
+same candidate. Reuse an existing owned directory rather than creating a new
+one for each command, test filter, retry or review phase. Keep profiles, feature
+sets and compiler flags stable when the proof does not require a change.
+
+For a new agent build session, prepare the following environment once from
+the repository root. If the candidate already has an owned build directory,
+substitute that exact path for `target/contributor-rust`. In Bash:
 
 ```bash
 export CARGO_TARGET_DIR="$PWD/target/contributor-rust"
-mkdir -p "$CARGO_TARGET_DIR"
+export TMPDIR="$CARGO_TARGET_DIR/tmp"
+export TEMP="$TMPDIR"
+export TMP="$TMPDIR"
+export CARGO_INCREMENTAL=0
+mkdir -p "$CARGO_TARGET_DIR" "$TMPDIR"
 ```
 
-This creates both the build-artifact directory and its parent `target/`.
-The repository's `.cargo/config.toml` forces `TEMP`, `TMP`, and `TMPDIR` to
-the checkout's `target/`, independently of `CARGO_TARGET_DIR`. If you place
-build artifacts outside the checkout, also run `mkdir -p target` from the
-repository root before building. Exporting another temporary directory does
-not override that forced setting. See the
-[workspace linker temp redirect](agent-context/validation.md#workspace-linker-temp-redirect)
-for the MSVC failure and recovery details.
+In PowerShell:
+
+```powershell
+$env:CARGO_TARGET_DIR = Join-Path (Get-Location).Path 'target/contributor-rust'
+$env:TMPDIR = Join-Path $env:CARGO_TARGET_DIR 'tmp'
+$env:TEMP = $env:TMPDIR
+$env:TMP = $env:TMPDIR
+$env:CARGO_INCREMENTAL = '0'
+New-Item -ItemType Directory -Force $env:CARGO_TARGET_DIR, $env:TMPDIR | Out-Null
+```
+
+The environment reaches Cargo, Clippy, Nextest and their child processes. It
+keeps Windows linker scratch on the selected build volume, while CI can select
+its leased scratch directory. `.cargo/config.toml` now preserves supplied temp
+variables; its checkout-local `target/` values are fallbacks only. Raw Windows
+Cargo therefore honors the inherited system `TEMP`/`TMP` unless this setup
+selects another directory. See the
+[workspace linker temp redirect](agent-context/validation.md#workspace-linker-temp-redirect).
+
+Use non-incremental builds for disposable candidates and sccache-backed builds.
+A long-lived candidate may deliberately use `CARGO_INCREMENTAL=1` for repeated
+edits when the measured rebuild benefit justifies its retained disk cost. This
+does not change the ordinary dev/test profiles or create another profile tree.
+Choose `CARGO_BUILD_JOBS` from the host's admitted concurrent build and memory
+budget; each Cargo process otherwise uses the host CPU count. A test-name filter
+or `-j 1` does not reduce the memory needed by one large rustc compilation.
+
+Cargo normally keeps intermediates in the selected target directory. Check for
+an inherited `CARGO_BUILD_BUILD_DIR` or configured `build.build-dir` before
+building: an independent shared directory can escape both isolation and cleanup.
+Use the normal target-following default for this setup. Do not export a separate
+session-wide build directory: nested private fixture builds select their own
+target directories, and some do not yet override inherited intermediates.
+Do not share writable targets or intermediates between concurrent candidates;
+use an installed, size-bounded compiler cache for cross-candidate reuse instead.
 
 Record the package, target, profile, and effective features with each
 result: binary builds, test preparation, and Clippy can populate different build
 units even when they share that directory.
+
+At closeout, preserve required executable witnesses and receipts, confirm the
+candidate's build and test consumers have ended, then clean only that owned
+build directory. With the target-following intermediate default above, an
+explicit `cargo clean --target-dir "$CARGO_TARGET_DIR"` in Bash (or
+`cargo clean --target-dir $env:CARGO_TARGET_DIR` in PowerShell) removes this
+candidate's compiler output and temporary files. Keep `target/ripr` reports,
+receipts and analysis caches outside that directory. Do not run an unqualified
+`cargo clean` at the workspace root, clean between each focused command, sweep
+sibling worktrees, or infer deletion authority from age. The
+[storage closeout procedure](PR_AUTOMATION.md#bounded-local-storage-and-proof-retention)
+owns resource budgets, retained evidence and release decisions. Cargo's registry
+cache cleanup and `cargo xtask cache gc` do not bound compiler output.
 
 For example, these commands prepare and exercise the Rust workspace-marker
 tests from the repository root:
@@ -122,7 +267,11 @@ the selected gates inspect the live worktree. It records selector identity and
 ran/skipped gates in `target/ripr/reports/check-fast.md` and
 `target/ripr/reports/check-fast-selector.md`. Local ref freshness is not checked;
 fetch `origin main` and retry if the recorded basis is unexpected. The first
-invocation builds `xtask`, and Rust changes select workspace/all-target Clippy.
+invocation builds `xtask`. Rust changes select Clippy with `--all-targets` per
+impacted package (reverse dependents included), widened to the whole workspace
+for workspace-wide control or policy files, the precommit implementation, an
+unknown package owner, or an incomplete change set. On a `ripr` change it can
+still type-check `ripr`'s test targets; its peak memory has not been measured.
 This focused route does not replace `precommit` or required hosted CI.
 
 ### Bounded module-motion controls
@@ -134,6 +283,9 @@ placements, pair accessible observers with wrong-owner, changed-value and privat
 child negatives, and check descendant/helper preservation. They also exercise
 default-target authority, all five compact stage states, portable snapshot
 identity, and production repair-target selection through rendered card JSON.
+
+These `--lib` commands build the `ripr` library's unit tests, which needs about
+13-14 GB of memory available at build time; they are not a low-memory route.
 
 ```bash
 cargo test --locked --offline -p ripr --lib module_extraction
@@ -207,6 +359,14 @@ discovered normally and use isolated tool fixtures. Those controls establish
 sequencing and failure handling, not a real SDK, native host, full setup pass,
 saved-environment restoration or measured resource envelope.
 
+Run `cargo test -p xtask --bin xtask golden_drift` to check the classification
+of human evidence drift, including the detail-window swap from
+`manual_let_else_pairing`, and its Markdown and JSON reports.
+
+On native Windows, run `cargo xtask precommit` from the repository root. It
+checks formatting in bounded rustfmt batches before running other gates. On
+Unix, `cargo fmt --check` runs the formatting check alone.
+
 ```bash
 cargo xtask shape
 cargo xtask fix-pr
@@ -216,7 +376,7 @@ cargo xtask check-pr
 cargo xtask fixtures
 cargo xtask goldens check
 cargo xtask golden-drift
-cargo fmt --check
+# Full-suite builds need well over 14 GB of memory available (the ripr library unit-test build peaks ~13-14 GB RSS), or CI; see CONTRIBUTING.md step 4.
 cargo check --workspace --all-targets
 cargo nextest run --workspace
 cargo test --workspace --doc
@@ -253,7 +413,7 @@ Package check:
 
 ```bash
 cargo package -p ripr --list
-cargo publish -p ripr --dry-run
+cargo xtask publish-dry-run
 ```
 
 The current test suite covers:
@@ -284,6 +444,39 @@ Properties checked:
 Convention: property tests use `Result<(), String>` bodies, no `unwrap`/`expect`,
 per the workspace lint posture. See `docs/TEST_TAXONOMY.md` for the Property
 and Fuzz test type definitions.
+
+The classification properties (#12927) generate bounded Python and TypeScript
+source, import relations, registration guards and assertion shapes, then invoke
+the real extractors and retained changed-line classifiers. Each has 24 shrinking
+cases and a deterministic semantic-category sweep; Rust's shared decision
+projection has 32 cases. These run with the default language features and need
+neither external interpreters nor Kani. They cover changed straight-line
+integer returns and a return under an arm the observed input never enters,
+not every adapter rule. The latter keeps an exact oracle fixed while varying
+the values and import relation, so oracle strength cannot stand in for infection.
+The TypeScript arm property supplies isolated complete source/test files because
+its guard authority checks for additional calls outside test bodies; the other
+generated paths use their retained in-memory semantic inputs.
+
+`analysis/classification_properties.rs` shares the exposed/not-exposed projection
+and the partial oracle chain `reachable_unrevealed -> weakly_exposed -> exposed`.
+The chain applies only with the same modeled return seam, active test and direct
+or aliased import relation. Unknown classes have no rank. A stronger assertion
+can reveal an unmodeled path (for example the TypeScript module-entry rule), so
+global oracle monotonicity would encode a false contract.
+
+Explicit language-specific stage exceptions to Rust's five-stage decision are:
+
+| Adapter | Exception | Retained obligation |
+| --- | --- | --- |
+| TypeScript | `propagate` is always `unknown`; unmodeled `infect` is `unknown` | Exposed still requires confirmed reach, observation and discrimination; guarded registration cannot credit an exact assertion. |
+| Python | Field/effect propagation may be `weak`; static limits are decided before the oracle ladder | This bounded return generator has modeled propagation; runtime-guarded tests cannot credit an exact assertion. |
+| Rust | Observe may be unknown/opaque when discriminate is yes | The shared Rust projection preserves the actual `observe != no` rule, rather than claiming all five stages must be yes. |
+
+Non-exposed findings must carry a stop reason, nonempty missing-evidence text,
+or a typed missing discriminator. That obligation includes confident gaps;
+it does not invent an unknown stop reason for them. Unrecognized checks and
+foreign imports cannot promote the generated return seam to exposed.
 
 ## Harness Trial-Subject Evidence Parity Scan
 
@@ -332,7 +525,9 @@ be paid down in scoped PRs rather than copied into new tests.
 ## VS Code Extension Tests
 
 The VS Code extension smoke tests run inside a real VS Code instance through
-`@vscode/test-electron`:
+`@vscode/test-electron`. Use Node 24 or later and npm 11 or later; the editor
+package pins `npm@11.21.3` through `packageManager`, and `corepack enable npm`
+makes plain `npm ci` use that pin:
 
 ```bash
 cd editors/vscode
@@ -371,7 +566,8 @@ The test suite:
   `ripr.showOutput`,
   `ripr.copyContext`, `ripr.copySuggestedAssertion`,
   `ripr.copyTargetedTestBrief`, `ripr.copyAgentPacketCommand`,
-  `ripr.copyAgentBriefCommand`, `ripr.copyAfterSnapshotCommand`,
+  `ripr.copyAgentBriefCommand`, `ripr.copyBeforeSnapshotCommand`,
+  `ripr.copyAfterSnapshotCommand`,
   `ripr.copyAgentVerifyCommand`, `ripr.copyAgentReceiptCommand`,
   `ripr.openRelatedTest`, `ripr.openSettings`)
 - verifies the defaults-first editor check mode is `draft`
@@ -499,6 +695,18 @@ When changing user-visible output, update or add golden coverage for:
 
 Golden updates must preserve the static language boundary: draft static output
 does not use mutation-runtime terms such as `killed` or `survived`.
+
+The fixture runner compares `expected/human.txt`, `human-full.txt`,
+`sarif.json` and `github.txt` only while the file exists, and the corpus gates
+iterate whatever `cases` a corpus still lists. Deleting a golden or dropping a
+case therefore removes the comparison with it.
+`policy/fixture-denominator-floor.txt` names each of those subjects (one `golden` line per fixture, one `case` line per case), and
+`cargo xtask check-fixture-contracts` fails when a named one leaves the tree
+(#15925). To retire a golden or a case, remove its line in the same change and
+say why in the PR; never remove one to turn a gate green. New goldens and cases
+pass without an edit and are counted as above the floor until
+`target/ripr/reports/fixture-denominator-floor.txt` is copied over the policy
+file. The floor checks presence, not whether the subject still discriminates.
 
 CI-summary changed-source escaping has literal render pins in
 `output::ci_summary::tests::given_changed_behavior_*`, covering both first-run

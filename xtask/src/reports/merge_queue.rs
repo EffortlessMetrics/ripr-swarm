@@ -5,6 +5,9 @@
 //! gatecheck#11 consumption. It does not evaluate a future queue design
 //! and it never mutates GitHub or repository settings.
 
+mod conflicts;
+mod health;
+
 use crate::run::capture_output;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
@@ -77,8 +80,17 @@ struct CaptureSnapshot {
 }
 
 pub(crate) fn merge_queue(args: &[String]) -> Result<(), String> {
+    if args.first().is_some_and(|arg| arg == "conflict-notice") {
+        return conflicts::notice::run(&args[1..]);
+    }
+    if args.first().is_some_and(|arg| arg == "conflicts") {
+        return conflicts::run(&args[1..]);
+    }
+    if args.first().is_some_and(|arg| arg == "health") {
+        return health::run(&args[1..]);
+    }
     if args.iter().any(|arg| arg == "--help" || arg == "-h") {
-        println!("{USAGE}");
+        println!("{USAGE}\n{}\n{}", conflicts::USAGE, health::USAGE);
         return Ok(());
     }
     let options = parse_options(args)?;
@@ -96,11 +108,13 @@ pub(crate) fn merge_queue(args: &[String]) -> Result<(), String> {
 fn parse_options(args: &[String]) -> Result<CaptureOptions, String> {
     let mut rest = args.iter();
     let Some(subcommand) = rest.next() else {
-        return Err(format!("merge-queue requires `capture`\n{USAGE}"));
+        return Err(format!(
+            "merge-queue requires `capture`, `conflicts`, `conflict-notice` or `health`\n{USAGE}"
+        ));
     };
     if subcommand != "capture" {
         return Err(format!(
-            "unknown merge-queue subcommand `{subcommand}`; only `capture` is accepted on this claim\n{USAGE}"
+            "unknown merge-queue subcommand `{subcommand}`; expected `capture`, `conflicts`, `conflict-notice` or `health`\n{USAGE}"
         ));
     }
 
@@ -2177,7 +2191,7 @@ branches:
         let err = parse_options(&["validate-desired".to_string()])
             .err()
             .ok_or_else(|| "MQ1 must stay out of scope".to_string())?;
-        if !err.contains("only `capture` is accepted") {
+        if !err.contains("unknown merge-queue subcommand `validate-desired`") {
             return Err(format!("unexpected MQ1 rejection: {err}"));
         }
         let err = parse_options(&["capture".to_string(), "--apply".to_string()])

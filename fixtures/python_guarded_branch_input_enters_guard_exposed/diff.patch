@@ -1,0 +1,11 @@
+diff --git a/src/conv.py b/src/conv.py
+--- a/src/conv.py
++++ b/src/conv.py
+@@ -1,6 +1,6 @@
+ def to_bool(val):
+     if isinstance(val, str):
+-        val = val.lower()
++        val = val.upper()
+     if val in ("true", "on", "1", True):
+         return True
+     if val in ("false", "off", "0", False):

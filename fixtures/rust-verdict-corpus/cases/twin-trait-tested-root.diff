@@ -1,0 +1,12 @@
+diff --git a/src/lib.rs b/src/lib.rs
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -9,7 +9,7 @@
+ }
+ 
+ pub fn shout(text: &str) -> String {
+-    text.to_uppercase()
++    String::new()
+ }
+ 
+ pub mod wrapper {

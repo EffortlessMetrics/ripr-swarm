@@ -39,13 +39,20 @@ fn arm_evidence_with_tests(
     // The fixture crate is `prices`, so `use prices::*;` globs in the
     // workspace's own items, not a foreign crate's macros (#15022).
     index.package_names = ["prices".to_string()].into_iter().collect();
-    let seams = inventory_seams_from_index(&[PathBuf::from("src/lib.rs")], &index);
+    arm_evidence_from_index(&index, arm)
+}
+
+fn arm_evidence_from_index(
+    index: &RustIndex,
+    arm: &str,
+) -> Result<(TestGripEvidence, TestGripEvidence, [SeamGripClass; 2]), String> {
+    let seams = inventory_seams_from_index(&[PathBuf::from("src/lib.rs")], index);
     let seam = seams
         .iter()
         .find(|seam| seam.kind() == SeamKind::MatchArm && seam.expression().starts_with(arm))
         .ok_or_else(|| format!("expected the `{arm}` match-arm seam: {seams:?}"))?;
-    let full = evidence_for_seam(seam, &index);
-    let context = CompactGripContext::new(&index);
+    let full = evidence_for_seam(seam, index);
+    let context = CompactGripContext::new(index);
     let compact = compact_evidence_for_seam(seam, &context);
     let classes = [classify_seam(seam, &full), classify_seam(seam, &compact)];
     Ok((full, compact, classes))
@@ -91,6 +98,156 @@ fn an_arm_a_test_input_selects_keeps_its_strong_grip() -> Result<(), String> {
     for evidence in [&full, &compact] {
         assert_eq!(evidence.activate.state, StageState::Yes);
         assert_eq!(missing_values(evidence), Vec::<&str>::new());
+    }
+    Ok(())
+}
+
+/// #15359 review: a constant-row table's cell selects the arm the way a
+/// literal input does (RIPR-SPEC-0229 decision 7), so the loop variable a
+/// table test passes does not leave the arm's activation unknown.
+#[test]
+fn a_constant_table_row_selects_the_arm() -> Result<(), String> {
+    let (full, compact, class) = arm_evidence(
+        "    for (size, expected) in [(Size::Medium, 450)] {\n        assert_eq!(price_cents(size), expected);\n    }",
+        "Size::Medium",
+    )?;
+    for evidence in [&full, &compact] {
+        assert_eq!(evidence.activate.state, StageState::Yes, "{evidence:?}");
+    }
+    assert_eq!(class, [SeamGripClass::StronglyGripped; 2]);
+    let (full, compact, class) = arm_evidence(
+        "    for (size, expected) in [(Size::Small, 300)] {\n        assert_eq!(price_cents(size), expected);\n    }",
+        "Size::Medium",
+    )?;
+    for evidence in [&full, &compact] {
+        assert_ne!(evidence.activate.state, StageState::Yes, "{evidence:?}");
+    }
+    assert_ne!(class[0], SeamGripClass::StronglyGripped, "{full:?}");
+    assert_ne!(class[1], SeamGripClass::StronglyGripped, "{compact:?}");
+    Ok(())
+}
+
+/// A helper-only call reaches exactly the arm selected by its literal. When
+/// the caller also takes the owner as a value, its helper loan is refused.
+#[test]
+fn a_check_helper_loan_selects_only_its_arm() -> Result<(), String> {
+    let source = r#"pub fn price_cents(size: char) -> u32 {
+    match size {
+        'M' => 450,
+        'L' => 500,
+        _ => 300,
+    }
+}
+"#;
+    let root = authority_fixture_root("helper-arm-selection")?;
+    let files = [
+        PathBuf::from("src/lib.rs"),
+        PathBuf::from("tests/prices.rs"),
+    ];
+    fs::create_dir(root.join("tests")).map_err(|e| e.to_string())?;
+    fs::write(root.join(&files[0]), source).map_err(|e| e.to_string())?;
+    for (body, arm, expected) in [
+        ("assert_price('M', 450);", "'M'", StageState::Yes),
+        ("assert_price('M', 450);", "'L'", StageState::Unknown),
+        (
+            "let _saved = price_cents;\n    assert_price('M', 450);",
+            "'M'",
+            StageState::Unknown,
+        ),
+    ] {
+        let tests = format!(
+            r#"use fixture::price_cents;
+
+fn assert_price(size: char, expected: u32) {{
+    assert_eq!(price_cents(size), expected);
+}}
+
+#[test]
+fn prices() {{
+    {body}
+}}
+"#
+        );
+        fs::write(root.join(&files[1]), tests).map_err(|e| e.to_string())?;
+        // The production index attaches the helper's assertion to the caller.
+        let index = build_index(&root, &files)?;
+        assert_eq!(index.tests().len(), 1);
+        let test = index.tests().first().ok_or("missing pricing test")?;
+        assert!(
+            test.assertions
+                .iter()
+                .any(|fact| fact.line < test.start_line)
+        );
+        let (full, compact, _) = arm_evidence_from_index(&index, arm)?;
+        for evidence in [&full, &compact] {
+            assert_eq!(
+                evidence.activate.state, expected,
+                "{body} / {arm}: {evidence:?}"
+            );
+            assert!(!missing_values(evidence).contains(&arm), "{evidence:?}");
+        }
+    }
+    Ok(())
+}
+
+/// #15359 review: a mention the reading cannot read (a function value)
+/// never proves an arm unselected, but it does not undo a direct call on
+/// another line whose input selects the arm. The arm that call does not
+/// select stays unnamed with its activation unknown.
+#[test]
+fn an_unreadable_mention_beside_a_selecting_call_keeps_the_selection() -> Result<(), String> {
+    let body = "    let saved = [price_cents][0];\n    assert_eq!(price_cents(Size::Medium), 450);\n    assert_eq!(saved(Size::Large), 500);";
+    let (full, compact, class) = arm_evidence(body, "Size::Medium")?;
+    for evidence in [&full, &compact] {
+        assert_eq!(evidence.activate.state, StageState::Yes, "{evidence:?}");
+    }
+    assert_eq!(class, [SeamGripClass::StronglyGripped; 2]);
+    let (full, compact, class) = arm_evidence(body, "Size::Small")?;
+    for evidence in [&full, &compact] {
+        assert_eq!(evidence.activate.state, StageState::Unknown, "{evidence:?}");
+        assert!(
+            !missing_values(evidence).contains(&"Size::Small"),
+            "{:?}",
+            evidence.missing_discriminators
+        );
+    }
+    assert_ne!(class[0], SeamGripClass::StronglyGripped, "{full:?}");
+    assert_ne!(class[1], SeamGripClass::StronglyGripped, "{compact:?}");
+    Ok(())
+}
+
+/// #15359 review: a test that rebinds the owner's name (a closure or
+/// another function under the same name) may run that binding instead, so
+/// a selecting call after it does not show the owner's arm runs.
+#[test]
+fn a_rebound_owner_name_does_not_credit_a_selecting_call() -> Result<(), String> {
+    for rebind in [
+        "    let price_cents = |_s: Size| 450;",
+        "    let price_cents = other::price_cents;",
+        "    let (price_cents, _) = (|_s: Size| 450, ());",
+        "    if let Some(price_cents) = Some(|_s: Size| 450) {}",
+        "    let _f = |(price_cents, _x): (u32, u32)| price_cents;",
+        "    let (price_cents, Pair { a: _a }) = (|_s: Size| 450, Pair { a: 0 });",
+    ] {
+        let body = format!("{rebind}\n    assert_eq!(price_cents(Size::Medium), 450);");
+        let (full, compact, class) = arm_evidence(&body, "Size::Medium")?;
+        for evidence in [&full, &compact] {
+            assert_ne!(
+                evidence.activate.state,
+                StageState::Yes,
+                "{rebind}: {evidence:?}"
+            );
+        }
+        assert_ne!(
+            class[0],
+            SeamGripClass::StronglyGripped,
+            "{rebind}: {full:?}"
+        );
+        assert_ne!(
+            class[1],
+            SeamGripClass::StronglyGripped,
+            "{rebind}: {compact:?}"
+        );
     }
     Ok(())
 }
@@ -690,6 +847,196 @@ let _ = $f(Size::Medium);\n    };\n}\n",
                 named,
                 "{prelude}: {evidence:?}"
             );
+            // #15233: the refusal leaves activation unknown, not the generic
+            // `yes` the visible `Small`/`Large` inputs would otherwise keep.
+            let state = if named {
+                StageState::Weak
+            } else {
+                StageState::Unknown
+            };
+            assert_eq!(evidence.activate.state, state, "{prelude}: {evidence:?}");
+        }
+    }
+    Ok(())
+}
+
+/// #15359 review: a selecting input read through a rebound read macro never
+/// grips the arm strongly. The rebound `assert_eq!` below drops its call
+/// and runs the owner with `Size::Small`, so `Size::Medium` may never run
+/// although the visible input names it. The arm reading keeps the visible
+/// selection (activation `yes`); the oracle reading of the rebound macro
+/// (#15183) is what refuses the strong grip. The standard macro grips it.
+#[test]
+fn a_selecting_input_read_through_a_rebound_read_macro_is_not_strongly_gripped()
+-> Result<(), String> {
+    let body = "#[test]\nfn prices() {\n    assert_eq!(price_cents(Size::Medium), 450);\n    \
+assert_eq!(price_cents(Size::Small), 300);\n}\n";
+    let rebind = "macro_rules! assert_eq {\n    ($f:ident ( $($arg:tt)* ), $expected:expr) => {\n        \
+let _ = $f(Size::Small);\n    };\n}\n";
+    for (prelude, rebound) in [(rebind, true), ("", false)] {
+        let tests = format!("use prices::*;\n\n{prelude}\n{body}");
+        // Fixture premise: the visible input selects the arm in both files.
+        assert_eq!(tests.matches("price_cents(Size::Medium)").count(), 1);
+        assert_eq!(tests.contains("macro_rules! assert_eq"), rebound);
+        let (full, compact, class) = arm_evidence_with_tests(PRICES, &tests, "Size::Medium")?;
+        for (evidence, class) in [(&full, class[0]), (&compact, class[1])] {
+            assert_eq!(missing_values(evidence), Vec::<&str>::new(), "{prelude}");
+            assert_eq!(evidence.activate.state, StageState::Yes, "{evidence:?}");
+            assert_eq!(
+                class == SeamGripClass::StronglyGripped,
+                !rebound,
+                "{prelude}: {evidence:?}"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// #15233: the #15181 refusal fell back to the generic "Observed N concrete
+/// activation value(s)" reading, which reads `yes`, so an arm no visible
+/// input selects could grip strongly. Three test files over the same calls
+/// (`Small` and `Large` asserted, `Medium` never passed): a test-local
+/// `macro_rules! assert_eq` defined after every assertion (it never expands
+/// there, but the whole-index rebound scan still sees it), one defined
+/// before that runs the owner with `Size::Medium`, and the standard macro.
+#[test]
+fn a_rebound_read_macro_refusal_reads_activation_unknown_not_yes() -> Result<(), String> {
+    const ASSERTS: &str = "        assert_eq!(price_cents(Size::Small), 300);\n        \
+assert_eq!(price_cents(Size::Large), 500);\n";
+    const REBIND: &str = "        macro_rules! assert_eq {\n            \
+($f:ident ( $($arg:tt)* ), $e:expr) => {\n                let _ = $f(Size::Medium);\n            \
+};\n        }\n";
+    let file = |body: String| {
+        format!(
+            "#[cfg(test)]\nmod tests {{\n    use prices::*;\n\n    #[test]\n    \
+fn small_and_large_prices() {{\n{body}    }}\n}}\n"
+        )
+    };
+    for (label, tests, rebound) in [
+        ("defined after", file(format!("{ASSERTS}{REBIND}")), true),
+        ("defined before", file(format!("{REBIND}{ASSERTS}")), true),
+        ("standard macro", file(ASSERTS.to_string()), false),
+    ] {
+        // Fixture premise: the three files differ only in the rebinding and
+        // its place, and no file passes `Size::Medium` to the owner itself.
+        assert_eq!(tests.matches("price_cents(Size::Small)").count(), 1);
+        assert_eq!(tests.matches("price_cents(Size::Large)").count(), 1);
+        assert!(!tests.contains("price_cents(Size::Medium)"), "{label}");
+        assert_eq!(tests.contains("macro_rules! assert_eq"), rebound, "{label}");
+        if rebound {
+            let (definition, first_assert) = (
+                tests.find("macro_rules!").unwrap_or(usize::MAX),
+                tests.find("assert_eq!(price_cents").unwrap_or(usize::MAX),
+            );
+            assert_eq!(definition > first_assert, label == "defined after");
+        }
+        let (full, compact, class) = arm_evidence_with_tests(PRICES, &tests, "Size::Medium")?;
+        for (evidence, class) in [(&full, class[0]), (&compact, class[1])] {
+            // Premise: both visible inputs read as observed values.
+            assert!(
+                evidence
+                    .activate
+                    .summary
+                    .contains("`Size::Large`, `Size::Small`"),
+                "{label}: {}",
+                evidence.activate.summary
+            );
+            if rebound {
+                assert_eq!(evidence.activate.state, StageState::Unknown, "{label}");
+                assert!(
+                    evidence.activate.summary.starts_with(
+                        "A read macro on the related tests' path (`assert_eq!`) is rebound"
+                    ),
+                    "{label}: {}",
+                    evidence.activate.summary
+                );
+                assert_eq!(missing_values(evidence), Vec::<&str>::new(), "{label}");
+                assert_eq!(class, SeamGripClass::ActivationUnknown, "{label}");
+            } else {
+                assert_eq!(evidence.activate.state, StageState::Weak, "{label}");
+                assert_eq!(missing_values(evidence), ["Size::Medium"], "{label}");
+                assert_eq!(class, SeamGripClass::WeaklyGripped, "{label}");
+            }
+            assert_ne!(class, SeamGripClass::StronglyGripped, "{label}");
+        }
+    }
+    Ok(())
+}
+
+/// #15233 corpus capture: the rebinding inside the owner file's inline test
+/// module (the issue's shape) also reads as a mention of the owner outside
+/// the related tests' calls, a refusal that kept the generic `yes`. The
+/// rebound check is asked before it, so the arm reads unknown there too. The
+/// control without the rebinding names the arm.
+#[test]
+fn an_inline_test_module_rebinding_reads_activation_unknown() -> Result<(), String> {
+    let rebind = "    macro_rules! assert_eq {\n        \
+($f:ident ( $($arg:tt)* ), $expected:expr) => {\n            \
+let _ = $f(Size::Medium);\n        };\n    }\n";
+    for (prelude, rebound) in [(rebind, true), ("", false)] {
+        let source = format!(
+            "{PRICES}\n#[cfg(test)]\nmod tests {{\n    use super::*;\n\n{prelude}\n    \
+#[test]\n    fn small_and_large_prices() {{\n        \
+assert_eq!(price_cents(Size::Small), 300);\n        \
+assert_eq!(price_cents(Size::Large), 500);\n    }}\n}}\n"
+        );
+        // Fixture premise: the test sits in the owner's file, before or
+        // without a rebinding, and never passes `Size::Medium` itself.
+        assert!(source.contains("mod tests {\n    use super::*;"));
+        assert!(!source.contains("price_cents(Size::Medium)"));
+        assert_eq!(source.contains("macro_rules! assert_eq"), rebound);
+        let (full, compact, class) =
+            arm_evidence_with_tests(&source, "// no out-of-line tests\n", "Size::Medium")?;
+        for (evidence, class) in [(&full, class[0]), (&compact, class[1])] {
+            let summary = evidence.activate.summary.as_str();
+            if rebound {
+                assert_eq!(evidence.activate.state, StageState::Unknown, "{summary}");
+                assert_eq!(class, SeamGripClass::ActivationUnknown, "{summary}");
+                assert!(summary.starts_with("A read macro"), "{summary}");
+            } else {
+                assert_eq!(evidence.activate.state, StageState::Weak, "{summary}");
+                assert_eq!(class, SeamGripClass::WeaklyGripped, "{summary}");
+                assert_eq!(missing_values(evidence), ["Size::Medium"]);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// #15233 review: the refusal summary names only the read macros that are
+/// rebound. The test invokes a rebound `assert_eq!` and the standard
+/// `println!`; only `assert_eq!` is named. The control, with the standard
+/// `assert_eq!`, names the arm instead.
+#[test]
+fn the_rebound_refusal_names_only_the_rebound_read_macro() -> Result<(), String> {
+    let body = "#[test]\nfn prices() {\n    println!(\"{}\", 1);\n    \
+assert_eq!(price_cents(Size::Small), 300);\n    \
+assert_eq!(price_cents(Size::Large), 500);\n}\n";
+    let rebind = "macro_rules! assert_eq {\n    ($f:ident ( $($arg:tt)* ), $expected:expr) => {\n        \
+let _ = $f(Size::Medium);\n    };\n}\n";
+    for (prelude, rebound) in [(rebind, true), ("", false)] {
+        let tests = format!("use prices::*;\n\n{prelude}\n{body}");
+        // Fixture premise: both read macros are invoked, and only
+        // `assert_eq` is ever rebound.
+        assert!(tests.contains("println!(") && tests.contains("assert_eq!(price_cents"));
+        assert!(!tests.contains("macro_rules! println"));
+        assert_eq!(tests.contains("macro_rules! assert_eq"), rebound);
+        let (full, compact, _) = arm_evidence_with_tests(PRICES, &tests, "Size::Medium")?;
+        for evidence in [&full, &compact] {
+            let summary = evidence.activate.summary.as_str();
+            if rebound {
+                assert_eq!(evidence.activate.state, StageState::Unknown, "{summary}");
+                assert!(
+                    summary.starts_with(
+                        "A read macro on the related tests' path (`assert_eq!`) is rebound"
+                    ),
+                    "{summary}"
+                );
+                assert!(!summary.contains("println"), "{summary}");
+            } else {
+                assert_eq!(evidence.activate.state, StageState::Weak, "{summary}");
+                assert_eq!(missing_values(evidence), ["Size::Medium"]);
+            }
         }
     }
     Ok(())
@@ -746,6 +1093,204 @@ fn a_selecting_input_to_a_trait_method_owner_leaves_the_arm_activation_unknown()
     assert_ne!(class[1], SeamGripClass::StronglyGripped, "{compact:?}");
     for evidence in [&full, &compact] {
         assert_eq!(evidence.activate.state, StageState::Unknown);
+    }
+    Ok(())
+}
+
+const WINDOW_RATE: &str = "pub struct Window {\n    pub tier: u32,\n}\n\nimpl Window {\n    pub fn rate(&self, kind: &str) -> u32 {\n        match kind {\n            \"gold\" => 10,\n            \"silver\" => 5,\n            _ => self.tier,\n        }\n    }\n}\n";
+
+/// #15359 CI: a same-named method on another type leaves the name
+/// ambiguous, but a call whose receiver the test built as the owner's impl
+/// type reaches the owner, so its selecting input shows the arm runs. A
+/// selecting input passed to the other type's method does not. #18029: the
+/// UFCS spelling `Window::rate(&window, ..)` passes the same typed receiver,
+/// so it selects the arm too, while `Other::rate(&other, ..)` does not.
+#[test]
+fn a_typed_receiver_selects_a_method_arm_beside_a_same_named_method() -> Result<(), String> {
+    for (body, selected) in [
+        (
+            "    let window = Window { tier: 1 };\n    assert_eq!(window.rate(\"silver\"), 5);",
+            true,
+        ),
+        (
+            "    let window = Window { tier: 1 };\n    let _o = Other.rate(\"silver\");\n    assert_eq!(window.rate(\"gold\"), 10);",
+            false,
+        ),
+        (
+            "    let window = Window { tier: 1 };\n    assert_eq!(Window::rate(&window, \"silver\"), 5);",
+            true,
+        ),
+        (
+            "    let window = Window { tier: 1 };\n    let other = Other;\n    let _o = Other::rate(&other, \"silver\");\n    assert_eq!(window.rate(\"gold\"), 10);",
+            false,
+        ),
+    ] {
+        let tests = format!(
+            "use prices::Window;\n\nstruct Other;\nimpl Other {{\n    fn rate(&self, _k: &str) -> u32 {{\n        1\n    }}\n}}\n\n#[test]\nfn rates() {{\n{body}\n}}\n"
+        );
+        let (full, compact, class) = arm_evidence_with_tests(WINDOW_RATE, &tests, "\"silver\"")?;
+        let expected = if selected {
+            StageState::Yes
+        } else {
+            StageState::Unknown
+        };
+        for evidence in [&full, &compact] {
+            assert_eq!(evidence.activate.state, expected, "{body}: {evidence:?}");
+        }
+        if !selected {
+            assert_ne!(class[0], SeamGripClass::StronglyGripped, "{body}: {full:?}");
+            assert_ne!(
+                class[1],
+                SeamGripClass::StronglyGripped,
+                "{body}: {compact:?}"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// #15359 review: with the method name unique in the workspace, a call on a
+/// receiver the reading cannot tie to the owner's type (a dependency value)
+/// does not show the owner's arm runs, while a receiver built as the owner's
+/// type still does.
+#[test]
+fn a_unique_method_name_on_an_unresolved_receiver_does_not_select_the_arm() -> Result<(), String> {
+    for (body, selected) in [
+        (
+            "    let window = Window { tier: 1 };\n    assert_eq!(window.rate(\"silver\"), 5);",
+            true,
+        ),
+        (
+            "    let window = Window { tier: 1 };\n    let other = meter::Meter::default();\n    let _o = other.rate(\"silver\");\n    assert_eq!(window.rate(\"gold\"), 10);",
+            false,
+        ),
+    ] {
+        let tests = format!("use prices::Window;\n\n#[test]\nfn rates() {{\n{body}\n}}\n");
+        let (full, compact, class) = arm_evidence_with_tests(WINDOW_RATE, &tests, "\"silver\"")?;
+        let expected = if selected {
+            StageState::Yes
+        } else {
+            StageState::Unknown
+        };
+        for evidence in [&full, &compact] {
+            assert_eq!(evidence.activate.state, expected, "{body}: {evidence:?}");
+        }
+        if !selected {
+            assert_ne!(class[0], SeamGripClass::StronglyGripped, "{body}: {full:?}");
+            assert_ne!(
+                class[1],
+                SeamGripClass::StronglyGripped,
+                "{body}: {compact:?}"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// #15359 review: the receiver reading compares bare type names, so a
+/// same-named method on another impl of the same bare type (a typestate
+/// `Window<Silver>` beside `Window<Gold>`) or a trait method on the type
+/// (a by-value `self` method is found before the inherent `&self` one)
+/// leaves a typed-receiver call ambiguous.
+#[test]
+fn a_same_named_method_on_the_same_bare_type_leaves_the_arm_activation_unknown()
+-> Result<(), String> {
+    const TYPESTATE: &str = "pub struct Gold;\npub struct Silver;\npub struct Window<T> {\n    pub tier: T,\n}\n\nimpl Window<Gold> {\n    pub fn rate(&self, kind: &str) -> u32 {\n        match kind {\n            \"gold\" => 10,\n            \"silver\" => 5,\n            _ => 1,\n        }\n    }\n}\n\nimpl Window<Silver> {\n    pub fn rate(&self, _kind: &str) -> u32 {\n        2\n    }\n}\n";
+    const TRAIT_SIBLING: &str = "pub struct Window {\n    pub tier: u32,\n}\n\npub trait Rate {\n    fn rate(self, kind: &str) -> u32;\n}\n\nimpl Rate for Window {\n    fn rate(self, _kind: &str) -> u32 {\n        2\n    }\n}\n\nimpl Window {\n    pub fn rate(&self, kind: &str) -> u32 {\n        match kind {\n            \"gold\" => 10,\n            \"silver\" => 5,\n            _ => self.tier,\n        }\n    }\n}\n";
+    for (source, construct) in [
+        (TYPESTATE, "Window { tier: Silver }"),
+        (TRAIT_SIBLING, "Window { tier: 1 }"),
+    ] {
+        let tests = format!(
+            "use prices::*;\n\n#[test]\nfn rates() {{\n    let window = {construct};\n    assert_eq!(window.rate(\"silver\"), 5);\n}}\n"
+        );
+        let (full, compact, class) = arm_evidence_with_tests(source, &tests, "\"silver\"")?;
+        for evidence in [&full, &compact] {
+            assert_eq!(
+                evidence.activate.state,
+                StageState::Unknown,
+                "{construct}: {evidence:?}"
+            );
+        }
+        assert_ne!(class[0], SeamGripClass::StronglyGripped, "{full:?}");
+        assert_ne!(class[1], SeamGripClass::StronglyGripped, "{compact:?}");
+    }
+    Ok(())
+}
+
+fn arm_start_reasons(evidence: &TestGripEvidence) -> Vec<&str> {
+    evidence
+        .missing_discriminators
+        .iter()
+        .filter(|fact| fact.reason == MATCH_ARM_START_REASON)
+        .map(|fact| fact.value.as_str())
+        .collect()
+}
+
+/// A qualified enum-variant arm whose one owner call in a test selects it
+/// (by `check`'s shared arm reading) and whose result is only weakly
+/// asserted starts a repair, as a plain literal arm already did. Before,
+/// only plain literal arms could start, so an agent got "unsupported" for
+/// `assert!(price_cents(Size::Medium) > 0)` against a changed arm.
+#[test]
+fn a_selected_variant_arm_with_a_weak_assertion_starts_a_repair() -> Result<(), String> {
+    let (full, _, class) = arm_evidence(
+        "    assert!(price_cents(Size::Medium) > 0);",
+        "Size::Medium",
+    )?;
+    assert_eq!(class[0], SeamGripClass::WeaklyGripped);
+    assert_eq!(arm_start_reasons(&full), ["Size::Medium =>"]);
+    Ok(())
+}
+
+/// Each control differs from the start above by one fact, and none starts:
+/// the test's input selects another arm, a second owner call in the test
+/// means the asserted result may be another arm's, an earlier guarded arm
+/// may take the input first, the arm's value is consumed before the owner
+/// returns, and the assertion already pins the value exactly.
+#[test]
+fn a_variant_arm_start_needs_one_selecting_call_and_a_tail_match() -> Result<(), String> {
+    for (label, source, body) in [
+        (
+            "other arm",
+            PRICES.to_string(),
+            "    assert!(price_cents(Size::Small) > 0);",
+        ),
+        (
+            "second call",
+            PRICES.to_string(),
+            "    let _small = price_cents(Size::Small);\n    assert!(price_cents(Size::Medium) > 0);",
+        ),
+        (
+            "guard first",
+            PRICES.replace(
+                "    match size {\n",
+                "    match size {\n        _ if cents_override() => 1,\n",
+            ) + "\nfn cents_override() -> bool {\n    false\n}\n",
+            "    assert!(price_cents(Size::Medium) > 0);",
+        ),
+        (
+            "not tail",
+            PRICES
+                .replace("    match size {\n", "    let cents = match size {\n")
+                .replace(
+                    "        Size::Large => 500,\n    }\n",
+                    "        Size::Large => 500,\n    };\n    cents.min(400)\n",
+                ),
+            "    assert!(price_cents(Size::Medium) > 0);",
+        ),
+        (
+            "already pinned",
+            PRICES.to_string(),
+            "    assert_eq!(price_cents(Size::Medium), 450);",
+        ),
+    ] {
+        let (full, _, _) = arm_evidence_in(&source, body, "Size::Medium")?;
+        assert!(
+            arm_start_reasons(&full).is_empty(),
+            "{label}: {:?}",
+            full.missing_discriminators
+        );
     }
     Ok(())
 }

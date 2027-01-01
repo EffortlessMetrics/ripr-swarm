@@ -60,11 +60,70 @@ pub fn pytest_verify_interpreter(command: &str) -> Option<&'static str> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum LanguageId {
+    /// Rust, the reference language.
     Rust,
+    /// TypeScript, analyzed by the TypeScript-family adapter.
     TypeScript,
+    /// JavaScript, analyzed by the TypeScript-family adapter and labeled
+    /// separately in output.
     JavaScript,
+    /// Python, a preview adapter.
     Python,
+    /// Perl, a preview adapter.
     Perl,
+}
+
+/// Language identities reserved for preview consumers outside the analyzer registry.
+/// A preview token cannot be used as the language of a finding.
+#[cfg(feature = "go-identity-preview")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum PreviewLanguageId {
+    /// Reserved Go identity, serialized as the lowercase token `go`.
+    Go,
+}
+
+#[cfg(feature = "go-identity-preview")]
+impl serde::Serialize for PreviewLanguageId {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::Go => serializer.serialize_str("go"),
+        }
+    }
+}
+
+#[cfg(feature = "go-identity-preview")]
+impl<'de> serde::Deserialize<'de> for PreviewLanguageId {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct PreviewToken;
+
+        impl serde::de::Visitor<'_> for PreviewToken {
+            type Value = PreviewLanguageId;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("the string \"go\"")
+            }
+
+            fn visit_str<E: serde::de::Error>(self, value: &str) -> Result<Self::Value, E> {
+                match value {
+                    "go" => Ok(PreviewLanguageId::Go),
+                    other => Err(E::unknown_variant(other, &["go"])),
+                }
+            }
+        }
+
+        deserializer.deserialize_str(PreviewToken)
+    }
+}
+
+#[cfg(feature = "go-identity-preview")]
+impl PreviewLanguageId {
+    /// Human-facing name of the reserved language.
+    pub fn display_name(self) -> &'static str {
+        match self {
+            Self::Go => "Go",
+        }
+    }
 }
 
 impl LanguageId {
@@ -121,6 +180,12 @@ impl LanguageId {
         }
     }
 
+    /// Whether this crate's `lang-*` Cargo feature for this language is
+    /// enabled; JavaScript shares `lang-typescript`. `ripr` forwards its
+    /// adapter features here, so inside `ripr` this matches whether the adapter
+    /// is compiled. In a standalone `ripr-contract` build the features are
+    /// markers only: its defaults enable Rust, TypeScript and Python without
+    /// any adapter.
     pub fn is_available(self) -> bool {
         match self {
             LanguageId::Rust => cfg!(feature = "lang-rust"),
@@ -131,6 +196,7 @@ impl LanguageId {
         }
     }
 
+    /// The Cargo feature that compiles this language's adapter.
     pub fn required_feature(self) -> &'static str {
         match self {
             LanguageId::Rust => "lang-rust",
@@ -229,6 +295,91 @@ pub fn rust_markers_at(root: &Path) -> bool {
     root.join("Cargo.toml").exists() || shallow_has_extension(root, "rs")
 }
 
+/// A `Cargo.toml` one or two directories below `root` (`backend/Cargo.toml`,
+/// `crates/core/Cargo.toml`), not counting hidden, `target`, `node_modules` or
+/// `vendor` trees. Mixed-language repos whose root has no Rust marker still
+/// carry Rust sources `ripr check` analyzes when this holds (#7648, #21849).
+pub fn enablement_tip_nested_cargo(root: &Path) -> bool {
+    searchable_child_dirs(root).iter().any(|child| {
+        child.join("Cargo.toml").is_file()
+            || searchable_child_dirs(child)
+                .iter()
+                .any(|grandchild| grandchild.join("Cargo.toml").is_file())
+    })
+}
+
+/// Whether an enablement tip's `[languages] enabled` list must name `rust`:
+/// the root has Rust markers ([`rust_markers_at`]), or a Cargo manifest sits
+/// below it (`backend/Cargo.toml`, `apps/desktop/src-tauri/Cargo.toml`, #21979),
+/// at most eight directories down. The second form is the mixed-language
+/// repository whose root holds no Rust marker but whose Rust files `ripr
+/// check` analyzes all the same; following a list without `rust` switches
+/// that analysis off. Hidden directories and `target`, `node_modules` and
+/// `vendor` trees are not searched, nor, past the second level, directories
+/// that hold sample projects (`tests`, `fixtures`, `examples`). Presence-only,
+/// and not adapter routing.
+pub fn enablement_tip_keeps_rust(root: &Path) -> bool {
+    if rust_markers_at(root) {
+        return true;
+    }
+    // Level by level, so the usual shallow crate ends the walk early.
+    let mut level = vec![root.to_path_buf()];
+    let mut visited = 0usize;
+    for depth in 1..=NESTED_CRATE_MAX_DEPTH {
+        let children: Vec<_> = level
+            .iter()
+            .flat_map(|dir| searchable_child_dirs(dir))
+            // Past the second level, a sample project is not the repository's own.
+            .filter(|child| depth <= 2 || !is_in_samples(root, child))
+            .collect();
+        if children
+            .iter()
+            .any(|child| child.join("Cargo.toml").is_file())
+        {
+            return true;
+        }
+        visited += children.len();
+        if children.is_empty() || (depth >= 2 && visited > NESTED_CRATE_MAX_DIRS) {
+            return false;
+        }
+        level = children;
+    }
+    false
+}
+
+/// How far below the root a crate still counts, and how many directories the
+/// search may see before it stops going deeper: doctor's own limits for its
+/// nested `Cargo.toml` check are of the same order.
+const NESTED_CRATE_MAX_DEPTH: usize = 8;
+const NESTED_CRATE_MAX_DIRS: usize = 5_000;
+
+fn is_in_samples(root: &Path, dir: &Path) -> bool {
+    let samples = [
+        "tests", "test", "testdata", "fixtures", "examples", "samples",
+    ];
+    dir.strip_prefix(root).is_ok_and(|below| {
+        below
+            .iter()
+            .any(|name| samples.iter().any(|sample| name == *sample))
+    })
+}
+
+fn searchable_child_dirs(dir: &Path) -> Vec<std::path::PathBuf> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+        .filter(|entry| {
+            entry.file_name().to_str().is_some_and(|name| {
+                !name.starts_with('.') && !["target", "node_modules", "vendor"].contains(&name)
+            })
+        })
+        .map(|entry| entry.path())
+        .collect()
+}
+
 /// Same shallow scan doctor uses for language markers: `root`, `root/src/`,
 /// and one level of child directories. Fail-closed on `read_dir` errors.
 fn shallow_has_extension(root: &Path, extension: &str) -> bool {
@@ -263,20 +414,21 @@ fn shallow_has_extension(root: &Path, extension: &str) -> bool {
 
 /// Languages to name in a copy-paste `[languages] enabled = [...]` tip.
 ///
-/// Keep every already-enabled language except default `rust` when the
-/// workspace has no Rust markers, then append each language the tip is
-/// asking the user to add. Following the tip must not disable another
-/// preview adapter, and a TypeScript-only repo must not be told to enable
-/// Rust (#7648).
+/// Keep every already-enabled language except `rust` when `keep_rust` is
+/// false, then append each language the tip is asking the user to add.
+/// Following the tip must not disable another preview adapter, and a
+/// TypeScript-only repo must not be told to enable Rust (#7648). Callers pass
+/// `keep_rust` true when Rust markers are present or when `rust` was enabled
+/// explicitly rather than by default (#15304).
 pub fn enablement_tip_languages(
     enabled: &[LanguageId],
-    rust_detected: bool,
+    keep_rust: bool,
     to_add: impl IntoIterator<Item = LanguageId>,
 ) -> Vec<LanguageId> {
     let mut target: Vec<LanguageId> = enabled
         .iter()
         .copied()
-        .filter(|id| *id != LanguageId::Rust || rust_detected)
+        .filter(|id| *id != LanguageId::Rust || keep_rust)
         .collect();
     for id in to_add {
         if !target.contains(&id) {
@@ -307,7 +459,9 @@ pub fn format_languages_enabled_toml(languages: &[&str]) -> String {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum LanguageStatus {
+    /// The reference implementation. Only Rust uses it.
     Stable,
+    /// A preview adapter.
     Preview,
 }
 
@@ -330,11 +484,26 @@ impl LanguageStatus {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum OwnerKind {
+    /// A free function declaration. The TypeScript adapter also uses it for a
+    /// function expression bound to a name.
     Function,
+    /// A method on a class. In Python, a function defined in a class body with
+    /// no decorator whose name ends in `classmethod` or `staticmethod`.
     Method,
+    /// A class-level method in the adapter's syntactic classification: a
+    /// `static` method in TypeScript, or, in Python, a method with a decorator
+    /// whose name ends in `classmethod` or `staticmethod`.
     ClassMethod,
+    /// An arrow function owner, named by its binding or, for an anonymous
+    /// default export, by the synthetic name `default`.
     ArrowFunction,
+    /// A function or arrow function in a `.tsx` or `.jsx` file whose name
+    /// starts with an uppercase letter and whose body looks like it returns
+    /// JSX.
     Component,
+    /// A module-level TypeScript binding whose initializer is not a function
+    /// or arrow function expression, such as a `const` value or a call result.
+    /// Despite the name, the bound value is not known to be a function.
     ModuleFunction,
 }
 
@@ -361,14 +530,37 @@ impl OwnerKind {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum StaticLimitKind {
+    /// A call goes through a dynamic shape, such as `getattr(...)` or a
+    /// registry lookup, so syntax alone cannot resolve which behavior runs.
     DynamicDispatch,
+    /// Metaprogramming, such as runtime-created behavior, that the adapter does
+    /// not infer.
     Metaprogramming,
+    /// A cross-module relationship, such as a dynamic import or a call into an
+    /// imported module, cannot be resolved because the adapter does not build
+    /// an import graph.
     MissingImportGraph,
+    /// A decorator, route registration or framework wrapper stands between the
+    /// tests and the changed code, or a changed registration is not observed
+    /// by any related test, so reach or observation could not be established.
+    /// It does not show that the changed code was reached. A control on the
+    /// test itself is [`Self::TestActivationUnresolved`].
     DecoratorIndirection,
+    /// A related test mocks, reloads, rebinds or substitutes a module or
+    /// fixture, so which object the test reads is not resolved. The mocked
+    /// target need not be the changed code's module.
     MockedModule,
+    /// A helper call whose body is not analyzed, such as a custom assertion
+    /// helper, so what it checks is unknown.
     OpaqueCustomAssertionHelper,
+    /// A related test is property-based, so its inputs come from a generator.
     PropertyBasedTest,
+    /// A related pytest test takes values from a fixture, and static analysis
+    /// cannot tell what the fixture supplies.
     UnresolvedPytestFixture,
+    /// The changed code or a related test's oracle uses a shape the adapter
+    /// does not model, such as a Python `approx` tolerance band or a `caplog`
+    /// read, or the source could not be parsed.
     UnsupportedSyntax,
     /// The changed Rust seam owner is FFI/binding-exposed; whether an
     /// external-language (e.g. TypeScript) test oracle discriminates this
@@ -389,6 +581,10 @@ pub enum StaticLimitKind {
     /// this label names the unresolved integration/public-API edge, not a
     /// coverage claim. See RIPR-SPEC-0118.
     RustIntegrationPublicApiPathUnresolved,
+    /// A trait-impl method may run through operator, formatting, or generic
+    /// call syntax without naming the method. Repo-seam reach stays unresolved;
+    /// this label names the dispatch limit, not positive reach credit (#5492).
+    RustTraitDispatchUnresolved,
     /// A Rust test reaches an entry point whose path toward the changed owner
     /// stops at a same-repo macro invocation that ripr does not expand. The
     /// macro definition lexically mentions the changed owner, but the
@@ -447,6 +643,11 @@ pub enum StaticLimitKind {
     /// against the asserted value. The gap is withheld and the class is
     /// `static_unknown`. See RIPR-SPEC-0231 / #7133.
     RustLogCaptureUnresolved,
+    /// A related test calls a changed `&mut self` method that returns nothing
+    /// and then compares the same object with an exact assertion, but ripr
+    /// does not follow the change through the object. The gap is withheld and
+    /// the class is `static_unknown`. See RIPR-SPEC-0240 / #22603.
+    RustReceiverStateUnresolved,
     /// A related `#[should_panic]` test with no assertion calls the owner,
     /// and the owner can panic at or after the changed line, but ripr does
     /// not resolve whether the changed code decides the panic the test
@@ -491,7 +692,8 @@ pub enum StaticLimitKind {
     /// (`.map(owner)`, an untyped `let f = owner;` binding; a typed `fn` pointer
     /// binding is left to the typed function-pointer reading), is generated by an item
     /// macro ripr does not expand, or is called as the only argument of an
-    /// executor helper (`block_on(owner(..))`). Whether the test's assertion
+    /// executor helper (`block_on(owner(..))`), or the owner is a trait-impl
+    /// method reached only through a blanket impl entry (#6732). Whether the test's assertion
     /// observes the changed behavior is not established, so the gap is
     /// withheld and the class is `static_unknown`. See RIPR-SPEC-0240.
     RustIndirectOwnerCallUnresolved,
@@ -542,6 +744,83 @@ pub enum StaticLimitKind {
     /// route, not by this label. This names the unresolved boundary input,
     /// not a coverage claim. See RIPR-SPEC-0068 (#13892, #14951).
     ActivationBoundaryInputUnresolved,
+    /// A Rust owner compiled only under a cfg ripr cannot evaluate
+    /// (`#[cfg(error_generic_member_access)]`) has no test seen calling it,
+    /// and a doc example in the same library is gated by the same cfg, so
+    /// the doctest admission did not read it. That example may check the
+    /// owner, so the producer withholds the gap as `static_unknown`. Nothing
+    /// is credited; this names the unread example, not a coverage claim.
+    /// See RIPR-SPEC-0240 (#14935).
+    RustGatedDoctestUnread,
+    /// A changed Rust string literal sits outside every function (a row of a
+    /// `static` help table, a `const` array) and no test is seen reading it:
+    /// the related tests only share its file or a name token. ripr does not
+    /// follow the item to the code that reads it, so a test that compares the
+    /// text (a golden file, rendered help output) is not seen either. The
+    /// gap is withheld and the class is `static_unknown`; nothing is
+    /// credited. See RIPR-SPEC-0240 (#13843).
+    RustUnownedLiteralReaderUnresolved,
+    /// The only related tests carry an activation or collection control:
+    /// a skip or xfail mark, a `collect_ignore` entry, an `addopts`
+    /// selection or a collection hook. The control is on the test, not on
+    /// the changed owner, and static evidence does not establish that the
+    /// test runs and that a failing assertion fails verification. Nothing is
+    /// credited; this names the unestablished activation, not a coverage
+    /// claim (#19342).
+    TestActivationUnresolved,
+    /// A changed Rust `match` arm's input is computed inside its owner (a
+    /// tuple of parsed values, an iterator's `next()`), not read from a
+    /// parameter or `self`, so ripr cannot tell which arm a test's inputs
+    /// select. A related test already pins the owner's result with an exact
+    /// direct-call assertion, so the gap is not a missing assertion. The
+    /// class stays `weakly_exposed`: this label names the unknown arm
+    /// selection, not a coverage claim, and no repair packet is offered.
+    /// See RIPR-SPEC-0229 / #15320.
+    RustComputedArmInput,
+    /// A constrained Go file has no configured build context, so ripr cannot determine
+    /// whether the file participates.
+    GoBuildContextUnresolved,
+    /// The Go module or workspace graph is incomplete, so ripr cannot establish the
+    /// package identity or dependency edge.
+    GoModuleGraphUnresolved,
+    /// The call uses a Go interface method, and ripr cannot establish which concrete
+    /// implementation it invokes.
+    GoInterfaceDispatch,
+    /// The call uses a Go function or method value, and ripr cannot establish which
+    /// function body it invokes.
+    GoFunctionValue,
+    /// The Go source refers to C through cgo, and ripr cannot trace behavior across
+    /// that boundary.
+    GoCgoBoundary,
+    /// The Go path reaches assembly or `go:linkname`, and ripr cannot trace the linked
+    /// implementation.
+    GoAssemblyOrLinkname,
+    /// The observation depends on a goroutine or channel, and ripr cannot trace the
+    /// changed value to the observer.
+    GoConcurrencyObserver,
+    /// The Go table row or subtest cannot be identified statically, so ripr cannot
+    /// establish which case is selected.
+    GoDynamicTableOrSubtest,
+    /// The package has a non-transparent or unresolved `TestMain` that may skip,
+    /// filter or repeat `m.Run`.
+    GoTestmainGate,
+    /// The configured build context excludes the changed Go file, so ripr cannot
+    /// analyze its behavior in that context.
+    GoExcludedByContext,
+    /// The Go helper or public-API chain exceeds the two-call-edge bound, or traversal
+    /// stops at a cycle or dynamic edge, so ripr cannot establish whether it reaches
+    /// the changed owner.
+    GoTransitiveHelperUnresolved,
+    /// Custom or unresolved go-cmp options, a reachable `Equal` method on a compared
+    /// or nested type, or an unresolved compared type prevent ordinary equality
+    /// semantics.
+    GoCustomCmpOptions,
+    /// Internal and external Go tests in one package directory share the selected
+    /// runtime name, so `-json` events cannot be attributed to either variant.
+    GoTestVariantAmbiguous,
+    /// The selected Go analysis target has no established compatible test runner or
+    /// execution wrapper.
+    GoTestRunnerUnavailable,
 }
 
 impl StaticLimitKind {
@@ -578,6 +857,7 @@ impl StaticLimitKind {
             StaticLimitKind::RustIntegrationPublicApiPathUnresolved => {
                 "rust_integration_public_api_path_unresolved"
             }
+            StaticLimitKind::RustTraitDispatchUnresolved => "rust_trait_dispatch_unresolved",
             StaticLimitKind::RustMacroReachUnresolved => "rust_macro_reach_unresolved",
             StaticLimitKind::RustMacroWrappedTestCallUnresolved => {
                 "rust_macro_wrapped_test_call_unresolved"
@@ -598,6 +878,7 @@ impl StaticLimitKind {
             }
             StaticLimitKind::RustAssertionContextUnresolved => "rust_assertion_context_unresolved",
             StaticLimitKind::RustLogCaptureUnresolved => "rust_log_capture_unresolved",
+            StaticLimitKind::RustReceiverStateUnresolved => "rust_receiver_state_unresolved",
             StaticLimitKind::RustPanicOutcomeUnresolved => "rust_panic_outcome_unresolved",
             StaticLimitKind::RustDebugAssertionProfileUnresolved => {
                 "rust_debug_assertion_profile_unresolved"
@@ -624,6 +905,26 @@ impl StaticLimitKind {
             StaticLimitKind::ActivationBoundaryInputUnresolved => {
                 "activation_boundary_input_unresolved"
             }
+            StaticLimitKind::RustGatedDoctestUnread => "rust_gated_doctest_unread",
+            StaticLimitKind::RustUnownedLiteralReaderUnresolved => {
+                "rust_unowned_literal_reader_unresolved"
+            }
+            StaticLimitKind::TestActivationUnresolved => "test_activation_unresolved",
+            StaticLimitKind::RustComputedArmInput => "rust_computed_arm_input",
+            StaticLimitKind::GoBuildContextUnresolved => "go_build_context_unresolved",
+            StaticLimitKind::GoModuleGraphUnresolved => "go_module_graph_unresolved",
+            StaticLimitKind::GoInterfaceDispatch => "go_interface_dispatch",
+            StaticLimitKind::GoFunctionValue => "go_function_value",
+            StaticLimitKind::GoCgoBoundary => "go_cgo_boundary",
+            StaticLimitKind::GoAssemblyOrLinkname => "go_assembly_or_linkname",
+            StaticLimitKind::GoConcurrencyObserver => "go_concurrency_observer",
+            StaticLimitKind::GoDynamicTableOrSubtest => "go_dynamic_table_or_subtest",
+            StaticLimitKind::GoTestmainGate => "go_testmain_gate",
+            StaticLimitKind::GoExcludedByContext => "go_excluded_by_context",
+            StaticLimitKind::GoTransitiveHelperUnresolved => "go_transitive_helper_unresolved",
+            StaticLimitKind::GoCustomCmpOptions => "go_custom_cmp_options",
+            StaticLimitKind::GoTestVariantAmbiguous => "go_test_variant_ambiguous",
+            StaticLimitKind::GoTestRunnerUnavailable => "go_test_runner_unavailable",
         }
     }
 
@@ -636,8 +937,8 @@ impl StaticLimitKind {
     pub fn describe(&self) -> &'static str {
         match self {
             StaticLimitKind::DynamicDispatch => {
-                "Dynamic dispatch (trait objects or virtual calls) hides which implementation runs, \
-                 so ripr cannot statically resolve whether a test reaches this change."
+                "Dynamic dispatch (the call target is chosen at runtime) hides which implementation \
+                 runs, so ripr cannot statically resolve whether a test reaches this change."
             }
             StaticLimitKind::Metaprogramming => {
                 "Metaprogramming (macros or code generation) produces calls ripr cannot see in the \
@@ -652,7 +953,7 @@ impl StaticLimitKind {
                  exercises the underlying behavior."
             }
             StaticLimitKind::MockedModule => {
-                "A mocked module replaces the real implementation, so a passing test may not \
+                "A related test replaces a module with a mock, so a passing test may not \
                  observe the actual changed behavior."
             }
             StaticLimitKind::OpaqueCustomAssertionHelper => {
@@ -672,7 +973,8 @@ impl StaticLimitKind {
                  reaching path is not resolvable."
             }
             StaticLimitKind::CrossLanguageOracleVisibilityUnresolved => {
-                "This owner is exposed across a language boundary (FFI or binding); whether an \
+                "This owner is exposed across a language boundary (FFI or binding), itself or as \
+                 part of a library only another language can call; whether an \
                  external-language test observes the change is not statically known \u{2014} verify \
                  the external oracle rather than adding a same-language test."
             }
@@ -684,6 +986,11 @@ impl StaticLimitKind {
             StaticLimitKind::RustIntegrationPublicApiPathUnresolved => {
                 "An integration test may reach this change through a crate public API or test-helper \
                  path ripr cannot fully trace. This is a named limitation, not a coverage claim."
+            }
+            StaticLimitKind::RustTraitDispatchUnresolved => {
+                "A trait implementation method may run through formatting, comparison, or other \
+                 generic call syntax without naming the method. ripr does not trace trait dispatch; \
+                 this is a named reach limitation, not a coverage claim."
             }
             StaticLimitKind::RustMacroReachUnresolved => {
                 "A test may reach this change through a Rust macro path ripr cannot expand. The \
@@ -715,15 +1022,17 @@ impl StaticLimitKind {
                  limitation, not a reach, receipt, or coverage claim."
             }
             StaticLimitKind::WrapperErrorBindingUnresolved => {
-                "The changed line converts a callee's error through a boxed wrapper \
-                 (`map_err(Into::into)`), so whether the wrapper faithfully carries the \
-                 callee's error variant is not statically established; ripr cannot credit \
+                "The changed line converts a callee's error into another error (for example \
+                 `map_err(Into::into)` or a `map_err` closure), so which error variant the \
+                 converted error carries is not statically established; ripr cannot credit \
                  a downcast witness to this conversion."
             }
             StaticLimitKind::PythonTransitiveReachUnresolved => {
                 "A Python test may reach this change through another method on the owner's \
-                 class, a bound-method alias, or a protocol entry point that ripr does not \
-                 fully trace. This is a named limitation, not a coverage claim."
+                 class, a bound-method alias, a protocol entry point, a function that holds \
+                 this owner as a value (dispatch table, partial or callback), or a chain of \
+                 callers that ripr does not fully trace. This is a named limitation, not a \
+                 coverage claim."
             }
             StaticLimitKind::RustAssertionContextUnresolved => {
                 "A related Rust test has an `assert_eq!`, but ripr could not read whether it runs \
@@ -737,6 +1046,11 @@ impl StaticLimitKind {
                  the captured records, but ripr does not resolve the logger or match the log \
                  format against the asserted text. ripr does not claim a gap; this is a named \
                  limitation, not a coverage claim."
+            }
+            StaticLimitKind::RustReceiverStateUnresolved => {
+                "A related Rust test calls this method and then compares the object it changes \
+                 with an exact assertion, but ripr does not follow the change through the object. \
+                 ripr does not claim a gap; this is a named limitation, not a coverage claim."
             }
             StaticLimitKind::RustPanicOutcomeUnresolved => {
                 "A related Rust `#[should_panic]` test contains a call to this code and passes \
@@ -777,8 +1091,8 @@ impl StaticLimitKind {
                  this is a named limitation, not a coverage claim."
             }
             StaticLimitKind::RustImplicitCallUnresolved => {
-                "A Rust test names the type of the changed trait-impl method and may run that \
-                 method through an operator, scope exit, loop, index or a method call on a \
+                "A Rust test names the type of the changed trait-impl method, or gets a value of \
+                 that type from a function, and may run that method through an operator, scope exit, loop, index or a method call on a \
                  receiver whose type ripr does not infer (`dyn Trait`, a second impl of the \
                  trait), but ripr does not follow that call to the changed method. ripr does \
                  not claim a gap; this is a named limitation, not a coverage claim."
@@ -837,546 +1151,92 @@ impl StaticLimitKind {
                  cannot tell which side of the boundary a test input lands on. The repair is \
                  withheld; this is a named limitation, not a coverage claim."
             }
+            StaticLimitKind::RustGatedDoctestUnread => {
+                "Doc example not read: the changed Rust function is compiled only under a cfg \
+                 ripr cannot evaluate, and a doc example in the same library is gated by that \
+                 cfg, so ripr did not read the example that may check it. ripr does not claim \
+                 a gap; this is a named limitation, not a coverage claim."
+            }
+            StaticLimitKind::RustUnownedLiteralReaderUnresolved => {
+                "String literal reader not resolved: the change is string-literal text outside \
+                 every function, and the related tests only share its file or a name token. \
+                 ripr does not follow the text to the code that reads it, so it does not claim \
+                 a gap; this is a named limitation, not a coverage claim."
+            }
+            StaticLimitKind::TestActivationUnresolved => {
+                "Test activation not established: a skip or xfail mark, a collection ignore \
+                 entry, a command-line selection or a collection hook controls whether the \
+                 related test runs, so ripr cannot confirm that its assertions run. ripr does \
+                 not claim a gap; this is a named limitation, not a coverage claim."
+            }
+            StaticLimitKind::RustComputedArmInput => {
+                "Arm selection not established: the changed match arm's input is computed inside \
+                 the owner, so ripr cannot tell which arm a test's inputs select. A related \
+                 test already asserts an exact value on the owner's result, so the missing piece \
+                 is the arm selection, not an assertion. This is a named limitation, not a \
+                 coverage claim."
+            }
+            StaticLimitKind::GoBuildContextUnresolved => {
+                "A constrained Go file has no configured build context, so ripr cannot determine \
+                 whether the file participates."
+            }
+            StaticLimitKind::GoModuleGraphUnresolved => {
+                "The Go module or workspace graph is incomplete, so ripr cannot establish the package \
+                 identity or dependency edge."
+            }
+            StaticLimitKind::GoInterfaceDispatch => {
+                "The call uses a Go interface method, and ripr cannot establish which concrete \
+                 implementation it invokes."
+            }
+            StaticLimitKind::GoFunctionValue => {
+                "The call uses a Go function or method value, and ripr cannot establish which \
+                 function body it invokes."
+            }
+            StaticLimitKind::GoCgoBoundary => {
+                "The Go source refers to C through cgo, and ripr cannot trace behavior across that \
+                 boundary."
+            }
+            StaticLimitKind::GoAssemblyOrLinkname => {
+                "The Go path reaches assembly or `go:linkname`, and ripr cannot trace the linked \
+                 implementation."
+            }
+            StaticLimitKind::GoConcurrencyObserver => {
+                "The observation depends on a goroutine or channel, and ripr cannot trace the changed \
+                 value to the observer."
+            }
+            StaticLimitKind::GoDynamicTableOrSubtest => {
+                "The Go table row or subtest cannot be identified statically, so ripr cannot \
+                 establish which case is selected."
+            }
+            StaticLimitKind::GoTestmainGate => {
+                "The package has a non-transparent or unresolved `TestMain` that may skip, filter \
+                 or repeat `m.Run`, so ripr cannot establish how its tests run."
+            }
+            StaticLimitKind::GoExcludedByContext => {
+                "The configured build context excludes the changed Go file, so ripr cannot analyze \
+                 its behavior in that context."
+            }
+            StaticLimitKind::GoTransitiveHelperUnresolved => {
+                "The Go helper or public-API chain exceeds the two-call-edge bound, or traversal \
+                 stops at a cycle or dynamic edge, so ripr cannot establish whether it reaches \
+                 the changed owner."
+            }
+            StaticLimitKind::GoCustomCmpOptions => {
+                "Custom or unresolved go-cmp options, a reachable `Equal` method on a compared or \
+                 nested type, or an unresolved compared type prevent ordinary equality semantics."
+            }
+            StaticLimitKind::GoTestVariantAmbiguous => {
+                "Internal (`package foo`) and external (`package foo_test`) tests in one package \
+                 directory share the selected runtime name, so `-json` events cannot be attributed \
+                 to either variant."
+            }
+            StaticLimitKind::GoTestRunnerUnavailable => {
+                "The selected analysis target has no established compatible test runner or \
+                 execution wrapper, so ripr cannot establish that its tests can run."
+            }
         }
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn all_is_a_gap_free_ordinal_sequence() {
-        // The exhaustive match below forces an ordinal arm for a new variant.
-        // Catches duplicates, gaps and a stale `ALL`. It cannot enumerate the
-        // enum: a variant added to the match but to neither `COUNT` nor `ALL`
-        // is not detected, only forced to be classified here.
-        const COUNT: usize = 5;
-        fn ordinal(language: LanguageId) -> usize {
-            match language {
-                LanguageId::Rust => 0,
-                LanguageId::TypeScript => 1,
-                LanguageId::JavaScript => 2,
-                LanguageId::Python => 3,
-                LanguageId::Perl => 4,
-            }
-        }
-        let ordinals: Vec<usize> = LanguageId::ALL.iter().copied().map(ordinal).collect();
-        assert_eq!(ordinals, (0..COUNT).collect::<Vec<_>>());
-    }
-
-    /// #4323: a lost string-literal continuation left ~18-space runs inside
-    /// this gloss, which rendered as mid-sentence gaps in human and JSON output.
-    #[test]
-    fn wrapper_error_binding_gloss_has_no_whitespace_runs() {
-        let gloss = StaticLimitKind::WrapperErrorBindingUnresolved.describe();
-        assert!(!gloss.contains("  "), "{gloss}");
-        assert!(
-            gloss.contains("boxed wrapper (`map_err(Into::into)`), so"),
-            "{gloss}"
-        );
-    }
-
-    #[test]
-    fn pytest_verify_command_accepts_module_and_legacy_bare_forms() {
-        assert!(is_pytest_verify_command(
-            "python -m pytest tests/test_pricing.py::test_boundary"
-        ));
-        assert!(is_pytest_verify_command("pytest tests/test_pricing.py"));
-        assert!(!is_pytest_verify_command("python -m pytestx tests"));
-        assert!(!is_pytest_verify_command("pytestx tests"));
-        assert!(!is_pytest_verify_command("python -m unittest tests.test_x"));
-        assert!(!is_pytest_verify_command("python -m pytest"));
-    }
-
-    #[test]
-    fn pytest_verify_interpreter_names_path_or_project_venv_python_only() {
-        let node = " -m pytest tests/test_pricing.py::test_boundary";
-        for interpreter in PYTEST_VERIFY_INTERPRETERS {
-            let command = format!("{interpreter}{node}");
-            assert_eq!(pytest_verify_interpreter(&command), Some(interpreter));
-            assert!(is_pytest_verify_command(&command));
-        }
-        for other in [
-            "python3 -m pytest tests",
-            "/usr/bin/python -m pytest tests",
-            "env/bin/python -m pytest tests",
-            ".venv/bin/python -m pytest ",
-            ".venv/bin/python -m unittest tests.test_x",
-            ".venv/bin/pythonx -m pytest tests",
-            "pytest tests",
-        ] {
-            assert_eq!(pytest_verify_interpreter(other), None, "{other}");
-        }
-    }
-
-    #[test]
-    fn language_id_wire_strings_are_stable() {
-        assert_eq!(LanguageId::Rust.as_str(), "rust");
-        assert_eq!(LanguageId::TypeScript.as_str(), "typescript");
-        assert_eq!(LanguageId::JavaScript.as_str(), "javascript");
-        assert_eq!(LanguageId::Python.as_str(), "python");
-        assert_eq!(LanguageId::Perl.as_str(), "perl");
-    }
-
-    #[test]
-    fn unavailable_adapter_recovery_names_the_feature_for_non_perl_languages() {
-        assert_eq!(
-            LanguageId::TypeScript.unavailable_adapter_recovery(),
-            format!(
-                "rebuild ripr with Cargo feature `{}` to analyze TypeScript and JavaScript files",
-                LanguageId::TypeScript.required_feature()
-            )
-        );
-        for language in [LanguageId::JavaScript, LanguageId::Python] {
-            let recovery = language.unavailable_adapter_recovery();
-            assert_eq!(
-                recovery,
-                format!(
-                    "rebuild ripr with Cargo feature `{}` to analyze {} files",
-                    language.required_feature(),
-                    language.as_str()
-                )
-            );
-            assert!(
-                !recovery.contains("perl-ripr-facts"),
-                "only Perl names the external exporter: {recovery}"
-            );
-        }
-        let perl = LanguageId::Perl.unavailable_adapter_recovery();
-        assert!(perl.contains("lang-perl") && perl.contains(PERL_FACT_EXPORTER));
-    }
-
-    #[test]
-    fn language_feature_availability_matches_build() {
-        assert_eq!(LanguageId::Rust.is_available(), cfg!(feature = "lang-rust"));
-        assert_eq!(
-            LanguageId::TypeScript.is_available(),
-            cfg!(feature = "lang-typescript")
-        );
-        assert_eq!(
-            LanguageId::JavaScript.is_available(),
-            cfg!(feature = "lang-typescript")
-        );
-        assert_eq!(
-            LanguageId::Python.is_available(),
-            cfg!(feature = "lang-python")
-        );
-        assert_eq!(LanguageId::Perl.is_available(), cfg!(feature = "lang-perl"));
-        assert_eq!(LanguageId::JavaScript.required_feature(), "lang-typescript");
-        assert_eq!(LanguageId::Python.required_feature(), "lang-python");
-        assert_eq!(LanguageId::Perl.required_feature(), "lang-perl");
-    }
-
-    #[test]
-    fn unavailable_adapter_notice_restates_recovery_owner_only_when_missing() {
-        for language in [
-            LanguageId::Rust,
-            LanguageId::TypeScript,
-            LanguageId::JavaScript,
-            LanguageId::Python,
-            LanguageId::Perl,
-        ] {
-            assert_eq!(
-                language.unavailable_adapter_notice().is_some(),
-                !language.is_available(),
-                "{language:?}"
-            );
-            if let Some(notice) = language.unavailable_adapter_notice() {
-                let recovery = language.unavailable_adapter_recovery();
-                assert_eq!(
-                    notice,
-                    format!("{recovery}."),
-                    "the pilot notice must restate the recovery owner's wording"
-                );
-            }
-        }
-        if !cfg!(feature = "lang-perl") {
-            let perl = LanguageId::Perl.unavailable_adapter_notice();
-            assert!(
-                perl.as_deref().is_some_and(|text| {
-                    text.contains("lang-perl")
-                        && text.contains(PERL_FACT_EXPORTER)
-                        && text.contains("not yet published")
-                }),
-                "the pilot notice must name both Perl prerequisites: {perl:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn enablement_tip_omits_default_rust_when_rust_is_not_detected() {
-        assert_eq!(
-            enablement_tip_languages(&[LanguageId::Rust], false, [LanguageId::TypeScript]),
-            vec![LanguageId::TypeScript]
-        );
-        assert_eq!(
-            format_languages_enabled_toml(&["typescript"]),
-            r#"enabled = ["typescript"]"#
-        );
-    }
-
-    #[test]
-    fn enablement_tip_keeps_rust_when_rust_is_detected() {
-        assert_eq!(
-            enablement_tip_languages(&[LanguageId::Rust], true, [LanguageId::TypeScript]),
-            vec![LanguageId::Rust, LanguageId::TypeScript]
-        );
-        assert_eq!(
-            format_languages_enabled_toml(&["rust", "typescript"]),
-            r#"enabled = ["rust", "typescript"]"#
-        );
-    }
-
-    #[test]
-    fn enablement_tip_keeps_other_enabled_preview_languages_without_inventing_rust() {
-        assert_eq!(
-            enablement_tip_languages(
-                &[LanguageId::Rust, LanguageId::Python],
-                false,
-                [LanguageId::TypeScript]
-            ),
-            vec![LanguageId::Python, LanguageId::TypeScript]
-        );
-        assert_eq!(
-            enablement_tip_languages(
-                &[LanguageId::Rust, LanguageId::Python],
-                true,
-                [LanguageId::TypeScript]
-            ),
-            vec![LanguageId::Rust, LanguageId::Python, LanguageId::TypeScript]
-        );
-    }
-
-    #[test]
-    fn rust_markers_at_sees_cargo_toml_and_rs_and_ignores_nested_only_rust() -> Result<(), String> {
-        let stamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|duration| duration.as_nanos())
-            .unwrap_or(0);
-        let root =
-            std::env::temp_dir().join(format!("ripr-rust-markers-{}-{stamp}", std::process::id()));
-        std::fs::create_dir_all(root.join("src")).map_err(|err| format!("create src: {err}"))?;
-        assert!(
-            !rust_markers_at(&root),
-            "empty root must not look like Rust"
-        );
-        std::fs::write(root.join("src/lib.rs"), "pub fn f() {}\n")
-            .map_err(|err| format!("write lib.rs: {err}"))?;
-        assert!(rust_markers_at(&root), ".rs under src/ is a Rust marker");
-        std::fs::remove_file(root.join("src/lib.rs"))
-            .map_err(|err| format!("remove lib.rs: {err}"))?;
-        std::fs::write(
-            root.join("Cargo.toml"),
-            "[package]\nname = \"x\"\nversion = \"0.1.0\"\n",
-        )
-        .map_err(|err| format!("write Cargo.toml: {err}"))?;
-        assert!(rust_markers_at(&root), "root Cargo.toml is a Rust marker");
-        std::fs::remove_file(root.join("Cargo.toml"))
-            .map_err(|err| format!("remove Cargo.toml: {err}"))?;
-        std::fs::create_dir_all(root.join("rust"))
-            .map_err(|err| format!("create nested rust: {err}"))?;
-        std::fs::write(
-            root.join("rust/Cargo.toml"),
-            "[package]\nname = \"nested\"\nversion = \"0.1.0\"\n",
-        )
-        .map_err(|err| format!("write nested Cargo.toml: {err}"))?;
-        assert!(
-            !rust_markers_at(&root),
-            "nested rust/Cargo.toml is not a root marker"
-        );
-        let _ = std::fs::remove_dir_all(&root);
-        Ok(())
-    }
-
-    #[test]
-    fn language_status_wire_strings_are_stable() {
-        assert_eq!(LanguageStatus::Stable.as_str(), "stable");
-        assert_eq!(LanguageStatus::Preview.as_str(), "preview");
-    }
-
-    #[test]
-    fn owner_kind_wire_strings_are_stable() {
-        assert_eq!(OwnerKind::Function.as_str(), "function");
-        assert_eq!(OwnerKind::Method.as_str(), "method");
-        assert_eq!(OwnerKind::ClassMethod.as_str(), "class_method");
-        assert_eq!(OwnerKind::ArrowFunction.as_str(), "arrow_function");
-        assert_eq!(OwnerKind::Component.as_str(), "component");
-        assert_eq!(OwnerKind::ModuleFunction.as_str(), "module_function");
-    }
-
-    #[test]
-    fn static_limit_kind_wire_strings_are_stable() {
-        assert_eq!(
-            StaticLimitKind::DynamicDispatch.as_str(),
-            "dynamic_dispatch"
-        );
-        assert_eq!(StaticLimitKind::Metaprogramming.as_str(), "metaprogramming");
-        assert_eq!(
-            StaticLimitKind::MissingImportGraph.as_str(),
-            "missing_import_graph"
-        );
-        assert_eq!(
-            StaticLimitKind::DecoratorIndirection.as_str(),
-            "decorator_indirection"
-        );
-        assert_eq!(StaticLimitKind::MockedModule.as_str(), "mocked_module");
-        assert_eq!(
-            StaticLimitKind::UnsupportedSyntax.as_str(),
-            "unsupported_syntax"
-        );
-        assert_eq!(
-            StaticLimitKind::OpaqueCustomAssertionHelper.as_str(),
-            "opaque_custom_assertion_helper"
-        );
-        assert_eq!(
-            StaticLimitKind::PropertyBasedTest.as_str(),
-            "property_based_test"
-        );
-        assert_eq!(
-            StaticLimitKind::UnresolvedPytestFixture.as_str(),
-            "unresolved_pytest_fixture"
-        );
-        assert_eq!(
-            StaticLimitKind::CrossLanguageOracleVisibilityUnresolved.as_str(),
-            "cross_language_oracle_visibility_unresolved"
-        );
-        assert_eq!(
-            StaticLimitKind::RustTransitiveReachUnresolved.as_str(),
-            "rust_transitive_reach_unresolved"
-        );
-        assert_eq!(
-            StaticLimitKind::RustIntegrationPublicApiPathUnresolved.as_str(),
-            "rust_integration_public_api_path_unresolved"
-        );
-        assert_eq!(
-            StaticLimitKind::RustValuePropagationUnresolved.as_str(),
-            "rust_value_propagation_unresolved"
-        );
-        assert_eq!(
-            StaticLimitKind::RustSubprocessBinaryReachUnresolved.as_str(),
-            "rust_subprocess_binary_reach_unresolved"
-        );
-        assert_eq!(
-            StaticLimitKind::WrapperErrorBindingUnresolved.as_str(),
-            "wrapper_error_binding_unresolved"
-        );
-        assert_eq!(
-            StaticLimitKind::RustMacroReachUnresolved.as_str(),
-            "rust_macro_reach_unresolved"
-        );
-        assert_eq!(
-            StaticLimitKind::RustMacroWrappedTestCallUnresolved.as_str(),
-            "rust_macro_wrapped_test_call_unresolved"
-        );
-        assert_eq!(
-            StaticLimitKind::RustMacroWrappedAssertionUnresolved.as_str(),
-            "rust_macro_wrapped_assertion_unresolved"
-        );
-        assert_eq!(
-            StaticLimitKind::PythonTransitiveReachUnresolved.as_str(),
-            "python_transitive_reach_unresolved"
-        );
-        assert_eq!(
-            StaticLimitKind::RustAssertionContextUnresolved.as_str(),
-            "rust_assertion_context_unresolved"
-        );
-        assert_eq!(
-            StaticLimitKind::RustLogCaptureUnresolved.as_str(),
-            "rust_log_capture_unresolved"
-        );
-        assert_eq!(
-            StaticLimitKind::RustPanicOutcomeUnresolved.as_str(),
-            "rust_panic_outcome_unresolved"
-        );
-        assert_eq!(
-            StaticLimitKind::RustDebugAssertionProfileUnresolved.as_str(),
-            "rust_debug_assertion_profile_unresolved"
-        );
-        assert_eq!(
-            StaticLimitKind::RustCallFactBudget.as_str(),
-            "rust_call_fact_budget"
-        );
-        assert_eq!(
-            StaticLimitKind::RustFrameworkOracleUnresolved.as_str(),
-            "rust_framework_oracle_unresolved"
-        );
-        assert_eq!(
-            StaticLimitKind::RustPinnedShapeUnresolved.as_str(),
-            "rust_pinned_shape_unresolved"
-        );
-        assert_eq!(
-            StaticLimitKind::RustImplicitCallUnresolved.as_str(),
-            "rust_implicit_call_unresolved"
-        );
-        assert_eq!(
-            StaticLimitKind::RustIndirectOwnerCallUnresolved.as_str(),
-            "rust_indirect_owner_call_unresolved"
-        );
-        assert_eq!(
-            StaticLimitKind::ProofHarnessNotEvaluated.as_str(),
-            "proof_harness_not_evaluated"
-        );
-        assert_eq!(
-            StaticLimitKind::RustInherentReceiverUnestablished.as_str(),
-            "rust_inherent_receiver_unestablished"
-        );
-        assert_eq!(
-            StaticLimitKind::TypescriptWorkspaceDiscoveryTruncated.as_str(),
-            "typescript_workspace_discovery_truncated"
-        );
-        assert_eq!(
-            StaticLimitKind::TypescriptWorkspaceReadLimited.as_str(),
-            "typescript_workspace_read_limited"
-        );
-        assert_eq!(
-            StaticLimitKind::RustFutureNeverPolled.as_str(),
-            "rust_future_never_polled"
-        );
-        assert_eq!(
-            StaticLimitKind::ActivationBoundaryInputUnresolved.as_str(),
-            "activation_boundary_input_unresolved"
-        );
-    }
-
-    #[test]
-    fn static_limit_kind_describe_is_present_and_distinct() {
-        let kinds = [
-            StaticLimitKind::DynamicDispatch,
-            StaticLimitKind::Metaprogramming,
-            StaticLimitKind::MissingImportGraph,
-            StaticLimitKind::DecoratorIndirection,
-            StaticLimitKind::MockedModule,
-            StaticLimitKind::OpaqueCustomAssertionHelper,
-            StaticLimitKind::PropertyBasedTest,
-            StaticLimitKind::UnresolvedPytestFixture,
-            StaticLimitKind::UnsupportedSyntax,
-            StaticLimitKind::CrossLanguageOracleVisibilityUnresolved,
-            StaticLimitKind::RustTransitiveReachUnresolved,
-            StaticLimitKind::RustIntegrationPublicApiPathUnresolved,
-            StaticLimitKind::RustMacroReachUnresolved,
-            StaticLimitKind::RustMacroWrappedTestCallUnresolved,
-            StaticLimitKind::RustMacroWrappedAssertionUnresolved,
-            StaticLimitKind::RustValuePropagationUnresolved,
-            StaticLimitKind::RustFieldMatchSelectorUnresolved,
-            StaticLimitKind::RustSubprocessBinaryReachUnresolved,
-            StaticLimitKind::WrapperErrorBindingUnresolved,
-            StaticLimitKind::PythonTransitiveReachUnresolved,
-            StaticLimitKind::RustAssertionContextUnresolved,
-            StaticLimitKind::RustLogCaptureUnresolved,
-            StaticLimitKind::RustPanicOutcomeUnresolved,
-            StaticLimitKind::RustDebugAssertionProfileUnresolved,
-            StaticLimitKind::RustCallFactBudget,
-            StaticLimitKind::RustFrameworkOracleUnresolved,
-            StaticLimitKind::RustPinnedShapeUnresolved,
-            StaticLimitKind::RustImplicitCallUnresolved,
-            StaticLimitKind::RustIndirectOwnerCallUnresolved,
-            StaticLimitKind::RustCallerLoopSelectorUnresolved,
-            StaticLimitKind::ProofHarnessNotEvaluated,
-            StaticLimitKind::RustInherentReceiverUnestablished,
-            StaticLimitKind::TypescriptWorkspaceDiscoveryTruncated,
-            StaticLimitKind::TypescriptWorkspaceReadLimited,
-            StaticLimitKind::RustFutureNeverPolled,
-            StaticLimitKind::ActivationBoundaryInputUnresolved,
-        ];
-        // Every variant has a non-empty, distinct explanation. Conservative
-        // static-language vocabulary is enforced repo-wide by
-        // `cargo xtask check-static-language` (which scans this prose too), so it
-        // is not re-checked here with literal forbidden terms.
-        let mut seen = std::collections::HashSet::new();
-        for kind in kinds {
-            let described = kind.describe();
-            assert!(described.len() > 20, "describe too short for {kind:?}");
-            assert!(
-                seen.insert(described),
-                "duplicate describe text for {kind:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn rust_transitive_reach_description_matches_depth_contract() {
-        assert!(
-            StaticLimitKind::RustTransitiveReachUnresolved
-                .describe()
-                .contains("depth greater than 5"),
-            "transitive-reach limitation text must match RIPR-SPEC-0114's depth-5 bound"
-        );
-    }
-
-    #[test]
-    fn python_transitive_reach_description_is_named_limitation_not_coverage() {
-        let described = StaticLimitKind::PythonTransitiveReachUnresolved.describe();
-        assert!(described.contains("may"));
-        assert!(described.contains("named limitation"));
-        assert!(!described.contains("covers"));
-        assert!(!described.contains("tested"));
-    }
-
-    #[test]
-    fn display_names_use_product_casing_and_round_trip_wire_strings() {
-        let pairs: Vec<(&str, &str)> = LanguageId::ALL
-            .into_iter()
-            .map(|language| (language.as_str(), language.display_name()))
-            .collect();
-        assert_eq!(
-            pairs,
-            vec![
-                ("rust", "Rust"),
-                ("typescript", "TypeScript"),
-                ("javascript", "JavaScript"),
-                ("python", "Python"),
-                ("perl", "Perl"),
-            ]
-        );
-        for language in LanguageId::ALL {
-            assert_eq!(
-                LanguageId::display_name_for_wire(language.as_str()),
-                Some(language.display_name())
-            );
-        }
-        assert_eq!(LanguageId::display_name_for_wire("cobol"), None);
-    }
-
-    #[test]
-    fn rust_markers_reach_one_child_directory_and_no_deeper() -> Result<(), String> {
-        let stamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|duration| duration.as_nanos())
-            .unwrap_or(0);
-        let root = std::env::temp_dir().join(format!(
-            "ripr-rust-markers-child-{}-{stamp}",
-            std::process::id()
-        ));
-        std::fs::create_dir_all(root.join("tools/nested"))
-            .map_err(|err| format!("create dirs: {err}"))?;
-        std::fs::write(root.join("tools/nested/deep.rs"), "fn f() {}\n")
-            .map_err(|err| format!("write deep.rs: {err}"))?;
-        let grandchild_only = rust_markers_at(&root);
-        std::fs::write(root.join("tools/build.rs"), "fn main() {}\n")
-            .map_err(|err| format!("write build.rs: {err}"))?;
-        let child = rust_markers_at(&root);
-        let _ = std::fs::remove_dir_all(&root);
-        assert!(!grandchild_only, "a grandchild .rs is not a marker");
-        assert!(child, "a .rs in one child directory is a marker");
-        Ok(())
-    }
-
-    #[test]
-    fn only_a_match_arm_rewrites_the_assertion_context_spelling() {
-        use super::super::ProbeFamily;
-        let kind = StaticLimitKind::RustAssertionContextUnresolved;
-        let match_arm = kind.describe_for_family(&ProbeFamily::MatchArm);
-        assert!(match_arm.contains("`assert!`"));
-        assert!(!match_arm.contains("`assert_eq!`"));
-        assert_eq!(
-            kind.describe_for_family(&ProbeFamily::Predicate),
-            kind.describe()
-        );
-        let other = StaticLimitKind::DynamicDispatch;
-        assert_eq!(
-            other.describe_for_family(&ProbeFamily::MatchArm),
-            other.describe()
-        );
-    }
-}
+mod tests;
