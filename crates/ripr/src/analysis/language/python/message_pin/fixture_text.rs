@@ -74,7 +74,7 @@ pub(in crate::analysis::language::python) fn python_fixture_message_text_gap(
         // A test that takes no fixture builds its receiver itself, so it
         // keeps the reading it had when it reads the text of what it
         // caught in any way.
-        let own_receiver = test.fixture_defs.is_empty() && test.fixtures.is_empty();
+        let own_receiver = test.fixture_defs.is_empty();
         if own_receiver
             && ["raises", "Raises", "except"]
                 .iter()
@@ -237,7 +237,12 @@ fn message_text_only_edit(
             for at in identifier_starts(function, name) {
                 if in_region(base + at) {
                     reads += 1;
-                } else if base + at != usize::from(assign.targets[0].range().start()) {
+                } else if !function[at + name.len()..]
+                    .trim_start_matches(' ')
+                    .strip_prefix('=')
+                    .is_some_and(|rest| !rest.starts_with('='))
+                {
+                    // Anything but another plain assignment of the name.
                     return None;
                 }
             }
