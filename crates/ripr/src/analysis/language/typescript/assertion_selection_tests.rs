@@ -540,6 +540,32 @@ fn tied_kinds_are_read_alike_in_every_candidate_order() -> Result<(), String> {
 
 /// A changed `throw` prefers the error check among equal strengths.
 #[test]
+fn every_oracle_kind_has_its_own_tie_precedence() {
+    use super::assertion_selection::oracle_kind_precedence;
+    let kinds = [
+        OracleKind::ExactValue,
+        OracleKind::WholeObjectEquality,
+        OracleKind::GuardedResultMatch,
+        OracleKind::ExactErrorVariant,
+        OracleKind::Snapshot,
+        OracleKind::MockExpectation,
+        OracleKind::RelationalCheck,
+        OracleKind::BroadError,
+        OracleKind::SmokeOnly,
+        OracleKind::Unknown,
+    ];
+    for family in [None, Some(&ProbeFamily::ErrorPath)] {
+        let mut places: Vec<u8> = kinds
+            .iter()
+            .map(|kind| oracle_kind_precedence(kind, family))
+            .collect();
+        places.sort_unstable();
+        places.dedup();
+        assert_eq!(places.len(), kinds.len(), "{family:?}");
+    }
+}
+
+#[test]
 fn tied_kind_precedence_follows_the_changed_family() {
     use super::assertion_selection::oracle_kind_precedence;
     let broad = OracleKind::BroadError;

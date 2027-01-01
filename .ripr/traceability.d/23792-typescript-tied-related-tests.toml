@@ -7,4 +7,8 @@ tests = [
   "crates/ripr/tests/typescript_tied_related_tests.rs::a_stronger_test_still_outranks_a_weaker_one_under_every_file_name",
   "crates/ripr/src/analysis/language/typescript/assertion_selection_tests.rs::tied_kinds_are_read_alike_in_every_candidate_order",
   "crates/ripr/src/analysis/language/typescript/assertion_selection_tests.rs::tied_kind_precedence_follows_the_changed_family",
+  "crates/ripr/tests/typescript_tied_related_tests.rs::a_same_kind_tie_reads_one_test_whatever_the_names_and_lines_are",
+  "crates/ripr/tests/typescript_tied_related_tests.rs::identical_tests_whose_files_give_different_repairs_offer_none",
+  "crates/ripr/tests/typescript_tied_related_tests.rs::tied_checks_of_a_changed_throw_read_alike_under_every_file_name",
+  "crates/ripr/src/analysis/language/typescript/assertion_selection_tests.rs::every_oracle_kind_has_its_own_tie_precedence",
 ]

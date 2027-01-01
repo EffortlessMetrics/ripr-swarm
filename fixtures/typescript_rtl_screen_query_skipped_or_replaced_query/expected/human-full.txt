@@ -57,8 +57,8 @@ Evidence
   - discriminator weak: TypeScript preview adapter found no strong discriminator; missing proof: `return value == <span>{n > 9 ? "10+" : String(n)}</span>`
   - local flow reaches returned value: return <span>{n > 9 ? "10+" : String(n)}</span>; (line 2)
   - related test src/reassign.test.tsx:5 caps the count uses an unclassified oracle, not graded against this probe: expect(...).toBeInTheDocument(...)
-  - related test src/cond.test.tsx:5 caps the count when asked uses an unclassified oracle, not graded against this probe: expect(...).toBeInTheDocument(...)
   - related test src/template.test.tsx:7 <computed title, line 7> uses an unclassified oracle, not graded against this probe: expect(...).toBeInTheDocument(...)
+  - related test src/cond.test.tsx:5 caps the count when asked uses an unclassified oracle, not graded against this probe: expect(...).toBeInTheDocument(...)
 
 Weakness
   - Related test reaches `Badge` but the strongest extracted oracle is `unknown`; upgrade by adding an exact-value (`toBe` / `toEqual` / `toStrictEqual`) assertion or a `toThrow` form with an exact payload (string, object, or class reference)
