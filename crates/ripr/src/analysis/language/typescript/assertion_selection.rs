@@ -143,18 +143,18 @@ pub(crate) fn row_projection_move(
 pub(super) fn oracle_kind_precedence(kind: &OracleKind, probe_family: Option<&ProbeFamily>) -> u8 {
     let error_path = matches!(probe_family, Some(ProbeFamily::ErrorPath));
     match kind {
-        OracleKind::ExactValue
-        | OracleKind::WholeObjectEquality
-        | OracleKind::GuardedResultMatch => 2,
         OracleKind::ExactErrorVariant if error_path => 0,
         OracleKind::BroadError if error_path => 1,
-        OracleKind::ExactErrorVariant => 3,
-        OracleKind::Snapshot => 4,
-        OracleKind::MockExpectation => 5,
-        OracleKind::RelationalCheck => 6,
-        OracleKind::BroadError => 7,
-        OracleKind::SmokeOnly => 8,
-        OracleKind::Unknown => 9,
+        OracleKind::ExactValue => 2,
+        OracleKind::WholeObjectEquality => 3,
+        OracleKind::GuardedResultMatch => 4,
+        OracleKind::ExactErrorVariant => 5,
+        OracleKind::Snapshot => 6,
+        OracleKind::MockExpectation => 7,
+        OracleKind::RelationalCheck => 8,
+        OracleKind::BroadError => 9,
+        OracleKind::SmokeOnly => 10,
+        OracleKind::Unknown => 11,
     }
 }
 
