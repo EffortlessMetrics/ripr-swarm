@@ -96,3 +96,63 @@ fn a_callee_in_the_arguments_is_a_mention() {
         "is_bulk"
     ));
 }
+
+/// One crate whose `src/lib.rs` is `lib` and whose `src/other.rs` spells
+/// `extern` and `anyhow` without renaming a crate.
+fn indexed(name: &str, lib: &str) -> Result<RustIndex, Box<dyn std::error::Error>> {
+    use std::path::PathBuf;
+
+    let root = std::env::temp_dir().join(format!(
+        "ripr-extern-alias-{name}-{}",
+        crate::testing::unique_temp_suffix()
+    ));
+    std::fs::create_dir_all(root.join("src"))?;
+    std::fs::write(
+        root.join("Cargo.toml"),
+        "[package]\nname='t'\nversion='0.1.0'\nedition='2021'\n[dependencies]\nanyhow='1'\n",
+    )?;
+    std::fs::write(root.join("src/lib.rs"), lib)?;
+    std::fs::write(
+        root.join("src/other.rs"),
+        "extern \"C\" fn hook() {}\npub fn fails() -> anyhow::Error {\n    anyhow::anyhow!(\"no\")\n}\n",
+    )?;
+    let files = ["src/lib.rs", "src/other.rs"].map(PathBuf::from);
+    let index = crate::analysis::facts::build_index(&root, &files);
+    let _ = std::fs::remove_dir_all(&root);
+    Ok(index?)
+}
+
+/// #23783: the whole-index scan for an `extern crate .. as root;` rename
+/// runs once per root for an index, whatever it answers, and a second index
+/// is scanned for itself.
+#[test]
+fn the_alias_scan_runs_once_per_root_and_index() -> Result<(), Box<dyn std::error::Error>> {
+    let scans = || ALIAS_SCANS.with(std::cell::Cell::get);
+
+    let plain = indexed("plain", "mod other;\npub fn lib() {}\n")?;
+    let renamed = indexed(
+        "renamed",
+        "extern crate self as anyhow;\nmod other;\npub fn lib() {}\n",
+    )?;
+    let start = scans();
+    for _ in 0..3 {
+        assert!(!extern_crate_alias_anywhere(&plain, "anyhow"));
+        assert_eq!(
+            extern_crate_alias_anywhere(&plain, "anyhow"),
+            scan_for_extern_crate_alias(&plain, "anyhow"),
+        );
+    }
+    // Three direct scans above, and one kept answer.
+    assert_eq!(scans() - start, 4);
+
+    let start = scans();
+    for _ in 0..3 {
+        assert!(extern_crate_alias_anywhere(&renamed, "anyhow"));
+        assert!(!extern_crate_alias_anywhere(&renamed, "tracing"));
+    }
+    assert_eq!(scans() - start, 2, "one scan for each root asked");
+    // The first index's answer is still its own.
+    assert!(!extern_crate_alias_anywhere(&plain, "anyhow"));
+    assert_eq!(scans() - start, 2);
+    Ok(())
+}

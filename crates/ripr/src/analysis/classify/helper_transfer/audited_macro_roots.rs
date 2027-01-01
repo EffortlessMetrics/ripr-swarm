@@ -91,7 +91,22 @@ pub(super) fn verified_macro_roots(
 /// crate, not only the one that declares it. The scan does not work out
 /// which crate a file belongs to: any such rename in the workspace refuses,
 /// and so does a file past the nesting budget that ripr does not parse.
+///
+/// The answer is one reading of the whole index for a root, so the index
+/// keeps it (#23783): every helper chain through a caller that spells an
+/// audited macro asked again, and each time parsed every file that spells
+/// both `extern` and the root.
 fn extern_crate_alias_anywhere(index: &RustIndex, root: &str) -> bool {
+    index
+        .call_identity_memos
+        .workspace_import_fact(&format!("extern-crate-alias:{root}"), || {
+            scan_for_extern_crate_alias(index, root)
+        })
+}
+
+fn scan_for_extern_crate_alias(index: &RustIndex, root: &str) -> bool {
+    #[cfg(test)]
+    ALIAS_SCANS.with(|scans| scans.set(scans.get() + 1));
     index.files().values().any(|file| {
         let source = &file.source;
         source.contains("extern") && source.contains(root) && {
@@ -113,6 +128,12 @@ fn extern_crate_alias_anywhere(index: &RustIndex, root: &str) -> bool {
                 })
         }
     })
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Whole-index alias scans run on this thread.
+    pub(super) static ALIAS_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// Whether `root::` in `file` may name something other than the extern
