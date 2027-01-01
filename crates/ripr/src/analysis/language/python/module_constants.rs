@@ -1014,6 +1014,11 @@ pub(super) struct PythonTestRebinding {
     /// one may run setup the file defines. Shared by every test of the module.
     #[serde(default)]
     pub(super) helper_names: Arc<Vec<String>>,
+    /// Bare callees each module-level helper `def` may call (#17580 review,
+    /// #22171): credit owner reach through a helper the live `pytest.raises`
+    /// body calls before the first raise.
+    #[serde(default)]
+    pub(super) helper_callees: Arc<std::collections::HashMap<String, Vec<String>>>,
     /// A function the test's file defines outside its tests is named outside
     /// any function body (a hook alias, a decorator argument, a module list),
     /// so it can run without a test naming it (#19567 review). True when the
@@ -1173,6 +1178,7 @@ pub(super) fn python_test_rebinding(
         module_instances: Arc::default(),
         module_subclasses: Arc::default(),
         helper_names: Arc::default(),
+        helper_callees: Arc::default(),
         helpers_wired: false,
         rewritten_names: Arc::default(),
         unenumerable_bindings: false,

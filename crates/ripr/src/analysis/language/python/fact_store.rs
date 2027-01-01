@@ -236,6 +236,8 @@ struct RebindingModuleLists {
     class_constants: Arc<Vec<super::module_constants::PythonClassConstant>>,
     class_constant_overrides: Arc<Vec<(String, String)>>,
     helper_names: Arc<Vec<String>>,
+    #[serde(default)]
+    helper_callees: Arc<std::collections::HashMap<String, Vec<String>>>,
     outside_test_names: Option<Arc<Vec<String>>>,
     #[serde(default)]
     names_outside_read_helpers: Option<Arc<Vec<String>>>,
@@ -356,6 +358,7 @@ impl StoredFacts {
                 class_constants: std::mem::take(&mut rebinding.class_constants),
                 class_constant_overrides: std::mem::take(&mut rebinding.class_constant_overrides),
                 helper_names: std::mem::take(&mut rebinding.helper_names),
+                helper_callees: std::mem::take(&mut rebinding.helper_callees),
                 outside_test_names: std::mem::take(&mut rebinding.outside_test_names),
                 names_outside_read_helpers: std::mem::take(
                     &mut rebinding.names_outside_read_helpers,
@@ -492,6 +495,7 @@ impl StoredFacts {
                 class_constants,
                 class_constant_overrides,
                 helper_names,
+                helper_callees,
                 outside_test_names,
                 names_outside_read_helpers,
                 names_outside_called_helpers,
@@ -510,6 +514,7 @@ impl StoredFacts {
             rebinding.class_constants = class_constants;
             rebinding.class_constant_overrides = class_constant_overrides;
             rebinding.helper_names = helper_names;
+            rebinding.helper_callees = helper_callees;
             rebinding.outside_test_names = outside_test_names;
             rebinding.names_outside_read_helpers = names_outside_read_helpers;
             rebinding.names_outside_called_helpers = names_outside_called_helpers;

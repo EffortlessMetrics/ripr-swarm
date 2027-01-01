@@ -1599,6 +1599,8 @@ fn classify_change_for_owner_inner<'a>(
             line_text,
             old_line_text,
             membership_pins: &membership_pins,
+            owner_source,
+            changed_line: line,
         },
     );
     // The credit retains the original assertion and its parsed context;
@@ -4349,6 +4351,8 @@ fn classify_change_for_owner_inner<'a>(
                 line_text,
                 old_line_text,
                 membership_pins: &membership_pins,
+                owner_source,
+                changed_line: line,
             },
         );
         let reason = strength_only.alignment_reason;

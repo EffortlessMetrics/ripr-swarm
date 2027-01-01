@@ -441,49 +441,6 @@ fn with_item_credit(item: &ast::WithItem, source: &SourceText<'_>) -> WithBodyCr
     credit
 }
 
-/// A statement that cannot raise: `pass`, or binding a literal to plain names.
-/// A subscript or attribute target (`d[5] = 1`) and a name value (`x = y`) can
-/// raise, so neither counts.
-fn statement_cannot_raise(stmt: &Stmt) -> bool {
-    let literal = |value: &Expr| matches!(value, Expr::Constant(_));
-    match stmt {
-        Stmt::Pass(_) => true,
-        Stmt::Assign(assign) => {
-            assign
-                .targets
-                .iter()
-                .all(|target| matches!(target, Expr::Name(_)))
-                && literal(assign.value.as_ref())
-        }
-        Stmt::AnnAssign(assign) => {
-            matches!(assign.target.as_ref(), Expr::Name(_))
-                && assign.value.as_deref().is_some_and(literal)
-        }
-        _ => false,
-    }
-}
-
-/// A statement whose body runs further statements. When one of these is the
-/// first that can raise, which of its nested statements run before the raise
-/// is unknown, so none of its assertions are read.
-fn statement_is_compound(stmt: &Stmt) -> bool {
-    matches!(
-        stmt,
-        Stmt::If(_)
-            | Stmt::For(_)
-            | Stmt::AsyncFor(_)
-            | Stmt::While(_)
-            | Stmt::Try(_)
-            | Stmt::TryStar(_)
-            | Stmt::With(_)
-            | Stmt::AsyncWith(_)
-            | Stmt::Match(_)
-            | Stmt::FunctionDef(_)
-            | Stmt::AsyncFunctionDef(_)
-            | Stmt::ClassDef(_)
-    )
-}
-
 fn collect_with_body_assertions(
     items: &[ast::WithItem],
     body: &[Stmt],
@@ -500,17 +457,7 @@ fn collect_with_body_assertions(
     let body = match credit {
         WithBodyCredit::Swallowed => return,
         WithBodyCredit::UntilFirstRaise => {
-            let end = body
-                .iter()
-                .position(|stmt| !statement_cannot_raise(stmt))
-                .map_or(body.len(), |at| {
-                    if statement_is_compound(&body[at]) {
-                        at
-                    } else {
-                        at + 1
-                    }
-                });
-            &body[..end]
+            super::exception_body_live::live_body_prefix_for_assertions(body)
         }
         WithBodyCredit::Unknown | WithBodyCredit::Full => body,
     };

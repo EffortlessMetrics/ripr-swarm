@@ -1209,6 +1209,8 @@ fn extract_source_facts_with(
             .flatten()
             .map(std::sync::Arc::new);
         let helper_names = std::sync::Arc::new(super::admission::module_helper_names(&module.body));
+        let helper_callees =
+            std::sync::Arc::new(super::admission::module_helper_callees(&module.body));
         let helpers_wired = super::admission::module_helpers_wired(source, &module.body);
         let route_clients = std::sync::Arc::new(super::route_client::module_route_clients(
             source,
@@ -1220,6 +1222,7 @@ fn extract_source_facts_with(
             test.constant_rebinding.import_parts = import_parts.clone();
             test.constant_rebinding.module_route_clients = route_clients.clone();
             test.constant_rebinding.helper_names = helper_names.clone();
+            test.constant_rebinding.helper_callees = helper_callees.clone();
             test.constant_rebinding.helpers_wired |= helpers_wired;
             test.constant_rebinding.implicit_reach |= setup_reach;
             test.constant_rebinding.setup_reach |= setup_reach;

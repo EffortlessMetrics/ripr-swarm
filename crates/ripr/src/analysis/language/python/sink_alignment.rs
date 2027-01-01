@@ -3,6 +3,7 @@ use super::coarse_projection::{EditShape, owner_call_only_in_coarse_projection};
 use super::effect_alignment::{
     ChangedEffect, EffectReads, calls_owner_through_module, expected_computed_through_owner,
 };
+use super::exception_variant::expected_classes;
 use super::message_pin::membership::MembershipPin;
 use super::method_result_local::{
     assertion_runs_after_bind, oracle_reads_result_local, whole_list_literal_body,
@@ -11,10 +12,10 @@ use super::owners_tests::collect_imports_from_statements;
 use super::probe_shape::classify_probe_shape;
 use super::related_tests::TestLookup;
 use super::related_tests::{
-    exception_body_calls, exception_body_observes_token, oracle_operand_calls,
-    oracle_operand_name_count, oracle_operand_names, oracle_operand_protocol_entry,
-    owner_class_locals, owner_method_bound_locals, owner_method_result_locals,
-    owner_module_callees, owner_result_locals, setup_bound_receivers,
+    exception_body_observes_token_reachable, oracle_operand_calls, oracle_operand_name_count,
+    oracle_operand_names, oracle_operand_protocol_entry, owner_class_locals,
+    owner_method_bound_locals, owner_method_result_locals, owner_module_callees,
+    owner_result_locals, setup_bound_receivers,
 };
 use super::source_facts::parse_module_result;
 use super::wrapped_call::owner_call_only_inside_opaque_wrapper;
@@ -1196,6 +1197,9 @@ pub(super) struct SinkAlignmentChange<'a> {
     pub(super) line_text: &'a str,
     pub(super) old_line_text: Option<&'a str>,
     pub(super) membership_pins: &'a [MembershipPin],
+    /// Owner source and changed-line number for raises-body live prefix (#22171).
+    pub(super) owner_source: Option<&'a str>,
+    pub(super) changed_line: usize,
 }
 
 /// Per-finding state that does not depend on the related rows: the test index
@@ -1303,6 +1307,8 @@ pub(super) fn classify_sink_alignment_with_old(
             line_text,
             old_line_text,
             membership_pins: &[],
+            owner_source: None,
+            changed_line: 0,
         },
     )
 }
@@ -1327,6 +1333,8 @@ pub(in crate::analysis::language::python) fn row_sink_alignments_prepared(
             line_text,
             old_line_text,
             membership_pins: &[],
+            owner_source: None,
+            changed_line: 0,
         },
     )
     .1
@@ -1622,6 +1630,8 @@ pub(super) fn sink_alignment_and_rows(
         line_text,
         old_line_text,
         membership_pins,
+        owner_source: change_owner_source,
+        changed_line,
     } = change;
     let ChangedLineFacts {
         equality_blind,
@@ -1955,12 +1965,12 @@ pub(super) fn sink_alignment_and_rows(
     let observes_body_scoped = |unit: &AlignmentUnit<'_>, group: &[String]| -> bool {
         if exception_body_scoped(unit) {
             group.iter().any(|token| {
-                exception_body_observes_token(
+                exception_body_observes_token_reachable(
                     &unit.text,
                     &unit.reported,
                     unit.exception_body_end,
                     token,
-                )
+                ) == Some(true)
             })
         } else {
             observes(unit, group)
@@ -2006,14 +2016,15 @@ pub(super) fn sink_alignment_and_rows(
         |unit: &AlignmentUnit<'_>, group: &[String]| -> bool {
             if exception_body_scoped(unit) {
                 group.iter().any(|token| {
-                    exception_body_observes_token(
+                    exception_body_observes_token_reachable(
                         &unit.text,
                         &unit.reported,
                         unit.exception_body_end,
                         token,
-                    ) && !unit
-                        .test
-                        .is_some_and(|test| function_scope_stand_in(test, token, owner))
+                    ) == Some(true)
+                        && !unit
+                            .test
+                            .is_some_and(|test| function_scope_stand_in(test, token, owner))
                 })
             } else {
                 observes_imported_owner(unit, group)
@@ -2149,13 +2160,26 @@ pub(super) fn sink_alignment_and_rows(
                 // it observes is the one its `with` body (or rule 13
                 // callable) makes (RIPR-SPEC-0238 rule 4).
                 let raised_in_body = |callee: &String| {
-                    matches!(unit.kind, OracleKind::ExactErrorVariant)
-                        && exception_body_calls(
-                            &unit.text,
-                            &unit.reported,
-                            unit.exception_body_end,
+                    if !matches!(unit.kind, OracleKind::ExactErrorVariant) {
+                        return false;
+                    }
+                    let credit_term = change_owner_source.and_then(|source| {
+                        super::exception_body_live::OwnerRunRaisesTerminator::read(
+                            owner,
+                            source,
+                            changed_line,
                             callee,
+                            expected_classes(&unit.reported).unwrap_or_default(),
                         )
+                    });
+                    super::exception_body_live::exception_body_calls_reachable_with_helpers(
+                        &unit.text,
+                        &unit.reported,
+                        unit.exception_body_end,
+                        callee,
+                        Some(&test.constant_rebinding.helper_callees),
+                        credit_term.as_ref(),
+                    ) == Some(true)
                 };
                 callees.iter().any(|callee| {
                     oracle_operand_calls(&unit.text, callee) || raised_in_body(callee)

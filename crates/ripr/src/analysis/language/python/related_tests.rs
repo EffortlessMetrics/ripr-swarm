@@ -5123,6 +5123,8 @@ pub(super) fn oracle_operand_calls(text: &str, callee: &str) -> bool {
 /// A rule 14 comparison joined after the body (`assert str(exc.value) ==
 /// ...`) runs after the `with`, when the error was already raised, so an
 /// owner call there is not the call that raises and is not read.
+pub(super) use super::exception_body_live::exception_body_observes_token_reachable;
+
 pub(super) fn exception_body_calls(
     gate_text: &str,
     item_text: &str,
@@ -5192,7 +5194,7 @@ pub(super) fn exception_body<'a>(
 /// so nothing in it runs as the body runs. A line that only spells `def ` or
 /// `class ` inside a string or docstring defines nothing (#14754 review), so
 /// it is read only where code is visible.
-fn exception_body_defers(body: &str) -> bool {
+pub(super) fn exception_body_defers(body: &str) -> bool {
     let visible = |idx: usize| !python_text_hides_code(body, idx);
     let mut offset = 0usize;
     let defers_by_keyword = body.split_inclusive('\n').any(|line| {

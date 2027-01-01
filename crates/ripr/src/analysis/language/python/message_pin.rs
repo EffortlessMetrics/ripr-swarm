@@ -99,7 +99,7 @@ pub(super) mod argument_raise;
 pub(super) mod local_read;
 pub(super) mod membership;
 pub(super) mod other_raise;
-mod owner_run;
+pub(super) mod owner_run;
 mod several_arguments;
 
 /// Why a message-only change to a `raise` is not discriminated.

@@ -454,6 +454,9 @@ mod effect_order_tests;
 mod environment_default;
 #[cfg(test)]
 mod exception_body_call_tests;
+mod exception_body_live;
+#[cfg(test)]
+mod exception_body_live_tests;
 mod exception_variant;
 #[cfg(test)]
 mod exception_variant_tests;

@@ -2580,6 +2580,70 @@ fn has_runner_called_method(statements: &[Stmt]) -> bool {
 /// constants), and `for` targets, read into
 /// compound blocks (`if`, `try`, `with`, loops, `match`) too. A `test*` function is a test,
 /// not a helper, and is left out. Sorted and unique.
+/// Bare names each module-level helper `def` may call in its body. Used when
+/// a truncating `pytest.raises` body reaches the owner only through such a
+/// helper (#17580 review, #22171).
+pub(super) fn module_helper_callees(
+    statements: &[Stmt],
+) -> std::collections::HashMap<String, Vec<String>> {
+    use super::exception_body_live::live_body_prefix;
+    use super::module_constants::visit_exprs_in_statements;
+    use std::collections::{BTreeSet, HashMap};
+    let helpers: BTreeSet<String> = module_helper_names(statements).into_iter().collect();
+    let mut callees_of = |body: &[Stmt]| {
+        let mut callees = BTreeSet::new();
+        visit_exprs_in_statements(live_body_prefix(body), &mut |expr| {
+            let Expr::Call(call) = expr else {
+                return;
+            };
+            match call.func.as_ref() {
+                Expr::Name(name) => {
+                    callees.insert(name.id.to_string());
+                }
+                Expr::Attribute(attribute) => {
+                    callees.insert(attribute.attr.to_string());
+                }
+                _ => {}
+            }
+        });
+        callees.into_iter().collect::<Vec<_>>()
+    };
+    let mut out = HashMap::new();
+    fn walk(
+        statements: &[Stmt],
+        helpers: &BTreeSet<String>,
+        callees_of: &mut impl FnMut(&[Stmt]) -> Vec<String>,
+        out: &mut HashMap<String, Vec<String>>,
+    ) {
+        for statement in statements {
+            match statement {
+                Stmt::FunctionDef(function) if helpers.contains(function.name.as_str()) => {
+                    out.insert(function.name.to_string(), callees_of(&function.body));
+                }
+                Stmt::ClassDef(class) => {
+                    for stmt in &class.body {
+                        match stmt {
+                            Stmt::FunctionDef(function)
+                                if !function.name.as_str().starts_with("test") =>
+                            {
+                                out.insert(
+                                    format!("self.{}", function.name),
+                                    callees_of(&function.body),
+                                );
+                            }
+                            _ => {}
+                        }
+                    }
+                    walk(&class.body, helpers, callees_of, out);
+                }
+                _ => {}
+            }
+        }
+    }
+    walk(statements, &helpers, &mut callees_of, &mut out);
+    out
+}
+
 pub(super) fn module_helper_names(statements: &[Stmt]) -> Vec<String> {
     // A constant, or a container whose elements are all constants
     // (`CASES = [("gold", 10)]`), cannot hold a callable.
