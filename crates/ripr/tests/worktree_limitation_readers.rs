@@ -586,3 +586,190 @@ fn calibrated_gate_blocks_when_the_guidance_was_not_read_from_the_head_commit() 
     );
     Ok(())
 }
+
+/// One `gate check` on the fixture: exit code, stderr, and the decision.
+fn gate_check(root: &Path) -> Result<(Option<i32>, String, Value), String> {
+    let output = run(
+        root,
+        &[
+            "gate",
+            "check",
+            "--base",
+            "HEAD~1",
+            "--mode",
+            "acknowledgeable",
+        ],
+    )?;
+    Ok((
+        output.status.code(),
+        String::from_utf8_lossy(&output.stderr).into_owned(),
+        read_json(&root.join(GATE_JSON))?,
+    ))
+}
+
+/// #20354: a Rust source file Git does not track is read as evidence like any
+/// other file on disk, so a tree that holds one is not the head commit even
+/// when every tracked file matches. Before, the comparison looked at tracked
+/// files only and an untracked test could turn a blocked commit into `pass`
+/// with no warning. A gitignored source file is read the same way. A file that
+/// is not Rust source (notes, data, a Python script) changes nothing.
+#[test]
+fn an_untracked_source_file_is_not_the_head_commit() -> Result<(), String> {
+    let fixture = build_changed_repo("untracked-source")?;
+    let root = &fixture.0;
+    let says_differs = |decision: &Value| {
+        strings(decision, "/warnings")
+            .iter()
+            .any(|warning| warning.starts_with(DIFFERS))
+    };
+
+    let (control_exit, control_stderr, control) = gate_check(root)?;
+    require(
+        control_exit == Some(3) && !says_differs(&control) && !control_stderr.contains(DIFFERS),
+        || format!("control: exit {control_exit:?}\n{control_stderr}\n{control:#}"),
+    )?;
+
+    std::fs::write(root.join("NOTES.md"), "scratch notes\n")
+        .map_err(|error| format!("write NOTES.md: {error}"))?;
+    std::fs::write(root.join("data.json"), "{}\n")
+        .map_err(|error| format!("write data.json: {error}"))?;
+    let (exit, stderr, decision) = gate_check(root)?;
+    require(
+        exit == Some(3) && !says_differs(&decision) && !stderr.contains(DIFFERS),
+        || format!("untracked notes and data: exit {exit:?}\n{stderr}\n{decision:#}"),
+    )?;
+
+    let extra = "#[test]\nfn extra() {\n    assert_eq!(1 + 1, 2);\n}\n";
+    std::fs::write(root.join("tests/extra.rs"), extra)
+        .map_err(|error| format!("write tests/extra.rs: {error}"))?;
+    let (exit, stderr, decision) = gate_check(root)?;
+    require(
+        says_differs(&decision)
+            && decision["status"] != "pass"
+            && stderr.contains("untracked files")
+            && stderr.contains("`tests/extra.rs`"),
+        || format!("untracked test: exit {exit:?}\n{stderr}\n{decision:#}"),
+    )?;
+    let comments = read_json(&root.join(COMMENTS_JSON))?;
+    require(
+        receipt_categories(&comments).contains(&DIFFERS.to_string())
+            && comments["run_receipt"]["reusable_cache_identity"].is_null(),
+        || format!("receipt: {:#}", comments["run_receipt"]),
+    )?;
+
+    // One line of stderr per warning: a line break in a file name is spelled
+    // out, so its tail cannot print as a line of its own.
+    #[cfg(unix)]
+    {
+        let forged = root.join("tests/a\nripr: forged.rs");
+        std::fs::write(&forged, extra).map_err(|error| format!("write forged name: {error}"))?;
+        let (_, stderr, _) = gate_check(root)?;
+        require(
+            stderr.contains("tests/a\\u{0a}ripr: forged.rs")
+                && !stderr.lines().any(|line| line.starts_with("ripr: forged")),
+            || format!("file name with a line break:\n{stderr}"),
+        )?;
+        std::fs::remove_file(&forged).map_err(|error| format!("remove forged name: {error}"))?;
+    }
+    std::fs::remove_file(root.join("tests/extra.rs"))
+        .map_err(|error| format!("remove tests/extra.rs: {error}"))?;
+
+    // A file this run does not read is not evidence. The fixture enables Rust
+    // only, so an untracked Python script leaves the blocked commit blocked
+    // with no warning, as does a lock link that points nowhere.
+    std::fs::create_dir_all(root.join("scripts"))
+        .map_err(|error| format!("create scripts: {error}"))?;
+    std::fs::write(root.join("scripts/tool.py"), "print('x')\n")
+        .map_err(|error| format!("write scripts/tool.py: {error}"))?;
+    #[cfg(unix)]
+    std::os::unix::fs::symlink("nobody@nowhere.1", root.join("src/.#lib.rs"))
+        .map_err(|error| format!("write lock link: {error}"))?;
+    let (exit, stderr, decision) = gate_check(root)?;
+    require(
+        exit == Some(3) && !says_differs(&decision) && !stderr.contains(DIFFERS),
+        || format!("files the run does not read: exit {exit:?}\n{stderr}\n{decision:#}"),
+    )?;
+    #[cfg(unix)]
+    std::fs::remove_file(root.join("src/.#lib.rs"))
+        .map_err(|error| format!("remove lock link: {error}"))?;
+
+    // Gitignored source. The walk skips a whole ignored directory, so a file
+    // there is not read and not named. An ignore rule for single files does
+    // not stop the walk, so such a file is read and named, also in a folder
+    // with a dependency-like name.
+    std::fs::write(
+        root.join(".gitignore"),
+        "target/\nlocal/\nscripts/\n*_local.rs\n",
+    )
+    .map_err(|error| format!("write .gitignore: {error}"))?;
+    fixture_git_ok(root, &["add", ".gitignore"]).map_err(|error| format!("git add: {error}"))?;
+    commit(root, "ignore local")?;
+    std::fs::create_dir_all(root.join("local"))
+        .map_err(|error| format!("create local: {error}"))?;
+    std::fs::write(root.join("local/extra.rs"), extra)
+        .map_err(|error| format!("write local/extra.rs: {error}"))?;
+    let (exit, stderr, decision) = gate_check(root)?;
+    require(
+        !says_differs(&decision) && !stderr.contains(DIFFERS),
+        || format!("ignored directory: exit {exit:?}\n{stderr}\n{decision:#}"),
+    )?;
+    std::fs::create_dir_all(root.join("tests/vendor"))
+        .map_err(|error| format!("create tests/vendor: {error}"))?;
+    std::fs::write(root.join("tests/vendor/extra_local.rs"), extra)
+        .map_err(|error| format!("write tests/vendor/extra_local.rs: {error}"))?;
+    let (exit, stderr, decision) = gate_check(root)?;
+    require(
+        says_differs(&decision)
+            && decision["status"] != "pass"
+            && stderr.contains("`tests/vendor/extra_local.rs`")
+            && !stderr.contains("local/extra.rs`,"),
+        || format!("gitignored source file: exit {exit:?}\n{stderr}\n{decision:#}"),
+    )?;
+    std::fs::remove_file(root.join("tests/vendor/extra_local.rs"))
+        .map_err(|error| format!("remove tests/vendor/extra_local.rs: {error}"))?;
+
+    // A workspace member that is an untracked checkout of its own. Git lists
+    // it as one directory, and the walk reads its files, so they are named.
+    let manifest = root.join("Cargo.toml");
+    let mut text =
+        std::fs::read_to_string(&manifest).map_err(|error| format!("read Cargo.toml: {error}"))?;
+    text.push_str("\n[workspace]\nmembers = [\"helper\"]\n");
+    std::fs::write(&manifest, text).map_err(|error| format!("write Cargo.toml: {error}"))?;
+    fixture_git_ok(root, &["add", "Cargo.toml"]).map_err(|error| format!("git add: {error}"))?;
+    commit(root, "declare helper member")?;
+    let helper = root.join("helper");
+    std::fs::create_dir_all(helper.join("tests"))
+        .map_err(|error| format!("create helper: {error}"))?;
+    std::fs::create_dir_all(helper.join("src"))
+        .map_err(|error| format!("create helper/src: {error}"))?;
+    std::fs::write(
+        helper.join("Cargo.toml"),
+        "[package]\nname = \"helper\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    )
+    .map_err(|error| format!("write helper/Cargo.toml: {error}"))?;
+    std::fs::write(helper.join("src/lib.rs"), "")
+        .map_err(|error| format!("write helper/src/lib.rs: {error}"))?;
+    std::fs::write(helper.join("tests/extra.rs"), extra)
+        .map_err(|error| format!("write helper/tests/extra.rs: {error}"))?;
+    fixture_git_ok(&helper, &["init"]).map_err(|error| format!("git init helper: {error}"))?;
+    let (exit, stderr, decision) = gate_check(root)?;
+    require(
+        says_differs(&decision) && stderr.contains("`helper/tests/extra.rs`"),
+        || format!("untracked member checkout: exit {exit:?}\n{stderr}\n{decision:#}"),
+    )?;
+
+    // A configuration that leaves Rust out of `[languages]` does not stop
+    // review guidance reading Rust evidence, so the files are still named.
+    std::fs::write(
+        root.join("ripr.toml"),
+        "[languages]\nenabled = [\"python\"]\n",
+    )
+    .map_err(|error| format!("write ripr.toml: {error}"))?;
+    fixture_git_ok(root, &["add", "ripr.toml"]).map_err(|error| format!("git add: {error}"))?;
+    commit(root, "python only")?;
+    let (exit, stderr, decision) = gate_check(root)?;
+    require(
+        says_differs(&decision) && stderr.contains("`helper/tests/extra.rs`"),
+        || format!("Rust not enabled: exit {exit:?}\n{stderr}\n{decision:#}"),
+    )
+}

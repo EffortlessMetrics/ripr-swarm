@@ -532,6 +532,31 @@ fn disclose_worktree_head_state(
                 receipt.worktree_head_repair_route()
             ))
         }
+        analysis::WorktreeCommitMatch::UntrackedEvidence { files, total } => {
+            let mut named = files
+                .iter()
+                // One stderr line and one receipt sentence: a line break in a
+                // file name must not start a line that reads as ripr output.
+                .map(|file| {
+                    let shown = output::path::human_path(Path::new(file));
+                    format!("`{}`", crate::terminal_text::single_line(&shown))
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            if total > files.len() {
+                named.push_str(&format!(" and {} more", total - files.len()));
+            }
+            receipt.worktree_has_untracked_evidence(&named);
+            Some(format!(
+                "{}: the working tree holds untracked files that --head ({}) does not: {named}. \
+                 The diff is the committed range, but the evidence was read from the working \
+                 tree, untracked files included, so this guidance does not describe that \
+                 commit. Next step: {}",
+                output::review_comments_receipt::WORKTREE_DIFFERS_FROM_HEAD_LIMITATION_CATEGORY,
+                receipt.head_sha,
+                receipt.untracked_evidence_repair_route(&named)
+            ))
+        }
         analysis::WorktreeCommitMatch::Unverified(reason) => {
             receipt.worktree_head_unverified(&reason);
             Some(format!(
