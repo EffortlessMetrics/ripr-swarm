@@ -10,8 +10,11 @@ Issue: #23526
 the error of the later `if n > 100` guard from `E::TooBig` to `E::Negative`.
 The test checks the call that enters the changed guard only loosely,
 `assert!(check(200).is_err())`, and pins the variant on another call,
-`assert!(matches!(check(-1), Err(E::Negative)))`, whose literal argument
-takes the earlier return.
+`let got = check(-1); assert!(matches!(got, Err(E::Negative)))`, whose
+literal argument takes the earlier return. (The same pin written in place,
+`matches!(check(-1), ..)`, is withheld on `main` by the shared-error rule of
+#22314; the bound form was not, and `crates/ripr/tests/rust_tail_after_earlier_exit.rs`
+covers both.)
 
 Executed separately with `cargo test` (not a claim of this analysis): the
 test passes on the tree before the edit and on the tree after it.

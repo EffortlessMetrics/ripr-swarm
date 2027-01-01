@@ -42,13 +42,13 @@
         "discriminate": {"state":"weak","confidence":"medium","summary":"Discriminator unconfirmed: the related assertion's call leaves the changed function through an earlier return or another branch before this line runs, so the value it pins does not come from the changed line (observation_unverified)"}
        },
       "evidence_stages": [
-        {"stage":"reach","state":"yes","confidence":"medium"},
+        {"stage":"reach","state":"yes","confidence":"medium","tests":[{"role":"establishing","related_test_index":0},{"role":"establishing","related_test_index":1}]},
         {"stage":"infect","state":"yes","confidence":"medium"},
         {"stage":"propagate","state":"yes","confidence":"high"},
         {"stage":"observe","state":"yes","confidence":"medium"},
         {"stage":"discriminate","state":"weak","confidence":"medium"}
       ],
-      "evidence_path": ["reach yes: Related tests appear to reach check: rejects_out_of_range", "infection yes: Reachable tests can plausibly activate this changed behavior", "propagation yes: Complete propagation witness reaches error variant: Result::Err(E::Negative)", "observation yes: A related test observes a value or effect near the changed behavior", "discriminator weak: Discriminator unconfirmed: the related assertion's call leaves the changed function through an earlier return or another branch before this line runs, so the value it pins does not come from the changed line (observation_unverified)", "local flow reaches error variant: Result::Err(E::Negative) (line 12)", "related test tests/t.rs:4 rejects_out_of_range uses weak broad error oracle: assert!(check(200).is_err());", "related test tests/t.rs:4 rejects_out_of_range uses strong exact error variant oracle: assert!(matches!(check(-1), Err(E::Negative)));", "source function argument value n = 200 at line 5", "source enum variant value E::Negative at line 6", "source function argument value n = -1 at line 6"],
+      "evidence_path": ["reach yes: Related tests appear to reach check: rejects_out_of_range", "infection yes: Reachable tests can plausibly activate this changed behavior", "propagation yes: Complete propagation witness reaches error variant: Result::Err(E::Negative)", "observation yes: A related test observes a value or effect near the changed behavior", "discriminator weak: Discriminator unconfirmed: the related assertion's call leaves the changed function through an earlier return or another branch before this line runs, so the value it pins does not come from the changed line (observation_unverified)", "local flow reaches error variant: Result::Err(E::Negative) (line 12)", "related test tests/t.rs:4 rejects_out_of_range uses weak broad error oracle: assert!(check(200).is_err());", "related test tests/t.rs:4 rejects_out_of_range uses strong exact error variant oracle: assert!(matches!(got, Err(E::Negative)));", "source function argument value n = 200 at line 5", "source function argument value n = -1 at line 6", "source enum variant value E::Negative at line 7"],
       "flow_sinks": [
         {"kind":"error_variant","text":"Result::Err(E::Negative)","line":12}
       ],
@@ -56,7 +56,8 @@
       "missing": ["No exact error variant discriminator was detected"],
       "assertion_texts": {
         "5": "assert!(check(200).is_err());",
-        "6": "assert!(matches!(check(-1), Err(E::Negative)));"
+        "6": "let got = check(-1);",
+        "7": "assert!(matches!(got, Err(E::Negative)));"
       },
       "activation": {
         "observed_values": [
@@ -67,13 +68,13 @@
           },
           {
             "line": 6,
-            "value": "E::Negative",
-            "context": "enum_variant"
-          },
-          {
-            "line": 6,
             "value": "n = -1",
             "context": "function_argument"
+          },
+          {
+            "line": 7,
+            "value": "E::Negative",
+            "context": "enum_variant"
           }
         ],
         "missing_discriminators": [
@@ -87,13 +88,13 @@
         },
         {
           "line": 6,
-          "value": "E::Negative",
-          "context": "enum_variant"
-        },
-        {
-          "line": 6,
           "value": "n = -1",
           "context": "function_argument"
+        },
+        {
+          "line": 7,
+          "value": "E::Negative",
+          "context": "enum_variant"
         }
       ],
       "missing_discriminators": [
@@ -118,7 +119,7 @@
           "line": 4,
           "oracle_strength": "strong",
           "oracle_kind": "exact_error_variant",
-          "oracle": "assert!(matches!(check(-1), Err(E::Negative)));",
+          "oracle": "assert!(matches!(got, Err(E::Negative)));",
           "relation_reason": "direct_owner_call",
           "relation_confidence": "high",
           "miss": "observation_unconfirmed",
@@ -166,13 +167,13 @@
         "discriminate": {"state":"weak","confidence":"medium","summary":"Discriminator unconfirmed: the related assertion's call leaves the changed function through an earlier return or another branch before this line runs, so the value it pins does not come from the changed line (observation_unverified)"}
        },
       "evidence_stages": [
-        {"stage":"reach","state":"yes","confidence":"medium"},
+        {"stage":"reach","state":"yes","confidence":"medium","tests":[{"role":"establishing","related_test_index":0}]},
         {"stage":"infect","state":"yes","confidence":"medium"},
         {"stage":"propagate","state":"yes","confidence":"high"},
         {"stage":"observe","state":"yes","confidence":"medium"},
         {"stage":"discriminate","state":"weak","confidence":"medium"}
       ],
-      "evidence_path": ["reach yes: Related tests appear to reach check: rejects_out_of_range", "infection yes: Reachable tests can plausibly activate this changed behavior", "propagation yes: Complete propagation witness reaches error variant: Result::Err(E::Negative)", "observation yes: A related test observes a value or effect near the changed behavior", "discriminator weak: Discriminator unconfirmed: the related assertion's call leaves the changed function through an earlier return or another branch before this line runs, so the value it pins does not come from the changed line (observation_unverified)", "local flow reaches error variant: Result::Err(E::Negative) (line 12)", "related test tests/t.rs:4 rejects_out_of_range uses strong exact error variant oracle: assert!(matches!(check(-1), Err(E::Negative)));", "source function argument value n = 200 at line 5", "source enum variant value E::Negative at line 6", "source function argument value n = -1 at line 6"],
+      "evidence_path": ["reach yes: Related tests appear to reach check: rejects_out_of_range", "infection yes: Reachable tests can plausibly activate this changed behavior", "propagation yes: Complete propagation witness reaches error variant: Result::Err(E::Negative)", "observation yes: A related test observes a value or effect near the changed behavior", "discriminator weak: Discriminator unconfirmed: the related assertion's call leaves the changed function through an earlier return or another branch before this line runs, so the value it pins does not come from the changed line (observation_unverified)", "local flow reaches error variant: Result::Err(E::Negative) (line 12)", "related test tests/t.rs:4 rejects_out_of_range uses strong exact error variant oracle: assert!(matches!(got, Err(E::Negative)));", "source function argument value n = 200 at line 5", "source function argument value n = -1 at line 6", "source enum variant value E::Negative at line 7"],
       "flow_sinks": [
         {"kind":"error_variant","text":"Result::Err(E::Negative)","line":12}
       ],
@@ -180,7 +181,8 @@
       "missing": ["No strong discriminator was detected"],
       "assertion_texts": {
         "5": "assert!(check(200).is_err());",
-        "6": "assert!(matches!(check(-1), Err(E::Negative)));"
+        "6": "let got = check(-1);",
+        "7": "assert!(matches!(got, Err(E::Negative)));"
       },
       "activation": {
         "observed_values": [
@@ -191,13 +193,13 @@
           },
           {
             "line": 6,
-            "value": "E::Negative",
-            "context": "enum_variant"
-          },
-          {
-            "line": 6,
             "value": "n = -1",
             "context": "function_argument"
+          },
+          {
+            "line": 7,
+            "value": "E::Negative",
+            "context": "enum_variant"
           }
         ],
         "missing_discriminators": [
@@ -211,13 +213,13 @@
         },
         {
           "line": 6,
-          "value": "E::Negative",
-          "context": "enum_variant"
-        },
-        {
-          "line": 6,
           "value": "n = -1",
           "context": "function_argument"
+        },
+        {
+          "line": 7,
+          "value": "E::Negative",
+          "context": "enum_variant"
         }
       ],
       "missing_discriminators": [
@@ -230,7 +232,7 @@
           "line": 4,
           "oracle_strength": "strong",
           "oracle_kind": "exact_error_variant",
-          "oracle": "assert!(matches!(check(-1), Err(E::Negative)));",
+          "oracle": "assert!(matches!(got, Err(E::Negative)));",
           "relation_reason": "direct_owner_call",
           "relation_confidence": "high",
           "miss": "observation_unconfirmed",

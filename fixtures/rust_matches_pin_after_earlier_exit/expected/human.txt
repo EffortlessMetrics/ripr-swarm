@@ -47,7 +47,7 @@ Write a test for it:
 
 Hidden:
   1 lower-priority finding(s) omitted from default human output.
-    - ./src/lib.rs:12 (weak)
+    - ./src/lib.rs:12 (weak); id: probe:src_lib.rs:return_value:537b5f6e
   For the reason behind a row: run the `explain` command above with FILE:LINE in place of the finding id
   Hidden classes:
     weak = linked to a test, with only weak evidence of a check
