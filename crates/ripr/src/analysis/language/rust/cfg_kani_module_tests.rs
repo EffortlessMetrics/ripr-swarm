@@ -613,8 +613,8 @@ fn committed_mode_judges_owners_from_head_not_the_dirty_worktree() -> Result<(),
 }
 
 /// #13736 review: counts are compared per file. A captured declaration in
-/// a file the discovery walk skips (`src/target/`) must not cancel the
-/// uncaptured owner in `lib.rs`.
+/// a second file (`src/target/`) must not cancel the uncaptured owner in
+/// `lib.rs`.
 #[test]
 fn a_surplus_in_one_file_cannot_cancel_a_deficit_in_another() -> Result<(), String> {
     let fixture = Fixture::new("offsetting-counts")?;

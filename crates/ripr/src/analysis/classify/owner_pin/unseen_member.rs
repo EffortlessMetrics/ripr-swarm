@@ -260,7 +260,13 @@ fn member_sources(member_dir: &Path, file_cap: usize) -> Option<Vec<PathBuf>> {
                 return None;
             }
             if kind.is_dir() {
-                if !(directory == member_dir && entry.file_name() == "target") {
+                // Only the build directory beside the manifest; a caller may
+                // hand in a library directory whose `target` is a module
+                // (#23446).
+                if !(directory == member_dir
+                    && entry.file_name() == "target"
+                    && is_file_at(&member_dir.join("Cargo.toml")))
+                {
                     directories.push(path);
                 }
             } else if path.extension().is_some_and(|extension| extension == "rs") {

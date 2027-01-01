@@ -3668,6 +3668,13 @@ fn replace_witnessed_no_path_infection_summary(finding: &mut Finding) {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct RustAdapter;
 
+/// Whether the first component of a repository-relative path is `target`.
+fn is_under_root_target(path: &Path) -> bool {
+    path.components().next().is_some_and(
+        |component| matches!(component, std::path::Component::Normal(value) if value == "target"),
+    )
+}
+
 /// Return whether a Rust path is a conventional generated-source surface.
 ///
 /// This is deliberately conservative and always-on. Optional additive
@@ -3712,9 +3719,7 @@ pub(crate) fn is_generated_rust_file(path: &Path) -> bool {
     // A committed Cargo `target/` at the repository root is build output, not
     // source (#9277). Only the first component counts: a nested `target`
     // module or crate directory is ordinary hand-written layout.
-    let build_output_root = path.components().next().is_some_and(
-        |component| matches!(component, std::path::Component::Normal(value) if value == "target"),
-    );
+    let build_output_root = is_under_root_target(path);
     conventional_name || generated_directory || build_output_root
 }
 
@@ -3828,11 +3833,24 @@ impl<'a> GeneratedRustSources<'a> {
 
     fn is_convention_excluded(&self, path: &Path) -> bool {
         is_generated_rust_file(path)
+            && !self.is_in_root_target_package(path)
             && !self
                 .config
                 .handwritten_files
                 .iter()
                 .any(|declared| Path::new(declared) == path)
+    }
+
+    /// Whether the root `target/` is a package of that name and `path` is one
+    /// of its sources: the path rules would read it as build output, but the
+    /// walk enters it (#23446). The other generated names still apply.
+    fn is_in_root_target_package(&self, path: &Path) -> bool {
+        is_under_root_target(path)
+            && crate::analysis::committed_source::is_file_at(&self.root.join("target/Cargo.toml"))
+            && crate::analysis::workspace::walk_enters(self.root, path)
+            && path
+                .strip_prefix("target")
+                .is_ok_and(|inner| !is_generated_rust_file(inner))
     }
 
     fn has_stronger_exclusion(&self, path: &Path) -> bool {
@@ -4185,6 +4203,11 @@ impl RustAdapter {
         let mut source_role_context = workspace::context_for_files(
             &options.root,
             analyzable_rust_files.iter().map(|path| path.as_path()),
+        );
+        // A changed file in a build directory is not among the indexed files.
+        source_role_context.record_target_dirs(
+            &options.root,
+            changed_rust_paths.iter().map(|path| path.as_path()),
         );
         source_role_context.production_like_targets = options.production_like_targets.clone();
         // Cargo-validated file-wide harness evidence (#3608): only
