@@ -101,8 +101,8 @@ fn check(repo: &TempRepo) -> Result<Vec<Finding>, String> {
     Ok(output.findings)
 }
 
-// #23718. The same test calls the same wrapper at the same input. The
-// changed line runs in every case. Only the returned position varies.
+// #23718. Each pair keeps its pin on double(4) across the edit. In both
+// versions the changed line runs, even when the return drops its value.
 fn wrapper_position(callee: &str, tail: &str, pin: u64) -> Result<Finding, String> {
     wrapper_edit(callee, tail, 4, pin, ("x * 2", "x * 3"))
 }
@@ -191,18 +191,27 @@ fn check_positions(
     let mut rows = Vec::new();
     let exposed = expected_class == ExposureClass::Exposed;
     for (id, finding) in cases {
-        let propagation = if exposed {
+        let credit = if exposed {
             StageState::Yes
         } else {
             StageState::Weak
         };
-        assert_eq!(finding.ripr.propagate.state, propagation, "{id}");
+        assert_eq!(finding.ripr.propagate.state, credit, "{id}");
+        assert_eq!(finding.ripr.reveal.observe.state, StageState::Yes, "{id}");
+        assert_eq!(finding.ripr.reveal.discriminate.state, credit, "{id}");
         assert_eq!(finding.class, expected_class, "{id}");
-        assert_eq!(
-            finding.ripr.reveal.discriminate.state == StageState::Yes,
-            exposed,
-            "{id}"
-        );
+        if !exposed {
+            let reason = if *id == "second_element" {
+                "different array element"
+            } else {
+                "different argument"
+            };
+            assert!(
+                finding.ripr.propagate.summary.contains(reason),
+                "{id}: {}",
+                finding.ripr.propagate.summary
+            );
+        }
         assert_eq!(
             finding
                 .flow_sinks
