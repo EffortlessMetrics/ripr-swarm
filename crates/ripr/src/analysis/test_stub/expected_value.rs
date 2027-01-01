@@ -26,7 +26,9 @@
 //!   `||`, `!` and parentheses;
 //! - a constant is a literal, a unit variant of a file-local enum (only in an
 //!   inline test module), `None`, a tuple of constants, `Some`/`Ok`/`Err` of
-//!   one constant, or a parameter the stub wrote. A file that redeclares,
+//!   one constant, a parameter the stub wrote, or integer arithmetic on
+//!   written parameters whose type an operand shows (#17454, see
+//!   `arithmetic`), named by its value. A file that redeclares,
 //!   imports or renames `Some`, `Ok`, `Err` or `None` by name refuses.
 //!
 //! Anything else keeps the labelled `todo!()`.
@@ -1010,15 +1012,21 @@ impl Context<'_> {
                 };
                 let (lhs, left) = self.arithmetic(&bin.lhs()?)?;
                 let (rhs, right) = self.arithmetic(&bin.rhs()?)?;
+                let range = left.or(right);
                 let value = match op {
                     ast::ArithOp::Add => lhs.checked_add(rhs),
                     ast::ArithOp::Sub => lhs.checked_sub(rhs),
                     ast::ArithOp::Mul => lhs.checked_mul(rhs),
                     ast::ArithOp::Div => lhs.checked_div(rhs),
-                    ast::ArithOp::Rem => lhs.checked_rem(rhs),
+                    ast::ArithOp::Rem => {
+                        // `MIN % -1` panics like `MIN / -1`: the quotient
+                        // leaves the type although the remainder is 0.
+                        within(lhs.checked_div(rhs)?, range)?;
+                        lhs.checked_rem(rhs)
+                    }
                     _ => None,
                 };
-                within(value?, left.or(right))
+                within(value?, range)
             }
             _ => {
                 let Val::Int(value) = self.operand(expr)? else {
@@ -1070,6 +1078,49 @@ impl Context<'_> {
                     .map(|text| format!("-{text}"))
             }
             ast::Expr::ParenExpr(paren) => self.constant(&paren.expr()?),
+            // #17454: integer arithmetic on written inputs, as its value
+            // (`n * 2` for `n = 10` reads `20`). Only when an operand shows
+            // the type the result is computed in: two literals alone take
+            // their type from context this evaluator does not read.
+            // A parameter whose written type is not an integer primitive
+            // (`type Id = u8`) hides its range, and a later cast would
+            // stand in for it: no value is named. A backstop: no stub writes
+            // a value for such a parameter today.
+            ast::Expr::BinExpr(_) | ast::Expr::CastExpr(_) => {
+                let (_, signature) = self.owner?;
+                let hidden = expr
+                    .syntax()
+                    .descendants()
+                    .filter_map(ast::Expr::cast)
+                    .filter_map(|leaf| self.param_name(&leaf))
+                    .any(|name| {
+                        signature
+                            .params
+                            .iter()
+                            .find(|param| param.name.as_deref().map(unraw) == Some(unraw(&name)))
+                            .is_none_or(|param| !is_integer_type(param.ty.trim()))
+                    });
+                // A file that declares or imports a name spelled like an
+                // integer primitive (`type u32 = u8;`) changes what a
+                // written type or a cast means: no value is named.
+                let respelled = self.file.syntax().descendants().any(|node| {
+                    ast::Name::cast(node.clone())
+                        .map(|name| is_integer_type(unraw(name.text())))
+                        .or_else(|| {
+                            ast::UseTree::cast(node)
+                                .and_then(|tree| tree.path())
+                                .and_then(|path| path.segment())
+                                .and_then(|segment| segment.name_ref())
+                                .map(|imported| is_integer_type(unraw(imported.text())))
+                        })
+                        .unwrap_or(false)
+                });
+                if hidden || respelled {
+                    return None;
+                }
+                let (value, range) = self.arithmetic(expr)?;
+                range.map(|_| value.to_string())
+            }
             ast::Expr::TupleExpr(tuple) => {
                 let fields = tuple
                     .fields()
