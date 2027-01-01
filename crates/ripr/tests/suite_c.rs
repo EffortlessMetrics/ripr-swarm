@@ -108,6 +108,8 @@ mod cli_reference_doc;
 mod clone_field_whole_equality;
 #[path = "closed_reader_mixed_versions.rs"]
 mod closed_reader_mixed_versions;
+#[path = "closure_built_error_variant.rs"]
+mod closure_built_error_variant;
 #[path = "closure_literal_row_tables.rs"]
 mod closure_literal_row_tables;
 #[path = "collapsed_owner_operand.rs"]
@@ -170,8 +172,6 @@ mod const_reader_repair_start;
 mod constant_body_pin;
 #[path = "constant_side_check.rs"]
 mod constant_side_check;
-#[path = "closure_built_error_variant.rs"]
-mod closure_built_error_variant;
 #[path = "constant_tail_cfg_twin.rs"]
 mod constant_tail_cfg_twin;
 #[path = "constant_tail_propagation.rs"]
