@@ -475,71 +475,29 @@ pub(crate) fn discover_routed_language_files(root: &Path) -> Vec<(LanguageId, Pa
     out
 }
 
-/// The source files a run with `languages` reads from the working tree, as
-/// paths relative to `root` (#20354). It is the same walk as
+/// The Rust source files a run reads from the working tree, as paths relative
+/// to `root` (#20354). It is the same walk as
 /// [`discover_routed_language_files`], so a directory the walk never enters
-/// (build output, a gitignored tree) contributes nothing, narrowed to what an
-/// enabled adapter reads: a language the run did not enable is left out, and
-/// so is what the Python and TypeScript adapters refuse (installed
-/// environments, output and dependency folders, generated names, configured
-/// exclusions) unless the configuration declares the file hand-written. A
-/// link is not listed: the walks read regular files only.
-pub(crate) fn discover_enabled_source_files(
+/// (build output, a gitignored tree) contributes nothing. Nothing is listed
+/// when the run did not enable Rust. Files in the preview languages are not
+/// listed: the guidance that reaches the gate is projected from Rust evidence
+/// alone, and a changed preview file already keeps the decision from `pass`.
+/// A link is not listed: the walk reads regular files only.
+pub(crate) fn discover_enabled_rust_source_files(
     root: &Path,
     languages: &crate::config::LanguagesConfig,
 ) -> Vec<PathBuf> {
-    let enabled = languages.enabled();
-    let typescript_enabled =
-        enabled.contains(&LanguageId::TypeScript) || enabled.contains(&LanguageId::JavaScript);
-    let read_by_adapter = |language: LanguageId, relative: &Path| match language {
-        LanguageId::TypeScript | LanguageId::JavaScript => {
-            typescript_enabled
-                && !crate::config::is_detectable_generated_typescript_path(relative)
-                && !crate::config::path_matches_preview_excluded_patterns(
-                    &languages.typescript.excluded_file_patterns,
-                    relative,
-                )
-                && (!crate::config::is_detectable_excluded_typescript_path(relative)
-                    || crate::config::is_declared_handwritten_typescript_path(
-                        &languages.typescript.handwritten_files,
-                        relative,
-                    ))
-        }
-        LanguageId::Python => {
-            enabled.contains(&LanguageId::Python)
-                && !crate::config::is_detectable_generated_python_path(relative)
-                && !crate::config::path_matches_preview_excluded_patterns(
-                    &languages.python.excluded_file_patterns,
-                    relative,
-                )
-                && !under_python_environment(root, relative)
-                && (!crate::config::is_detectable_excluded_python_path(relative)
-                    || crate::config::is_declared_handwritten_python_path(
-                        &languages.python.handwritten_files,
-                        relative,
-                    ))
-        }
-        other => enabled.contains(&other),
-    };
+    if !languages.enabled().contains(&LanguageId::Rust) {
+        return Vec::new();
+    }
     discover_routed_language_files(root)
         .into_iter()
-        .filter(|(language, relative)| read_by_adapter(*language, relative))
+        .filter(|(language, _)| *language == LanguageId::Rust)
         .filter(|(_, relative)| {
             std::fs::symlink_metadata(root.join(relative)).is_ok_and(|meta| meta.is_file())
         })
         .map(|(_, relative)| relative)
         .collect()
-}
-
-/// Whether any directory above `relative` is an installed environment or
-/// tool cache the Python walks skip ([`is_vendored_dir`]), a custom-named
-/// virtualenv included.
-fn under_python_environment(root: &Path, relative: &Path) -> bool {
-    relative.ancestors().skip(1).any(|dir| {
-        dir.file_name()
-            .and_then(|name| name.to_str())
-            .is_some_and(|name| is_vendored_dir(&root.join(dir), name))
-    })
 }
 
 /// Python test files a Rust diff cannot be linked to (#6340): the count and one

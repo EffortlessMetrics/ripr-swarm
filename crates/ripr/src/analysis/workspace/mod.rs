@@ -66,7 +66,7 @@ pub(crate) use discover::UnlinkedPythonTests;
 pub(crate) use discover::discover_probe;
 pub use discover::discover_rust_files;
 pub(crate) use discover::{
-    changed_source_files_absent_from_worktree, discover_enabled_source_files,
+    changed_source_files_absent_from_worktree, discover_enabled_rust_source_files,
     discover_preview_language_files, discover_preview_language_files_bounded,
     discover_python_test_files, discover_readable_rust_files, discover_routed_language_files,
     discover_rust_files_tolerating_unreadable, discover_unanalyzed_source_files_bounded,

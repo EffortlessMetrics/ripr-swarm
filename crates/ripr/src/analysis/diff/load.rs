@@ -3819,8 +3819,8 @@ pub(crate) const UNTRACKED_EVIDENCE_FILES_NAMED: usize = 5;
 /// The second half of [`worktree_tracked_content_matches_commit`]: tracked
 /// content matches, so ask for the source files this run reads that no commit
 /// holds (#20354). The candidates come from the run's own walk
-/// ([`discover_enabled_source_files`]), so a file is named only when an
-/// enabled adapter reads it; Git then says which of them are untracked.
+/// ([`discover_enabled_rust_source_files`]), so a file is named only when the
+/// Rust analysis reads it; Git then says which of them are untracked.
 /// `--others` without an exclude flag lists gitignored files too, because an
 /// ignore rule for a single file does not stop the walk reading it. Git
 /// prints an untracked nested checkout as one directory entry, and every
@@ -3829,14 +3829,14 @@ pub(crate) const UNTRACKED_EVIDENCE_FILES_NAMED: usize = 5;
 /// that is not UTF-8 is still found. A listing that did not answer is
 /// `Unverified`, never a match.
 ///
-/// [`discover_enabled_source_files`]: crate::analysis::workspace::discover_enabled_source_files
+/// [`discover_enabled_rust_source_files`]: crate::analysis::workspace::discover_enabled_rust_source_files
 fn untracked_evidence_files(
     root: &Path,
     deadline: Option<Duration>,
     languages: &crate::config::LanguagesConfig,
 ) -> WorktreeCommitMatch {
     let read_by_run: std::collections::BTreeSet<Vec<u8>> =
-        crate::analysis::workspace::discover_enabled_source_files(root, languages)
+        crate::analysis::workspace::discover_enabled_rust_source_files(root, languages)
             .iter()
             .map(|relative| {
                 let mut bytes = relative.as_os_str().as_encoded_bytes().to_vec();

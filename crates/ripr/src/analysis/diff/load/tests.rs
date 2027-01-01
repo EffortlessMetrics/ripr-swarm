@@ -4624,58 +4624,33 @@ fn worktree_commit_match_tells_the_head_commit_from_every_other_tracked_state()
     assert_eq!(probe(&first), WorktreeCommitMatch::Differs);
     fs::create_dir_all(dir.join("target/debug"))?;
     fs::write(dir.join("target/debug/built.rs"), "fn built() {}\n")?;
-    for extra in ["a.rs", "b.rs", "c.py", "d.ts", "e.rs"] {
+    // Only Rust files are named: the guidance the gate reads is projected
+    // from Rust evidence, so a Python or TypeScript file is not evidence here.
+    for extra in ["a.rs", "b.rs", "c.py", "d.ts", "e.rs", "f.rs", "g.rs"] {
         fs::write(dir.join(extra), "\n")?;
     }
     assert_eq!(
         probe(&second),
         WorktreeCommitMatch::UntrackedEvidence {
-            files: ["a.rs", "b.rs", "c.py", "d.ts", "e.rs"]
+            files: ["a.rs", "b.rs", "e.rs", "f.rs", "g.rs"]
                 .map(str::to_string)
                 .to_vec(),
             total: 6
         }
     );
-    // A file in a language this run did not enable is not read, so it is
-    // not evidence: a Rust-only run names the Rust files alone.
+    assert_eq!(probe(&second), rust_only(&second));
+    // A run that did not enable Rust reads none of them.
+    let python = languages_enabling(&[LanguageId::Python]);
     assert_eq!(
-        rust_only(&second),
-        WorktreeCommitMatch::UntrackedEvidence {
-            files: ["a.rs", "b.rs", "e.rs", "scratch.rs"]
-                .map(str::to_string)
-                .to_vec(),
-            total: 4
-        }
+        worktree_tracked_content_matches_commit(&dir, &second, None, &python),
+        WorktreeCommitMatch::Matches
     );
-    for extra in ["a.rs", "b.rs", "e.rs", "scratch.rs"] {
+    for extra in ["a.rs", "b.rs", "e.rs", "f.rs", "g.rs", "scratch.rs"] {
         fs::remove_file(dir.join(extra))?;
     }
-    assert_eq!(rust_only(&second), WorktreeCommitMatch::Matches);
+    assert_eq!(probe(&second), WorktreeCommitMatch::Matches);
     for extra in ["c.py", "d.ts"] {
         fs::remove_file(dir.join(extra))?;
-    }
-    assert_eq!(probe(&second), WorktreeCommitMatch::Matches);
-
-    // What the Python and TypeScript adapters refuse is not evidence, with
-    // or without an ignore rule: an installed environment, output and
-    // dependency folders, a minified bundle.
-    for refused in [
-        ".venv/lib/installed.py",
-        "build/lib/out.py",
-        "vendor/dep/mod.py",
-        "dist/bundle.js",
-        "coverage/report.js",
-        "web/app.min.js",
-    ] {
-        let path = dir.join(refused);
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        fs::write(path, "\n")?;
-    }
-    assert_eq!(probe(&second), WorktreeCommitMatch::Matches);
-    for folder in [".venv", "build", "vendor", "dist", "coverage", "web"] {
-        ignore_remove_dir_all(&dir.join(folder));
     }
     // A gitignored file in a folder merely named like a dependency folder is
     // still read by the walk, so it is still named.
