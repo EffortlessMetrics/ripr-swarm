@@ -702,3 +702,50 @@ fn a_loop_condition_with_an_owner_use_no_row_holds_keeps_credit() -> Result<(), 
     assert_eq!(class, ExposureClass::Exposed);
     Ok(())
 }
+
+#[test]
+fn a_loop_condition_in_a_decorated_owner_keeps_credit() -> Result<(), String> {
+    // A registering decorator keeps the owner for a caller that never names
+    // it, so the rows need not be every input (#23715 review).
+    let decorated = format!("@register\n{TALLY}");
+    let class = classify_at(
+        &decorated,
+        5,
+        TALLY_OLD,
+        &test_of("tally", "assert tally([15]) == 1"),
+    )?;
+    assert_eq!(class, ExposureClass::Exposed);
+    Ok(())
+}
+
+#[test]
+fn a_loop_condition_under_a_parametrized_call_keeps_credit() -> Result<(), String> {
+    // A parametrized case hands the test a name, and the test may change
+    // that list before the call, so such a row is not read.
+    for body in [
+        "    xs.append(10)\n    assert tally(xs) == 2\n",
+        "    assert tally(xs) == 1\n",
+        "    assert tally(xs) == 1 and list(map(tally, [[10]])) == [1]\n",
+    ] {
+        let test = format!(
+            "import pytest\nfrom src.m import tally\n\n\n@pytest.mark.parametrize(\"xs\", [[15], [20]])\ndef test_k(xs):\n{body}"
+        );
+        let class = classify_at(TALLY, 4, TALLY_OLD, &test)?;
+        assert_eq!(class, ExposureClass::Exposed, "{body}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_loop_condition_in_an_exported_owner_does_not_credit() -> Result<(), String> {
+    // An export list names the owner without running it.
+    let exported = format!("__all__ = [\"tally\"]\n\n\n{TALLY}");
+    let class = classify_at(
+        &exported,
+        7,
+        TALLY_OLD,
+        &test_of("tally", "assert tally([15]) == 1"),
+    )?;
+    assert_eq!(class, ExposureClass::WeaklyExposed);
+    Ok(())
+}

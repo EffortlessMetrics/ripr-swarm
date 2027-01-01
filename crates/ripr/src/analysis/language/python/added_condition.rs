@@ -354,6 +354,13 @@ pub(super) fn every_test_mention_is_a_row(
     tests: &[PythonTest],
     rows: &[super::boundary::CallRow],
 ) -> bool {
+    // The rows are counted once per line, so a suite of thousands of tests
+    // stays linear.
+    let mut written: std::collections::HashMap<(&std::path::Path, usize), usize> =
+        std::collections::HashMap::new();
+    for row in rows {
+        *written.entry((row.file.as_path(), row.line)).or_default() += 1;
+    }
     tests.iter().all(|test| {
         let mut spellings = vec![owner.name.as_str()];
         spellings.extend(
@@ -364,6 +371,9 @@ pub(super) fn every_test_mention_is_a_row(
         );
         spellings.sort_unstable();
         spellings.dedup();
+        if !spellings.iter().any(|name| test.body_text.contains(name)) {
+            return true;
+        }
         test.body_text.lines().enumerate().all(|(offset, line)| {
             let trimmed = line.trim_start();
             if (trimmed.starts_with("from ") || trimmed.starts_with("import "))
@@ -374,10 +384,10 @@ pub(super) fn every_test_mention_is_a_row(
             let named: usize = spellings.iter().map(|name| mentions(line, name)).sum();
             named == 0
                 || named
-                    <= rows
-                        .iter()
-                        .filter(|row| row.file == test.file && row.line == test.line + offset)
-                        .count()
+                    <= written
+                        .get(&(test.file.as_path(), test.line + offset))
+                        .copied()
+                        .unwrap_or(0)
         })
     })
 }

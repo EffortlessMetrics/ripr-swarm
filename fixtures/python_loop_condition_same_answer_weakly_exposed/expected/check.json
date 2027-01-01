@@ -1,0 +1,173 @@
+{
+  "schema_version": "0.2",
+  "tool": "ripr",
+  "mode": "fast",
+  "root": "fixtures/python_loop_condition_same_answer_weakly_exposed/input",
+  "config_path": "<cwd>/fixtures/python_loop_condition_same_answer_weakly_exposed/input/ripr.toml",
+  "summary": {"changed_rust_files":0,"probes":1,"findings":1,"exposed":0,"weakly_exposed":1,"reachable_unrevealed":0,"no_static_path":0,"infection_unknown":0,"propagation_unknown":0,"static_unknown":0,"changed_files_by_language":[{"language":"python","files":1}]},
+  "analysis_outcome": {
+    "analysis_complete": true,
+    "outcome": {"schema_version":"0.1","kind":"complete_with_findings","identity":{"repository_identity":null,"root_identity":null,"config_identity":"fnv1a64:22d926b58d6300e8","base_revision":null,"input_identity":"sha256:5cbf924f2ee8ee56a2b7b5544b9f0b8eb424224b8588eecc5d66c2bea228672f","snapshot_identity":null,"git_candidate_subject":null},"counts":{"changed_file_count":1,"changed_line_count":2,"candidate_line_count":1,"probe_count":1,"finding_count":1},"limitations":[],"claim_boundary":"Static analysis outcome only; no correctness, test-adequacy, runtime-execution, or merge-readiness claim."}
+  },
+  "findings": [
+    {
+      "id": "probe:src_lib.py:python_preview:cdfd911a",
+      "canonical_gap_id": "gap:python:src/lib.py:tally:predicate_boundary:predicate:x>=10",
+      "canonical_gap_group_size": 1,
+      "canonical_gap": {
+        "id": "gap:python:src/lib.py:tally:predicate_boundary:predicate:x>=10",
+        "language": "python",
+        "file": "src/lib.py",
+        "owner": "tally",
+        "behavior_kind": "predicate_boundary",
+        "probe_kind": "predicate",
+        "normalized_discriminator": "x>=10"
+
+      },
+      "classification": "weakly_exposed",
+      "severity": "warning",
+      "confidence": 0.40,
+      "confidence_basis": [
+        {"code": "preview_stages_not_modeled", "summary": "preview adapter: infection/propagation not modeled (Python)"},
+        {"code": "syntax_first_no_type_resolution", "summary": "syntax-first, no type or import resolution"},
+        {"code": "observation_not_confirmed", "summary": "the assertion is not confirmed to observe the changed value"}
+      ],
+      "confidence_why_capped": "Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; the assertion is not confirmed to observe the changed value. Preview score, not on the same scale as Rust confidence.",
+      "probe": {
+        "id": "probe:src_lib.py:python_preview:cdfd911a",
+        "family": "predicate",
+        "delta": "control",
+        "file": "src/lib.py",
+        "line": 4,
+        "expression": "        if x >= 10:",
+        "owner": "python:src/lib.py::tally"
+       },
+      "ripr": {
+        "reach": {"state":"yes","confidence":"low","summary":"1 related Python test(s) found for owner `tally`"},
+        "infect": {"state":"weak","confidence":"low","summary":"Related tests reach the changed condition, but every element a strong related test call passes gets the same answer from it as before the change, so the loop takes the same path."},
+        "propagate": {"state":"weak","confidence":"low","summary":"Changed Python control flow can propagate by selecting a different branch; preview evidence does not prove the concrete downstream sink."},
+        "observe": {"state":"yes","confidence":"low","summary":"Strongest extracted Python oracle kind: `exact_value` (rank 5)"},
+        "discriminate": {"state":"weak","confidence":"low","summary":"Related Python test uses an `exact_value` oracle, but static evidence does not establish discrimination of the changed behavior."}
+       },
+      "evidence_stages": [
+        {"stage":"reach","state":"yes","confidence":"low"},
+        {"stage":"infect","state":"weak","confidence":"low"},
+        {"stage":"propagate","state":"weak","confidence":"low"},
+        {"stage":"observe","state":"yes","confidence":"low","basis":[{"code":"observation_not_confirmed","summary":"the assertion is not confirmed to observe the changed value"}]},
+        {"stage":"discriminate","state":"weak","confidence":"low"}
+      ],
+      "evidence_path": ["reach yes: 1 related Python test(s) found for owner `tally`", "infection weak: Related tests reach the changed condition, but every element a strong related test call passes gets the same answer from it as before the change, so the loop takes the same path.", "propagation weak: Changed Python control flow can propagate by selecting a different branch; preview evidence does not prove the concrete downstream sink.", "observation yes: Strongest extracted Python oracle kind: `exact_value` (rank 5)", "discriminator weak: Related Python test uses an `exact_value` oracle, but static evidence does not establish discrimination of the changed behavior.", "local flow reaches unknown sink: if x >= 10: (line 4)", "related test tests/test_lib.py:4 test_tally uses strong exact value oracle: assert tally([15, 3]) == 1", "source function argument value xs = [15, 3] at line 5", "missing discriminator 10 in xs: every element the strong related test calls pass gets the same answer from `x >= 10` and the earlier `x > 10` (observed xs values: [15, 3])"],
+      "flow_sinks": [
+        {"kind":"unknown","text":"if x >= 10:","line":4}
+      ],
+      "evidence": ["owner: tally", "owner_kind: function", "missing_discriminator: 10 in xs", "suggested_repair_action: strengthen_existing_test", "suggested_test_file: tests/test_lib.py", "suggested_test_name: test_tally", "suggested_test_node_id: tests/test_lib.py::test_tally", "suggested_verify_command: python -m pytest tests/test_lib.py::test_tally", "suggested_verify_command_confidence: high", "suggested_test_location_reason: strengthen existing weak pytest relation", "test_framework: pytest (test_tally)", "test_verify_command: python -m pytest tests/test_lib.py::test_tally (test_tally)", "related_test_relation: syntactic_call (test_tally)", "test_oracle: exact_value strong (test_tally)"],
+      "missing": ["A strong Python oracle reaches `tally`, but every element the strong related test calls pass gets the same answer from `x >= 10` and the earlier `x > 10` (observed xs values: [15, 3]), so the loop takes the same path as before the change (observation_unverified). Add a test input for the missing check `10 in xs`."],
+      "assertion_texts": {
+        "5": "assert tally([15, 3]) == 1"
+      },
+      "activation": {
+        "observed_values": [
+          {
+            "line": 5,
+            "value": "xs = [15, 3]",
+            "context": "function_argument"
+          }
+        ],
+        "missing_discriminators": [
+          {
+            "value": "10 in xs",
+            "reason": "every element the strong related test calls pass gets the same answer from `x >= 10` and the earlier `x > 10` (observed xs values: [15, 3])",
+            "flow_sink": {"kind":"unknown","text":"if x >= 10:","line":4}
+          }
+        ]
+      },
+      "observed_values": [
+        {
+          "line": 5,
+          "value": "xs = [15, 3]",
+          "context": "function_argument"
+        }
+      ],
+      "missing_discriminators": [
+        {
+          "value": "10 in xs",
+          "reason": "every element the strong related test calls pass gets the same answer from `x >= 10` and the earlier `x > 10` (observed xs values: [15, 3])",
+          "flow_sink": {"kind":"unknown","text":"if x >= 10:","line":4}
+        }
+      ],
+      "related_tests_total": 1,
+      "related_tests": [
+        {
+          "name": "test_tally",
+          "file": "tests/test_lib.py",
+          "line": 4,
+          "oracle_strength": "strong",
+          "oracle_kind": "exact_value",
+          "oracle": "assert tally([15, 3]) == 1"
+        }
+      ],
+      "repair_placement": {
+        "suggested_test_file": "tests/test_lib.py",
+        "suggested_test_name": "test_tally",
+        "suggested_test_node_id": "tests/test_lib.py::test_tally",
+        "verify_command": "python -m pytest tests/test_lib.py::test_tally",
+        "verify_command_confidence": "high"
+       },
+      "python_repair_card": {
+        "card_version": "python_repair_card.v1",
+        "source": "check_python_preview",
+        "canonical_gap_id": "gap:python:src/lib.py:tally:predicate_boundary:predicate:x>=10",
+        "language": "python",
+        "language_status": "preview",
+        "authority_boundary": "preview_advisory_only",
+        "repair_action": "strengthen_existing_test",
+        "changed_owner": "tally",
+        "changed_behavior": "predicate_boundary changed at src/lib.py:4: `if x >= 10:`",
+        "current_test_evidence": "tests/test_lib.py:4 test_tally currently has oracle_strength=strong, oracle_kind=exact_value: assert tally([15, 3]) == 1",
+        "missing_discriminator": "10 in xs",
+        "recommended_test_shape": "Strengthen the existing pytest boundary assertion for `10 in xs`.",
+        "suggested_assertion": "Assert the owner result or effect at the boundary `10 in xs`.",
+        "suggested_location": {
+          "test_file": "tests/test_lib.py",
+          "test_name": "test_tally",
+          "pytest_node_id": "tests/test_lib.py::test_tally"
+         },
+        "verify": {
+          "command": "python -m pytest tests/test_lib.py::test_tally",
+          "confidence": "high"
+         },
+        "receipt": {
+          "command": null,
+          "status": "unavailable_until_python_gap_ledger",
+          "guidance": "Save this `ripr check --format json` report, then run `ripr first-pr --check-output <check.json>` or `ripr reports gap-ledger --check-output <check.json>` to materialize a gap ledger with a concrete receipt command."
+         },
+        "stop_conditions": ["Stop if imports, fixtures, or test setup cannot call the changed owner.", "Stop if the expected value for the missing discriminator is ambiguous.", "Stop if adding the test appears to require a production-code edit."],
+        "limits": ["Syntax-first Python preview evidence only.", "No source edits, generated tests, mutation execution, provider calls, or gate authority.", "Verify success alone is not a gap-closure receipt."]
+       },
+      "stop_reasons": [],
+      "oracle_kind": "exact_value",
+      "oracle_strength": "strong",
+      "recommended_next_step": "Python preview: strengthen the existing related test with a focused boundary assertion for the missing check `10 in xs`.",
+      "suggested_next_action": "Python preview: strengthen the existing related test with a focused boundary assertion for the missing check `10 in xs`.",
+      "language": "python",
+      "language_status": "preview",
+      "owner_kind": "function",
+      "observed_sink": "assert tally([15, 3]) == 1",
+      "oracle_alignment": "direct",
+      "alignment_reason": "strong_oracle_observes_owner_name",
+      "source_currentness": "candidate_current"
+    }
+  ],
+  "preview_languages": [
+    {
+      "language": "python",
+      "file_count": 1,
+      "sample_paths": ["src/lib.py"],
+      "enabled": true,
+      "analyzed": true,
+      "category": "preview_language_advisory",
+      "why": "preview adapter; advisory; may be incomplete; empty result is not Rust-grade clean"
+    }
+  ],
+  "source_subject": {"digest_algorithm":"sha256","files":[{"path":"src/lib.py","digest":"sha256:154885ddb06554251fb5a10047042f39e83faeffacf1a5fa194a3de9f6211d5b"},{"path":"tests/test_lib.py","digest":"sha256:413e11382709cef6d6328d20d257e376b7711fed94f5f464fd1a7256e2b0dc3d"}]}
+}

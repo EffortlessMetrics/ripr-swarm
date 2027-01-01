@@ -527,6 +527,11 @@ pub(super) fn python_unentered_in_loop_if_gap(
     })
 }
 
+/// How the reason of a changed-loop-condition gap starts; the classifier
+/// words the finding by it.
+pub(super) const LOOP_CONDITION_REASON: &str =
+    "every element the strong related test calls pass gets the same answer from";
+
 /// Evidence that a changed `if` condition on a loop element gives every
 /// observed element the answer the old condition gave (#23715). The changed
 /// line is the `if` that opens the body of a `for` over an owner parameter,
@@ -546,8 +551,10 @@ pub(super) fn python_in_loop_condition_same_answer_gap(
     focus: &PythonAssertionFocus,
     tests: &[PythonTest],
 ) -> Option<GuardedArmGap> {
-    // A call of the owner from its own body passes elements no row holds.
-    if owner.term_facts.calls_own_name() {
+    // A call of the owner from its own body passes elements no row holds. A
+    // decorator may keep the owner for a caller that never names it (a
+    // registry) or run it with arguments of its own.
+    if owner.term_facts.calls_own_name() || !owner.decorators.is_empty() {
         return None;
     }
     let lines: Vec<&str> = owner_source.lines().collect();
@@ -574,6 +581,23 @@ pub(super) fn python_in_loop_condition_same_answer_gap(
     if old_condition == in_loop.condition {
         return None;
     }
+    // The owner's own file may call it, wrap it or rebind it after the `def`.
+    // An export list (`__all__ = ["tally"]`, or one quoted name on a line of
+    // it) only names it.
+    let named_in_its_file = owner_source.lines().enumerate().any(|(index, line)| {
+        let code = strip_comment(line).trim();
+        let export = code.starts_with("__all__")
+            || code
+                .trim_end_matches(',')
+                .trim_matches(|quote| quote == '"' || quote == '\'')
+                == owner.name;
+        index + 1 != owner.start_line
+            && !export
+            && super::added_condition::mentions(code, &owner.name) > 0
+    });
+    if named_in_its_file {
+        return None;
+    }
     let rows = observed_element_rows(
         owner,
         owner_source,
@@ -582,6 +606,33 @@ pub(super) fn python_in_loop_condition_same_answer_gap(
         related_candidates,
         focus,
     )?;
+    let decide = |element: &str, operator: &str, bound: &str, on_left: bool| {
+        if on_left {
+            compare_literal_values(element, operator, bound)
+        } else {
+            compare_literal_values(bound, operator, element)
+        }
+    };
+    for row in &rows {
+        for element in row.elements.get(&in_loop.sequence)? {
+            let before = decide(element, &old_operator, &old_bound, old_on_left)?;
+            let after = decide(
+                element,
+                &in_loop.operator,
+                &in_loop.bound,
+                in_loop.element_on_left,
+            )?;
+            if before != after {
+                return None;
+            }
+        }
+    }
+    // A parametrized or looped case hands the test a name, and the test may
+    // change the list before the call (`xs.append(10)`), so only a call
+    // written with its display is read.
+    if rows.iter().any(|row| row.expansion.is_some()) {
+        return None;
+    }
     // A test that names the owner anywhere but in a read call (a weaker
     // assertion, a helper, a fixture, an alias, `partial`, `map`) may pass
     // the very element the two conditions decide differently.
@@ -605,51 +656,26 @@ pub(super) fn python_in_loop_condition_same_answer_gap(
                 })
             })
     });
-    // The owner's own file may call it, wrap it or rebind it after the `def`.
-    let named_in_its_file = owner_source.lines().enumerate().any(|(index, line)| {
-        index + 1 != owner.start_line
-            && super::added_condition::mentions(strip_comment(line), &owner.name) > 0
-    });
-    if named_outside_tests || named_in_its_file {
+    if named_outside_tests {
         return None;
     }
-    let decide = |element: &str, operator: &str, bound: &str, on_left: bool| {
-        if on_left {
-            compare_literal_values(element, operator, bound)
-        } else {
-            compare_literal_values(bound, operator, element)
-        }
-    };
-    for row in &rows {
-        for element in row.elements.get(&in_loop.sequence)? {
-            let before = decide(element, &old_operator, &old_bound, old_on_left)?;
-            let after = decide(
-                element,
-                &in_loop.operator,
-                &in_loop.bound,
-                in_loop.element_on_left,
-            )?;
-            if before != after {
-                return None;
-            }
-        }
-    }
     let subject = in_loop.sequence.as_str();
+    // The rows hold a display's items as elements, not as a scalar binding.
+    let display = |row: &super::boundary::CallRow| {
+        row.elements
+            .get(subject)
+            .map(|elements| format!("[{}]", elements.join(", ")))
+    };
     let mut observed_values: Vec<LocatedValueFact> = rows
         .iter()
-        .flat_map(|row| {
-            row.bindings
-                .iter()
-                .filter(|(parameter, binding)| {
-                    !binding.from_default && parameter.as_str() == subject
-                })
-                .map(|(parameter, binding)| LocatedValueFact {
-                    file: Some(row.file.clone()),
-                    line: row.line,
-                    text: row.text.clone(),
-                    value: format!("{parameter} = {}", binding.value),
-                    context: ValueContext::FunctionArgument,
-                })
+        .filter_map(|row| {
+            display(row).map(|value| LocatedValueFact {
+                file: Some(row.file.clone()),
+                line: row.line,
+                text: row.text.clone(),
+                value: format!("{subject} = {value}"),
+                context: ValueContext::FunctionArgument,
+            })
         })
         .collect();
     observed_values.sort_by(|left, right| {
@@ -659,24 +685,47 @@ pub(super) fn python_in_loop_condition_same_answer_gap(
             .then(left.text.cmp(&right.text))
     });
     observed_values.dedup();
-    let mut observed: Vec<String> = rows
-        .iter()
-        .filter_map(|row| {
-            row.bindings
-                .get(subject)
-                .map(|binding| binding.value.clone())
-        })
-        .collect();
+    let mut observed: Vec<String> = rows.iter().filter_map(display).collect();
     observed.sort();
     observed.dedup();
+    // An element the two comparisons provably decide differently, when one of
+    // the two literals or an integer beside them is such an element. Two
+    // conditions that no element tells apart (`x == 1` and `x == True`) name
+    // none.
+    let mut candidates = vec![old_bound.clone(), in_loop.bound.clone()];
+    for bound in [&old_bound, &in_loop.bound] {
+        if let Ok(number) = bound.parse::<i64>() {
+            candidates.extend(
+                [number.checked_sub(1), number.checked_add(1)]
+                    .into_iter()
+                    .flatten()
+                    .map(|near| near.to_string()),
+            );
+        }
+    }
+    let telling = candidates.into_iter().find(|candidate| {
+        let before = decide(candidate, &old_operator, &old_bound, old_on_left);
+        let after = decide(
+            candidate,
+            &in_loop.operator,
+            &in_loop.bound,
+            in_loop.element_on_left,
+        );
+        matches!((before, after), (Some(before), Some(after)) if before != after)
+    });
     Some(GuardedArmGap {
-        discriminator: format!(
-            "an element that `{}` and `{old_condition}` decide differently",
-            in_loop.condition
+        discriminator: telling.map_or_else(
+            || {
+                format!(
+                    "an element of {subject} that `{}` and `{old_condition}` decide differently",
+                    in_loop.condition
+                )
+            },
+            |element| format!("{element} in {subject}"),
         ),
         observed_values,
         reason: format!(
-            "every strong related test input binds {subject} to elements that `{}` and the earlier `{old_condition}` decide alike (observed {subject} values: {}); the loop takes the same path under every observed input",
+            "{LOOP_CONDITION_REASON} `{}` and the earlier `{old_condition}` (observed {subject} values: {})",
             in_loop.condition,
             observed.join(", ")
         ),
