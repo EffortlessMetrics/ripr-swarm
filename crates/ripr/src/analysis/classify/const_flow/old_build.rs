@@ -5,8 +5,9 @@
 //! passed.
 //!
 //! The answer is the ordinary name lookup, asked of the old files with the new
-//! tests in them. That index is built only for a diff that touches an import,
-//! a module or an item a test of the constant may go through. The kinds of item
+//! tests in them. That index is wanted only for a diff that touches an import,
+//! a module or an item a test of the constant may go through, and built only
+//! by the first question that reads it (#23812). The kinds of item
 //! `routes` passes over (`extern crate`, `macro_rules!`, types) need no look: the
 //! lookup follows none of them to a reader today.
 //!
@@ -64,6 +65,8 @@ impl Primed {
     /// test the old project rules out.
     fn old_project(&self) -> Option<&(RustIndex, OwnerPinSyntax)> {
         let old = self.old.as_ref()?;
+        #[cfg(test)]
+        count_old_project(&old.root, |counts| counts.2 += 1);
         match old.built.get_or_init(|| old.build()) {
             Ok(built) => built.as_ref(),
             Err(failure) => std::panic::resume_unwind(Box::new(failure.clone())),
@@ -176,12 +179,13 @@ impl OldProject {
                 let pool = rayon::ThreadPoolBuilder::new()
                     .stack_size(OLD_INDEX_STACK_BYTES)
                     .thread_name(|worker| format!("ripr-old-index-{worker}"));
-                match pool.build_scoped(worker, |pool| pool.install(|| run_once(&work))) {
-                    Ok(built) => built,
-                    // No pool: this thread has the stack, and the shared
-                    // pool takes the parallel parts.
-                    Err(_) => run_once(&work),
-                }
+                // No pool is a failed build: the shared pool's workers may
+                // not have the stack these readers recurse on, and may be
+                // the ones waiting for this answer.
+                pool.build_scoped(worker, |pool| pool.install(|| run_once(&work)))
+                    .map_err(|error| {
+                        format!("no pool to index the project before the diff on: {error}")
+                    })
             })
         };
         let built = std::thread::scope(|threads| {
@@ -190,14 +194,17 @@ impl OldProject {
                 .stack_size(OLD_INDEX_STACK_BYTES)
                 .spawn_scoped(threads, on_own_pool);
             match thread {
-                Ok(thread) => thread.join().map_err(|payload| {
-                    let said = payload
-                        .downcast_ref::<String>()
-                        .map(String::as_str)
-                        .or_else(|| payload.downcast_ref::<&str>().copied())
-                        .unwrap_or("no message");
-                    format!("indexing the project before the diff panicked: {said}")
-                }),
+                Ok(thread) => thread
+                    .join()
+                    .map_err(|payload| {
+                        let said = payload
+                            .downcast_ref::<String>()
+                            .map(String::as_str)
+                            .or_else(|| payload.downcast_ref::<&str>().copied())
+                            .unwrap_or("no message");
+                        format!("indexing the project before the diff panicked: {said}")
+                    })
+                    .and_then(|built| built),
                 Err(error) => Err(format!(
                     "no thread to index the project before the diff on: {error}"
                 )),
@@ -220,13 +227,13 @@ impl OldProject {
     }
 }
 
-/// For each project root: how many runs wanted the old project, and how many
-/// built its index.
+/// For each project root: how many runs wanted the old project, how many
+/// built its index, and how many questions read it.
 #[cfg(test)]
-static OLD_PROJECTS: Mutex<BTreeMap<PathBuf, (usize, usize)>> = Mutex::new(BTreeMap::new());
+static OLD_PROJECTS: Mutex<BTreeMap<PathBuf, (usize, usize, usize)>> = Mutex::new(BTreeMap::new());
 
 #[cfg(test)]
-fn count_old_project(root: &Path, count: impl FnOnce(&mut (usize, usize))) {
+fn count_old_project(root: &Path, count: impl FnOnce(&mut (usize, usize, usize))) {
     if let Ok(mut projects) = OLD_PROJECTS.lock() {
         count(projects.entry(root.to_path_buf()).or_default());
     }
@@ -249,6 +256,18 @@ pub(in crate::analysis::classify) fn fail_old_project_build(root: &Path) {
 /// built its index.
 #[cfg(test)]
 pub(in crate::analysis::classify) fn old_projects_wanted_and_built(root: &Path) -> (usize, usize) {
+    let (wanted, built, _) = old_project_counts(root);
+    (wanted, built)
+}
+
+/// How many questions on `root` read the old project.
+#[cfg(test)]
+pub(in crate::analysis::classify) fn old_project_reads(root: &Path) -> usize {
+    old_project_counts(root).2
+}
+
+#[cfg(test)]
+fn old_project_counts(root: &Path) -> (usize, usize, usize) {
     OLD_PROJECTS
         .lock()
         .ok()

@@ -21,7 +21,9 @@ pub(super) mod expr;
 mod module_scopes;
 mod old_build;
 #[cfg(test)]
-pub(super) use old_build::{fail_old_project_build, old_projects_wanted_and_built};
+pub(super) use old_build::{
+    fail_old_project_build, old_project_reads, old_projects_wanted_and_built,
+};
 
 pub(in crate::analysis) use self::admission::{
     const_items_are_plain, readers_are_unedited, test_calls_the_readers, test_declares_its_own,
