@@ -521,7 +521,8 @@ any usage finding exists, any pass, passing ones included, whose dependency
 file cannot be identified. The failure shows the findings that were read and
 names `RIPR_PRECOMMIT_WHOLE_CLIPPY`.
 
-Three forms of the setting are read, each once per file. The one-line file
+Three forms of the setting are read, and a file may use one of them, once.
+The one-line file
 gate `#![cfg(not(ripr_lib_test_skip = "<area>"))]` leaves the file out of a
 pass that skips the area. The same gate joined with one feature,
 `#![cfg(all(not(ripr_lib_test_skip = "<area>"), feature = "<name>"))]`, is
