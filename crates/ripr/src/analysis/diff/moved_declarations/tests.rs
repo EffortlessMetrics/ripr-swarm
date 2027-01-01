@@ -174,3 +174,39 @@ fn a_line_inserted_into_or_taken_from_a_declaration_moves_it() {
         );
     }
 }
+
+#[test]
+fn many_changed_files_are_read_off_the_calling_thread() {
+    let files: Vec<ChangedFile> = (0..8)
+        .map(|n| ChangedFile {
+            path: format!("src/m{n}.rs").into(),
+            added_lines: vec![ChangedLine {
+                line: 1,
+                new_side_line: 1,
+                text: format!("pub const WANT{n}: u8 = 2;"),
+            }],
+            removed_lines: vec![ChangedLine {
+                line: 1,
+                new_side_line: 1,
+                text: format!("pub const WANT{n}: u8 = 1;"),
+            }],
+        })
+        .collect();
+    let caller = std::thread::current().id();
+    let on_caller = std::sync::atomic::AtomicUsize::new(0);
+    let read = MovedDeclarations::read(&files, |path| {
+        if std::thread::current().id() == caller {
+            on_caller.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+        let n = path
+            .file_stem()?
+            .to_str()?
+            .trim_start_matches('m')
+            .to_string();
+        Some(format!("pub const WANT{n}: u8 = 2;\n"))
+    });
+    for n in 0..8 {
+        assert!(read.item(&format!("WANT{n}")), "WANT{n}");
+    }
+    assert_eq!(on_caller.into_inner(), 0);
+}

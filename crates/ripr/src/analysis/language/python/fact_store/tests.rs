@@ -190,6 +190,36 @@ fn module_instances_and_subclasses_survive_store_and_load_once_per_module() -> R
 }
 
 #[test]
+fn module_classes_are_stored_once_and_shared_again_on_load() -> Result<(), String> {
+    let source = "class TestFirst:\n    def test_same(self):\n        assert 1\n\nclass TestLast:\n    def test_same(self):\n        assert 2\n";
+    let facts = extract_source_facts(Path::new("tests/test_classes.py"), source);
+    assert_eq!(facts.tests.len(), 2);
+    assert_eq!(facts.tests[0].module_classes.len(), 2);
+    let stored = StoredFacts::from_facts(&facts);
+    assert_eq!(stored.rebinding_modules.values.len(), 1);
+    assert_eq!(stored.rebinding_modules.values[0].module_classes.len(), 2);
+    let mut damaged = stored.clone();
+    damaged.rebinding_modules.indexes.pop();
+    assert!(damaged.into_facts().is_none());
+    assert!(
+        stored
+            .facts
+            .tests
+            .iter()
+            .all(|test| test.module_classes.is_empty())
+    );
+    let bytes = serde_json::to_vec(&stored).map_err(|err| err.to_string())?;
+    let decoded: StoredFacts = serde_json::from_slice(&bytes).map_err(|err| err.to_string())?;
+    let restored = decoded.into_facts().ok_or("store did not restore")?;
+    assert_eq!(restored, served_view(facts));
+    assert!(Arc::ptr_eq(
+        &restored.tests[0].module_classes,
+        &restored.tests[1].module_classes
+    ));
+    Ok(())
+}
+
+#[test]
 fn a_table_that_does_not_cover_its_items_is_refused() {
     let facts = extract_source_facts(Path::new("src/geometry.py"), PRODUCTION);
     let mut stored = StoredFacts::from_facts(&facts);

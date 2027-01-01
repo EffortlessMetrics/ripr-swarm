@@ -1,0 +1,12 @@
+# Another type's method is told apart whatever its name and however its receiver is written (#21739).
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/tests/other_receiver_method.rs::a_bracketed_receiver_and_any_method_name_lend_no_boundary_input",
+  "crates/ripr/src/analysis/classify/derived_value/tests.rs::the_name_of_the_function_around_the_assertion_is_no_call",
+]
+code = [
+  "crates/ripr/src/analysis/classify/derived_value.rs",
+  "crates/ripr/src/analysis/classify/other_receiver_method.rs",
+]
+fixtures = []

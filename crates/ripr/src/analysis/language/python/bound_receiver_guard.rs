@@ -1535,7 +1535,7 @@ pub(super) fn attach_replacing_helpers(source: &str, module: &[Stmt], tests: &mu
             if taken.len() >= MAX_REPLACING_HELPERS {
                 break;
             }
-            for at in index.candidates(&text) {
+            for at in index.candidates(own_class, &text) {
                 if taken.len() >= MAX_REPLACING_HELPERS {
                     break;
                 }
@@ -1578,15 +1578,15 @@ pub(super) fn attach_replacing_helpers(source: &str, module: &[Stmt], tests: &mu
 /// function of every test made a test module's cost grow with the square of its
 /// test count (#17318).
 struct HelperIndex<'a> {
-    by_name: std::collections::HashMap<&'a str, Vec<usize>>,
+    by_name: std::collections::HashMap<(&'a str, &'a str), Vec<usize>>,
 }
 
 impl<'a> HelperIndex<'a> {
     fn new(functions: &'a [(String, String, String)]) -> Self {
-        let mut by_name: std::collections::HashMap<&str, Vec<usize>> =
+        let mut by_name: std::collections::HashMap<(&str, &str), Vec<usize>> =
             std::collections::HashMap::new();
-        for (at, (_, name, _)) in functions.iter().enumerate() {
-            by_name.entry(name.as_str()).or_default().push(at);
+        for (at, (class, name, _)) in functions.iter().enumerate() {
+            by_name.entry((class, name)).or_default().push(at);
         }
         Self { by_name }
     }
@@ -1595,7 +1595,7 @@ impl<'a> HelperIndex<'a> {
     /// whose whole name stands directly before a `(`. Both call readings below
     /// require exactly that, so no function they accept is left out; they
     /// still decide which candidate is called.
-    fn candidates(&self, text: &str) -> Vec<usize> {
+    fn candidates(&self, own_class: &str, text: &str) -> Vec<usize> {
         let mut found = Vec::new();
         for (open, _) in text.match_indices('(') {
             let head = &text[..open];
@@ -1605,8 +1605,16 @@ impl<'a> HelperIndex<'a> {
                 .take_while(|&(_, ch)| is_python_identifier_char(ch))
                 .last()
                 .map_or(open, |(at, _)| at);
-            if let Some(named) = self.by_name.get(&head[start..]) {
-                found.extend(named);
+            // A module function or a method of this class can pass the
+            // call check above. Keep their combined source order below.
+            let name = &head[start..];
+            if let Some(module) = self.by_name.get(&("", name)) {
+                found.extend(module);
+            }
+            if !own_class.is_empty()
+                && let Some(methods) = self.by_name.get(&(own_class, name))
+            {
+                found.extend(methods);
             }
         }
         found.sort_unstable();

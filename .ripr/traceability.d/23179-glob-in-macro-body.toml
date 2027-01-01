@@ -1,0 +1,8 @@
+# A glob in a macro body binds what a written glob binds (#23179), RIPR-SPEC-0369.
+[[extend]]
+id = "RIPR-SPEC-0369"
+tests = [
+  "crates/ripr/tests/glob_inside_macro.rs::a_glob_in_a_macro_body_leaves_the_assertions_alone",
+  "crates/ripr/tests/glob_inside_macro.rs::a_macro_body_that_may_bind_the_assertion_keeps_the_doubt",
+]
+code = ["crates/ripr/src/analysis/syntax/owner_pin.rs"]

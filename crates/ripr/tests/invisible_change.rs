@@ -453,11 +453,33 @@ fn a_call_that_the_edit_does_not_change_is_not_credited() -> Result<(), String> 
 #[test]
 fn only_a_call_of_the_owner_that_runs_separates_the_versions() -> Result<(), String> {
     const TWINS: &str = "struct X;\nimpl X {\n    fn f(a: i32, n: i32) -> i32 { if a > 0 && n * 2 >= 10 { 1 } else { 2 } }\n    fn g(&self) -> i32 { X::f(1, 5) }\n}\nmod other {\n    pub fn f(a: i32, n: i32) -> i32 { if a > 0 && n * 2 >= 10 { 1 } else { 2 } }\n}\n";
-    // The call runs, but an assertion in a nested closure is not credited.
+    // The call runs, but an assertion in a nested closure is not credited,
+    // and neither is a value that two closures hand on.
     let nested_assertion =
         "let g = || assert_eq!(f(1, 5), 2);\n    std::iter::once(()).for_each(|()| g());";
+    let through_two =
+        "let first = || f(1, 5);\n    let second = || first();\n    assert_eq!(second(), 2);";
+    // A closure or a function inside one that runs, runs too. Only the
+    // first hands on one bare call, which is credited.
+    let inside_another = [
+        "let outer = || { let inner = || f(1, 5); inner() };\n    assert_eq!(outer(), 2);",
+        "let outer = |a| { let inner = |n| f(a, n); inner(9) + f(1, 5) };\n    assert_eq!(outer(1), 3);",
+        "fn check() { let go = || f(1, 5); assert_eq!(go(), 2); }\n    check();",
+        "fn outer() -> i32 { fn inner() -> i32 { f(1, 5) } inner() }\n    assert_eq!(outer(), 2);",
+    ];
+    let mut wrong = Vec::new();
     for (body, separates) in [
         (nested_assertion, true),
+        (through_two, true),
+        (inside_another[0], true),
+        (inside_another[1], true),
+        (inside_another[2], true),
+        (inside_another[3], true),
+        // The outer one never runs, so the inner one does not either.
+        (
+            "assert_eq!(f(1, 4), 2);\n    let outer = || { let inner = || f(1, 5); inner() };\n    let _ = &outer;",
+            false,
+        ),
         ("assert_eq!(f(1, 5), 2);", true),
         ("assert_eq!(invisible::f(1, 5), 2);", true),
         ("let g = || f(1, 5);\n    assert_eq!(g(), 2);", true),
@@ -488,6 +510,19 @@ fn only_a_call_of_the_owner_that_runs_separates_the_versions() -> Result<(), Str
             "assert_eq!(f(1, 4), 2);\n    let _later = async { f(1, 5) };",
             false,
         ),
+        // #22671: the only call stands in code that nothing calls either.
+        (
+            "assert_eq!(f(1, 4), 2);\n    let first = || f(1, 5);\n    let second = || first();\n    let _ = &second;",
+            false,
+        ),
+        (
+            "assert_eq!(f(1, 4), 2);\n    let first = || f(1, 5);\n    let _later = async { first() };",
+            false,
+        ),
+        (
+            "assert_eq!(f(1, 4), 2);\n    fn ping(on: bool) -> i32 { if on { pong() } else { f(1, 5) } }\n    fn pong() -> i32 { ping(false) }",
+            false,
+        ),
         // Another function of the same name.
         (
             "assert_eq!(f(1, 4), 2);\n    assert_eq!(other::f(1, 5), 1);",
@@ -507,7 +542,8 @@ fn only_a_call_of_the_owner_that_runs_separates_the_versions() -> Result<(), Str
             format!("use invisible::f;\n\n{TWINS}\n#[test]\nfn pinned() {{\n    {body}\n}}\n");
         let findings = findings(lib, "    if a > 0 && n * 2 >= 10 {", &test)?;
         assert!(!findings.is_empty(), "premise: {body}");
-        let nested = body == nested_assertion;
+        let uncredited =
+            body == nested_assertion || body == through_two || inside_another[1..].contains(&body);
         let named = findings.iter().any(|finding| {
             finding
                 .ripr
@@ -518,11 +554,9 @@ fn only_a_call_of_the_owner_that_runs_separates_the_versions() -> Result<(), Str
         let exposed = findings
             .iter()
             .any(|finding| finding.class == ExposureClass::Exposed);
-        assert_eq!(
-            (named, exposed),
-            (separates, separates && !nested),
-            "{body}: {findings:?}"
-        );
+        if (named, exposed) != (separates, separates && !uncredited) {
+            wrong.push(format!("named {named}, exposed {exposed}: {body}"));
+        }
     }
     // An associated function is named through its own type.
     for (call, exposed) in [("S::f(1, 5), 2", true), ("X::f(1, 5), 1", false)] {
@@ -545,6 +579,7 @@ fn only_a_call_of_the_owner_that_runs_separates_the_versions() -> Result<(), Str
             "{call}: {findings:?}"
         );
     }
+    assert!(wrong.is_empty(), "{wrong:#?}");
     Ok(())
 }
 
@@ -1374,10 +1409,10 @@ fn a_nonzero_receiver_field_keeps_the_credit() -> Result<(), String> {
 #[test]
 fn a_receiver_the_assertion_does_not_spell_keeps_the_credit() -> Result<(), String> {
     // Controls: the receiver's fields are read only from a record literal of
-    // the owner's self type. A binding, a constructor, a functional update
-    // and a field shorthand each hold a value the assertion does not show.
+    // the owner's self type. A changing binding, a constructor, a functional
+    // update and a field shorthand each hold a value the assertion does not show.
     for body in [
-        "    let acc = Acc { base: 0 };\n    assert_eq!(acc.double(), 0);",
+        "    let mut acc = Acc { base: 0 };\n    acc.base = 0;\n    assert_eq!(acc.double(), 0);",
         "    assert_eq!(zero().double(), 0);\n}\n\nfn zero() -> Acc {\n    Acc { base: 0 }",
         "    assert_eq!(Acc { ..Acc { base: 0 } }.double(), 0);",
         "    let base = 0;\n    assert_eq!(Acc { base }.double(), 0);",
@@ -1389,6 +1424,33 @@ fn a_receiver_the_assertion_does_not_spell_keeps_the_credit() -> Result<(), Stri
             let finding = return_value(&findings)?;
             assert!(!reads_same_value(finding), "{body}: {finding:?}");
         }
+    }
+    Ok(())
+}
+
+/// #22396: a plain `let` holds the value it was given, so `0 * 2` and `0 * 3`
+/// are the same through it too. At `1` they differ.
+#[test]
+fn a_receiver_held_in_a_plain_let_reads_as_the_literal() -> Result<(), String> {
+    for (base, same) in [(0, true), (1, false)] {
+        let body = format!(
+            "    let acc = Acc {{ base: {base} }};\n    assert_eq!(acc.double(), {});",
+            base * 3
+        );
+        let findings = findings_at(DOUBLE, DOUBLE_LINE, DOUBLE_OLD, &double_test(&body))?;
+        let finding = return_value(&findings)?;
+        assert_eq!(reads_same_value(finding), same, "{body}: {finding:?}");
+    }
+    for (held, value, same) in [(2, 4, true), (5, 7, false)] {
+        let body = format!("    let u = Unicode({held});\n    assert_eq!(u.doubled(), {value});");
+        let findings = findings_at(
+            TUPLE_DOUBLE,
+            TUPLE_DOUBLE_LINE,
+            TUPLE_DOUBLE_OLD,
+            &tuple_double_test(&body),
+        )?;
+        let finding = return_value(&findings)?;
+        assert_eq!(reads_same_value(finding), same, "{body}: {finding:?}");
     }
     Ok(())
 }
@@ -1532,10 +1594,10 @@ fn a_tuple_receiver_at_which_the_operators_differ_keeps_the_credit() -> Result<(
 
 #[test]
 fn a_tuple_receiver_the_assertion_does_not_spell_keeps_its_reading() -> Result<(), String> {
-    // Controls: a binding, a constructor fn and a named field value each
-    // hold a receiver value the assertion does not show.
+    // Controls: a changing binding, a constructor fn and a named field value
+    // each hold a receiver value the assertion does not show.
     for body in [
-        "    let u = Unicode(2);\n    assert_eq!(u.doubled(), 4);",
+        "    let mut u = Unicode(3);\n    u.0 = 2;\n    assert_eq!(u.doubled(), 4);",
         "    assert_eq!(two().doubled(), 4);\n}\n\nfn two() -> Unicode {\n    Unicode(2)",
         "    let n = 2;\n    assert_eq!(Unicode(n).doubled(), 4);",
     ] {
@@ -1712,6 +1774,103 @@ fn an_owner_another_function_calls_is_not_read_as_agreeing() -> Result<(), Strin
     for finding in &findings {
         assert!(!reads_same_value(finding), "{finding:?}");
     }
+    Ok(())
+}
+
+/// #21945: a method whose name matches a callee in its changed return must not
+/// read `exposed` from an assertion that only spells the owner as `.name(`.
+const PAIR_LIB: &str = "pub struct Pair {
+    left: Vec<u32>,
+    right: Vec<u32>,
+}
+
+impl Pair {
+    pub fn with(left: Vec<u32>, right: Vec<u32>) -> Self {
+        Self { left, right }
+    }
+
+    pub fn capacity(&self) -> usize {
+        self.left.capacity().min(self.right.capacity())
+    }
+
+    pub fn extent(&self) -> usize {
+        self.left.capacity().min(self.right.capacity())
+    }
+}
+";
+
+fn pair_capacity_finding(body: &str, old: &str) -> Result<Finding, String> {
+    let items = findings_at(
+        PAIR_LIB,
+        12,
+        old,
+        &format!("use invisible::Pair;\n\n#[test]\nfn t() {{\n    {body}\n}}\n"),
+    )?;
+    Ok(return_value(&items)?.clone())
+}
+
+#[test]
+fn a_method_named_like_its_fields_method_reads_agreeing_input_weakly_exposed() -> Result<(), String>
+{
+    const OLD: &str = "        self.left.capacity().max(self.right.capacity())";
+    let body = "assert_eq!(Pair::with(Vec::new(), Vec::new()).capacity(), 0);";
+    let finding = pair_capacity_finding(body, OLD)?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
+    assert_eq!(
+        finding.related_tests[0].miss,
+        Some(ripr::domain::RelatedTestMiss::ObservationUnconfirmed)
+    );
+    Ok(())
+}
+
+#[test]
+fn a_method_named_like_its_fields_method_keeps_exposed_when_input_separates() -> Result<(), String>
+{
+    const OLD: &str = "        self.left.capacity().max(self.right.capacity())";
+    let body = "let left = Vec::from([0u32, 0]);\n    let right = Vec::from([0u32, 0, 0, 0, 0]);\n    assert_eq!(Pair::with(left, right).capacity(), 2);";
+    let finding = pair_capacity_finding(body, OLD)?;
+    assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn a_local_named_like_the_method_on_an_untaken_branch_reads_weakly_exposed() -> Result<(), String> {
+    const LIB: &str = "pub struct Net(Vec<u8>);
+
+impl Net {
+    pub fn empty() -> Self {
+        Self(Vec::new())
+    }
+
+    pub fn count(&self) -> usize {
+        if self.0.is_empty() {
+            0
+        } else {
+            let count = 0;
+            count + self.0.iter().count()
+        }
+    }
+}
+";
+    const OLD: &str = "            count + self.0.iter().skip(1).count()";
+    let items = findings_at(
+        LIB,
+        13,
+        OLD,
+        "use invisible::Net;
+
+#[test]
+fn empty_count() {
+    assert_eq!(Net::empty().count(), 0);
+}
+",
+    )?;
+    let finding = return_value(&items)?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
+    assert_eq!(
+        finding.related_tests[0].miss,
+        Some(ripr::domain::RelatedTestMiss::ObservationUnconfirmed)
+    );
     Ok(())
 }
 

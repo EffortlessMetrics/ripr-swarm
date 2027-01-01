@@ -46,7 +46,7 @@ If no existing test covers it, start one:
 
 Hidden:
   1 lower-priority finding(s) omitted from default human output.
-    - ./src/lib.rs:2 (no path)
+    - ./src/lib.rs:2 (no path); id: probe:src_lib.rs:return_value:c71d52af
   For the reason behind a row: run the `explain` command above with FILE:LINE in place of the finding id
   Hidden classes:
     no path = no test path was found

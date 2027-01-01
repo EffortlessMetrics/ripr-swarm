@@ -14,9 +14,13 @@ use super::{clean_operand, moved_threshold::plain_integer};
 /// the right (`10 < input` -> `input > 10`, `0 == n` -> `n == 0`). Any other
 /// text, including a comparison with literals on both sides, comes back
 /// unchanged, and so does any text with a shift operator (`1 << n`), whose
-/// `<` or `>` is not a comparison.
+/// `<` or `>` is not a comparison, and any compound condition: in
+/// `10 <= v && on` the right operand ends before the `&&`.
 pub(super) fn literal_on_the_right(expression: &str) -> String {
-    if expression.contains("<<") || expression.contains(">>") {
+    if ["<<", ">>", "&&", "||"]
+        .iter()
+        .any(|operator| expression.contains(operator))
+    {
         return expression.to_string();
     }
     for (operator, mirrored) in [

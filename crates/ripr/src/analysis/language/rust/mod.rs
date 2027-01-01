@@ -23,15 +23,20 @@ mod dependent_scope;
 pub(crate) mod oracles;
 mod partial_scope_narrow;
 mod partial_test_tier;
+pub(in crate::analysis) use partial_test_tier::is_test_support_path;
 mod probe_shape;
 mod probe_tasks;
 pub(crate) mod probes;
+mod program_entry;
 mod program_tests;
 mod proof_harness;
 mod repo;
 mod trait_value_tests;
 
-pub(crate) use probe_shape::{producer_gap_names_seam_shape, rust_gap_id_for_seam_shape};
+pub(crate) use probe_shape::{
+    producer_gap_names_seam_shape, rust_check_gap_file_agnostic_key, rust_check_gap_location,
+    rust_gap_id_for_seam_shape, rust_gap_qualified_owner_for_function,
+};
 pub(crate) use probes::{
     changed_let_binding, mask_rust_char_literals, mask_rust_comments,
     mask_rust_comments_and_strings,
@@ -270,9 +275,67 @@ fn selection_with_open_files(selected: &[PathBuf], open: &BTreeSet<PathBuf>) -> 
     selected.len() + open.iter().filter(|file| !selected.contains(file)).count()
 }
 
-/// Drops the files that hold tests and that no Cargo target's module tree
-/// reaches (#6965). rustc never compiles such a file, so its tests never
-/// run. A changed file is dropped when its own #4435 orphan check already
+/// Drops the [`unreached_test_files`] from a diff run's loaded files.
+fn drop_unreached_test_files(
+    root: &Path,
+    source_role_context: &workspace::SourceRoleContext,
+    changed_rust_paths: &[PathBuf],
+    test_harnesses: &[crate::config::TestHarnessRegistration],
+    loaded_files: Vec<(PathBuf, Vec<u8>)>,
+) -> Vec<(PathBuf, Vec<u8>)> {
+    let orphans = unreached_test_files(
+        root,
+        source_role_context,
+        changed_rust_paths,
+        test_harnesses,
+        &loaded_files,
+    );
+    if orphans.is_empty() {
+        return loaded_files;
+    }
+    loaded_files
+        .into_iter()
+        .filter(|(path, _)| !orphans.contains(&workspace::normalize_path(path)))
+        .collect()
+}
+
+/// The repo-scan form of the diff path's drop (#6979): no file is a changed
+/// one, and the index is already built, so the unreached files lose only
+/// their tests. Their functions stay, so repo seam seeding is unchanged.
+/// A trybuild pass file is loaded by no Cargo target, yet its `main` runs
+/// when its runner does, so that registered test follows the runner.
+/// `keep` (a targeted rerun's named test file) keeps its tests so the caller
+/// can refuse it by name; the result says whether that file is unreached.
+pub(in crate::analysis) fn withhold_unreached_tests(
+    root: &Path,
+    test_harnesses: &[crate::config::TestHarnessRegistration],
+    index: &mut RustIndex,
+    keep: Option<&Path>,
+) -> bool {
+    let unreached = {
+        let sources = index
+            .files()
+            .iter()
+            .map(|(path, facts)| (path.clone(), facts.data().source.as_bytes()))
+            .collect::<Vec<_>>();
+        // With no changed path the walk reads nothing from a source-role
+        // context, so the default one is enough.
+        let context = workspace::SourceRoleContext::default();
+        let orphans = unreached_test_files(root, &context, &[], test_harnesses, &sources);
+        sources
+            .into_iter()
+            .map(|(path, _)| path)
+            .filter(|path| orphans.contains(&workspace::normalize_path(path)))
+            .collect::<BTreeSet<_>>()
+    };
+    crate::analysis::facts::withhold_unrun_tests(index, &unreached, keep)
+}
+
+/// The files that hold tests ripr can show a default `cargo test` does not
+/// run, as normalized paths: no Cargo target's module tree reaches them, so
+/// rustc never compiles them (#6965), or only a switched-off target does
+/// (`test = false`, `harness = false`, unmet `required-features`; #8016,
+/// #19999). A changed file is dropped when its own #4435 orphan check already
 /// proved it unreached; an unchanged one when the walk below does. A file
 /// that spells neither `test` nor the last segment of a built-in test
 /// attribute or configured harness marker cannot register one (`#[test]`,
@@ -290,13 +353,13 @@ fn selection_with_open_files(selected: &[PathBuf], open: &BTreeSet<PathBuf>) -> 
 /// package outside the analyzed root that reaches in through `#[path]` or a
 /// `[[test]] path`, and `mod Foo;` resolving to `foo.rs` on a
 /// case-insensitive file system. Either can cost a compiled test its credit.
-fn drop_unreached_test_files(
+fn unreached_test_files<B: AsRef<[u8]> + Sync>(
     root: &Path,
     source_role_context: &workspace::SourceRoleContext,
     changed_rust_paths: &[PathBuf],
     test_harnesses: &[crate::config::TestHarnessRegistration],
-    loaded_files: Vec<(PathBuf, Vec<u8>)>,
-) -> Vec<(PathBuf, Vec<u8>)> {
+    loaded_files: &[(PathBuf, B)],
+) -> BTreeSet<String> {
     // `#[quickcheck]` or a registered `myco::spec` need not spell `test`
     // (#6984 review), so every test-producing attribute's last segment also
     // marks a test file.
@@ -374,8 +437,8 @@ fn drop_unreached_test_files(
     // them, so their walk stays inside the workspace: an input the unbuilt
     // root alone brings in is not read.
     let mut tree_only_suspects = Vec::new();
-    for (path, bytes) in &loaded_files {
-        let plain = plain_suspect(path, bytes);
+    for (path, bytes) in loaded_files {
+        let plain = plain_suspect(path, bytes.as_ref());
         if plain {
             plain_suspects.insert(workspace::normalize_path(path));
         }
@@ -398,7 +461,7 @@ fn drop_unreached_test_files(
         .filter(|path| !workspace::seeds_diff_probes(Path::new(path), source_role_context))
         .filter(|path| {
             loaded_files.iter().any(|(loaded, bytes)| {
-                workspace::normalize_path(loaded) == *path && holds_tests(bytes)
+                workspace::normalize_path(loaded) == *path && holds_tests(bytes.as_ref())
             })
         })
         .collect::<BTreeSet<_>>();
@@ -462,7 +525,7 @@ fn drop_unreached_test_files(
     orphans.extend(cargo_skipped_test_files(
         root,
         test_harnesses,
-        &loaded_files,
+        loaded_files,
         &holds_tests,
     ));
     // #19999: a test-holding file in the tree of an integration-test root
@@ -477,27 +540,74 @@ fn drop_unreached_test_files(
             .flat_map(|tree| workspace::shadowed_tree_files_running_tests_load(root, tree))
             .map(workspace::normalize_path)
             .collect::<BTreeSet<_>>();
-        for (path, bytes) in &loaded_files {
+        // A registered harness root runs as that harness (#3532), so it
+        // keeps its reading here as it does in `cargo_skipped_test_files`.
+        // Its modules do not: nothing reads trials out of them.
+        let harness_roots = rust_index::validated_file_wide_harness_targets(root, test_harnesses)
+            .iter()
+            .map(|target| workspace::normalize_path(target))
+            .collect::<BTreeSet<_>>();
+        for (path, bytes) in loaded_files {
             let normalized = workspace::normalize_path(path);
+            if harness_roots.contains(&normalized) {
+                continue;
+            }
             if shadowed_trees
                 .iter()
                 .any(|tree| tree.contains(path.as_path()))
-                && holds_tests(bytes)
+                && holds_tests(bytes.as_ref())
                 && !reached.contains(&normalized)
             {
                 orphans.insert(normalized);
             }
         }
     }
+    // A trybuild pass file is loaded by no target, yet its runner builds and
+    // runs it (#23047): the word `test` in it (`let latest`, a comment) is no
+    // reason to drop it. One that spells a test attribute stays dropped,
+    // because trybuild runs its `main` alone. A dropped runner runs nothing.
+    if orphans.iter().any(|path| path.contains("tests/ui/")) {
+        let kept = loaded_files
+            .iter()
+            .filter(|(path, _)| !orphans.contains(&workspace::normalize_path(path)));
+        let candidates = loaded_files.iter().filter(|(path, bytes)| {
+            let bytes: &[u8] = bytes.as_ref();
+            orphans.contains(&workspace::normalize_path(path))
+                && !spells_test_registration(bytes, &needles)
+        });
+        let files = kept
+            .chain(candidates)
+            .map(|(path, bytes)| {
+                let bytes: &[u8] = bytes.as_ref();
+                (path.as_path(), bytes)
+            })
+            .collect::<Vec<_>>();
+        for path in crate::analysis::facts::trybuild_pass::runner_selected_pass_files(root, &files)
+        {
+            orphans.remove(&workspace::normalize_path(&path));
+        }
+    }
     // The mentions above scanned every loaded file.
     workspace::keep_module_tree_scans(root);
-    if orphans.is_empty() {
-        return loaded_files;
-    }
-    loaded_files
-        .into_iter()
-        .filter(|(path, _)| !orphans.contains(&workspace::normalize_path(path)))
-        .collect()
+    orphans
+}
+
+/// Whether `bytes` has one of `needles` inside an attribute or in front of a
+/// macro's `!`, the two ways to register a test (`#[test]`, `proptest!`). A
+/// commented one counts too: the answer only ever keeps a file dropped.
+fn spells_test_registration(bytes: &[u8], needles: &[&[u8]]) -> bool {
+    let spells = |text: &[u8]| needles.iter().any(|needle| contains_bytes(text, needle));
+    let attribute = bytes
+        .split(|byte| *byte == b'#')
+        .skip(1)
+        .any(|rest| spells(rest.split(|byte| *byte == b']').next().unwrap_or_default()));
+    attribute
+        || bytes.split(|byte| *byte == b'!').any(|before| {
+            let name = before
+                .rsplit(|byte| !byte.is_ascii_alphanumeric() && *byte != b'_')
+                .next();
+            name.is_some_and(spells)
+        })
 }
 
 /// Test-holding files that a declared `[[test]]` target keeps out of
@@ -509,10 +619,10 @@ fn drop_unreached_test_files(
 /// switch these keys. Unavailable metadata is not a skip. In a
 /// committed-history check the metadata answers for `HEAD` (#21936). A crate root or a file another file declares as a module
 /// is shared with a live target, so it keeps its tests.
-fn cargo_skipped_test_files(
+fn cargo_skipped_test_files<B: AsRef<[u8]> + Sync>(
     root: &Path,
     test_harnesses: &[crate::config::TestHarnessRegistration],
-    loaded_files: &[(PathBuf, Vec<u8>)],
+    loaded_files: &[(PathBuf, B)],
     holds_tests: &dyn Fn(&[u8]) -> bool,
 ) -> BTreeSet<String> {
     let mut skipped = BTreeSet::new();
@@ -522,7 +632,7 @@ fn cargo_skipped_test_files(
     let mut mentioned = None;
     let mut package_manifests = BTreeMap::new();
     for (path, bytes) in loaded_files {
-        if !holds_tests(bytes) {
+        if !holds_tests(bytes.as_ref()) {
             continue;
         }
         let Some(package) = owning_manifest_dir(root, path, &mut manifests) else {
@@ -894,30 +1004,30 @@ fn file_mentions(root: &Path, path: &Path, bytes: &[u8]) -> FileMentions {
 /// reads were the longest single-threaded stretch of a warm `check`
 /// (#13738). `parallel` maps them over the rayon pool; the result is the
 /// same vector either way.
-fn read_file_mentions(
+fn read_file_mentions<B: AsRef<[u8]> + Sync>(
     root: &Path,
-    files: &[&(PathBuf, Vec<u8>)],
+    files: &[&(PathBuf, B)],
     parallel: bool,
 ) -> Vec<FileMentions> {
     if parallel {
         files
             .par_iter()
-            .map(|(path, bytes)| file_mentions(root, path, bytes))
+            .map(|(path, bytes)| file_mentions(root, path, bytes.as_ref()))
             .collect()
     } else {
         files
             .iter()
-            .map(|(path, bytes)| file_mentions(root, path, bytes))
+            .map(|(path, bytes)| file_mentions(root, path, bytes.as_ref()))
             .collect()
     }
 }
 
-fn mentioned_module_names<'a>(
+fn mentioned_module_names<'a, B: AsRef<[u8]> + Sync + 'a>(
     root: &Path,
-    loaded_files: impl IntoIterator<Item = &'a (PathBuf, Vec<u8>)>,
+    loaded_files: impl IntoIterator<Item = &'a (PathBuf, B)>,
     manifests: &mut BTreeMap<PathBuf, bool>,
 ) -> MentionedModules {
-    let files: Vec<&(PathBuf, Vec<u8>)> = loaded_files.into_iter().collect();
+    let files: Vec<&(PathBuf, B)> = loaded_files.into_iter().collect();
     // A caller already on a pool worker reads in line: it runs beside its
     // siblings, and a nested fan-out would steal their work onto its stack.
     let parallel =
@@ -2736,10 +2846,16 @@ fn apply_rust_no_static_path_limit(
         if finding.static_limit_kind.is_none() {
             apply_rust_untraced_use_limit(finding, probe, index, property_macro_mentions);
         }
+        if may_name_subprocess_binary_limit(finding) {
+            maybe_apply_subprocess_binary_limit(finding, probe, index, property_macro_mentions);
+        }
         return;
     }
     if needs_owner_named_trait_limit(finding) || needs_untested_trait_method_limit(finding) {
         apply_rust_trait_value_limit(finding, probe, index, property_macro_mentions);
+        if may_name_subprocess_binary_limit(finding) {
+            maybe_apply_subprocess_binary_limit(finding, probe, index, property_macro_mentions);
+        }
         return;
     }
     if needs_mixed_macro_reach_limit(finding) {
@@ -2773,6 +2889,9 @@ fn apply_rust_no_static_path_limit(
                 transitive_reach,
             );
         }
+        if may_name_subprocess_binary_limit(finding) {
+            maybe_apply_subprocess_binary_limit(finding, probe, index, property_macro_mentions);
+        }
         return;
     }
     if !needs_no_static_path_limit(finding) {
@@ -2784,6 +2903,9 @@ fn apply_rust_no_static_path_limit(
             })
         {
             apply_rust_untraced_use_limit(finding, probe, index, property_macro_mentions);
+        }
+        if may_name_subprocess_binary_limit(finding) {
+            maybe_apply_subprocess_binary_limit(finding, probe, index, property_macro_mentions);
         }
         return;
     }
@@ -2798,21 +2920,6 @@ fn apply_rust_no_static_path_limit(
     } else if let Some(witness) = transitive_reach.macro_reach_witness(&owner_name) {
         replace_witnessed_no_path_infection_summary(finding);
         apply_rust_macro_reach_limit(finding, &owner_name, &witness);
-    } else if let Some(limit) = find_subprocess_binary_test(
-        index,
-        &probe.location.file,
-        property_macro_mentions.subprocess_package_filter(&probe.location.file),
-        || property_macro_mentions.always_built(index),
-    ) {
-        // A test that only another package or a `cfg` build has is no better
-        // than the place where this package's own tests name the program.
-        if !limit.always_built
-            && apply_rust_program_limit(finding, probe, index, property_macro_mentions)
-        {
-            replace_witnessed_no_path_infection_summary(finding);
-        } else {
-            limit.record(finding);
-        }
     } else if oracles::apply_unresolved_property_macro_limit(
         finding,
         &owner_name,
@@ -2822,6 +2929,23 @@ fn apply_rust_no_static_path_limit(
         replace_witnessed_no_path_infection_summary(finding);
         // #11544: unresolved macro reach is not a ruled-out path.
         classifier::withhold_property_macro_no_path_as_unknown(finding);
+    } else if is_binary_source_path(&probe.location.file)
+        && let Some(limit) = find_subprocess_binary_test(
+            index,
+            &probe.location.file,
+            property_macro_mentions.subprocess_package_filter(&probe.location.file),
+            || property_macro_mentions.always_built(index),
+        )
+    {
+        // A test that only another package or a `cfg` build has is no better
+        // than the place where this package's own tests name the program.
+        if !limit.always_built
+            && apply_rust_program_limit(finding, probe, index, property_macro_mentions)
+        {
+            replace_witnessed_no_path_infection_summary(finding);
+        } else {
+            limit.record(finding);
+        }
     } else if let Some(witness) = transitive_reach.deep_transitive_witness(&owner_name) {
         // Last: a chain past five hops never displaces a shallower or more
         // specific witness (#8047).
@@ -2850,7 +2974,86 @@ fn apply_rust_no_static_path_limit(
         apply_rust_trait_dispatch_ambiguity_limit(finding, &owner_name, &ambiguity);
     } else if apply_rust_untraced_use_limit(finding, probe, index, property_macro_mentions) {
         replace_witnessed_no_path_infection_summary(finding);
+    } else if !is_binary_source_path(&probe.location.file)
+        && record_subprocess_binary_limit_if_present(finding, probe, index, property_macro_mentions)
+    {
+        // #21526: library owners defer the subprocess note until every witness
+        // that names a traced path, macro route, or package program has run.
+        replace_witnessed_no_path_infection_summary(finding);
     }
+}
+
+/// #21526: subprocess reach is unresolved-reach evidence only; the
+/// `no_static_path` witness chain already names it, so this pass covers
+/// proximity-like findings. `reachable_unrevealed` keeps the #11481 rule that
+/// owner-named tests do not admit [`needs_proximity_reach_limit`], but may still
+/// name the subprocess note when every related row is proximity/name-only.
+fn may_name_subprocess_binary_limit(finding: &Finding) -> bool {
+    needs_static_unknown_reach_limit(finding)
+        || needs_static_unknown_proximity_limit(finding)
+        || needs_proximity_reach_limit(finding)
+        || weak_proximity_only_related_tests(finding)
+}
+
+/// Weak reach with only file/module/name-token related rows (#21526).
+fn weak_proximity_only_related_tests(finding: &Finding) -> bool {
+    finding.static_limit_kind.is_none()
+        && finding.ripr.reach.state == crate::domain::StageState::Weak
+        && !finding.related_tests.is_empty()
+        && finding.related_tests.iter().all(|test| {
+            test.relation_reason.is_some_and(|reason| {
+                classify::is_proximity_only(reason)
+                    || reason == crate::domain::RelationReason::OwnerNamedTest
+            })
+        })
+}
+
+/// Whether a changed owner may receive `rust_subprocess_binary_reach_unresolved`
+/// when integration tests spawn the package binary (#21526).
+fn subprocess_owner_file(index: &RustIndex, owner_file: &Path) -> bool {
+    is_binary_source_path(owner_file)
+        || index.member_crates.package_has_invocable_binary(owner_file)
+}
+
+fn maybe_apply_subprocess_binary_limit(
+    finding: &mut Finding,
+    probe: &Probe,
+    index: &RustIndex,
+    property_macro_mentions: &oracles::PropertyMacroMentionIndex<'_>,
+) {
+    if finding.static_limit_kind.is_some() {
+        return;
+    }
+    if record_subprocess_binary_limit_if_present(finding, probe, index, property_macro_mentions) {
+        replace_witnessed_no_path_infection_summary(finding);
+    }
+}
+
+/// Returns whether a subprocess limitation was recorded or a program limit
+/// displaced it for an `always_built` inspection test.
+fn record_subprocess_binary_limit_if_present(
+    finding: &mut Finding,
+    probe: &Probe,
+    index: &RustIndex,
+    property_macro_mentions: &oracles::PropertyMacroMentionIndex<'_>,
+) -> bool {
+    let Some(limit) = find_subprocess_binary_test(
+        index,
+        &probe.location.file,
+        property_macro_mentions.subprocess_package_filter(&probe.location.file),
+        || property_macro_mentions.always_built(index),
+    ) else {
+        return false;
+    };
+    // A test that only another package or a `cfg` build has is no better
+    // than the place where this package's own tests name the program.
+    if !limit.always_built
+        && apply_rust_program_limit(finding, probe, index, property_macro_mentions)
+    {
+        return true;
+    }
+    limit.record(finding);
+    true
 }
 
 /// Names what a test does that ripr does not follow: it holds a value whose
@@ -3401,7 +3604,7 @@ fn find_subprocess_binary_test<'a>(
     eligible_package: impl Fn(&Path) -> bool,
     always_built: impl FnOnce() -> &'a program_tests::AlwaysBuilt,
 ) -> Option<SubprocessBinaryLimitation<'a>> {
-    if !is_binary_source_path(owner_file) {
+    if !subprocess_owner_file(index, owner_file) {
         return None;
     }
     let mut tests: Vec<_> = index
@@ -3794,6 +3997,7 @@ impl RustAdapter {
             // whole diff, so it does not claim so (no rendering credit).
             &DiffCoverage::default(),
             &|| None,
+            &[],
             enabled_languages,
             &crate::config::RustLanguageConfig::default(),
             &crate::config::LanguagesConfig::default(),
@@ -3816,8 +4020,10 @@ impl RustAdapter {
         single_file_patch: bool,
         diff_coverage: &DiffCoverage,
         // Every file of the diff, those the run sets aside included, or `None`
-        // when some Rust code in it is unread. Read for a changed constant only.
+        // when some Rust code in it is unread. Read to know where a
+        // test's imports led before.
         every_changed_file: &dyn Fn() -> Option<Vec<ChangedFile>>,
+        deleted_paths: &[PathBuf],
         enabled_languages: &[LanguageId],
         rust_config: &crate::config::RustLanguageConfig,
         language_config: &crate::config::LanguagesConfig,
@@ -4729,7 +4935,12 @@ impl RustAdapter {
                 ))
                 .with_changed_consts(
                     classify::ChangedConsts::from_changed_files(&analyzable_changed_files)
-                        .with_old_build(&options.root, every_changed_file),
+                        .with_old_build(
+                            &options.root,
+                            every_changed_file,
+                            deleted_paths,
+                            &diff_coverage.renames,
+                        ),
                 )
                 // #14852: every changed file, generated ones included, since
                 // a removed binding anywhere may have rebound `vec`.
@@ -4742,7 +4953,7 @@ impl RustAdapter {
                 // base-owner identity. #14952: also every file that may hold
                 // a gated `use`, an `include!` or a module-emitting macro.
                 .with_module_declarations(
-                    crate::analysis::diff::ModuleDeclarations::read_with_omitted(
+                    crate::analysis::diff::ModuleDeclarations::read_with_omitted_stored(
                         index
                             .files()
                             .iter()
@@ -4767,6 +4978,7 @@ impl RustAdapter {
                             )
                         }),
                         &omitted_gates,
+                        &options.root,
                     )
                     .with_renames(&diff_coverage.renames, |path| {
                         crate::analysis::rust_index::find_file_facts(&index, path)
@@ -5352,6 +5564,7 @@ impl RustAdapter {
                     };
                     finding.recommended_next_step = Some(next_step.to_string());
                 }
+                program_entry::name_the_program_step(&mut finding, &changed.path);
                 findings.push(finding);
             }
         }
@@ -6053,3 +6266,5 @@ mod handwritten_files_tests;
 mod non_utf8_name_tests;
 #[cfg(test)]
 mod proximity_reach_tests;
+#[cfg(test)]
+mod subprocess_built_program_note_tests;

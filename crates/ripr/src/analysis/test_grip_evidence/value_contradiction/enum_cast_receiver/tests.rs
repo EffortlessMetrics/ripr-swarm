@@ -104,7 +104,7 @@ fn a_clamp_no_variant_reaches_is_not_reported() -> Result<(), String> {
 #[test]
 fn a_receiver_that_is_not_a_spelled_variant_keeps_the_reading() -> Result<(), String> {
     for call in [
-        "let filter = LevelFilter::Error;\n        assert_eq!(Some(Level::Error), filter.to_level());",
+        "let mut filter = LevelFilter::Error; filter = LevelFilter::Trace;\n        assert_eq!(Some(Level::Error), filter.to_level());",
         "assert_eq!(Some(Level::Error), LevelFilter::max().to_level());",
         "assert_eq!(Some(Level::Error), Other::Error.to_level());",
         "assert_eq!(Some(Level::Error), LevelFilter::to_level(&LevelFilter::Error));",
@@ -113,6 +113,30 @@ fn a_receiver_that_is_not_a_spelled_variant_keeps_the_reading() -> Result<(), St
         let test = format!("    #[test]\n    fn test_to_level() {{\n        {call}\n    }}");
         let source = source(&owner_impl(AFTER), &test);
         assert_eq!(reading(&source, BEFORE, AFTER)?, (true, None), "{call}");
+    }
+    Ok(())
+}
+
+/// #22396: a plain `let` names the variant it holds.
+#[test]
+fn a_variant_held_in_a_plain_local_reads_as_the_variant() -> Result<(), String> {
+    let expected = [
+        (
+            "Error",
+            Some(InvisibilityReason::SameValueAtEveryAssertedInput),
+        ),
+        ("Trace", None),
+    ];
+    for (variant, reason) in expected {
+        let test = format!(
+            "    #[test]\n    fn test_to_level() {{\n        let filter = LevelFilter::{variant};\n        assert_eq!(Some(Level::{variant}), filter.to_level());\n    }}"
+        );
+        let source = source(&owner_impl(AFTER), &test);
+        assert_eq!(
+            reading(&source, BEFORE, AFTER)?,
+            (true, reason),
+            "{variant}"
+        );
     }
     Ok(())
 }

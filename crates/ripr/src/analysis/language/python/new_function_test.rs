@@ -26,6 +26,7 @@ use super::new_error_test::readers::{Target, UnnamedUses, holds_code, nothing_us
 use super::new_error_test::{always_leaves, bound_again};
 use super::source_facts::parse_module_result;
 use super::source_utils::{SourceText, is_test_file, line_for_range_start};
+use super::workspace::owners_around;
 use super::{PythonFramework, PythonOwner, PythonTest, normalized_path, owner_for_changed_line};
 use crate::analysis::diff::ChangedFile;
 use crate::domain::{
@@ -71,6 +72,7 @@ pub(super) fn place_each(findings: &mut [Finding], run: &Run<'_>) {
     if run.workspace_incomplete || repeated {
         return;
     }
+    let mut owners_of: BTreeMap<&Path, &[PythonOwner]> = BTreeMap::new();
     for finding in findings {
         let location = &finding.probe.location;
         let line = location.line;
@@ -81,7 +83,13 @@ pub(super) fn place_each(findings: &mut [Finding], run: &Run<'_>) {
             .changed
             .iter()
             .find(|changed| normalized_path(&changed.path) == normalized_path(&location.file))
-            && let Some(owner) = owner_for_changed_line(&changed_file.path, line, run.owners)
+            && let Some(owner) = owner_for_changed_line(
+                &changed_file.path,
+                line,
+                owners_of
+                    .entry(changed_file.path.as_path())
+                    .or_insert_with(|| owners_around(&changed_file.path, run.owners)),
+            )
         {
             place(
                 finding,

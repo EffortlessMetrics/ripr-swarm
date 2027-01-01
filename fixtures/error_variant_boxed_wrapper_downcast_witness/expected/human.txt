@@ -2,10 +2,10 @@ ripr static RIPR exposure analysis
 mode: fast
 root: fixtures/error_variant_boxed_wrapper_downcast_witness/input
 
-Summary: 16 changed behaviors checked on 8 candidate lines: 4 appear noticed by tests, 10 partly noticed, 2 reached but not noticed, 0 no test path. 16 found, 0 suppressed by your settings
+Summary: 16 changed behaviors checked on 8 candidate lines: 4 appear noticed by tests, 10 partly noticed, 2 reached but not noticed
 
 Analysis outcome: findings below (analysis complete)
-  Counts: 1 changed file(s), 16 changed line(s), 8 candidate line(s), 16 changed behavior(s) checked, 16 finding(s)
+  Counts: 1 changed file, 16 changed lines
   Evidence terms:
     Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
       propagation = changed effect reaches output; observation = related test/assertion evidence;
@@ -21,7 +21,7 @@ Analysis outcome: findings below (analysis complete)
 
 Start here:
   State: a test gap to inspect or repair
-  Safe next action: follow the Next step below; this is static advisory evidence only
+  Next step: Add a meaningful assertion that observes the changed value, branch, error, field, event, or side effect
   File: ./src/lib.rs:123
   Static exposure: unrevealed (severity: warning, confidence 0.79)
   Why unrevealed: a related test reaches this change, but no assertion observes the changed behavior
@@ -29,7 +29,6 @@ Start here:
   Changed behavior: try_theme_summary(raw).map_err(Into::into)
   Missing check (1 of 3): No detected assertion observes the changed value, error, field, or effect
   Related test: tests/errors.rs:82 theme_summary_ignores_matches_result (has no assertion)
-  Next step: Add a meaningful assertion that observes the changed value, branch, error, field, event, or side effect
   Evidence: reach yes · infection yes · propagation yes · observation no · assertion no
     - reach yes: Related tests appear to reach theme_summary: theme_summary_ignores_matches_result
     - infection yes: Reachable tests can plausibly activate this changed behavior
@@ -45,21 +44,14 @@ Write a test for it:
 
 Hidden:
   15 lower-priority finding(s) omitted from default human output.
-    - ./src/lib.rs:45, 48 (exposed); 4 changed behaviors in `try_parse_summary`; kinds: error_path, return_value; reason: Strong oracle found: exact error variant assertion
-    - ./src/lib.rs:56 (weak); kind: error_path; reason: The changed line converts a callee's error into another error (for example `map_err(Into::into)` or a `map_err` closure), so which error variant the converted error carries is not…
-    - ./src/lib.rs:56 (weak); kind: return_value; reason: same as above
-    - ./src/lib.rs:67 (weak); kind: error_path; reason: same as above
-    - ./src/lib.rs:67 (weak); kind: return_value; reason: same as above
-    - ./src/lib.rs:81 (weak); kind: error_path; reason: same as above
-    - ./src/lib.rs:81 (weak); kind: return_value; reason: same as above
-    - ./src/lib.rs:95 (weak); kind: error_path; reason: same as above
-    - ./src/lib.rs:95 (weak); kind: return_value; reason: same as above
-    - ./src/lib.rs:109 (weak); kind: error_path; reason: same as above
-    - ./src/lib.rs:109 (weak); kind: return_value; reason: same as above
-    - ./src/lib.rs:123 (unrevealed); kind: return_value; reason: No detected assertion observes the changed value, error, field, or effect
+    - ./src/lib.rs:123 (unrevealed); id: probe:src_lib.rs:return_value:4ccb1836
+    - ./src/lib.rs:56 (weak); id: probe:src_lib.rs:error_path:edac60ec
+    - ./src/lib.rs:56 (weak); id: probe:src_lib.rs:return_value:b87fa5c0
+    - ./src/lib.rs:67 (weak); id: probe:src_lib.rs:error_path:51fc5156
+    - ./src/lib.rs:67 (weak); id: probe:src_lib.rs:return_value:588b0f56
+  For the reason behind a row: run the `explain` command above with FILE:LINE in place of the finding id
+  Not listed: 6 more possible gaps, 4 the tests appear to notice
   Hidden classes:
-    exposed = tests appear to notice the change
     weak = linked to a test, with only weak evidence of a check
     unrevealed = linked to a test, with no apparent check
-  Full evidence: rerun with --format human-full
-  Machine data: rerun with --format json
+  More: rerun with --format human-full (full evidence) or --format json (machine data)

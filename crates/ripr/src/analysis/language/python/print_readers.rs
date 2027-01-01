@@ -41,6 +41,7 @@ use rustpython_parser::ast::{ExceptHandler, Expr, Ranged, Stmt};
 use rustpython_parser::text_size::TextRange;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::Arc;
 
 /// Whether none of the tests that may run the changed line reads what it
@@ -233,21 +234,23 @@ pub(super) fn mark_output_reads(
     let mut named_by_file: HashMap<&Path, HashSet<&str>> = HashMap::new();
     type Reads = (Arc<Vec<PathBuf>>, Arc<Vec<PathBuf>>);
     let mut quiet_by_file: HashMap<PathBuf, Arc<Vec<String>>> = HashMap::new();
+    let mut import_reads = ImportReads::new(sources);
     let mut by_test_file: HashMap<PathBuf, Reads> = HashMap::new();
     for test in tests {
         // Only a `with` object asks for these names.
         if test.body_text.contains("with ") {
             let quiet = quiet_by_file
                 .entry(test.file.clone())
-                .or_insert_with(|| Arc::new(quiet_imports(test, sources, &by_word)));
+                .or_insert_with(|| Arc::new(quiet_imports(test, &mut import_reads, &by_word)));
             test.constant_rebinding.quiet_imports = Arc::clone(quiet);
         }
         let (reads, helpers) = by_test_file.entry(test.file.clone()).or_insert_with(|| {
             let Some((file, source)) = sources.get_key_value(&test.file) else {
                 return Reads::default();
             };
-            let mut near: HashSet<&Path> = imported_words(source)
-                .into_iter()
+            let mut near: HashSet<&Path> = import_reads
+                .words_of(file, source)
+                .iter()
                 .filter_map(|word| by_word.get(word))
                 .flatten()
                 .copied()
@@ -323,32 +326,67 @@ pub(super) fn mark_output_reads(
     }
 }
 
-/// The names `test`'s file imports from a workspace file that defines them and
-/// captures no output, itself or through the test helpers it imports. Every
-/// file the import may mean has to agree.
-fn quiet_imports(
-    test: &PythonTest,
-    sources: &HashMap<PathBuf, String>,
-    by_word: &HashMap<&str, Vec<&Path>>,
-) -> Vec<String> {
-    let named = |module: &str| {
-        by_word
-            .get(module.rsplit('.').next().unwrap_or_default())
-            .map_or(&[][..], Vec::as_slice)
-    };
-    let is_quiet = |file: &Path| {
+/// What the workspace files import and capture, each read once for a run
+/// (#20592). The files of one directory import each other, so without this the
+/// answer for each of them scanned the whole directory again.
+struct ImportReads<'a> {
+    sources: &'a HashMap<PathBuf, String>,
+    words: HashMap<&'a Path, Rc<HashSet<&'a str>>>,
+    captures: HashMap<&'a Path, bool>,
+    quiet: HashMap<&'a Path, bool>,
+}
+
+impl<'a> ImportReads<'a> {
+    fn new(sources: &'a HashMap<PathBuf, String>) -> Self {
+        Self {
+            sources,
+            words: HashMap::new(),
+            captures: HashMap::new(),
+            quiet: HashMap::new(),
+        }
+    }
+
+    /// [`imported_words`] of `file`, whose text is `source`.
+    fn words_of(&mut self, file: &'a Path, source: &'a str) -> Rc<HashSet<&'a str>> {
+        Rc::clone(
+            self.words
+                .entry(file)
+                .or_insert_with(|| Rc::new(imported_words(source))),
+        )
+    }
+
+    /// Whether `file` was read and captures no output, itself or through the
+    /// files it imports from its own directory or from test files.
+    fn is_quiet(&mut self, file: &'a Path, by_word: &HashMap<&str, Vec<&'a Path>>) -> bool {
+        if let Some(&quiet) = self.quiet.get(file) {
+            return quiet;
+        }
+        let quiet = self.reaches_no_capture(file, by_word);
+        self.quiet.insert(file, quiet);
+        quiet
+    }
+
+    fn reaches_no_capture(
+        &mut self,
+        file: &'a Path,
+        by_word: &HashMap<&str, Vec<&'a Path>>,
+    ) -> bool {
         let beside = file.parent();
         let mut seen = HashSet::from([file]);
         let mut open = vec![file];
         while let Some(file) = open.pop() {
-            let Some(source) = sources.get(file) else {
+            let Some(source) = self.sources.get(file) else {
                 return false;
             };
-            if captures_output(source) {
+            if *self
+                .captures
+                .entry(file)
+                .or_insert_with(|| captures_output(source))
+            {
                 return false;
             }
-            for word in imported_words(source) {
-                for other in by_word.get(word).into_iter().flatten() {
+            for word in self.words_of(file, source).iter() {
+                for &other in by_word.get(word).into_iter().flatten() {
                     if (super::is_test_file(other) || other.parent() == beside)
                         && seen.insert(other)
                     {
@@ -358,6 +396,22 @@ fn quiet_imports(
             }
         }
         true
+    }
+}
+
+/// The names `test`'s file imports from a workspace file that defines them and
+/// captures no output, itself or through the test helpers it imports. Every
+/// file the import may mean has to agree.
+fn quiet_imports<'a>(
+    test: &PythonTest,
+    reads: &mut ImportReads<'a>,
+    by_word: &HashMap<&str, Vec<&'a Path>>,
+) -> Vec<String> {
+    let sources = reads.sources;
+    let named = |module: &str| {
+        by_word
+            .get(module.rsplit('.').next().unwrap_or_default())
+            .map_or(&[][..], Vec::as_slice)
     };
     let defines = |file: &Path, name: &str| {
         sources.get(file).is_some_and(|source| {
@@ -372,7 +426,7 @@ fn quiet_imports(
     test.imports
         .iter()
         .filter(|import| {
-            let mut files: Vec<&Path> = named(&import.source_module)
+            let mut files: Vec<&'a Path> = named(&import.source_module)
                 .iter()
                 .copied()
                 .filter(|file| defines(file, &import.imported))
@@ -381,7 +435,7 @@ fn quiet_imports(
                 // `import tests.helpers` or `from tests import helpers`.
                 files.extend(named(&import.imported));
             }
-            !files.is_empty() && files.into_iter().all(is_quiet)
+            !files.is_empty() && files.into_iter().all(|file| reads.is_quiet(file, by_word))
         })
         .filter_map(|import| import.alias.split('.').next().map(ToString::to_string))
         .collect()
@@ -409,9 +463,17 @@ fn program_words(source: &str) -> HashSet<String> {
     found
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How often this thread read the imports of a file.
+    static IMPORT_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// The words of a file's import statements, and of its `import_module` and
 /// `__import__` calls.
 fn imported_words(source: &str) -> HashSet<&str> {
+    #[cfg(test)]
+    IMPORT_READS.with(|count| count.set(count.get() + 1));
     let mut found = HashSet::new();
     let mut open = false;
     for line in source.lines() {

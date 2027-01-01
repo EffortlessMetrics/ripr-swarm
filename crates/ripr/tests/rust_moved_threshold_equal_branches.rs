@@ -186,6 +186,7 @@ fn cap(comparison: &str, taken: &str, other: &str, guard: bool) -> Vec<String> {
 /// input. The test at the new threshold used to keep the equality reading.
 #[test]
 fn a_move_no_input_tells_apart_credits_no_test() -> Result<(), String> {
+    let mut wrong = Vec::new();
     for (old, new, taken, other, assertion) in [
         (">= 10", ">= 11", "10", "n", "assert_eq!(cap(11), 10);"),
         ("> 9", "> 10", "10", "n", "assert_eq!(cap(10), 10);"),
@@ -201,17 +202,23 @@ fn a_move_no_input_tells_apart_credits_no_test() -> Result<(), String> {
                 assertion,
             )?;
             // A tail whose arms are the same text stops one stage earlier.
+            // A clamp gives its limit on both sides there, so ripr asks for no
+            // input at all (#21839).
             let expected = if taken == other && !guard {
                 ExposureClass::PropagationUnknown
+            } else if new.ends_with(taken) {
+                ExposureClass::InfectionUnknown
             } else {
                 ExposureClass::WeaklyExposed
             };
-            assert_eq!(
-                class, expected,
-                "`{old}` to `{new}`, guard {guard}: {assertion}"
-            );
+            if class != expected {
+                wrong.push(format!(
+                    "`{old}` to `{new}`, guard {guard}: {assertion} is {class:?}"
+                ));
+            }
         }
     }
+    assert_eq!(wrong, Vec::<String>::new());
     // The branches differ at 10, the one input this move decides differently.
     for guard in [true, false] {
         assert_eq!(

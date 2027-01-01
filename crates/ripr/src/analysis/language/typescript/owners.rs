@@ -66,6 +66,7 @@ pub(crate) fn owners_from_program(
     let mut owners = Vec::new();
     let replaced = super::overwritten_methods::top_level_replaced_members(&program.body);
     let prototype_writes = source_prototype_member_writes(program);
+    let es_module = super::arrow_fields::is_es_module(&program.body);
     for (index, stmt) in program.body.iter().enumerate() {
         let named_class = commonjs_named_class_export(stmt).map(|(property, _)| property);
         let commonjs = matches!(stmt, Statement::ExpressionStatement(_));
@@ -73,6 +74,12 @@ pub(crate) fn owners_from_program(
         owners.extend(
             owners_from_statement(stmt, file, source, &file_imports)
                 .into_iter()
+                .chain(
+                    es_module
+                        .then(|| super::arrow_fields::owners(stmt, file, source, &file_imports))
+                        .into_iter()
+                        .flatten(),
+                )
                 .map(|mut owner| {
                     mark_replaced_by_assignment(&mut owner, declared_class, &replaced);
                     mark_prototype_written(&mut owner, &prototype_writes);
@@ -114,7 +121,7 @@ pub(crate) fn owners_from_program(
     ));
     mark_default_exported_bindings(&program.body, &mut owners);
     mark_commonjs_default_binding(program, &mut owners);
-    mark_default_object_members(&program.body, &mut owners);
+    mark_exported_object_members(&program.body, &mut owners);
     // #7507: a `let`/function owner rebound before its `export default`
     // carries dead code at the declaration site — drop it so no finding
     // can credit a test with observing it.
@@ -221,7 +228,13 @@ pub(crate) fn owners_from_program(
         &entry_imports,
         &repeated_names,
     ));
-    assign_class_entries(&mut owners, &instance_fields, &repeated_names);
+    let arrow_fields = super::arrow_fields::field_names(&program.body);
+    assign_class_entries(
+        &mut owners,
+        &instance_fields,
+        &repeated_names,
+        &arrow_fields,
+    );
     // A method of a module-private class an exported entry constructs
     // (`Class.method` graph node, #15928) also carries those entries.
     for owner in &mut owners {
@@ -1380,35 +1393,84 @@ fn commonjs_module_reach_gate(code: &str, module_writes: usize) -> bool {
     assignments == module_writes
 }
 
-/// Bind the default object's public keys to their actual top-level functions.
-fn mark_default_object_members<'a>(body: &'a [Statement<'a>], owners: &mut [TypeScriptOwner]) {
-    use oxc_ast::ast::{ObjectPropertyKind, PropertyKey, PropertyKind};
-    let Some(object) = default_object::exported_literal(body) else {
-        return;
-    };
-    let mut entries = std::collections::BTreeMap::new();
-    for property in &object.properties {
-        let ObjectPropertyKind::ObjectProperty(property) = property else {
-            return;
-        };
-        let (PropertyKind::Init, false, false) =
-            (property.kind, property.computed, property.method)
-        else {
-            return;
-        };
-        let (PropertyKey::StaticIdentifier(key), Expression::Identifier(value)) =
-            (&property.key, &property.value)
-        else {
-            return;
-        };
-        if (!property.shorthand && key.name == "__proto__")
-            || entries
-                .insert(key.name.as_str(), value.name.as_str())
-                .is_some()
-        {
-            return;
+/// Bind the public keys of the exported objects to their actual top-level
+/// functions: of the default object, and of `export const api = { run }`
+/// (#22827).
+fn mark_exported_object_members<'a>(body: &'a [Statement<'a>], owners: &mut [TypeScriptOwner]) {
+    if let Some(object) = default_object::exported_literal(body)
+        && let Some((entries, _)) = object_entries(object, false)
+    {
+        mark_object_members(body, owners, DEFAULT_OBJECT, &entries, &[]);
+    }
+    for (name, object) in default_object::named_literals(body) {
+        if let Some((entries, own_functions)) = object_entries(object, true) {
+            mark_object_members(body, owners, name, &entries, &own_functions);
         }
     }
+}
+
+/// The keys of an object that hold a binding of the module and, when `mixed`,
+/// those that hold a function written there. `None` when the object holds
+/// anything else, or a key twice: a constant is no obstacle in a `mixed` one.
+fn object_entries<'a>(
+    object: &'a oxc_ast::ast::ObjectExpression<'a>,
+    mixed: bool,
+) -> Option<(std::collections::BTreeMap<&'a str, &'a str>, Vec<&'a str>)> {
+    use oxc_ast::ast::{ObjectPropertyKind, PropertyKey, PropertyKind};
+    let mut entries = std::collections::BTreeMap::new();
+    let mut own_functions = Vec::new();
+    let mut constants = std::collections::BTreeSet::new();
+    for property in &object.properties {
+        let ObjectPropertyKind::ObjectProperty(property) = property else {
+            return None;
+        };
+        if property.kind != PropertyKind::Init || property.computed {
+            return None;
+        }
+        let PropertyKey::StaticIdentifier(key) = &property.key else {
+            return None;
+        };
+        let key = key.name.as_str();
+        if key == "__proto__" && !property.shorthand {
+            return None;
+        }
+        let repeated = match &property.value {
+            Expression::Identifier(value) if !property.method => {
+                entries.insert(key, value.name.as_str()).is_some()
+            }
+            Expression::FunctionExpression(_) | Expression::ArrowFunctionExpression(_) if mixed => {
+                own_functions.push(key);
+                own_functions.iter().filter(|own| **own == key).count() > 1
+            }
+            Expression::StringLiteral(_)
+            | Expression::NumericLiteral(_)
+            | Expression::BooleanLiteral(_)
+            | Expression::NullLiteral(_)
+                if mixed =>
+            {
+                !constants.insert(key)
+            }
+            _ => return None,
+        };
+        let kinds = [
+            entries.contains_key(key),
+            own_functions.contains(&key),
+            constants.contains(key),
+        ];
+        if repeated || kinds.into_iter().filter(|held| *held).count() > 1 {
+            return None;
+        }
+    }
+    Some((entries, own_functions))
+}
+
+fn mark_object_members(
+    body: &[Statement<'_>],
+    owners: &mut [TypeScriptOwner],
+    object: &str,
+    entries: &std::collections::BTreeMap<&str, &str>,
+    own_functions: &[&str],
+) {
     // An arrow owner qualifies only when its top-level binding is `const`:
     // a `let`/`var` arrow can be rebound inside a nested function or block,
     // which the top-level reassignment pass does not see.
@@ -1443,13 +1505,22 @@ fn mark_default_object_members<'a>(body: &'a [Statement<'a>], owners: &mut [Type
             _ => false,
         };
         if owner.class_name.is_none() && callable && members.contains(owner.name.as_str()) {
-            for (&key, &binding) in &entries {
+            let named = |key: &str| exported_key(object, key);
+            for (&key, &binding) in entries {
                 if binding == owner.name {
-                    owner.default_object_keys.push(key.to_owned());
+                    // A call through another name than the owner's is followed for
+                    // the default object alone (`{ publicKey: name }`, #17493).
+                    if key == binding || object == DEFAULT_OBJECT {
+                        owner.default_object_keys.push(named(key));
+                    }
                 } else if unsafe_names.contains(binding) {
-                    owner.default_object_unsafe_siblings.push(key.to_owned());
+                    owner.default_object_unsafe_siblings.push(named(key));
                 }
             }
+            // A function written in the object may write `this`.
+            owner
+                .default_object_unsafe_siblings
+                .extend(own_functions.iter().map(|key| named(key)));
         }
     }
 }
@@ -2239,6 +2310,14 @@ pub(super) fn method_key_name(method: &MethodDefinition<'_>) -> Option<String> {
 /// name it, so reach is established only through a public caller (#10440).
 pub(crate) fn is_private_member_owner(owner: &TypeScriptOwner) -> bool {
     owner.name.starts_with('#')
+}
+
+/// A class field's owner name, spelled like [`method_key_name`] spells it.
+pub(super) fn method_field_key(key: &PropertyKey<'_>) -> Option<String> {
+    match key {
+        PropertyKey::PrivateIdentifier(identifier) => Some(format!("#{}", identifier.name)),
+        key => property_key_name(key),
+    }
 }
 
 pub(crate) fn property_key_name(key: &PropertyKey<'_>) -> Option<String> {
@@ -3195,6 +3274,13 @@ pub(crate) fn phase_two_facts_from_program(
             shape.shape != "member-assigned function" || !owned.contains(&shape.span)
         });
     }
+    // Neither is an arrow-function field that is one.
+    let fields = super::arrow_fields::field_spans(&program.body);
+    if !fields.is_empty() {
+        facts.gap_shapes.retain(|shape| {
+            shape.shape != "arrow-function class field" || !fields.contains(&shape.span)
+        });
+    }
     if source.contains('#') {
         collect_private_member_boundaries(program, &text, &mut facts);
     }
@@ -3212,7 +3298,11 @@ fn collect_private_member_boundaries(
     source: &SourceText<'_>,
     facts: &mut PhaseTwoFacts,
 ) {
-    let mut admitted = std::collections::BTreeSet::new();
+    let mut admitted: std::collections::BTreeSet<(u32, u32)> =
+        super::arrow_fields::field_spans(&program.body)
+            .into_iter()
+            .map(|(start, end)| (start as u32, end as u32))
+            .collect();
     for statement in &program.body {
         let class = match statement {
             Statement::ClassDeclaration(class) => Some(class.as_ref()),
@@ -3262,6 +3352,9 @@ fn collect_private_member_boundaries(
         fn visit_property_definition(&mut self, property: &oxc_ast::ast::PropertyDefinition<'a>) {
             if matches!(property.key, PropertyKey::PrivateIdentifier(_))
                 && property.value.as_ref().is_some_and(is_function_value)
+                && !self
+                    .admitted
+                    .contains(&(property.span.start, property.span.end))
             {
                 self.spans.push(property.span);
             }
@@ -3372,6 +3465,26 @@ fn collect_probe_shapes(
                 self.top_start,
                 shape,
             ));
+        }
+        /// `(n) => n * 2` as the whole value of a name: what stands after
+        /// the arrow is returned.
+        fn concise_arrow_value(&mut self, value: &Expression<'_>) {
+            if let Expression::ArrowFunctionExpression(arrow) = value.get_inner_expression()
+                && arrow.expression
+                && let [Statement::ExpressionStatement(body)] = arrow.body.statements.as_slice()
+                && !matches!(
+                    body.expression.get_inner_expression(),
+                    Expression::ArrowFunctionExpression(_)
+                )
+            {
+                if let Expression::ConditionalExpression(conditional) =
+                    body.expression.get_inner_expression()
+                {
+                    self.guard_predicate(conditional.test.span());
+                }
+                let shape = value_shape(&body.expression);
+                self.push(body.expression.span(), shape);
+            }
         }
         /// A guard test (`if`/`while`/conditional) outranks a statement
         /// sharing its line (`if (s >= 404) { return 1; }` is the guard's
@@ -3640,24 +3753,19 @@ fn collect_probe_shapes(
             // a standalone property line keeps the line-text field shape.
             // A property candidate would also claim a lookup-table
             // declarator line that must stay non-specific (#11250).
-            if let Some(init) = &it.init
-                && let Expression::ArrowFunctionExpression(arrow) = init.get_inner_expression()
-                && arrow.expression
-                && let [Statement::ExpressionStatement(body)] = arrow.body.statements.as_slice()
-                && !matches!(
-                    body.expression.get_inner_expression(),
-                    Expression::ArrowFunctionExpression(_)
-                )
-            {
-                if let Expression::ConditionalExpression(conditional) =
-                    body.expression.get_inner_expression()
-                {
-                    self.guard_predicate(conditional.test.span());
-                }
-                let shape = value_shape(&body.expression);
-                self.push(body.expression.span(), shape);
+            if let Some(init) = &it.init {
+                self.concise_arrow_value(init);
             }
             oxc_ast_visit::walk::walk_variable_declarator(self, it);
+        }
+
+        fn visit_property_definition(&mut self, it: &oxc_ast::ast::PropertyDefinition<'a>) {
+            // `add = (n) => n * 2;` in a class is the method written as a
+            // field, not a value the class stores.
+            if let Some(value) = &it.value {
+                self.concise_arrow_value(value);
+            }
+            oxc_ast_visit::walk::walk_property_definition(self, it);
         }
     }
     let mut collector = Collector {

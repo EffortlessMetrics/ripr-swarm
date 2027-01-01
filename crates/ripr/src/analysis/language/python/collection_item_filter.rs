@@ -1,8 +1,8 @@
 //! A registered collection hook can filter the entire session's item list,
 //! including files outside the directory containing its conftest.
 
+use crate::analysis::language::python::rustpython_substrate::{Mode, Tok, lexer::lex};
 use rustpython_parser::ast::{self, Expr, Stmt};
-use rustpython_parser::{Mode, Tok, lexer::lex};
 
 pub(super) const HOOK: &str = "pytest_collection_modifyitems";
 pub(super) const CONTROL: &str = "pytest.collection(pytest_collection_modifyitems)";

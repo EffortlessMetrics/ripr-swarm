@@ -1820,8 +1820,8 @@ pub(crate) fn inventory_changed_test_classified_seams_at_with_config_node(
         .analyzable;
     let mut state =
         workspace_state_from_paths(root, workspace_key_inputs(root, config), rust_files);
-    let mut cached = state
-        .build_index_single_pass(config)
+    let (mut cached, changed_test_unreached) = state
+        .build_index_single_pass_keeping(config, Some(changed_test))
         .map_err(TargetedTestInventoryError::from)?;
     let workspace_cache_key = state.cache_key();
     let changed_test_key = inventory_scope_key(changed_test);
@@ -1854,6 +1854,15 @@ pub(crate) fn inventory_changed_test_classified_seams_at_with_config_node(
                 test_node.map_or(String::new(), |node| format!("::{node}"))
             ),
             0,
+        ));
+    }
+    if changed_test_unreached {
+        return Err(selector_limitation(
+            CHANGED_TEST_OWNER_UNRESOLVED,
+            format!(
+                "targeted rerun changed test `{changed_test}` is in a file whose tests a default `cargo test` does not run"
+            ),
+            selected_tests.len(),
         ));
     }
 
@@ -2953,6 +2962,12 @@ pub(crate) trait ScopedEvidenceConsumer {
     /// would still have evaluated. The consumer must not present anything it
     /// observed in the second stage as part of a complete selection.
     fn second_stage_stopped(&mut self, _pending: usize) {}
+    /// The diff this consumer's changed-line seams are read against
+    /// (#20561). `None` (the default) reads every seam from the head source
+    /// alone.
+    fn changed_line_reading(&self) -> Option<Arc<test_grip_evidence::ChangedLineReading>> {
+        None
+    }
 }
 
 const DEFAULT_REVIEW_EVIDENCE_WINDOW: usize = 32;
@@ -3045,7 +3060,10 @@ fn classify_scoped_seams_streamed_with_shared_context<'index>(
     }
     #[cfg(test)]
     source_lifetime_probe::observe_evidence_boundary();
-    let pass = test_grip_evidence::EvidencePass::with_shared_context(index, shared_context);
+    let mut pass = test_grip_evidence::EvidencePass::with_shared_context(index, shared_context);
+    if let Some(reading) = consumer.changed_line_reading() {
+        pass.read_changed_lines(reading);
+    }
     cancellation::checkpoint()?;
     let mut first = Vec::new();
     let mut rest = Vec::new();
@@ -3308,13 +3326,26 @@ fn classify_evidence_windows(
     let mut consumer = LivePayloadMeter::begin(pass, consumer);
     for window in ordinals.chunks(window_size) {
         cancellation::checkpoint()?;
+        // #20561: a seam the review's diff reads at another boundary than
+        // the head source spells is evaluated as read, so its evidence, its
+        // class and its required boundary come from that one reading. The
+        // entry keeps the changed line's own text.
         let window_seams = window
             .iter()
-            .map(|ordinal| seams[*ordinal].clone())
+            .map(|ordinal| {
+                let seam = &seams[*ordinal];
+                pass.seam_read_against_diff(seam)
+                    .unwrap_or_else(|| seam.clone())
+            })
             .collect::<Vec<_>>();
         let evidence = pass.evidence_for(&window_seams);
         pass.clear_window_memos();
         cancellation::checkpoint()?;
+        let window_seams = window_seams
+            .into_iter()
+            .zip(window)
+            .map(|(seam, ordinal)| seam.spelled_as(&seams[*ordinal]))
+            .collect();
         let classified = seam_classification::classify_seams_owned(window_seams, evidence);
         if classified.len() != window.len() {
             return Err(
@@ -4776,6 +4807,17 @@ impl OwnedWorkspaceState {
     /// facts from a different workspace (#4996). Nothing is stored or
     /// returned as complete from a refused build.
     fn build_index(&self, config: &RiprConfig) -> Result<super::facts::CachedRustIndex, String> {
+        let mut cached = self.build_index_keeping_all_tests(config)?;
+        self.withhold_unreached_tests(config, &mut cached.index, None);
+        Ok(cached)
+    }
+
+    /// [`Self::build_index`] without the #6979 drop, for a caller that reads
+    /// only function facts and must not pay for the walk.
+    fn build_index_keeping_all_tests(
+        &self,
+        config: &RiprConfig,
+    ) -> Result<super::facts::CachedRustIndex, String> {
         // The fold is in input order, and `files_content_hash` folds sorted
         // paths, so the two compare only for sorted input.
         debug_assert!(self.files.windows(2).all(|pair| pair[0] <= pair[1]));
@@ -4802,17 +4844,46 @@ impl OwnedWorkspaceState {
         &mut self,
         config: &RiprConfig,
     ) -> Result<super::facts::CachedRustIndex, String> {
+        let (cached, _) = self.build_index_single_pass_keeping(config, None)?;
+        Ok(cached)
+    }
+
+    /// [`Self::build_index_single_pass`] that keeps the tests of `keep` and
+    /// says whether a default `cargo test` leaves its tests out.
+    fn build_index_single_pass_keeping(
+        &mut self,
+        config: &RiprConfig,
+        keep: Option<&Path>,
+    ) -> Result<(super::facts::CachedRustIndex, bool), String> {
         debug_assert!(self.files_content_hash.is_empty());
         debug_assert!(self.files.windows(2).all(|pair| pair[0] <= pair[1]));
-        let cached = rust_index::build_index_from_paths_with_cache_and_test_harnesses_and_consumed(
-            &self.workspace_root,
-            &self.files,
-            harness_registrations(config),
-            Some(&mut self.consumed),
-            Arc::clone(&self.inputs.providers),
-        )?;
+        let mut cached =
+            rust_index::build_index_from_paths_with_cache_and_test_harnesses_and_consumed(
+                &self.workspace_root,
+                &self.files,
+                harness_registrations(config),
+                Some(&mut self.consumed),
+                Arc::clone(&self.inputs.providers),
+            )?;
         self.files_content_hash = cached.files_content_hash.clone();
-        Ok(cached)
+        let keep_unreached = self.withhold_unreached_tests(config, &mut cached.index, keep);
+        Ok((cached, keep_unreached))
+    }
+
+    /// #6979: no seam evidence may credit a test that ripr can show a
+    /// default `cargo test` does not run (the diff path's drop).
+    fn withhold_unreached_tests(
+        &self,
+        config: &RiprConfig,
+        index: &mut RustIndex,
+        keep: Option<&Path>,
+    ) -> bool {
+        super::language::withhold_unreached_tests(
+            &self.workspace_root,
+            harness_registrations(config),
+            index,
+            keep,
+        )
     }
 
     /// Re-read the corpus and require the bytes this state hashed (#9899).
@@ -5109,7 +5180,7 @@ pub(crate) fn locate_seam_file_at_with_config(
     let limit = repo_exposure_seam_limit()?.map(|(limit, _)| limit);
     let state = collect_workspace_state(root, config)?;
     let production_files = production_files_from_state_with_role(&state, config);
-    let mut cached = state.build_index(config)?;
+    let mut cached = state.build_index_keeping_all_tests(config)?;
     rust_index::apply_oracle_policy(&mut cached.index, config.oracles());
     cancellation::checkpoint()?;
     #[cfg(test)]

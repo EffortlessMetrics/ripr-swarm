@@ -1,0 +1,11 @@
+# #21218, #21220, #21223: what the gate says about files it did not judge and
+# about a run that ends early.
+[[extend]]
+id = "RIPR-SPEC-0435"
+tests = [
+  "crates/ripr/src/cli/commands/gate_tests.rs::a_gate_run_that_ends_early_leaves_no_older_decision",
+  "crates/ripr/src/output/gate/tests.rs::parser_declined_scope_warning_follows_the_disclosed_list",
+]
+code = [
+  "crates/ripr/src/cli/commands/gate/previous_decision.rs",
+]

@@ -89,6 +89,30 @@ pub(super) fn forwarded_caller_candidates<'a>(
     found
 }
 
+/// Whether `test` may check what `caller` returns: a strong assertion calls
+/// it, or no assertion does and another one is strong (`got = show(9)`, then
+/// `assert got == "<large>"`).
+pub(super) fn may_check_caller(
+    test: &PythonTest,
+    caller: &str,
+    focus: &PythonAssertionFocus,
+) -> bool {
+    let called = |text: &str| {
+        forwarder_call_names(caller, test)
+            .iter()
+            .any(|name| contains_call_name(text, name))
+    };
+    strong_assertion_calls(test, caller, focus)
+        || (!test
+            .assertions
+            .iter()
+            .any(|assertion| called(&assertion.gate_text))
+            && test
+                .assertions
+                .iter()
+                .any(|assertion| assertion.oracle_strength.rank() >= OracleStrength::Strong.rank()))
+}
+
 /// The names a test calls `forwarder` by: the bare name and any
 /// `from M import forwarder as alias` alias.
 pub(super) fn forwarder_call_names(forwarder: &str, test: &PythonTest) -> Vec<String> {
