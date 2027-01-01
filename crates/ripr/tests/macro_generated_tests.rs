@@ -1290,7 +1290,6 @@ fn a_closure_not_provably_run_on_the_owner_result_stays_uncredited() -> Result<(
         format!("{define}\n let _ = header($input);\n check(other($input));"),
         // The closure overwrites what it was given.
         "let check = |$status: Status| { let $status = Status::Complete(5); $body };\n check(header($input));".to_string(),
-        "let check = |mut $status: Status| { $status = Status::Complete(5); $body };\n check(header($input));".to_string(),
     ];
     for body in bodies {
         let class = header_arm(&generated(&body))?;
@@ -1491,6 +1490,77 @@ fn an_operand_or_argument_that_may_leave_stays_uncredited() -> Result<(), String
         ExposureClass::Exposed => Ok(()),
         class => Err(format!("expected exposed, got {class:?} for:\n{inert}")),
     }
+}
+
+/// The expected side may be a value the owner computed, which moves with the
+/// arm: only literals and constructors are read.
+#[test]
+fn an_expected_side_behind_a_name_stays_uncredited() -> Result<(), String> {
+    let against = |expected: &str| {
+        format!("let check = |status: Status| {{ assert_eq!(status, {expected}); }};\n{CALL}")
+    };
+    let mut credited = Vec::new();
+    for (label, items, expected) in [
+        (
+            "constant",
+            "    const EXPECTED: Status = Status::Complete(5);\n",
+            "EXPECTED",
+        ),
+        (
+            "constant from a const-fn wrapper",
+            "    const fn wrapped() -> Status { Status::Complete(5) }\n    const EXPECTED: Status = wrapped();\n",
+            "EXPECTED",
+        ),
+        (
+            "associated constant",
+            "    impl Status { const EXPECTED: Status = Status::Complete(5); }\n",
+            "Status::EXPECTED",
+        ),
+        (
+            "constant inside a constructor",
+            "    const LEN: usize = 5;\n",
+            "Status::Complete(LEN)",
+        ),
+        (
+            "uppercase function",
+            "    #[allow(non_snake_case)]\n    fn Expected() -> Status { Status::Complete(5) }\n",
+            "Expected()",
+        ),
+    ] {
+        let tests = hand_written(items, "", &against(expected));
+        if header_arm(&tests)? == ExposureClass::Exposed {
+            credited.push(label);
+        }
+    }
+    if !credited.is_empty() {
+        return Err(format!("expected no credit: {credited:?}"));
+    }
+    let constructed = hand_written("", "", &against("Status::Complete(5)"));
+    match header_arm(&constructed)? {
+        ExposureClass::Exposed => Ok(()),
+        class => Err(format!(
+            "expected exposed, got {class:?} for:\n{constructed}"
+        )),
+    }
+}
+
+/// A local `assert!` that returns skips the read, before the call or inside.
+#[test]
+fn a_rebound_assertion_macro_in_the_test_stays_uncredited() -> Result<(), String> {
+    let rebound = "    macro_rules! assert { ($($t:tt)*) => { return } }\n";
+    let body = format!("{CHECK_CLOSURE}\nassert!(true);\n{CALL}");
+    refused(
+        "rebound assert",
+        header_arm(&hand_written(rebound, "", &body))?,
+    )
+}
+
+#[test]
+fn an_uppercase_function_is_not_read_as_a_constructor() -> Result<(), String> {
+    let exits =
+        "    #[allow(non_snake_case)]\n    fn Bail(_: u8) -> u8 { std::process::exit(0) }\n";
+    let body = format!("{CHECK_CLOSURE}\nlet _x = Bail(0);\n{CALL}");
+    refused("uppercase fn", header_arm(&hand_written(exits, "", &body))?)
 }
 
 /// A test module is set aside only when nothing in it reaches the owner's

@@ -242,12 +242,22 @@ owner call whose input selects it. A `macro_rules!` test generator that
 expands to this shape is read the same way. Every condition must hold:
 
 - the closure (`let name = |p| ..`) or nested `fn name(p: T)` is a statement
-  of the test's own top-level block, with one plain, immutable parameter;
+  of the test's own top-level block, with one named parameter. An `async`
+  closure and an `async`, `const`, `unsafe` or generic nested `fn` refuse;
 - the assertion is the only one of its text in the test, and is an unqualified
   `assert_eq!` (`std::assert_eq!` does not credit) comparing the bare parameter
-  with an expression that names neither the owner nor the parameter;
+  with an expected expression built only from literals and constructors:
+  tuples, arrays, references, struct literals, variants of an enum the owner's
+  or the test's file declares, tuple structs they declare, and `Some`, `Ok`,
+  `Err` and `None`, recursively. Any other path refuses (a `const`, `static`,
+  associated constant or variable), as does any other call or macro: the owner
+  may have computed that value, which then moves with the arm. This is
+  stricter than the direct `assert_eq!(owner(..), expected)` reading, which
+  does not inspect the expected side beyond the owner's name;
 - the closure or `fn` body is that assertion, or a block holding only
   `assert!`, `assert_eq!` and `assert_ne!` statements, before and after it;
+- a file that may bind an assertion macro the test invokes (`assert!`,
+  `assert_eq!`, `assert_ne!`) to something else refuses;
 - the name appears only in its definition and in top-level `name(argument);`
   calls, so it is never passed away, rebound or called under a condition or
   loop;
@@ -257,10 +267,11 @@ expands to this shape is read the same way. Every condition must hold:
   operand (message arguments included), every call's argument and every
   earlier `let` initializer must be a literal, a path, a tuple, array,
   reference or struct literal of such parts, or an uppercase constructor over
-  them; a call's argument may also be a direct owner call over such inputs,
-  and a `let` may hold a closure literal. A function or method call, a macro,
-  an operator other than a negated literal, a block, branch or loop,
-  `return`, `?` or `break` refuses;
+  them. An uppercase name that the owner's or the test's file declares as a
+  `fn` (free or associated) is not a constructor. A call's argument may also
+  be a direct owner call over such inputs, and a `let` may hold a closure
+  literal. A function or method call, a macro, an operator other than a
+  negated literal, a block, branch or loop, `return`, `?` or `break` refuses;
 - before each call stand only such `let`s, items other than macro calls, such
   assertions and other such calls;
 - the body holds no attribute, `use` or `macro_rules!`, and the test is not

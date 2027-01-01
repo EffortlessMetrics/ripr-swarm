@@ -13,7 +13,12 @@
 //! input selects the arm. This is also the shape a `macro_rules!` test
 //! generator with a closure callback expands to.
 //!
-//! Everything else refuses. The closure or `fn` is a statement of the test's
+//! The other operand is built only from literals and constructors (see
+//! `is_constructed_literal`): a constant or a variable may hold what the
+//! owner computed, and would then move with the arm.
+//!
+//! Everything else refuses, including a file that may rebind an assertion
+//! macro the test invokes. The closure or `fn` is a statement of the test's
 //! own top-level block, and its name appears only where it is defined and in
 //! top-level `name(argument);` calls. A closure is called only after its
 //! `let`; a nested `fn` is hoisted and may be called before its item.
@@ -28,8 +33,11 @@
 #[cfg(feature = "lang-rust")]
 use super::split_top_level_arguments;
 use super::{ArmSelection, ArmSelector, owner_calls_in, whole_word_offsets};
+use crate::analysis::classify::OwnerPinSyntax;
 use crate::analysis::extract::mask_comments_and_strings;
-use crate::analysis::rust_index::TestSummary;
+use crate::analysis::rust_index::{RustIndex, TestSummary};
+#[cfg(feature = "lang-rust")]
+use std::collections::BTreeSet;
 
 impl ArmSelector {
     /// Keeps each related test's assertion that reads this arm's result
@@ -37,10 +45,14 @@ impl ArmSelector {
     pub(in crate::analysis) fn with_called_closures<'a>(
         mut self,
         tests: impl IntoIterator<Item = &'a TestSummary>,
+        pin_syntax: &OwnerPinSyntax,
+        index: &RustIndex,
     ) -> Self {
         for test in tests {
             for assertion in &test.assertions {
-                if self.called_closure_selects(test, &assertion.text) {
+                if self.called_closure_selects(test, &assertion.text, index)
+                    && !invokes_rebound_assertion(test, pin_syntax, index)
+                {
                     self.lent_selections.insert((
                         test.file.clone(),
                         test.start_line,
@@ -54,7 +66,12 @@ impl ArmSelector {
         self
     }
 
-    fn called_closure_selects(&self, test: &TestSummary, assertion_text: &str) -> bool {
+    fn called_closure_selects(
+        &self,
+        test: &TestSummary,
+        assertion_text: &str,
+        index: &RustIndex,
+    ) -> bool {
         // A panicking assertion passes a `should_panic` test.
         if test.attrs.iter().any(|attr| attr.contains("should_panic")) {
             return false;
@@ -62,7 +79,7 @@ impl ArmSelector {
         let Some(operands) = self.exact_operands(assertion_text) else {
             return false;
         };
-        let Some(call) = always_called_with(self, &test.body, assertion_text) else {
+        let Some(call) = always_called_with(self, index, test, assertion_text) else {
             return false;
         };
         let [left, right] = operands.map(str::trim);
@@ -71,10 +88,7 @@ impl ArmSelector {
             (false, true) => left,
             _ => return false,
         };
-        let other = mask_comments_and_strings(other);
-        if !whole_word_offsets(&other, &self.owner).is_empty()
-            || !whole_word_offsets(&other, &call.parameter).is_empty()
-        {
+        if !call.declared.is_constructed_literal_text(other) {
             return false;
         }
         call.arguments.iter().any(|argument| {
@@ -91,20 +105,57 @@ impl ArmSelector {
     }
 }
 
+/// Whether the file of `test` may bind an assertion macro the test invokes
+/// to something else: a local `assert!` that returns would skip the read.
+fn invokes_rebound_assertion(
+    test: &TestSummary,
+    pin_syntax: &OwnerPinSyntax,
+    index: &RustIndex,
+) -> bool {
+    let body = mask_comments_and_strings(&test.body);
+    ["assert", "assert_eq", "assert_ne"].iter().any(|name| {
+        !whole_word_offsets(&body, name).is_empty()
+            && pin_syntax
+                .rebound_assertion_macro_site(test, test.end_line, name, index)
+                .is_some()
+    })
+}
+
 /// The parameter an assertion's closure or nested `fn` takes, and the
 /// argument of each call the test makes to it.
 struct CalledWith {
     parameter: String,
     arguments: Vec<String>,
+    declared: Declared,
 }
 
 #[cfg(not(feature = "lang-rust"))]
-fn always_called_with(_arm: &ArmSelector, _body: &str, _assertion: &str) -> Option<CalledWith> {
+struct Declared;
+
+#[cfg(not(feature = "lang-rust"))]
+impl Declared {
+    fn is_constructed_literal_text(&self, _text: &str) -> bool {
+        false
+    }
+}
+
+#[cfg(not(feature = "lang-rust"))]
+fn always_called_with(
+    _arm: &ArmSelector,
+    _index: &RustIndex,
+    _test: &TestSummary,
+    _assertion: &str,
+) -> Option<CalledWith> {
     None
 }
 
 #[cfg(feature = "lang-rust")]
-fn always_called_with(arm: &ArmSelector, body: &str, assertion: &str) -> Option<CalledWith> {
+fn always_called_with(
+    arm: &ArmSelector,
+    index: &RustIndex,
+    test: &TestSummary,
+    assertion: &str,
+) -> Option<CalledWith> {
     use ra_ap_syntax::{
         AstNode, SyntaxKind, SyntaxNode,
         ast::{self, HasArgList, HasGenericParams, HasName},
@@ -117,13 +168,8 @@ fn always_called_with(arm: &ArmSelector, body: &str, assertion: &str) -> Option<
             .to_string()
     };
     let plain_name = |pattern: Option<ast::Pat>| match pattern? {
-        ast::Pat::IdentPat(pattern)
-            if pattern.mut_token().is_none()
-                && pattern.ref_token().is_none()
-                && pattern.pat().is_none() =>
-        {
-            Some(pattern.name()?.text().to_string())
-        }
+        // `mut` or `@` change nothing: only assertions may run on it.
+        ast::Pat::IdentPat(pattern) => Some(pattern.name()?.text().to_string()),
         _ => None,
     };
     let is_assert = |node: &SyntaxNode| {
@@ -138,7 +184,7 @@ fn always_called_with(arm: &ArmSelector, body: &str, assertion: &str) -> Option<
             .unwrap_or(false)
     };
 
-    let parse = crate::analysis::syntax::parse_clean_source_file(body)?;
+    let parse = crate::analysis::syntax::parse_clean_source_file(&test.body)?;
     let tree = parse.tree();
     let function = tree.syntax().descendants().find_map(ast::Fn::cast)?;
     let test_block = function.body()?.stmt_list()?;
@@ -205,6 +251,8 @@ fn always_called_with(arm: &ArmSelector, body: &str, assertion: &str) -> Option<
         return None;
     }
 
+    let declared = Declared::read(arm, index, test)?;
+
     // Inside the holder the assertion is a statement of its block, which holds
     // only inert assertions, or the whole closure body.
     let inert_assert = |node: &SyntaxNode| {
@@ -213,7 +261,9 @@ fn always_called_with(arm: &ArmSelector, body: &str, assertion: &str) -> Option<
                 .descendants()
                 .find_map(ast::MacroCall::cast)
                 .and_then(|call| call.token_tree())
-                .is_some_and(|tree| has_inert_operands(&tree.syntax().text().to_string()))
+                .is_some_and(|tree| {
+                    has_inert_operands(&tree.syntax().text().to_string(), &declared)
+                })
     };
     let direct = |node: &SyntaxNode| squeeze(&node.text().to_string()) == wanted;
     match ast::BlockExpr::cast(holder_body.clone()) {
@@ -270,7 +320,7 @@ fn always_called_with(arm: &ArmSelector, body: &str, assertion: &str) -> Option<
             if passed.next().is_some()
                 || (is_closure && !defined)
                 || may_have_left
-                || !(is_inert(&argument) || is_inert_owner_call(arm, &text))
+                || !(is_inert(&argument, &declared) || is_inert_owner_call(arm, &text, &declared))
             {
                 return None;
             }
@@ -279,7 +329,8 @@ fn always_called_with(arm: &ArmSelector, body: &str, assertion: &str) -> Option<
             // A closure literal runs nothing where it is written.
             may_have_left |= statement.let_else().is_some()
                 || statement.initializer().is_some_and(|value| {
-                    !(ast::ClosureExpr::can_cast(value.syntax().kind()) || is_inert(&value))
+                    !(ast::ClosureExpr::can_cast(value.syntax().kind())
+                        || is_inert(&value, &declared))
                 });
         } else if !inert_assert(statement) {
             // An item runs nothing, unless it is a macro call. Any other
@@ -302,16 +353,206 @@ fn always_called_with(arm: &ArmSelector, body: &str, assertion: &str) -> Option<
     (!arguments.is_empty() && mentions == arguments.len() + 1).then_some(CalledWith {
         parameter,
         arguments,
+        declared,
     })
+}
+
+/// What the owner's file, the test's file and the test itself declare,
+/// as far as it decides whether an uppercase name is a constructor.
+#[cfg(feature = "lang-rust")]
+#[derive(Default)]
+struct Declared {
+    functions: BTreeSet<String>,
+    /// `(enum, variant)`.
+    variants: BTreeSet<(String, String)>,
+    tuple_structs: BTreeSet<String>,
+    /// Names that may stand for something else than an enum or tuple struct
+    /// of these files: another kind of item, or an import that renames or
+    /// comes from outside the workspace.
+    other_names: BTreeSet<String>,
+}
+
+#[cfg(feature = "lang-rust")]
+impl Declared {
+    fn read(arm: &ArmSelector, index: &RustIndex, test: &TestSummary) -> Option<Self> {
+        use ra_ap_syntax::{
+            AstNode,
+            ast::{self, HasName},
+        };
+        let mut declared = Self::default();
+        let owner_file = index.files().get(&arm.owner_file)?;
+        let test_file = index.files().get(&test.file)?;
+        for source in [&*owner_file.source, &*test_file.source, test.body.as_str()] {
+            let parse = crate::analysis::syntax::parse_clean_source_file(source)?;
+            for node in parse.tree().syntax().descendants() {
+                if let Some(tree) = ast::UseTree::cast(node.clone()) {
+                    declared.read_import(&tree, &arm.local_roots);
+                    continue;
+                }
+                let Some(name) = ast::AnyHasName::cast(node.clone()).and_then(|item| item.name())
+                else {
+                    continue;
+                };
+                let name = name.text().to_string();
+                if ast::Fn::can_cast(node.kind()) {
+                    declared.functions.insert(name);
+                } else if let Some(variant) = ast::Variant::cast(node.clone()) {
+                    let of = variant.syntax().ancestors().find_map(ast::Enum::cast);
+                    let of = of.and_then(|of| of.name())?;
+                    declared.variants.insert((of.text().to_string(), name));
+                } else if let Some(item) = ast::Struct::cast(node.clone())
+                    && matches!(item.field_list(), Some(ast::FieldList::TupleFieldList(_)))
+                {
+                    declared.tuple_structs.insert(name);
+                } else if ast::Struct::can_cast(node.kind())
+                    || ast::Union::can_cast(node.kind())
+                    || ast::TypeAlias::can_cast(node.kind())
+                    || ast::Trait::can_cast(node.kind())
+                    || ast::Module::can_cast(node.kind())
+                    || ast::Const::can_cast(node.kind())
+                    || ast::Static::can_cast(node.kind())
+                {
+                    declared.other_names.insert(name);
+                }
+            }
+        }
+        Some(declared)
+    }
+
+    fn read_import(&mut self, tree: &ra_ap_syntax::ast::UseTree, local_roots: &[String]) {
+        use ra_ap_syntax::{
+            AstNode,
+            ast::{self, HasName},
+        };
+        if let Some(rename) = tree.rename() {
+            if let Some(name) = rename.name() {
+                self.other_names.insert(name.text().to_string());
+            }
+            return;
+        }
+        let Some(name) = tree
+            .path()
+            .and_then(|path| path.segment())
+            .and_then(|segment| segment.name_ref())
+        else {
+            return;
+        };
+        let root = tree
+            .syntax()
+            .ancestors()
+            .filter_map(ast::UseTree::cast)
+            .filter_map(|outer| outer.path())
+            .last()
+            .and_then(|path| path.first_segment())
+            .map(|segment| segment.syntax().text().to_string());
+        let local = root.is_some_and(|root| {
+            matches!(root.as_str(), "crate" | "self" | "super") || local_roots.contains(&root)
+        });
+        if !local && tree.use_tree_list().is_none() {
+            self.other_names.insert(name.text().to_string());
+        }
+    }
+
+    /// Whether `path` names a variant of a declared enum, a declared tuple
+    /// struct (`call` only) or `Some`, `Ok`, `Err` or `None`.
+    fn names_constructor(&self, path: &ra_ap_syntax::ast::Path, call: bool) -> bool {
+        use ra_ap_syntax::AstNode;
+        let text = path
+            .syntax()
+            .text()
+            .to_string()
+            .chars()
+            .filter(|ch| !ch.is_whitespace())
+            .collect::<String>();
+        let mut segments = text.split("::").collect::<Vec<_>>();
+        while segments.len() > 1 && matches!(segments[0], "crate" | "self" | "super") {
+            segments.remove(0);
+        }
+        let shadowed = |name: &str| self.other_names.contains(name);
+        match segments.as_slice() {
+            [name] => {
+                !shadowed(name)
+                    && !self.functions.contains(*name)
+                    && if call {
+                        matches!(*name, "Some" | "Ok" | "Err") || self.tuple_structs.contains(*name)
+                    } else {
+                        *name == "None"
+                    }
+            }
+            [of, name] => {
+                !shadowed(of)
+                    && self
+                        .variants
+                        .contains(&((*of).to_string(), (*name).to_string()))
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether `expression` is written only with literals and constructors,
+    /// so no owner-computed value can be behind it.
+    fn is_constructed_literal(&self, expression: &ra_ap_syntax::ast::Expr) -> bool {
+        use ra_ap_syntax::{
+            AstNode, SyntaxKind,
+            ast::{self, HasArgList},
+        };
+        let all_parts = || {
+            expression
+                .syntax()
+                .children()
+                .filter_map(ast::Expr::cast)
+                .all(|part| self.is_constructed_literal(&part))
+        };
+        match expression {
+            ast::Expr::Literal(_) => true,
+            ast::Expr::ParenExpr(_)
+            | ast::Expr::RefExpr(_)
+            | ast::Expr::TupleExpr(_)
+            | ast::Expr::ArrayExpr(_) => all_parts(),
+            ast::Expr::PrefixExpr(prefix) => {
+                prefix
+                    .syntax()
+                    .first_token()
+                    .is_some_and(|token| token.kind() == SyntaxKind::MINUS)
+                    && matches!(prefix.expr(), Some(ast::Expr::Literal(_)))
+            }
+            ast::Expr::PathExpr(path) => path
+                .path()
+                .is_some_and(|path| self.names_constructor(&path, false)),
+            ast::Expr::RecordExpr(record) => record.record_expr_field_list().is_some_and(|list| {
+                list.spread().is_none()
+                    && list.fields().all(|field| {
+                        field.name_ref().is_some()
+                            && field
+                                .expr()
+                                .is_some_and(|value| self.is_constructed_literal(&value))
+                    })
+            }),
+            ast::Expr::CallExpr(call) => {
+                matches!(call.expr(), Some(ast::Expr::PathExpr(callee))
+                    if callee.path().is_some_and(|path| self.names_constructor(&path, true)))
+                    && call.arg_list().is_some_and(|list| {
+                        list.args()
+                            .all(|argument| self.is_constructed_literal(&argument))
+                    })
+            }
+            _ => false,
+        }
+    }
+
+    fn is_constructed_literal_text(&self, text: &str) -> bool {
+        expression_of(text).is_some_and(|value| self.is_constructed_literal(&value))
+    }
 }
 
 /// Whether evaluating `expression` runs no code that could leave the test or
 /// never return: a literal, a path, a tuple, array, reference or struct
-/// literal of inert parts, or an uppercase constructor over inert arguments.
+/// literal of inert parts, or an uppercase constructor over inert arguments
+/// that no read file declares as a `fn`.
 /// Every other shape (a call, method call, macro, operator, block, branch,
 /// loop, `return`, `?`, `break`) may.
 #[cfg(feature = "lang-rust")]
-fn is_inert(expression: &ra_ap_syntax::ast::Expr) -> bool {
+fn is_inert(expression: &ra_ap_syntax::ast::Expr, declared: &Declared) -> bool {
     use ra_ap_syntax::{
         AstNode, SyntaxKind,
         ast::{self, HasArgList},
@@ -321,7 +562,7 @@ fn is_inert(expression: &ra_ap_syntax::ast::Expr) -> bool {
             .syntax()
             .children()
             .filter_map(ast::Expr::cast)
-            .all(|part| is_inert(&part))
+            .all(|part| is_inert(&part, declared))
     };
     match expression {
         ast::Expr::Literal(_) | ast::Expr::PathExpr(_) => true,
@@ -337,31 +578,34 @@ fn is_inert(expression: &ra_ap_syntax::ast::Expr) -> bool {
                 && matches!(prefix.expr(), Some(ast::Expr::Literal(_)))
         }
         ast::Expr::RecordExpr(record) => record.record_expr_field_list().is_some_and(|list| {
-            list.spread().is_none_or(|spread| is_inert(&spread))
+            list.spread()
+                .is_none_or(|spread| is_inert(&spread, declared))
                 && list
                     .fields()
-                    .all(|field| field.expr().is_none_or(|value| is_inert(&value)))
+                    .all(|field| field.expr().is_none_or(|value| is_inert(&value, declared)))
         }),
         ast::Expr::CallExpr(call) => {
             let constructor = matches!(call.expr(), Some(ast::Expr::PathExpr(callee))
-                if callee
-                    .path()
-                    .and_then(|path| path.segment())
-                    .and_then(|segment| segment.name_ref())
-                    .is_some_and(|name| name.text().starts_with(char::is_uppercase)));
+            if callee
+                .path()
+                .and_then(|path| path.segment())
+                .and_then(|segment| segment.name_ref())
+                .is_some_and(|name| {
+                    name.text().starts_with(char::is_uppercase)
+                        && !declared.functions.contains(name.text())
+                }));
             constructor
                 && call
                     .arg_list()
-                    .is_some_and(|list| list.args().all(|argument| is_inert(&argument)))
+                    .is_some_and(|list| list.args().all(|argument| is_inert(&argument, declared)))
         }
         _ => false,
     }
 }
 
-/// [`is_inert`] over one expression's text; text that is not exactly one
-/// expression is not inert.
+/// The one expression `text` is exactly; `None` for any other text.
 #[cfg(feature = "lang-rust")]
-fn is_inert_text(text: &str) -> bool {
+fn expression_of(text: &str) -> Option<ra_ap_syntax::ast::Expr> {
     use ra_ap_syntax::{AstNode, ast};
     let text = text.trim();
     crate::analysis::syntax::parse_clean_source_file(&format!("fn f() {{ let _x = {text}; }}"))
@@ -373,33 +617,44 @@ fn is_inert_text(text: &str) -> bool {
                 .find_map(ast::LetStmt::cast)?
                 .initializer()
         })
-        .is_some_and(|value| value.syntax().text() == text && is_inert(&value))
+        .filter(|value| value.syntax().text() == text)
+}
+
+/// [`is_inert`] over one expression's text.
+#[cfg(feature = "lang-rust")]
+fn is_inert_text(text: &str, declared: &Declared) -> bool {
+    expression_of(text).is_some_and(|value| is_inert(&value, declared))
 }
 
 /// Whether every comma-separated operand of a macro's delimited token tree,
 /// message arguments included, is inert.
 #[cfg(feature = "lang-rust")]
-fn has_inert_operands(token_tree: &str) -> bool {
+fn has_inert_operands(token_tree: &str, declared: &Declared) -> bool {
     token_tree
         .get(1..token_tree.len().saturating_sub(1))
         .and_then(split_top_level_arguments)
         .is_some_and(|operands| {
             operands
                 .iter()
-                .all(|operand| operand.trim().is_empty() || is_inert_text(operand))
+                .all(|operand| operand.trim().is_empty() || is_inert_text(operand, declared))
         })
 }
 
 /// Whether `argument` is exactly a direct owner call whose receiver and inputs
 /// are inert.
 #[cfg(feature = "lang-rust")]
-fn is_inert_owner_call(arm: &ArmSelector, argument: &str) -> bool {
+fn is_inert_owner_call(arm: &ArmSelector, argument: &str, declared: &Declared) -> bool {
     let argument = argument.trim();
     owner_calls_in(argument, &arm.owner, arm.method, &arm.local_roots, None)
         .iter()
         .any(|call| {
             call.span == (0, argument.len())
-                && call.receiver.is_none_or(is_inert_text)
-                && call.arguments.iter().all(|input| is_inert_text(input))
+                && call
+                    .receiver
+                    .is_none_or(|receiver| is_inert_text(receiver, declared))
+                && call
+                    .arguments
+                    .iter()
+                    .all(|input| is_inert_text(input, declared))
         })
 }
