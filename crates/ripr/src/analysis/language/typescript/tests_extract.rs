@@ -3213,9 +3213,12 @@ fn identity_helpers(statements: &[Statement<'_>], code: &str) -> Vec<String> {
 
 /// What follows the type arguments `rest` starts with (`<T, U>(..)` gives
 /// `(..)`), for a call such as `setUp<Row>(1)`. The `<` stands right after
-/// the name, and the arguments hold no `;`, so `h < 2` is no call.
+/// the name, and no statement ends inside the arguments, so `h < 2` is no
+/// call.
 pub(super) fn after_type_arguments(rest: &str) -> Option<&str> {
     let mut depth = 0usize;
+    // Brackets of an object, tuple or function type inside the arguments.
+    let mut nested = 0usize;
     for (at, ch) in rest.char_indices() {
         match ch {
             '<' => depth += 1,
@@ -3224,11 +3227,14 @@ pub(super) fn after_type_arguments(rest: &str) -> Option<&str> {
             '>' => {
                 depth = depth.checked_sub(1)?;
                 if depth == 0 {
-                    return rest.get(at + 1..);
+                    return (nested == 0).then(|| rest.get(at + 1..)).flatten();
                 }
             }
-            ';' => return None,
             _ if depth == 0 => return None,
+            '{' | '(' | '[' => nested += 1,
+            '}' | ')' | ']' => nested = nested.checked_sub(1)?,
+            // The members of an object type end with `;`; a statement does too.
+            ';' if nested == 0 => return None,
             _ => {}
         }
     }

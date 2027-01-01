@@ -148,12 +148,21 @@ fn a_test_that_calls_a_one_expression_helper_is_named_and_earns_no_credit() -> R
 /// A call that names type arguments is a call of the helper.
 #[test]
 fn a_helper_called_with_type_arguments_links_the_test() -> Result<(), String> {
-    let finding = finding(
-        "const setUp = <T extends number>(n: T) => renderHook(() => useCount(n));",
-        "test('counts', () => {\n  const { result } = setUp<1 | 2>(1);\n  expect(result.current.count).toBe(2);\n});",
-    )?;
-    assert_eq!(related(&finding), ["counts"], "{finding}");
-    assert_eq!(finding["classification"], "static_unknown", "{finding}");
+    for call in [
+        "setUp<1 | 2>(1)",
+        // An object type holds `;` between its members.
+        "setUp<{ a: string; b?: Array<number> } | 1>(1)",
+        "setUp<(n: number) => void>(1)",
+    ] {
+        let finding = finding(
+            "const setUp = <T,>(n: T) => renderHook(() => useCount(1));",
+            &format!(
+                "test('counts', () => {{\n  const {{ result }} = {call};\n  expect(result.current.count).toBe(2);\n}});"
+            ),
+        )?;
+        assert_eq!(related(&finding), ["counts"], "{call}: {finding}");
+        assert_eq!(finding["classification"], "static_unknown", "{call}");
+    }
     Ok(())
 }
 
