@@ -479,3 +479,106 @@ fn standard_roots_require_closed_manifest_and_fresh_index() -> Result<(), String
     std::fs::remove_dir_all(root).map_err(|error| error.to_string())?;
     Ok(())
 }
+
+/// #5040: only a `package =` rename of the harness name to another package is
+/// evidence against it; every ordinary declaration of the real crate is not.
+#[test]
+fn harness_rebinding_reads_renames_and_keeps_ordinary_declarations() -> Result<(), String> {
+    let package = "[package]\nname = \"owner\"\nversion = \"0.1.0\"\n";
+    let other = || Some(HarnessRebinding::OtherPackage("fake".into()));
+    for (label, krate, body, expected) in [
+        ("string", "tokio", "[dependencies]\ntokio = \"1\"\n", None),
+        (
+            "table",
+            "tokio",
+            "[dependencies]\ntokio = { version = \"1\", features = [\"rt\"] }\n",
+            None,
+        ),
+        (
+            "same package spelled out",
+            "async_std",
+            "[dev-dependencies]\nasync_std = { package = \"async-std\", version = \"1\" }\n",
+            None,
+        ),
+        (
+            "dev-dependencies",
+            "tokio",
+            "[dev-dependencies]\ntokio = \"1\"\n",
+            None,
+        ),
+        (
+            "target dev-dependencies",
+            "tokio",
+            "[target.'cfg(unix)'.dev-dependencies]\ntokio = \"1\"\n",
+            None,
+        ),
+        (
+            "workspace inherited",
+            "tokio",
+            "[dependencies]\ntokio.workspace = true\n\n[workspace.dependencies]\ntokio = \"1\"\n",
+            None,
+        ),
+        (
+            "inherited without a workspace in reach",
+            "tokio",
+            "[dependencies]\ntokio.workspace = true\n",
+            None,
+        ),
+        (
+            "path source keeps the package name",
+            "tokio",
+            "[dependencies]\ntokio = { path = \"../tokio\" }\n",
+            None,
+        ),
+        ("undeclared", "tokio", "", None),
+        (
+            "build dependencies never reach a test",
+            "tokio",
+            "[build-dependencies]\ntokio = { package = \"fake\", version = \"1\" }\n",
+            None,
+        ),
+        (
+            "another name renamed to the harness",
+            "tokio",
+            "[dependencies]\nrt = { package = \"tokio\", version = \"1\" }\n",
+            None,
+        ),
+        (
+            "renamed",
+            "tokio",
+            "[dependencies]\ntokio = { package = \"fake\", version = \"1\" }\n",
+            other(),
+        ),
+        (
+            "renamed actix",
+            "actix_rt",
+            "[dev-dependencies]\nactix-rt = { package = \"fake\", version = \"1\" }\n",
+            other(),
+        ),
+        (
+            "renamed for one target",
+            "tokio",
+            "[target.'cfg(windows)'.dev-dependencies]\ntokio = { package = \"fake\", version = \"1\" }\n",
+            other(),
+        ),
+        (
+            "renamed in the workspace",
+            "tokio",
+            "[dependencies]\ntokio.workspace = true\n\n[workspace.dependencies]\ntokio = { package = \"fake\", version = \"1\" }\n",
+            other(),
+        ),
+        (
+            "unreadable manifest",
+            "tokio",
+            "[dependencies\n",
+            Some(HarnessRebinding::UnreadManifest),
+        ),
+    ] {
+        let manifest = format!("{package}{body}");
+        let root = temp_workspace("harness-rebinding", &[("Cargo.toml", &manifest)])?;
+        let verdict = DropInManifests::new(&root).harness_rebinding(Path::new(FILE), krate);
+        std::fs::remove_dir_all(&root).map_err(|error| error.to_string())?;
+        assert_eq!(verdict, expected, "{label}");
+    }
+    Ok(())
+}

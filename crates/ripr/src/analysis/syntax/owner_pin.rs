@@ -224,6 +224,13 @@ pub(crate) enum AssertionContextRefusal {
     /// An attribute other than `#[test]` (for example `#[should_panic]`,
     /// `#[ignore]` or a `#[cfg(..)]`) may change whether or how it runs.
     TestAttribute(String),
+    /// An async test attribute whose crate name the package's manifest may
+    /// bind to something else, so it may not run the body (#5040).
+    ReboundHarness {
+        attribute: String,
+        krate: &'static str,
+        rebinding: crate::analysis::facts::drop_in::HarnessRebinding,
+    },
     /// A bare `#[test]` whose name an import in this file rebinds
     /// (`use .. as test`), so it may be another attribute macro.
     TestRebound,
@@ -9778,6 +9785,27 @@ fn argument_free_async_test_runs_body(attr: &ast::Attr, test: &SyntaxNode) -> bo
         return false;
     };
     extern_crate_path_holds(&module, krate) && async_test_has_no_arguments(attr)
+}
+
+/// The first of a test's `attrs` that names an async harness's `test`
+/// attribute (itself, or as the argument of another, `test_log::test(..)`),
+/// with that harness's crate. Source alone admits these paths; the caller
+/// still asks the manifest what the crate name is (#5040).
+pub(crate) fn async_harness_attributes(
+    attrs: &[String],
+) -> impl Iterator<Item = (&String, &'static str)> {
+    attrs.iter().flat_map(|attribute| {
+        let compact: String = attribute.chars().filter(|c| !c.is_whitespace()).collect();
+        std::iter::once("tokio")
+            .chain(ARGUMENT_FREE_ASYNC_TESTS.iter().map(|(krate, _)| *krate))
+            .filter(move |krate| {
+                ["[", "(", ","].iter().any(|before| {
+                    compact.contains(&format!("{before}{krate}::test"))
+                        || compact.contains(&format!("{before}::{krate}::test"))
+                })
+            })
+            .map(move |krate| (attribute, krate))
+    })
 }
 
 fn async_test_has_no_arguments(attr: &ast::Attr) -> bool {

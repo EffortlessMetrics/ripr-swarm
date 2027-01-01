@@ -375,6 +375,14 @@ impl DropInManifests {
         verdict
     }
 
+    /// [`harness_rebinding`] for the manifests above `file`; `None` for an
+    /// index assembled without a workspace root, which has no manifests.
+    pub(crate) fn harness_rebinding(&self, file: &Path, krate: &str) -> Option<HarnessRebinding> {
+        let root = self.root()?;
+        let file = root.join(file);
+        harness_rebinding(root, file.parent()?, krate)
+    }
+
     /// Whether `krate`, named by a `#[macro_use] extern crate` in `file`, is
     /// the plain registry package at a version whose exported macros were
     /// audited ([`AUDITED_MACRO_USE_VERSIONS`]). Only that table answers: an
@@ -525,6 +533,19 @@ fn standard_manifest_shape(manifest: &toml::Table) -> bool {
 }
 
 fn manifests(root: &Path, directory: &Path, krate: &str) -> Option<Vec<toml::Table>> {
+    if directory
+        .ancestors()
+        .take_while(|candidate| candidate.starts_with(root))
+        .any(|dir| config_mentions(dir, krate))
+    {
+        return None;
+    }
+    read_manifests(root, directory)
+}
+
+/// Every `Cargo.toml` from `directory` up to `root`, nearest first; `None` for
+/// a directory outside the root or a manifest that cannot be read and parsed.
+fn read_manifests(root: &Path, directory: &Path) -> Option<Vec<toml::Table>> {
     // The directories from the file's own up to the root, inclusive. A file
     // outside the root has no readable crate manifest.
     let directories: Vec<&Path> = directory
@@ -536,9 +557,6 @@ fn manifests(root: &Path, directory: &Path, krate: &str) -> Option<Vec<toml::Tab
     }
     let mut manifests = Vec::new();
     for dir in &directories {
-        if config_mentions(dir, krate) {
-            return None;
-        }
         match crate::bounded_input::read_metadata_toml(dir.join("Cargo.toml")) {
             Ok(text) => match text.parse::<toml::Table>() {
                 Ok(manifest) => manifests.push(manifest),
@@ -549,6 +567,49 @@ fn manifests(root: &Path, directory: &Path, krate: &str) -> Option<Vec<toml::Tab
         }
     }
     Some(manifests)
+}
+
+/// What the manifests above a test say about the name of its async harness
+/// crate, when they do not leave it to that crate (#5040).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum HarnessRebinding {
+    /// `krate = { package = "..", .. }`: the name is this other package.
+    OtherPackage(String),
+    /// A manifest on the chain could not be read and parsed.
+    UnreadManifest,
+}
+
+/// Whether a manifest binds the extern name `krate` to another package. Unlike
+/// [`verify`] this asks only for positive evidence of a rename: a path, git or
+/// patched source keeps the package name, and an undeclared name or an
+/// inherited entry whose workspace is above the root is left as it was.
+fn harness_rebinding(root: &Path, directory: &Path, krate: &str) -> Option<HarnessRebinding> {
+    let Some(manifests) = read_manifests(root, directory) else {
+        return Some(HarnessRebinding::UnreadManifest);
+    };
+    let own = manifests.first()?;
+    let inherited = manifests
+        .iter()
+        .find_map(|manifest| manifest.get("workspace")?.get("dependencies")?.as_table());
+    // Build dependencies never reach a test. Every `[target.*]` table counts:
+    // ripr does not know which platform runs the tests.
+    dependency_scopes(own)
+        .flat_map(|scope| {
+            ["dependencies", "dev-dependencies", "dev_dependencies"]
+                .iter()
+                .filter_map(|name| scope.get(*name)?.as_table())
+        })
+        .flatten()
+        .filter(|(key, _)| normalized(key) == krate)
+        .filter_map(|(key, spec)| {
+            let spec = match spec.get("workspace").and_then(toml::Value::as_bool) {
+                Some(true) => inherited?.get(key)?,
+                _ => spec,
+            };
+            spec.get("package")?.as_str()
+        })
+        .find(|package| normalized(package) != krate)
+        .map(|package| HarnessRebinding::OtherPackage(package.to_string()))
 }
 
 /// The version requirements of every declaration of `krate` when each is a

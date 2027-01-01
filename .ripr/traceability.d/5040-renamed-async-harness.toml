@@ -1,0 +1,13 @@
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/tests/owner_pin_execution.rs::async_harness_credit_needs_the_manifest_to_keep_the_crate_name",
+  "crates/ripr/src/analysis/facts/drop_in/tests.rs::harness_rebinding_reads_renames_and_keeps_ordinary_declarations",
+]
+code = [
+  "crates/ripr/src/analysis/facts/drop_in.rs::harness_rebinding",
+  "crates/ripr/src/analysis/classify/owner_pin.rs::rebound_harness_refusal",
+]
+fixtures = [
+  "fixtures/rust_async_harness_renamed_dependency",
+]

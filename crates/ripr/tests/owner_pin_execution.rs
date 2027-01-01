@@ -2079,6 +2079,112 @@ fn tokio_test_regains_the_exact_oracle_but_not_the_boundary() -> Result<(), Stri
     Ok(())
 }
 
+/// #5040: the dependency behind the harness's crate name is part of the
+/// admission. The input here sits on the boundary, so a real harness reads
+/// `exposed`; the same source under a manifest that gives the name to another
+/// package earns no credit, and the finding says why.
+#[test]
+fn async_harness_credit_needs_the_manifest_to_keep_the_crate_name() -> Result<(), String> {
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/rust_async_fn_owner");
+    let source = std::fs::read_to_string(fixture.join("input/src/lib.rs"))
+        .map_err(|error| error.to_string())?
+        .replace("fetch_limit(100, 50)", "fetch_limit(50, 50)")
+        .replace("assert_eq!(result, 90)", "assert_eq!(result, 50)");
+    assert!(source.contains("fetch_limit(50, 50)") && source.contains("#[tokio::test]"));
+    let package = "[package]\nname = \"async_fn_owner\"\nversion = \"0.1.0\"\nedition = \"2024\"\n";
+    for (label, harness, dependencies, credited) in [
+        ("string", "tokio", "[dependencies]\ntokio = \"1\"\n", true),
+        (
+            "features",
+            "tokio",
+            "[dependencies]\ntokio = { version = \"1\", features = [\"macros\", \"rt\"] }\n",
+            true,
+        ),
+        (
+            "dev-dependencies",
+            "tokio",
+            "[dev-dependencies]\ntokio = \"1\"\n",
+            true,
+        ),
+        (
+            "target dev-dependencies",
+            "tokio",
+            "[target.'cfg(unix)'.dev-dependencies]\ntokio = \"1\"\n",
+            true,
+        ),
+        (
+            "workspace inherited",
+            "tokio",
+            "[dependencies]\ntokio.workspace = true\n[workspace.dependencies]\ntokio = \"1\"\n[workspace]\n",
+            true,
+        ),
+        (
+            "renamed tokio",
+            "tokio",
+            "[dependencies]\ntokio = { package = \"faketokio\", path = \"vendor/faketokio\" }\n",
+            false,
+        ),
+        (
+            "workspace renamed tokio",
+            "tokio",
+            "[dependencies]\ntokio.workspace = true\n[workspace.dependencies]\ntokio = { package = \"faketokio\", version = \"1\" }\n[workspace]\n",
+            false,
+        ),
+        (
+            "renamed async-std",
+            "async_std",
+            "[dev-dependencies]\nasync-std = { package = \"faketokio\", version = \"1\" }\n",
+            false,
+        ),
+        (
+            "renamed actix-rt",
+            "actix_rt",
+            "[dev-dependencies]\nactix-rt = { package = \"faketokio\", version = \"1\" }\n",
+            false,
+        ),
+        (
+            "renamed actix-web",
+            "actix_web",
+            "[dev-dependencies]\nactix-web = { package = \"faketokio\", version = \"1\" }\n",
+            false,
+        ),
+    ] {
+        let scratch = Scratch::create()?;
+        std::fs::create_dir(scratch.0.join("src")).map_err(|error| error.to_string())?;
+        std::fs::write(
+            scratch.0.join("Cargo.toml"),
+            format!("{package}{dependencies}"),
+        )
+        .map_err(|error| error.to_string())?;
+        std::fs::write(
+            scratch.0.join("src/lib.rs"),
+            source.replace("tokio::test", &format!("{harness}::test")),
+        )
+        .map_err(|error| error.to_string())?;
+        let report = check_workspace(CheckInput {
+            root: scratch.0.clone(),
+            diff_file: Some(fixture.join("diff.patch")),
+            mode: Mode::Fast,
+            format: OutputFormat::Json,
+            include_unchanged_tests: true,
+            ..CheckInput::default()
+        })?;
+        assert_eq!(report.findings.len(), 1, "{label}: retain the async owner");
+        let class = report.findings[0].class.clone();
+        let rendered = render_check(&report, &OutputFormat::Json)?;
+        if credited {
+            assert_eq!(class, ExposureClass::Exposed, "{label}: {rendered}");
+        } else {
+            assert_eq!(class, ExposureClass::StaticUnknown, "{label}: {rendered}");
+            assert!(
+                rendered.contains(&format!("binds `{harness}` to the package `faketokio`")),
+                "{label}: the refusal names the rename: {rendered}"
+            );
+        }
+    }
+    Ok(())
+}
+
 /// RIPR-SPEC-0197: an assertion inside `tokio::spawn(async { .. })` counts only
 /// where the awaited handle's `JoinError` is re-raised on the test task.
 #[test]

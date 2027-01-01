@@ -114,7 +114,7 @@ use crate::analysis::extract::{
     mask_comments_and_strings, outer_assertion_condition, test_body_defines_callee_fn,
     test_body_let_shadow_line,
 };
-use crate::analysis::facts::drop_in::{DOCTEST_CLAIMS_ROOT, DropInManifests};
+use crate::analysis::facts::drop_in::{DOCTEST_CLAIMS_ROOT, DropInManifests, HarnessRebinding};
 use crate::analysis::facts::expanded_assertion_view;
 use crate::analysis::facts::member_crates::LibraryExportSummary;
 use crate::analysis::facts::{
@@ -128,13 +128,13 @@ use crate::analysis::syntax::ra::LineIndex;
 use crate::analysis::syntax::{
     AssertionContextRefusal, ClaimsMacroKind, GeneratedTestPins, HelperLoan, ItemNesting,
     MacroBindingCandidates, MacroBindingKind, MacroBindingSite, OwnerPinAssertions, PanicGuard,
-    PatternPins, RootShadow, TRUSTED_MACRO_NAMES, ToleranceCall, attribute_ignores_test,
-    attribute_settles_test_outcome, cfg_if_module_name, claims_macro_names, claims_payload_variant,
-    drop_in_assertion_leaf, eager_doctest_let_macros, empty_macro_binding_ambiguities,
-    err_return_guard_key, generated_test_pins, is_test_scoped_trusted_macro,
-    local_empty_macro_names, macro_binding_scan, module_path_targets, owner_pin_assertions,
-    owner_pin_assertions_with_default_features, parse_clean_source_file, pattern_pins,
-    qualified_matches_paths, returns_leave_the_function, source_binds_value_name,
+    PatternPins, RootShadow, TRUSTED_MACRO_NAMES, ToleranceCall, async_harness_attributes,
+    attribute_ignores_test, attribute_settles_test_outcome, cfg_if_module_name, claims_macro_names,
+    claims_payload_variant, drop_in_assertion_leaf, eager_doctest_let_macros,
+    empty_macro_binding_ambiguities, err_return_guard_key, generated_test_pins,
+    is_test_scoped_trusted_macro, local_empty_macro_names, macro_binding_scan, module_path_targets,
+    owner_pin_assertions, owner_pin_assertions_with_default_features, parse_clean_source_file,
+    pattern_pins, qualified_matches_paths, returns_leave_the_function, source_binds_value_name,
     source_declares_value_name, source_imported_claims_macros, trusted_macro_binding_site_sets,
     trusted_macro_binding_sites,
 };
@@ -3580,6 +3580,62 @@ impl OwnerPinSyntax {
         matches_context: bool,
         skip_module_child: Option<&Path>,
     ) -> Option<AssertionRefusal> {
+        let read = self.context_refusal_from_source(
+            test,
+            assertion,
+            index,
+            matches_context,
+            skip_module_child,
+        );
+        // A settled outcome holds whatever runs the body. Every other reading
+        // gives way to the harness, so a caller that reads past one of them
+        // cannot read past a rebound harness too.
+        if read
+            .as_ref()
+            .is_some_and(|read| read.test_never_runs() || read.withholds_repo_grip())
+        {
+            return read;
+        }
+        self.rebound_harness_refusal(test, index).or(read)
+    }
+
+    /// #5040: the source reading admits `#[tokio::test]` and its kin by path.
+    /// The crate of that path must also be the one the manifests of the test
+    /// file, and of every target that compiles it, bind the name to.
+    fn rebound_harness_refusal(
+        &self,
+        test: &TestSummary,
+        index: &RustIndex,
+    ) -> Option<AssertionRefusal> {
+        let mut harnesses = async_harness_attributes(&test.attrs).peekable();
+        harnesses.peek()?;
+        let placement = self
+            .target_roots(index)
+            .roots(&test.file, index)
+            .map(|roots| roots.into_iter().collect::<Vec<_>>())
+            .unwrap_or_default();
+        harnesses.find_map(|(attribute, krate)| {
+            std::iter::once(&test.file)
+                .chain(placement.iter())
+                .find_map(|file| index.drop_in_manifests.harness_rebinding(file, krate))
+                .map(|rebinding| {
+                    AssertionRefusal::Syntax(AssertionContextRefusal::ReboundHarness {
+                        attribute: attribute.clone(),
+                        krate,
+                        rebinding,
+                    })
+                })
+        })
+    }
+
+    fn context_refusal_from_source(
+        &self,
+        test: &TestSummary,
+        assertion: &OracleFact,
+        index: &RustIndex,
+        matches_context: bool,
+        skip_module_child: Option<&Path>,
+    ) -> Option<AssertionRefusal> {
         let facts = index.files().get(&test.file);
         if let Some((source, offset)) = index.proptest_source(test) {
             if let Some(refusal) =
@@ -5405,6 +5461,7 @@ impl AssertionRefusal {
                 AssertionContextRefusal::UnparsedFile
                 | AssertionContextRefusal::UnidentifiedTest
                 | AssertionContextRefusal::AsyncTest
+                | AssertionContextRefusal::ReboundHarness { .. }
                 | AssertionContextRefusal::TestRebound
                 | AssertionContextRefusal::DuplicateSpelling
                 | AssertionContextRefusal::DuplicateSpellingOneRuns
@@ -5598,6 +5655,18 @@ impl AssertionRefusal {
                         "the test carries `{attribute}`, which may change whether or how it runs"
                     )
                 }
+                AssertionContextRefusal::ReboundHarness {
+                    attribute,
+                    krate,
+                    rebinding,
+                } => match rebinding {
+                    HarnessRebinding::OtherPackage(package) => format!(
+                        "the test carries `{attribute}`, and its Cargo manifest binds `{krate}` to the package `{package}`, so the attribute may change whether or how it runs"
+                    ),
+                    HarnessRebinding::UnreadManifest => format!(
+                        "the test carries `{attribute}`, and ripr could not read a Cargo.toml above it to see which package `{krate}` is"
+                    ),
+                },
                 AssertionContextRefusal::NestedItem => {
                     "the test is declared inside a function body, which ripr does not model".into()
                 }
