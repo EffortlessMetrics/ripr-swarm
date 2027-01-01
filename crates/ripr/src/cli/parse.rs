@@ -9,7 +9,7 @@ pub(crate) use format::parse_format;
 pub(crate) use mode::parse_mode;
 pub(crate) use value::{
     default_output_under_root, expect_path_value, expect_value, missing_value, reconcile_root,
-    reconcile_value,
+    reconcile_value, refuse_conflicting_repeats, refuse_conflicting_repeats_aliased,
 };
 
 /// The parse-time conflict error for a command whose synopsis offers
