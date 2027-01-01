@@ -4896,9 +4896,19 @@ grip reads. A macro name a workspace file may rebind stays a fail-closed limit
 of `check` that the repo grip does not yet read.
 
 The same view drops every credited assertion of a test whose async harness the
-manifests rebind, or whose `Cargo.toml` cannot be read (#5040). Smoke oracles
-stay. The related-test row reads oracle strength `none` and its
-`evidence_summary` names the refusal, and no repair starts from that test.
+manifests rebind, or where any `Cargo.toml` between the test and `--root`
+cannot be read (#5040). Smoke oracles stay. The related-test row of a test
+that had such an assertion reads oracle strength `none` and its
+`evidence_summary` names the refusal (`#[ignore]` first, as in `check`). Such
+a test is never a repair's edit target.
+
+When every test that reaches a seam is such a test (`#[ignore]` ones aside),
+ripr cannot tell what any of them runs. The seam's discriminate stage reads
+`opaque` under `rust_assertion_context_unresolved`, so the seam is class
+`opaque`: not a headline or gate-eligible gap and never repair-ready. It lists
+no missing discriminator, and the repo reports, packets and SARIF advise no
+assertion for it. A seam that another test reaches keeps its ordinary reading
+and repair, and values the rebound test passes still count there.
 
 The view also drops an assertion that never runs, or whose panic the test
 throws away (#21834): the body of `if false` or `while false`, the `else` of

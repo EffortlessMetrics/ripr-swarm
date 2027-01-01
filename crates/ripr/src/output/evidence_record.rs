@@ -487,7 +487,7 @@ pub(crate) fn evidence_record_with_bound_verify_command(
             .related_tests
             .iter()
             .take(MAX_RELATED_TESTS_PER_EVIDENCE_RECORD)
-            .map(|test| related_test_record(test, &entry.seam))
+            .map(|test| related_test_record(test, entry))
             .collect(),
         recommendation,
         actionability,
@@ -1105,7 +1105,7 @@ fn recommendation_for(
                     entry.evidence.related_tests.iter().map(AsRef::as_ref),
                 )
             })
-            .map(|test| related_test_record(test, &entry.seam));
+            .map(|test| related_test_record(test, entry));
 
     EvidenceRecordRecommendation {
         action: action.to_string(),
@@ -1328,9 +1328,15 @@ fn assertion_shape_record(shape: AssertionShape) -> Option<EvidenceRecordAsserti
 
 fn related_test_record(
     test: &crate::analysis::test_grip_evidence::RelatedTestGrip,
-    seam: &crate::analysis::seams::RepoSeam,
+    entry: &ClassifiedSeam,
 ) -> EvidenceRecordRelatedTest {
-    let semantics = oracle_semantics_record(&test.oracle_kind, &test.oracle_strength, seam);
+    let mut semantics =
+        oracle_semantics_record(&test.oracle_kind, &test.oracle_strength, &entry.seam);
+    // #5040: ripr cannot tell what these tests run, so it advises nothing.
+    if entry.evidence.harness_rebound_withheld() {
+        semantics.missing = "not established: ripr cannot tell what this test runs".into();
+        semantics.upgrade_suggestion = None;
+    }
     EvidenceRecordRelatedTest {
         name: test.test_name.clone(),
         file: display_path(&test.file),

@@ -1525,6 +1525,7 @@ pub(super) fn sort_related_tests_for_seam<'a>(
                 .map_or(indexed.test, AsRef::as_ref);
             let oracle = best_oracle(
                 credited_test,
+                indexed.test,
                 &pins,
                 // #8282: the run's shared instance, like every other walk
                 // stage; a per-key fresh instance re-paid the whole-index

@@ -26,6 +26,9 @@ mod literal_json_output;
 #[path = "owner_pin_execution/operand_callee_identity.rs"]
 mod operand_callee_identity;
 
+#[path = "owner_pin_execution/rebound_harness_repair.rs"]
+mod rebound_harness_repair;
+
 #[path = "owner_pin_execution/always_failing_statement.rs"]
 mod always_failing_statement;
 
@@ -2308,9 +2311,9 @@ fn renamed_async_harness_withholds_match_arm_credit() -> Result<(), String> {
 }
 
 /// #5040: the repo-exposure grip asks the manifest the same question. A seam
-/// whose only exact test sits under a rebound harness is not strongly gripped,
-/// the related-test row says why, and a plain `#[test]` beside the same rename
-/// keeps its grip.
+/// whose only exact test sits under a rebound harness is `opaque`, not a gap,
+/// the related-test row says why, `#[ignore]` is named first as `check` names
+/// it, and a plain `#[test]` beside the same rename keeps its grip.
 #[test]
 fn renamed_async_harness_withholds_repo_grip() -> Result<(), String> {
     let package = "[package]\nname = \"owner\"\nversion = \"0.1.0\"\nedition = \"2024\"\n";
@@ -2333,8 +2336,16 @@ fn renamed_async_harness_withholds_repo_grip() -> Result<(), String> {
         "fetch_limit(50, 50).await",
     );
     let plain = lib("fn fetch_limit", "#[test]", "fetch_limit(50, 50)");
+    let ignored = harnessed.replace("#[tokio::test]", "#[ignore]\n    #[tokio::test]");
+    assert_ne!(ignored, harnessed);
     for (label, dependencies, source, refusal) in [
         ("real tokio", real, &harnessed, None),
+        (
+            "ignored beside a rename",
+            renamed,
+            &ignored,
+            Some("`#[ignore]`"),
+        ),
         (
             "renamed tokio",
             renamed,
@@ -2380,10 +2391,13 @@ fn renamed_async_harness_withholds_repo_grip() -> Result<(), String> {
                 assert_eq!(row["oracle_strength"], "strong", "{label}: {seam}");
             }
             Some(reason) => {
-                assert_eq!(
-                    seam["grip_class"], "reachable_unrevealed",
-                    "{label}: {seam}"
-                );
+                // An ignored test never runs, so the seam is a plain gap.
+                let class = if source == &ignored {
+                    "reachable_unrevealed"
+                } else {
+                    "opaque"
+                };
+                assert_eq!(seam["grip_class"], class, "{label}: {seam}");
                 assert_eq!(row["oracle_strength"], "none", "{label}: {seam}");
                 let summary = row["evidence_summary"].as_str().unwrap_or_default();
                 assert!(summary.contains(reason), "{label}: {seam}");

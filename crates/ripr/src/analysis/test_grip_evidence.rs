@@ -24,6 +24,7 @@ mod moved_threshold;
 mod owner_result_binding;
 mod panic_outcome;
 mod reach_limit;
+mod rebound_harness;
 mod related_tests;
 pub(crate) mod shared_grips;
 mod smoke_owner_result;
@@ -207,6 +208,13 @@ impl TestGripEvidence {
                 |kind| kind == limit,
             )
         })
+    }
+
+    /// #5040: every test that reaches this seam sits under a rebound async
+    /// harness, so no output may advise on what those tests assert.
+    pub(crate) fn harness_rebound_withheld(&self) -> bool {
+        self.discriminate.static_limit_kind
+            == Some(crate::domain::StaticLimitKind::RustAssertionContextUnresolved)
     }
 
     /// #11402: whether the changed push is followed only to a local the
@@ -1767,6 +1775,16 @@ fn evidence_for_seam_with_context<'a>(
     // #8600: read over the full related set, the same set the stages read.
     let saturated = call_budget::any_saturated(related.iter().copied());
     call_budget::withhold(&mut evidence, saturated);
+    // #5040: over every relation that reaches, before any display cap.
+    rebound_harness::withhold(
+        &mut evidence,
+        related_with_reason
+            .iter()
+            .filter(|(_, reason)| reason.establishes_reach(owner_fn.is_some()))
+            .map(|(indexed, _)| indexed.test),
+        context.index,
+        pin_syntax,
+    );
     // #10703: the same named limit `check` applies to a `#[should_panic]`
     // test whose panic may be the changed code's.
     let panicking = panic_outcome::deciding_tests(
@@ -2066,12 +2084,10 @@ fn return_value_missing_discriminator(
     }
     // `#[ignore]` never runs and `#[should_panic]` passes by panicking, so a
     // strengthened one is no repair: such a related owner caller withholds.
-    // Nor is one whose async harness the manifests rebind (#5040).
-    if related_summaries.iter().any(|test| {
-        is_ignored(test)
-            || is_should_panic(test)
-            || pin_syntax.rebound_harness_refusal(test, index).is_some()
-    }) {
+    if related_summaries
+        .iter()
+        .any(|test| is_ignored(test) || is_should_panic(test))
+    {
         return None;
     }
     // An assertion cannot fix a test whose failure is swallowed: a non-plain
@@ -2082,10 +2098,12 @@ fn return_value_missing_discriminator(
     }
     // A start needs an assertion that observes the owner's result (the call or
     // a local bound from it); `let _ = f(2); assert!(1 > 0);` never reads it.
-    if !related_summaries
-        .iter()
-        .any(|test| test_assertion_observes_owner(test, owner_fn, index))
-    {
+    // A test whose async harness the manifests rebind is not read (#5040);
+    // its `test_target` is withheld, so it is never the start either.
+    if !related_summaries.iter().any(|test| {
+        test_assertion_observes_owner(test, owner_fn, index)
+            && pin_syntax.rebound_harness_refusal(test, index).is_none()
+    }) {
         return None;
     }
     let direct_call_with_target = if seam.kind() == SeamKind::MatchArm {
@@ -3641,6 +3659,17 @@ pub(crate) fn compact_evidence_for_seam(
     // #8600: read over every ranked related test, before the compact cap.
     let saturated = call_budget::any_saturated(ranked.iter().map(|(indexed, _)| indexed.test));
     call_budget::withhold(&mut evidence, saturated);
+    // #5040: the same withholding as the full producer, over every ranked
+    // relation.
+    rebound_harness::withhold(
+        &mut evidence,
+        ranked
+            .iter()
+            .filter(|(_, reason)| reason.establishes_reach(owner_fn.is_some()))
+            .map(|(indexed, _)| indexed.test),
+        context.index,
+        pin_syntax,
+    );
     // #10703: the same named limit `check` applies to a `#[should_panic]`
     // test whose panic may be the changed code's.
     let panicking = panic_outcome::deciding_tests(
@@ -8621,6 +8650,15 @@ fn test_target_evidence_memo<'a>(
     validated_targets: &mut HashMap<&'a Path, bool>,
 ) -> Option<TestTargetEvidence> {
     let index = context.index;
+    // #5040: ripr cannot tell what a test under a rebound harness runs, so it
+    // is never an edit target.
+    if context
+        .pin_syntax()
+        .rebound_harness_refusal(test, index)
+        .is_some()
+    {
+        return None;
+    }
     let function = context.unique_evidence_function(&test.file, &test.name, test.start_line)?;
     let authority = index.workspace_authority.as_ref()?;
     let valid = match validated_targets.get(test.file.as_path()) {
@@ -8669,6 +8707,7 @@ fn test_target_evidence_memo<'a>(
 /// the mutant's asserted value as observed.
 fn best_oracle(
     test: &TestSummary,
+    written: &TestSummary,
     pins: &SeamOraclePins<'_>,
     pin_syntax: &crate::analysis::classify::OwnerPinSyntax,
 ) -> (OracleKind, OracleStrength, Option<String>) {
@@ -8681,8 +8720,22 @@ fn best_oracle(
     let mut best_matching_contradiction = None;
     let mut skipped_error_pin = false;
     // #5040: the published row agrees with the stages, which read a view
-    // without this test's crediting assertions.
-    let rebound = pin_syntax.rebound_harness_refusal(test, index);
+    // without this test's crediting assertions. The reason is read off the
+    // test as written; one with no such assertion keeps its ordinary row.
+    let rebound = pin_syntax
+        .rebound_harness_refusal(written, index)
+        .and_then(|refusal| {
+            let credited = written
+                .assertions
+                .iter()
+                .find(|oracle| always_failing_pin::is_credited(oracle))?;
+            // `#[ignore]` wins over the harness, as it does in `check`.
+            if is_ignored(written) {
+                pin_syntax.refusal(written, credited, index)
+            } else {
+                Some(refusal)
+            }
+        });
     for oracle in &test.assertions {
         if rebound.is_some() && always_failing_pin::is_credited(oracle) {
             continue;
