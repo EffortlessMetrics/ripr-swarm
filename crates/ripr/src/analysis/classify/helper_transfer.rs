@@ -4038,9 +4038,7 @@ fn owner_macro_may_be_rebound(owner: &FunctionSummary, index: &RustIndex) -> boo
         // not found in its file has no scope to read.
         match binding {
             Some(binding) if dependencies.extern_prelude_paths => {
-                binding.direct
-                    || binding.item_macro
-                    || (binding.glob && any_file(root, super::file_rebinds_crate_name))
+                binding.direct || (binding.glob && any_file(root, super::file_rebinds_crate_name))
             }
             _ => any_file(root, super::file_rebinds_crate_name),
         }
@@ -4089,6 +4087,12 @@ fn owner_macro_may_be_rebound(owner: &FunctionSummary, index: &RustIndex) -> boo
             _ => any_file(root, super::file_rebinds_crate_name),
         }
     };
+    let owner_names = |name: &str| {
+        owner_source
+            .as_deref()
+            .and_then(|source| super::owner_module_binding(source, owner, name))
+            .is_some_and(|binding| binding.used.iter().any(|used| used == name))
+    };
     bare.into_iter().any(|name| {
         let binds_it = |(path, alias): &(String, Option<String>)| {
             alias.as_deref().or(path.rsplit("::").next()) == Some(name)
@@ -4106,8 +4110,8 @@ fn owner_macro_may_be_rebound(owner: &FunctionSummary, index: &RustIndex) -> boo
                     || rebound(&root, absolute)
             })
             // A glob of something the owner's scope binds may bring the name
-            // when no `use` names it.
-            || (!imports.iter().any(binds_it)
+            // when no `use` the owner surely sees names it.
+            || (!owner_names(name)
                 && imports.iter().any(|(path, _)| {
                     let (absolute, root) = local_root(path);
                     path.ends_with('*') && !absolute && binds_locally(&root)

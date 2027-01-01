@@ -779,17 +779,17 @@ fn an_import_or_a_macro_name_that_hides_a_local_macro_may_leave() -> Result<(), 
 }
 
 #[test]
-fn a_raw_name_a_glob_or_an_item_macro_may_hide_a_local_macro() -> Result<(), String> {
+fn a_raw_name_or_a_glob_may_hide_a_local_macro() -> Result<(), String> {
     let pin = "assert_eq!(double(4), 4);";
     let call = "    debug!(x);\n    x * 2\n";
-    let declaring = "macro_rules! decl {\n    () => {\n        mod log;\n    };\n}\ndecl!();\nuse log::debug;\n\n";
     for items in [
         "mod log;\nuse log::r#debug;\n\n",
         "mod log;\nuse log::debug as r#debug;\n\n",
         "mod log;\nuse log::{r#debug};\n\n",
         "mod r#log;\nuse log::debug;\n\n",
         "mod log;\nuse log::*;\n\n",
-        declaring,
+        "mod log;\nuse log::*;\n\n#[cfg(test)]\nmod tests {\n    use log::debug;\n}\n\n",
+        "mod log;\nuse log::*;\n\n#[cfg(feature = \"nope\")]\nuse log::debug;\n\n",
     ] {
         assert_class(&typed("u64", items, call), TAIL_EDIT, pin, "weakly_exposed")?;
     }
@@ -809,6 +809,12 @@ fn a_binding_outside_the_owner_s_scope_changes_nothing() -> Result<(), String> {
     ] {
         assert_class(&typed("u64", items, call), TAIL_EDIT, pin, "exposed")?;
     }
+    // An item macro call in the module declares no crate name by itself.
+    let item_macro = "macro_rules! mk {\n    ($name:ident) => {\n        pub struct $name;\n    };\n}\nmk!(Marker);\nuse std::println;\n\n";
+    assert_class(&typed("u64", item_macro, call), TAIL_EDIT, pin, "exposed")?;
+    // A `use` of the owner's module names the macro, ahead of any glob.
+    let named = "mod a {\n    pub fn one() {}\n}\nuse a::*;\nuse std::println;\n\n";
+    assert_class(&typed("u64", named, call), TAIL_EDIT, pin, "exposed")?;
     // A nested `fn`'s generic parameter leaves the module constant in scope.
     let nested = "    fn inner<const LIMIT: u64>(v: u64) -> u64 {\n        v\n    }\n    if x > LIMIT {\n        return inner::<1>(x);\n    }\n    x * 2\n";
     assert_class(
@@ -833,6 +839,14 @@ fn an_untyped_literal_is_read_only_in_a_type_that_holds_it() -> Result<(), Strin
             "weakly_exposed",
         )?;
     }
+    // A literal beside the name does not hide a value the parameter holds.
+    let beside = "    let limit = 100;\n    if x > limit && limit > 1 {\n        return limit;\n    }\n    x * 2\n";
+    assert_class(
+        &typed("u64", "", beside),
+        TAIL_EDIT,
+        "assert_eq!(double(4), 8);",
+        "exposed",
+    )?;
     let wide =
         "    let limit = 1000;\n    if x > limit {\n        return limit;\n    }\n    x * 2\n";
     assert_class(

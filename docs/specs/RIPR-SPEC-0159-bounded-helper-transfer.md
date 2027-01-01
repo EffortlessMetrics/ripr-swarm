@@ -203,28 +203,32 @@ can only hint that a caller "may lead here" without changing anything.
   a lint level sits on or around the line; where the owner invokes a listed
   bare name that the workspace defines with `macro_rules!`, or that the
   owner's file imports from outside `std`, `core`, `log` and `tracing` or
-  through one of those roots when it may be the workspace's own; where no
-  `use` names it and a glob import starts at a name the owner's module binds;
+  through one of those roots when it may be the workspace's own; where a glob
+  import of the owner's file starts at a name the owner's module binds, unless
+  a `use` of the owner's module or of the top of its body, carrying no
+  attribute other than a lint level, names the macro;
   where a listed name is written with any other path, or with `std::`,
   `core::`, `alloc::`, `log::` or `tracing::` while that first segment may be
   the workspace's own; or where a macro outside the standard list has space
   before its `!`. A crate name may be the workspace's own when it names a
   workspace member or a dependency that is not from a registry or git, when
   an indexed file renames an `extern crate` to it, or, without a leading
-  `::`, when the owner's module or body binds it with `mod` or `use`, or the
-  module has an item macro call, or a glob import while an indexed file binds
-  it. In edition 2015, or an edition not read, a binding in any indexed file
+  `::`, when the owner's module or body binds it with `mod` or `use`, or has
+  a glob import while an indexed file binds it. In edition 2015, or an edition not read, a binding in any indexed file
   counts, also with a leading `::`. A leading `r#` is not part of a name
   where this reading compares macro, crate, module or constant names. Not
   read: a macro brought in by `#[macro_use]` or by a glob import of another
   crate, through `crate`, `super` or a second glob, or defined outside the
-  indexed files.
+  indexed files; and an item macro call whose expansion declares a crate
+  name's module or imports a macro (`decl!();` giving `mod log;`,
+  `shim::mk!();` giving `use .. as debug;`), so such a pin is still credited.
 - In reading (4) a condition may name an immutable `let NAME = <integer>;` of
   the body whose name no other pattern or `const` generic parameter of the
   owner binds (an integer literal of any radix, with no suffix; without a
   written type, only where every comparison that names it is against a
-  parameter of an integer type that holds the value, or, with none, where an
-  `i8` holds it); a `const` statement
+  parameter of an integer type that holds the value or an integer literal that
+  type holds, or, against no parameter, where an `i8` holds the value and
+  those literals); a `const` statement
   of the body, the only `const` or `static` of that name there; or a `const`
   that is an item of the same module node as the owner `fn` and the only item
   of that module with the name, where the module has no glob import, no import

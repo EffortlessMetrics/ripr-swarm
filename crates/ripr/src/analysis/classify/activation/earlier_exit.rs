@@ -1901,12 +1901,14 @@ fn unraw(name: &str) -> &str {
 
 /// The type an untyped `let NAME = value;` takes, when every comparison of
 /// the body that names `NAME` sets it against a parameter of a plain integer
-/// type that holds `value`. Elsewhere the literal may wrap (`0xFF` as `i8`).
+/// type that holds `value`, or against an integer literal that type holds.
+/// Elsewhere the literal may wrap (`0xFF` as `i8`).
 fn inferred_type(read: &EarlierExit<'_>, name: &str, value: &str) -> Option<String> {
     let names = |expr: &Option<ast::Expr>, wanted: &str| {
         expr.as_ref().is_some_and(|it| it.syntax().text() == wanted)
     };
     let mut found = None;
+    let mut literals = Vec::new();
     for comparison in read
         .body
         .syntax()
@@ -1920,6 +1922,13 @@ fn inferred_type(read: &EarlierExit<'_>, name: &str, value: &str) -> Option<Stri
             (_, true) => left,
             _ => continue,
         };
+        if let Some(literal) = other
+            .as_ref()
+            .and_then(|it| integer_literal(&it.syntax().text().to_string()))
+        {
+            literals.push(literal.to_string());
+            continue;
+        }
         let (_, ty) = read
             .typed
             .iter()
@@ -1929,8 +1938,12 @@ fn inferred_type(read: &EarlierExit<'_>, name: &str, value: &str) -> Option<Stri
         }
         found = Some(ty.clone());
     }
-    // Compared with nothing: `i8` holds it in any type the name may take.
-    found.or_else(|| cell_fits("i8", value).then(|| "i8".to_string()))
+    // Compared with no parameter: `i8` holds it in any type the name may take.
+    let ty = found.or_else(|| cell_fits("i8", value).then(|| "i8".to_string()))?;
+    literals
+        .iter()
+        .all(|literal| cell_fits(&ty, literal))
+        .then_some(ty)
 }
 
 /// The `fn` of `owner` in its file's syntax tree. `None` when not found once.
@@ -1983,8 +1996,9 @@ pub(in crate::analysis) struct ScopeBinding {
     pub(in crate::analysis) direct: bool,
     /// A glob import there may bring it.
     pub(in crate::analysis) glob: bool,
-    /// An item macro call in the module may declare it.
-    pub(in crate::analysis) item_macro: bool,
+    /// The names bound by the `use` items the owner surely sees: those of its
+    /// module and of the top of its body, with no attribute that may drop one.
+    pub(in crate::analysis) used: Vec<String>,
 }
 
 /// [`ScopeBinding`] of `name` for `owner`. `None` when the file is not read.
@@ -2010,9 +2024,23 @@ pub(super) fn owner_scope_binding(
             .filter(|item| matches!(item, ast::Item::Module(_) | ast::Item::ExternCrate(_)))
             .any(|item| binds_name(item.syntax(), name)),
         glob: false,
-        item_macro: items
+        used: items
             .iter()
-            .any(|item| matches!(item, ast::Item::MacroCall(_))),
+            .filter_map(|item| match item {
+                ast::Item::Use(item) => Some(item.clone()),
+                _ => None,
+            })
+            .chain(
+                function
+                    .body()
+                    .and_then(|body| body.stmt_list())
+                    .into_iter()
+                    .flat_map(|list| list.syntax().children().filter_map(ast::Use::cast)),
+            )
+            .filter(|item| item.attrs().all(|attr| is_inert(&attr)))
+            .flat_map(|item| item.syntax().descendants().filter_map(ast::UseTree::cast))
+            .filter_map(|tree| use_binds(&tree))
+            .collect(),
     };
     for node in imports {
         found.direct |= binds_name(&node, name);
