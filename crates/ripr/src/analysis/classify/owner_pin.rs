@@ -15663,6 +15663,24 @@ pub(super) struct OwnerMacroBindingSite {
     roots: Option<BTreeSet<PathBuf>>,
 }
 
+/// Fills the [`owner_macro_binding_sites`] memo of `index` from a thread
+/// that classifies nothing itself, so the scan fans out over the pool
+/// ([`map_scans`]). The memo holds what its first consumer would compute.
+pub(in crate::analysis) fn prime_owner_macro_binding_sites(index: &RustIndex) {
+    owner_macro_binding_sites(index);
+}
+
+/// Test witness (#20591): whether the [`owner_macro_binding_sites`] memo of
+/// `index` is filled.
+#[cfg(test)]
+pub(in crate::analysis) fn owner_macro_binding_sites_built(index: &RustIndex) -> bool {
+    index
+        .call_identity_memos
+        .owner_macro_binding_sites
+        .get()
+        .is_some()
+}
+
 /// Every workspace binding site of a trusted non-returning macro name, with
 /// its file and name. Memoized per index. Module declarations resolve
 /// through the composition's approved parents, so a `#[macro_use] mod m;`
