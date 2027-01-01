@@ -165,11 +165,8 @@ impl SourceRoleContext {
         let _scope = crate::analysis::syntax::run_memo::enter();
         for file in files {
             let file = normalize(file);
-            let special = super::module_graph::is_directory_layout_name;
-            if !file
-                .components()
-                .any(|part| part.as_os_str().to_str().is_some_and(special))
-            {
+            let special = super::module_graph::is_directory_layout;
+            if !file.ancestors().skip(1).any(special) {
                 continue;
             }
             let mut layout = PathBuf::new();
@@ -177,11 +174,12 @@ impl SourceRoleContext {
             let mut changed = false;
             for part in file.components() {
                 prefix.push(part);
-                let Some(name) = part.as_os_str().to_str().filter(|s| special(s)) else {
+                if !special(&prefix) {
                     layout.push(part);
                     continue;
-                };
-                if name == "target"
+                }
+                let target = part.as_os_str() == "target";
+                if target
                     && !super::discover::walk_skips_build_dir(
                         workspace_root,
                         &workspace_root.join(&prefix),
@@ -197,7 +195,7 @@ impl SourceRoleContext {
                 {
                     self.directory_evidence.insert(file.clone(), member.role);
                 }
-                if name == "target" || members.contains_key(&file) {
+                if target || members.contains_key(&file) {
                     changed = true;
                     layout.push("module_sources");
                 } else {

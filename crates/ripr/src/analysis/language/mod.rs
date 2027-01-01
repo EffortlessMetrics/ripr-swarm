@@ -109,7 +109,7 @@ pub(crate) use rust::with_forced_diff_limit_env;
 pub(in crate::analysis) use rust::withhold_unreached_tests;
 pub(crate) use rust::{
     DiffCoverage, GeneratedRustSources, RustAdapter, changed_let_binding,
-    diff_changed_rust_line_limit, diff_limit_env, generated_module_source,
+    diff_changed_rust_line_limit, diff_limit_env, generated_module_source, is_generated_directory,
     is_generated_rust_file_with_patterns, mask_rust_char_literals, mask_rust_comments,
     mask_rust_comments_and_strings, positive_limit_from_env, select_partial_diff_scope,
 };

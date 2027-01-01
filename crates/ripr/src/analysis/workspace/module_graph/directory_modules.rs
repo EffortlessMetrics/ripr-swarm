@@ -3,7 +3,7 @@
 //! Neither a nearby module nor a co-located Cargo cache grants a subtree.
 use super::{
     declared_modules, declared_test_entry_points_at_file, declared_test_entry_runs,
-    integration_test_roots, lexical, nearest_manifest_dir, normalize, production_roots,
+    integration_test_roots, lexical, nearest_manifest_dir, normalize, production_roots_with_legacy,
     read_manifest,
 };
 use crate::analysis::syntax::{ModuleBuild, run_memo};
@@ -22,31 +22,20 @@ pub(in crate::analysis::workspace) struct Member {
 
 /// Directory components that can mask a Rust source role. Ordinary Cargo
 /// targets and package roots keep their existing layout rules.
-pub(in crate::analysis::workspace) fn is_directory_layout_name(name: &str) -> bool {
+pub(in crate::analysis::workspace) fn is_directory_layout(dir: &Path) -> bool {
     matches!(
-        name,
-        "fixtures"
-            | "node_modules"
-            | "examples"
-            | "benches"
-            | "gen"
-            | "generated"
-            | "out"
-            | "target"
-    )
+        dir.file_name().and_then(|name| name.to_str()),
+        Some("fixtures" | "node_modules" | "examples" | "benches" | "target")
+    ) || crate::analysis::language::is_generated_directory(dir)
 }
 
 /// Do not turn a newly recovered production file into executable evidence or
 /// recommend putting a test there without a route in the test build.
 pub(crate) fn module_excluded_from_tests(root: &Path, file: &Path) -> bool {
     file.ancestors().skip(1).any(|dir| {
-        dir.file_name()
-            .and_then(|name| name.to_str())
-            .is_some_and(|name| {
-                is_directory_layout_name(name)
-                    && (name != "target"
-                        || crate::analysis::workspace::walk_skips_build_dir(root, &root.join(dir)))
-            })
+        is_directory_layout(dir)
+            && (!dir.ends_with("target")
+                || crate::analysis::workspace::walk_skips_build_dir(root, &root.join(dir)))
             && directory_modules(root, dir)
                 .get(file)
                 .is_some_and(|member| !member.in_test)
@@ -83,18 +72,23 @@ fn hidden_target(directory: &Path, entry: &Path) -> bool {
         .is_some_and(|name| name.as_os_str().to_string_lossy().starts_with('.'))
 }
 
-fn running_test(manifest: &toml::Value, package: &Path, entry: &Path) -> bool {
-    let mut configured = manifest
+/// Look up each target once. A manifest can list hundreds of disabled
+/// suite members alongside one active integration root.
+fn test_settings(manifest: &toml::Value, package: &Path) -> BTreeMap<PathBuf, bool> {
+    let mut settings = BTreeMap::new();
+    for test in manifest
         .get("test")
         .and_then(toml::Value::as_array)
         .into_iter()
         .flatten()
-        .filter(|test| declared_test_entry_points_at_file(test, package, entry))
-        .peekable();
-    if configured.peek().is_none() {
-        return !hidden_target(&package.join("tests"), entry);
+    {
+        for path in super::declared_test_entry_paths(test, package) {
+            let runs = declared_test_entry_runs(manifest, test)
+                && declared_test_entry_points_at_file(test, package, &path);
+            *settings.entry(path).or_default() |= runs;
+        }
     }
-    configured.any(|test| declared_test_entry_runs(manifest, test))
+    settings
 }
 
 /// The orphan check can over-collect candidate roots. A positive module
@@ -110,6 +104,7 @@ fn active_root(
     package: &Path,
     entry: &Path,
     explicit: bool,
+    legacy_names: Option<&BTreeSet<String>>,
 ) -> Option<Root> {
     let src = package.join("src");
     let bin_dir = src.join("bin");
@@ -122,6 +117,7 @@ fn active_root(
         super::inferred_target_name(&bin_dir, entry)
     };
     if !explicit
+        && legacy_names.is_none()
         && (hidden_target(&bin_dir, entry)
             || bin_name.is_some_and(|name| {
                 super::target_path_overridden(manifest.get("bin"), package, entry, name)
@@ -145,9 +141,12 @@ fn active_root(
         .filter(|bin| {
             declared_path(bin).map_or_else(
                 || {
-                    bin_name.is_some_and(|name| {
-                        bin.get("name").and_then(toml::Value::as_str) == Some(name)
-                    })
+                    bin.get("name")
+                        .and_then(toml::Value::as_str)
+                        .is_some_and(|name| {
+                            bin_name == Some(name)
+                                || legacy_names.is_some_and(|names| names.contains(name))
+                        })
                 },
                 |path| path == entry,
             )
@@ -159,7 +158,7 @@ fn active_root(
     let mut enabled = None;
     for target in targets {
         if super::required_features_met(manifest, target) {
-            if declared_test_entry_runs(manifest, target) {
+            if super::target_runs_libtest(target) {
                 return Some(Root::WithUnitTests);
             }
             enabled = Some(Root::ProductionOnly);
@@ -227,13 +226,26 @@ fn collect(root: &Path, relative: &Path) -> BTreeMap<PathBuf, Member> {
         .iter()
         .map(|path| lexical(path))
         .collect::<BTreeSet<_>>();
-    for entry in production_roots(root, &manifest, &package) {
-        let entry = lexical(&entry);
+    // Root candidates and the workspace floor must use the same lexical
+    // spelling, including when ripr check runs with the default root ".".
+    let mut legacy = BTreeMap::<PathBuf, BTreeSet<String>>::new();
+    let roots = production_roots_with_legacy(&floor, &manifest, &package, |file, name| {
+        legacy
+            .entry(file.to_owned())
+            .or_default()
+            .insert(name.to_owned());
+    });
+    for entry in roots {
         if !entry.parent().is_some_and(|base| dir.starts_with(base)) {
             continue;
         }
-        let Some(active) = active_root(&manifest, &package, &entry, explicit.contains(&entry))
-        else {
+        let Some(active) = active_root(
+            &manifest,
+            &package,
+            &entry,
+            explicit.contains(&entry),
+            legacy.get(&entry),
+        ) else {
             continue;
         };
         // Never splice part of a test build into a production route.
@@ -249,11 +261,18 @@ fn collect(root: &Path, relative: &Path) -> BTreeMap<PathBuf, Member> {
     } else {
         declared.tests
     };
+    let mut settings = None;
     for entry in tests {
         let entry = lexical(&entry);
-        if entry.parent().is_some_and(|base| dir.starts_with(base))
-            && running_test(&manifest, &package, &entry)
-        {
+        if !entry.parent().is_some_and(|base| dir.starts_with(base)) {
+            continue;
+        }
+        let runs = settings
+            .get_or_insert_with(|| test_settings(&manifest, &package))
+            .get(&entry)
+            .copied()
+            .unwrap_or_else(|| !hidden_target(&package.join("tests"), &entry));
+        if runs {
             extend(&entry, ModuleBuild::Test);
         }
     }

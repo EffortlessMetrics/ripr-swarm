@@ -3607,13 +3607,17 @@ pub(crate) fn is_generated_rust_file(path: &Path) -> bool {
 fn generated_directory(path: &Path) -> Option<&Path> {
     path.ancestors()
         .skip(1)
-        .filter(|dir| {
-            matches!(
-                dir.file_name().and_then(|n| n.to_str()),
-                Some("gen" | "generated" | "out")
-            ) && dir.components().any(|part| part.as_os_str() == "src")
-        })
+        .filter(|dir| is_generated_directory(dir))
         .last()
+}
+
+/// Keep the generated-directory boundary identical when classifying a file
+/// and when deciding whether a test needs a module exception.
+pub(crate) fn is_generated_directory(dir: &Path) -> bool {
+    matches!(
+        dir.file_name().and_then(|n| n.to_str()),
+        Some("gen" | "generated" | "out")
+    ) && dir.components().any(|part| part.as_os_str() == "src")
 }
 
 /// A generated parent cannot grant its children a naming exception.

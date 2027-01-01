@@ -143,8 +143,12 @@ still refused (#14307).
    integration test, with every parent active in the same build. Inline parents
    and both `name.rs` and `name/mod.rs` layouts count. A comment, an unresolved
    condition, a path override and an `include!` do not grant this exception.
-   Test-only routes supply evidence. Declared target roles, generated filenames,
-   generator headers, configured patterns and vendor markers still apply.
+   Test-only routes supply evidence. A production-only route cannot supply
+   a test or receive a new unit-test proposal. The test route must come from
+   an enabled target with a test harness, including the target's required
+   features. A shadowed target or a root declaring `#![no_main]` cannot
+   supply that route. Declared target roles, generated filenames, generator
+   headers, configured patterns and vendor markers still apply.
 7. A scoped `ripr check` prints its `--path`/`--exclude` flags (shell-quoted)
    on the explain, context, and `check --json` drill-in commands. `ripr explain`
    and `ripr context` accept the same flags and apply the same intake filter,

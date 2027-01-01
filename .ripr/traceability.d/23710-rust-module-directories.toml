@@ -7,6 +7,8 @@ tests = [
   "crates/ripr/tests/module_directory.rs::changed_modules_and_nested_children_have_one_real_witness",
   "crates/ripr/tests/module_directory.rs::declared_source_roots_and_build_markers_recover_only_named_files",
   "crates/ripr/tests/module_directory.rs::conventional_outputs_and_unmounted_lookalikes_are_not_source",
+  "crates/ripr/tests/module_directory.rs::a_binary_requires_its_default_features_to_grant_a_module",
+  "crates/ripr/tests/module_directory.rs::the_legacy_binary_fallback_keeps_the_declared_target_flags",
 ]
 code = [
   "crates/ripr/src/analysis/workspace/discover.rs",
@@ -20,16 +22,20 @@ id = "RIPR-SPEC-0153"
 tests = [
   "crates/ripr/tests/module_directory.rs::test_only_modules_are_evidence_and_generated_copies_are_not",
   "crates/ripr/tests/module_directory.rs::declared_integration_modules_contribute_only_their_own_tests",
+  "crates/ripr/tests/module_directory.rs::a_custom_main_does_not_run_the_modules_tests",
+  "crates/ripr/tests/module_directory.rs::a_production_only_module_cannot_supply_or_host_a_test",
 ]
 code = [
   "crates/ripr/src/analysis/workspace/source_role.rs",
   "crates/ripr/src/analysis/workspace/cargo_targets.rs",
+  "crates/ripr/src/analysis/facts/role_composition.rs",
 ]
 
 [[extend]]
 id = "RIPR-SPEC-0005"
 tests = [
   "crates/ripr/tests/module_directory.rs::a_declared_module_preserves_the_producers_inline_test_target",
+  "crates/ripr/tests/module_directory.rs::switched_off_unit_tests_do_not_receive_proposals",
 ]
 code = [
   "crates/ripr/src/analysis/new_test_target.rs",

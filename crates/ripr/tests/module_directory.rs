@@ -30,39 +30,30 @@ fn test(call: &str) -> String {
     )
 }
 
-struct Fixture(TempDir, RiprConfig);
+struct Fixture {
+    dir: TempDir,
+    config: RiprConfig,
+}
 impl Fixture {
     fn new() -> Result<Self, String> {
-        let fixture = Self(
-            tempfile::tempdir().map_err(|e| e.to_string())?,
-            RiprConfig::default(),
-        );
+        let fixture = Self {
+            dir: tempfile::tempdir().map_err(|e| e.to_string())?,
+            config: RiprConfig::default(),
+        };
         fixture.write("Cargo.toml", MANIFEST)?;
         Ok(fixture)
     }
 
     fn write(&self, file: &str, source: &str) -> Result<(), String> {
-        let path = self.0.path().join(file);
+        let path = self.dir.path().join(file);
         std::fs::create_dir_all(path.parent().ok_or("fixture parent")?)
             .map_err(|e| e.to_string())?;
         std::fs::write(path, source).map_err(|e| e.to_string())
     }
 
-    // The API receives explicit configuration. Repository rendering loads
-    // the same policy from disk.
-    fn configure(&mut self, handwritten: &[&str], generated: &[&str]) -> Result<(), String> {
-        self.1.languages.rust.handwritten_files =
-            handwritten.iter().map(|s| (*s).to_string()).collect();
-        self.1.languages.rust.generated_file_patterns =
-            generated.iter().map(|s| (*s).to_string()).collect();
-        self.write("ripr.toml", &format!(
-            "[languages.rust]\nhandwritten_files = {handwritten:?}\ngenerated_file_patterns = {generated:?}\n"
-        ))
-    }
-
     fn check(&self, file: &str) -> Result<Value, String> {
         let source =
-            std::fs::read_to_string(self.0.path().join(file)).map_err(|e| e.to_string())?;
+            std::fs::read_to_string(self.dir.path().join(file)).map_err(|e| e.to_string())?;
         let line = source
             .lines()
             .position(|s| s == AFTER)
@@ -74,14 +65,14 @@ impl Fixture {
         self.write("edit.diff", &diff)?;
         let output = check_workspace_with_config(
             CheckInput {
-                root: self.0.path().to_path_buf(),
-                diff_file: Some(self.0.path().join("edit.diff")),
+                root: self.dir.path().to_path_buf(),
+                diff_file: Some(self.dir.path().join("edit.diff")),
                 mode: Mode::Ready,
                 format: OutputFormat::Json,
                 include_unchanged_tests: true,
                 ..CheckInput::default()
             },
-            &self.1,
+            &self.config,
         )?;
         serde_json::from_str(&render_check(&output, &OutputFormat::Json)?)
             .map_err(|e| e.to_string())
@@ -101,7 +92,7 @@ impl Fixture {
         let location = Path::new(f["probe"]["file"].as_str().ok_or("missing owner file")?);
         assert_eq!(
             location
-                .strip_prefix(self.0.path())
+                .strip_prefix(self.dir.path())
                 .or_else(|_| location.strip_prefix("."))
                 .unwrap_or(location),
             Path::new(file)
@@ -111,24 +102,33 @@ impl Fixture {
         assert_eq!(report["analysis_outcome"]["analysis_complete"], true);
         let tests = f["related_tests"].as_array().ok_or("missing tests")?;
         assert_eq!(tests.len(), 2, "{file}: {tests:?}");
-        for (row, expected) in tests.iter().zip(["(5), 0);", "(9), 1);"]) {
+        let source =
+            std::fs::read_to_string(self.dir.path().join(evidence)).map_err(|e| e.to_string())?;
+        let definition = source
+            .lines()
+            .position(|line| line.starts_with("fn pins()"))
+            .ok_or("missing test definition")?
+            + 1;
+        let assertions: Vec<_> = source
+            .lines()
+            .map(str::trim)
+            .filter(|line| line.starts_with("assert_eq!("))
+            .collect();
+        assert_eq!(assertions.len(), 2);
+        for (row, expected) in tests.iter().zip(assertions) {
             assert_eq!(row["file"], evidence, "{file}: {tests:?}");
             assert_eq!(row["name"], "pins");
+            assert_eq!(row["line"], definition);
             assert_eq!(row["oracle_kind"], "exact_value");
             assert_eq!(row["relation_reason"], "direct_owner_call");
-            assert!(
-                row["oracle"]
-                    .as_str()
-                    .is_some_and(|oracle| oracle.ends_with(expected)),
-                "{row}"
-            );
+            assert_eq!(row["oracle"], expected, "{file}");
         }
         Ok(())
     }
 
     fn repo(&self) -> Result<Value, String> {
         let output = ripr::app::repo_seam_inventory_input(CheckInput {
-            root: self.0.path().to_path_buf(),
+            root: self.dir.path().to_path_buf(),
             format: OutputFormat::RepoExposureJson,
             ..CheckInput::default()
         });
@@ -399,6 +399,27 @@ fn a_production_only_module_cannot_supply_or_host_a_test() -> Result<(), String>
 }
 
 #[test]
+fn a_same_file_hint_does_not_restore_an_inactive_test() -> Result<(), String> {
+    // RIPR-SPEC-0001. A mention in another file leaves reach uncertain, and
+    // the unrelated test is only a possible location. Neither is a witness.
+    let f = Fixture::new()?;
+    f.write("src/lib.rs", &format!(
+        "{AFTER}\n#[cfg(not(test))]\npub mod fixtures;\n#[test]\nfn unrelated() {{ assert_eq!(1+2,3); }}\n"
+    ))?;
+    f.write("src/fixtures/mod.rs", &test("crate::rate"))?;
+    let report = f.check("src/lib.rs")?;
+    let finding = &report["findings"][0];
+    assert_eq!(finding["classification"], "reachable_unrevealed");
+    assert_eq!(finding["ripr"]["reach"]["state"], "weak");
+    let tests = finding["related_tests"].as_array().ok_or("missing hints")?;
+    assert_eq!(tests.len(), 1);
+    assert_eq!(tests[0]["name"], "unrelated");
+    assert_eq!(tests[0]["relation_reason"], "same_test_file");
+    assert_eq!(tests[0]["oracle_kind"], "unknown");
+    Ok(())
+}
+
+#[test]
 fn switched_off_unit_tests_do_not_receive_proposals() -> Result<(), String> {
     for (entry, target) in [
         ("src/lib.rs", "[lib]"),
@@ -425,10 +446,16 @@ fn switched_off_unit_tests_do_not_receive_proposals() -> Result<(), String> {
 
 #[test]
 fn a_binary_requires_its_default_features_to_grant_a_module() -> Result<(), String> {
-    for defaults in ["", "default = [\"extra\"]"] {
+    for (feature, defaults) in [
+        ("extra", ""),
+        ("extra", "default = [\"extra\"]"),
+        ("default", "default = []"),
+    ] {
         let f = Fixture::new()?;
         let file = "src/fixtures/mod.rs";
-        f.write("Cargo.toml", &format!("{MANIFEST}[features]\nextra=[]\n{defaults}\n[[bin]]\nname=\"demo\"\nrequired-features=[\"extra\"]\n"))?;
+        f.write("Cargo.toml", &format!(
+            "{MANIFEST}[features]\nextra=[]\n{defaults}\n[[bin]]\nname=\"demo\"\nrequired-features=[\"{feature}\"]\n"
+        ))?;
         f.write("src/lib.rs", "")?;
         f.write(
             "src/main.rs",
@@ -443,6 +470,87 @@ fn a_binary_requires_its_default_features_to_grant_a_module() -> Result<(), Stri
         } else {
             f.exposed(file, "src/main.rs")?;
         }
+    }
+    Ok(())
+}
+
+#[test]
+fn the_legacy_binary_fallback_keeps_the_declared_target_flags() -> Result<(), String> {
+    for flags in ["", "required-features = [\"off\"]"] {
+        let f = Fixture::new()?;
+        let file = "src/fixtures/mod.rs";
+        let legacy = MANIFEST.replace("edition = \"2021\"", "autobins = false");
+        f.write(
+            "Cargo.toml",
+            &format!("{legacy}[features]\noff = []\n[[bin]]\nname = \"extra\"\n{flags}\n"),
+        )?;
+        f.write("src/lib.rs", "")?;
+        f.write(
+            "src/main.rs",
+            &format!(
+                "pub mod fixtures;\nfn main() {{}}\n#[cfg(test)]\nmod tests {{\n{}\n}}\n",
+                test("crate::fixtures::rate")
+            ),
+        )?;
+        f.write(file, AFTER)?;
+        if flags.is_empty() {
+            f.exposed(file, "src/main.rs")?;
+        } else {
+            assert_eq!(f.check(file)?["findings"], json!([]));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_custom_main_does_not_run_the_modules_tests() -> Result<(), String> {
+    for (entry, file, declaration) in [
+        (
+            "qa/it.rs",
+            "qa/fixtures/mod.rs",
+            "[[test]]\nname = \"it\"\npath = \"qa/it.rs\"",
+        ),
+        ("src/main.rs", "src/fixtures/mod.rs", ""),
+    ] {
+        let f = Fixture::new()?;
+        f.write("Cargo.toml", &format!("{MANIFEST}{declaration}\n"))?;
+        f.write("src/lib.rs", AFTER)?;
+        f.write(
+            entry,
+            "#![no_main]\nmod fixtures;\n#[no_mangle] pub extern \"C\" fn main() -> i32 { 0 }\n",
+        )?;
+        f.write(file, &test("demo::rate"))?;
+        let report = f.check("src/lib.rs")?;
+        assert_eq!(report["findings"][0]["related_tests"], json!([]), "{file}");
+        assert_eq!(
+            f.inventory()?
+                .as_array()
+                .ok_or("missing inventory")?
+                .contains(&json!(file)),
+            entry == "src/main.rs"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_custom_library_keeps_existing_routes_outside_src() -> Result<(), String> {
+    for name in ["goal", "out", "generated", "gen"] {
+        let f = Fixture::new()?;
+        f.write(
+            "Cargo.toml",
+            &format!("{MANIFEST}[lib]\npath = \"my_src/lib.rs\"\n"),
+        )?;
+        let file = format!("my_src/{name}/mod.rs");
+        f.write("my_src/lib.rs", &format!(
+            "{AFTER}\n#[cfg(not(test))]\npub mod {name};\n#[cfg(test)]\n#[path=\"{name}/mod.rs\"]\nmod {name};\n"
+        ))?;
+        f.write(&file, &test("crate::rate"))?;
+        let report = f.check("my_src/lib.rs")?;
+        let finding = &report["findings"][0];
+        assert_eq!(finding["classification"], "infection_unknown");
+        assert_eq!(finding["related_tests"][0]["file"], file);
+        assert_eq!(finding["related_tests"][0]["name"], "pins");
     }
     Ok(())
 }
@@ -485,7 +593,13 @@ fn an_exact_handwritten_leaf_keeps_its_normal_precedence() -> Result<(), String>
         )?;
         f.write("src/fixtures/mod.rs", "pub mod schema;\n")?;
         f.write(file, AFTER)?;
-        f.configure(&[file], patterns)?;
+        f.config
+            .languages
+            .rust
+            .handwritten_files
+            .push(file.to_owned());
+        f.config.languages.rust.generated_file_patterns =
+            patterns.iter().map(|s| (*s).to_string()).collect();
         if patterns.is_empty() {
             f.exposed(file, "src/lib.rs")?;
         } else {
@@ -517,7 +631,11 @@ fn conventional_outputs_and_unmounted_lookalikes_are_not_source() -> Result<(), 
             let mut f = Fixture::new()?;
             f.write("src/lib.rs", &format!("pub mod {name};\n{AFTER}\n"))?;
             if !header {
-                f.configure(&[], &[&format!("src/{name}/**")])?;
+                f.config
+                    .languages
+                    .rust
+                    .generated_file_patterns
+                    .push(format!("src/{name}/**"));
             }
             let prefix = if header { "// @generated\n" } else { "" };
             f.write(&file, &format!("{prefix}{AFTER}\n{}", test("crate::rate")))?;
@@ -527,7 +645,11 @@ fn conventional_outputs_and_unmounted_lookalikes_are_not_source() -> Result<(), 
                 json!([]),
                 "{file}"
             );
-            assert_eq!(f.inventory()?, json!(["src/lib.rs"]), "{file}");
+            // The public repo renderer uses default settings. The CLI test
+            // configured_rust_modules_stay_out_of_the_inventory covers patterns.
+            if header {
+                assert_eq!(f.inventory()?, json!(["src/lib.rs"]), "{file}");
+            }
         }
     }
     Ok(())

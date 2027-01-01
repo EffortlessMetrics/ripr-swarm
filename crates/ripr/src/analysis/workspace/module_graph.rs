@@ -1196,6 +1196,17 @@ fn production_roots(
     manifest: &toml::Value,
     package_dir: &Path,
 ) -> BTreeSet<PathBuf> {
+    production_roots_with_legacy(workspace_root, manifest, package_dir, |_, _| {})
+}
+
+/// An edition-2015 binary can resolve to a path whose stem is not its
+/// target name. Keep that name for callers that need the target's flags.
+fn production_roots_with_legacy(
+    workspace_root: &Path,
+    manifest: &toml::Value,
+    package_dir: &Path,
+    mut legacy_root: impl FnMut(&Path, &str),
+) -> BTreeSet<PathBuf> {
     let mut roots = BTreeSet::new();
     collect_explicit_paths(manifest.get("bin"), package_dir, &mut roots);
     if let Some(lib) = manifest.get("lib") {
@@ -1311,6 +1322,9 @@ fn production_roots(
                     src.join("bin").join("main.rs"),
                 ] {
                     let present = root_present(workspace_root, &candidate) == Some(true);
+                    if present {
+                        legacy_root(&candidate, name);
+                    }
                     roots.insert(candidate);
                     if present {
                         break;
@@ -1629,35 +1643,48 @@ fn declared_test_entry_points_at_file(
     file: &Path,
 ) -> bool {
     let file = lexical(&normalize(file));
+    let paths = declared_test_entry_paths(entry, package_dir);
+    paths.contains(&file)
+        && paths
+            .iter()
+            .all(|other| other == &file || !is_file_at(other))
+}
+
+/// An explicit path, or the two possible layouts of a pathless test. The
+/// caller still checks that a second layout does not exist.
+fn declared_test_entry_paths(entry: &toml::Value, package_dir: &Path) -> Vec<PathBuf> {
     if let Some(path) = entry.get("path").and_then(toml::Value::as_str) {
         let path = path.trim();
-        return !path.is_empty() && lexical(&normalize(&package_dir.join(path))) == file;
+        if path.is_empty() {
+            return Vec::new();
+        }
+        return vec![lexical(&normalize(&package_dir.join(path)))];
     }
-    let Some(name) = entry.get("name").and_then(toml::Value::as_str) else {
-        return false;
+    let Some(name) = entry
+        .get("name")
+        .and_then(toml::Value::as_str)
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+    else {
+        return Vec::new();
     };
-    let name = name.trim();
-    if name.is_empty() {
-        return false;
-    }
-    let tests_dir = package_dir.join("tests");
-    let flat = tests_dir.join(format!("{name}.rs"));
-    let nested = tests_dir.join(name).join("main.rs");
-    let (flat, nested) = (lexical(&normalize(&flat)), lexical(&normalize(&nested)));
-    if file != flat && file != nested {
-        return false;
-    }
-    let twin = if file == flat { &nested } else { &flat };
-    !is_file_at(twin)
+    let dir = package_dir.join("tests");
+    vec![
+        lexical(&normalize(&dir.join(format!("{name}.rs")))),
+        lexical(&normalize(&dir.join(name).join("main.rs"))),
+    ]
 }
 
 /// Whether a declared `[[test]]` entry runs through libtest under the
 /// package defaults: neither `harness` nor `test` is `false`, and every
 /// `required-features` entry is enabled by the default feature set.
 fn declared_test_entry_runs(manifest: &toml::Value, entry: &toml::Value) -> bool {
+    target_runs_libtest(entry) && required_features_met(manifest, entry)
+}
+
+fn target_runs_libtest(entry: &toml::Value) -> bool {
     entry.get("harness").and_then(toml::Value::as_bool) != Some(false)
         && entry.get("test").and_then(toml::Value::as_bool) != Some(false)
-        && required_features_met(manifest, entry)
 }
 
 fn required_features_met(manifest: &toml::Value, entry: &toml::Value) -> bool {
@@ -1681,16 +1708,12 @@ fn default_enabled_features(manifest: &toml::Value) -> BTreeSet<String> {
     let Some(features) = manifest.get("features").and_then(toml::Value::as_table) else {
         return enabled;
     };
-    let mut queue: Vec<String> = features
-        .get("default")
-        .and_then(toml::Value::as_array)
-        .map(|entries| {
-            entries
-                .iter()
-                .filter_map(|entry| entry.as_str().map(str::to_string))
-                .collect()
-        })
-        .unwrap_or_default();
+    // The declared feature named default is enabled even when its list of
+    // implied features is empty. Cargo accepts it in required-features.
+    let mut queue = Vec::new();
+    if features.contains_key("default") {
+        queue.push("default".to_owned());
+    }
     while let Some(name) = queue.pop() {
         if name.starts_with("dep:") || name.contains('/') || !enabled.insert(name.clone()) {
             continue;
@@ -1714,7 +1737,10 @@ fn root_declares_no_main(workspace_root: &Path, file: &Path) -> bool {
     let SourceRead::Text(source) = read_source(workspace_root, file) else {
         return false;
     };
-    let mut rest = source.as_str();
+    declares_no_main(&source)
+}
+
+fn declares_no_main(mut rest: &str) -> bool {
     loop {
         rest = rest.trim_start();
         if let Some(after) = rest.strip_prefix("//") {
@@ -2655,7 +2681,7 @@ pub(super) fn files_targets_may_load(
 }
 
 mod directory_modules;
-pub(super) use directory_modules::{directory_modules, is_directory_layout_name};
+pub(super) use directory_modules::{directory_modules, is_directory_layout};
 pub(crate) use directory_modules::{is_declared_directory_module, module_excluded_from_tests};
 
 /// Positive module reach for the requested files of a manifest-side library.
@@ -2709,6 +2735,12 @@ fn declared_modules(
             let SourceRead::Text(source) = read_source(workspace_root, &file) else {
                 continue;
             };
+            if file == lib
+                && matches!(build, crate::analysis::syntax::ModuleBuild::Test)
+                && declares_no_main(&source)
+            {
+                continue;
+            }
             // Keep the leaf for the normal generated-source policy (including
             // an exact handwritten override), but never let a generated file
             // grant a directory exception to its own children.

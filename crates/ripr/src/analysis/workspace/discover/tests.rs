@@ -493,6 +493,36 @@ fn discovery_reads_only_declared_modules_in_skipped_directories()
 }
 
 #[test]
+fn a_local_file_replacing_a_directory_does_not_hide_committed_modules()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::analysis::committed_source::{CommittedSourceOverlay, with_overlay};
+    let scratch = tempfile::tempdir()?;
+    let root = scratch.path();
+    fs::create_dir_all(root.join("src/a"))?;
+    fs::write(
+        root.join("Cargo.toml"),
+        "[package]\nname=\"demo\"\nversion=\"0.1.0\"\nedition=\"2021\"\n",
+    )?;
+    fs::write(root.join("src/lib.rs"), "pub mod a;")?;
+    fs::write(root.join("src/a/mod.rs"), "pub mod fixtures;")?;
+    fs::write(root.join("src/a/fixtures"), "not a directory")?;
+    let relative = Path::new("src/a/fixtures/x.rs");
+    assert!(!walk_enters(root, relative));
+    let overlay = CommittedSourceOverlay::from_entries(
+        root,
+        [
+            ("src/a/fixtures/mod.rs", Some(b"pub mod x;".as_slice())),
+            ("src/a/fixtures/x.rs", Some(b"pub fn x() {}".as_slice())),
+        ],
+    );
+    with_overlay(Some(std::sync::Arc::new(overlay)), || {
+        assert!(walk_enters(root, relative));
+    });
+    assert!(!walk_enters(root, relative));
+    Ok(())
+}
+
+#[test]
 fn discover_rust_files_is_callable() -> Result<(), Box<dyn std::error::Error>> {
     let dir = std::env::temp_dir().join(format!(
         "ripr-discover-test-{:?}",
