@@ -9,7 +9,7 @@ tests = [
   "crates/ripr/src/output/typescript_packet_projection/tests.rs::a_pinned_throw_packet_is_spelled_for_the_related_tests_library",
   "crates/ripr/src/app/tests/typescript_error_variant_packets.rs::rejection_in_a_done_callback_offers_no_packet",
   "crates/ripr/src/output/typescript_packet_projection/tests.rs::a_sync_test_callback_never_gets_an_awaited_rejection",
-  "crates/ripr/src/analysis/language/typescript/oracle/test_callback_form.rs::the_registered_callback_decides_how_a_pasted_rejection_can_wait",
+  "crates/ripr/src/analysis/language/typescript/oracle/test_callback_form/tests.rs::the_registered_callback_decides_how_a_pasted_rejection_can_wait",
   "fixtures/typescript_async_rejects_tothrow_repair",
 ]
 code = [
