@@ -197,6 +197,17 @@ codegen-units = 16
 [profile.dev]
 debug = "line-tables-only"
 
+# Build scripts and proc macros get the same debuginfo setting as the rest
+# of the dev profile. Left unset, Cargo drops debuginfo from a build
+# dependency unless a runtime dependency shares it. `proc-macro2` is shared
+# that way in the `xtask` graph and not in the `ripr` graph, so the two
+# graphs disagreed on 70 units, and `cargo run -p ripr` after
+# `cargo build -p xtask` compiled the whole `ripr` library a second time
+# (about five minutes and 12.8 GB, #14201). With the setting stated, both
+# graphs build the same units.
+[profile.dev.build-override]
+debug = "line-tables-only"
+
 # Test profile: no debuginfo at all. Test binaries only need panic messages
 # and assertion output, not file:line backtraces, and on MSVC the inherited
 # line-tables-only still emits a separate PDB per test binary (measured
