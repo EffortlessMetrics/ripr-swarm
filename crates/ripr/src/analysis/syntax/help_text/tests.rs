@@ -22,10 +22,18 @@ out.push_str(
 format!("a
     help {out}")
 }
+impl clap::Args for Exec {}
 "#;
     let help: Vec<usize> = (0..=source.lines().count() + 1)
         .filter(|line| line_is_help_text(source, *line))
         .collect();
     assert_eq!(help, [4, 6, 7]);
     assert!(!line_is_help_text("fn broken( {", 1));
+    // Another builder's `help`: a comment or a string that says clap is no
+    // use of it.
+    let other = source.replace(
+        "impl clap::Args for Exec {}",
+        "// clap\nconst NAME: &str = \"clap\";",
+    );
+    assert!((1..=other.lines().count()).all(|line| !line_is_help_text(&other, line)));
 }

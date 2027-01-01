@@ -25,6 +25,25 @@ fn a_body_or_visibility_edit_changes_no_route() {
 }
 
 #[test]
+fn a_library_starts_where_its_manifest_says() {
+    let package = "[package]\nname = \"fx\"\n";
+    let root = |rest: &str| super::library_root(&format!("{package}{rest}"));
+    let default = Some("src/lib.rs".to_string());
+    assert_eq!(root(""), default);
+    assert_eq!(root("[lib]\nname = \"fx\"\n"), default);
+    assert_eq!(
+        root("[lib]\npath = \"src/old.rs\"\n"),
+        Some("src/old.rs".to_string())
+    );
+    // A manifest the diff adds was empty before, and a workspace has none.
+    assert_eq!(super::library_root(""), None);
+    assert_eq!(
+        super::library_root("[workspace]\nmembers = [\"a\"]\n"),
+        None
+    );
+}
+
+#[test]
 fn the_old_file_gets_the_new_tests() {
     let old = "mod m {\n    fn f() {}\n    #[test]\n    fn t() { 1 }\n}\n#[test]\nfn u() {}\n";
     let new = "mod m {\n    #[test]\n    fn t() { 2 }\n    #[test]\n    fn v() {}\n}\nmod n {\n    #[test]\n    fn w() {}\n}\n";

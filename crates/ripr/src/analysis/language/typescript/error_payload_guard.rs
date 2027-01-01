@@ -16,6 +16,7 @@
 
 use super::*;
 
+pub(super) mod own_error_message;
 mod payload_call;
 
 pub(crate) use payload_call::{
@@ -124,10 +125,10 @@ fn tokenize(text: &str) -> Option<Vec<LineToken>> {
             }
             continue;
         }
-        if ch.is_alphanumeric() || ch == '_' || ch == '$' || ch == '.' {
+        if crate::analysis::is_name_letter(ch) || ch == '_' || ch == '$' || ch == '.' {
             let start = i;
             while i < chars.len()
-                && (chars[i].is_alphanumeric()
+                && (crate::analysis::is_name_letter(chars[i])
                     || chars[i] == '_'
                     || chars[i] == '$'
                     || chars[i] == '.')
@@ -234,7 +235,7 @@ pub(super) fn masked_invocation_may_throw(
     }
     let mut start = end;
     while start > 0
-        && (body_chars[start - 1].is_alphanumeric()
+        && (crate::analysis::is_name_letter(body_chars[start - 1])
             || matches!(body_chars[start - 1], '_' | '$' | '.'))
     {
         start -= 1;
@@ -315,7 +316,7 @@ fn calls_unknown_function_except(masked: &str, params: &[String], pure_math: boo
 /// guessed. A throwing setter or coercion hook is not read.
 pub(crate) fn removed_line_may_throw(line: &str) -> bool {
     let names = |word: &str| {
-        line.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$'))
+        line.split(|c: char| !(crate::analysis::is_name_letter(c) || c == '_' || c == '$'))
             .any(|token| token == word)
     };
     if ["throw", "reject", "Promise", "new", "await", "yield"]
@@ -371,7 +372,9 @@ fn inside_try_block(chars: &[char], at: usize) -> bool {
                         .rev()
                         .skip_while(|c| c.is_whitespace())
                         .nth(3)
-                        .is_some_and(|c| c.is_alphanumeric() || matches!(c, '_' | '$' | '.'));
+                        .is_some_and(|c| {
+                            crate::analysis::is_name_letter(c) || matches!(c, '_' | '$' | '.')
+                        });
                 stack.push(is_try);
             }
             '}' => {
@@ -436,7 +439,7 @@ fn throws_forwarded_local(throw: &[LineToken]) -> bool {
         if keyword == "throw"
             && name != "new"
             && name.chars().next().is_some_and(|c| c.is_alphabetic() || c == '_' || c == '$')
-            && name.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '$'))
+            && name.chars().all(|c| crate::analysis::is_name_letter(c) || c == '_' || c == '$'))
 }
 
 /// Drop a statement-ending `;`, which adds no behavior.
@@ -525,6 +528,9 @@ fn literal_value(token: &LineToken) -> Option<&str> {
 /// The facts rule 4 reads from one changed line.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct ErrorChangeFacts {
+    /// Functions around the changed line that the owner only hands out. An
+    /// error in one is seen only by a test that names it (#22675).
+    pub(crate) handed_out: Vec<String>,
     /// Every token that differs between the old and new line lies inside the
     /// message argument of the thrown or rejected error (or the thrown
     /// operand itself), and the argument changed: a literal's value, or a
@@ -536,6 +542,9 @@ pub(crate) struct ErrorChangeFacts {
     pub(crate) old_message: Option<String>,
     /// The new thrown message, read the same way.
     pub(crate) new_message: Option<String>,
+    /// Both sides construct the same class of the project, which was read and
+    /// gives them the same message (#23134).
+    own_message_kept: bool,
     /// Both sides throw under the same guard, one a primitive literal and
     /// the other a built-in error (`throw "bad"` to `throw new Error("bad")`,
     /// or back): a bare `Error` class check passes on one side only.
@@ -689,10 +698,12 @@ impl ErrorChangeFacts {
                 _ => false,
             };
         Self {
+            handed_out: Vec::new(),
             message_only,
             builtin_class_only,
             old_message,
             new_message,
+            own_message_kept: false,
             primitive_throw_flips,
             old_string_form,
             new_string_form,
@@ -882,6 +893,25 @@ impl ErrorChangeFacts {
             })
     }
 
+    /// Read both messages through the project's own error class (#23134).
+    /// Changes nothing when the class cannot be followed.
+    pub(crate) fn with_own_error_class(
+        mut self,
+        file: &Path,
+        old_line: Option<&str>,
+        new_line: &str,
+        workspace_root: Option<&Path>,
+    ) -> Self {
+        if let (true, Some(old_line), Some(root)) = (self.message_only, old_line, workspace_root)
+            && let Some((old, new)) = own_error_messages(root, file, old_line, new_line)
+        {
+            self.own_message_kept = old == new;
+            self.old_message = Some(old);
+            self.new_message = Some(new);
+        }
+        self
+    }
+
     /// Record whether the changed line is the owner's only throw site, read
     /// from the owner's source after the change. `reject` and `new Promise` are
     /// refused too: any other way to reject could produce the pinned error.
@@ -895,7 +925,7 @@ impl ErrorChangeFacts {
     ) -> Self {
         let mut pure_math_sole = false;
         self.sole_throw_site = owner_source.is_some_and(|source| {
-            let masked = ts_mask_literals_and_comments(source);
+            let masked = super::classifier::ts_mask_keeping_byte_offsets(source);
             // The one throw site must be the changed line itself: another
             // sole throw elsewhere says nothing about the pinned change.
             let changed_is_the_throw = masked.len() == source.len()
@@ -904,7 +934,9 @@ impl ErrorChangeFacts {
                     .zip(source.lines())
                     .find(|(masked_line, _)| {
                         masked_line
-                            .split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$'))
+                            .split(|c: char| {
+                                !(crate::analysis::is_name_letter(c) || c == '_' || c == '$')
+                            })
                             .any(|word| word == "throw")
                     })
                     .is_some_and(|(_, line)| line.trim() == changed_line.trim());
@@ -917,8 +949,11 @@ impl ErrorChangeFacts {
                     .filter(|(at, _)| {
                         let before = masked[..*at].chars().next_back();
                         let after = masked[at + word.len()..].chars().next();
-                        !before.is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '$')
-                            && !after.is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '$')
+                        !before.is_some_and(|c| {
+                            crate::analysis::is_name_letter(c) || c == '_' || c == '$'
+                        }) && !after.is_some_and(|c| {
+                            crate::analysis::is_name_letter(c) || c == '_' || c == '$'
+                        })
                     })
                     .count()
             };
@@ -970,6 +1005,11 @@ impl ErrorChangeFacts {
                 match_object_keys::moved_error_keys(file, &source, line, old_line, new_line);
         }
         self
+    }
+
+    /// Whether an object payload is read by the properties the edit moves.
+    pub(crate) fn reads_moved_error_keys(&self) -> bool {
+        self.moved_error_keys.is_some()
     }
 
     /// Whether another throw or reject site of the owner may throw
@@ -1373,6 +1413,22 @@ fn thrown_string_form(throw: &[LineToken]) -> Option<String> {
     }
 }
 
+/// The messages of the errors that two `throw` statements of the project's own
+/// error class construct (#23134).
+pub(super) fn own_error_messages(
+    root: &Path,
+    file: &Path,
+    old: &str,
+    new: &str,
+) -> Option<(String, String)> {
+    own_error_message::own_error_messages(file, old, new, &|path| {
+        crate::analysis::committed_source::read_source_bytes(root, path)
+            .ok()
+            .flatten()
+            .and_then(super::decode_source_bytes)
+    })
+}
+
 /// Whether an `exact_error_variant` assertion still pins the change under
 /// rule 4 (and rule 10's message guard). `false` means it reads
 /// `broad_error` / weak for this change.
@@ -1381,6 +1437,12 @@ pub(crate) fn error_payload_credits(
     facts: &ErrorChangeFacts,
 ) -> bool {
     use TypeScriptErrorPayloadKind as Kind;
+    // Jest and Vitest compare an object payload of `toThrow` by `message`.
+    if facts.own_message_kept
+        && matches!(payload.kind, Kind::ThrowsObject | Kind::RejectsThrowObject)
+    {
+        return false;
+    }
     match payload.kind {
         Kind::ThrowsClass | Kind::RejectsThrowClass | Kind::ChaiThrowClass => {
             // Every thrown error is an `Error`, so this payload is a bare

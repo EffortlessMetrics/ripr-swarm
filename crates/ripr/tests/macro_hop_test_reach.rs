@@ -6,6 +6,7 @@
 //! the file a possible caller, so `other` supplied the oracle and the change
 //! read `exposed` although nothing would notice it.
 
+use ripr::domain::OracleStrength;
 use ripr::{CheckInput, ExposureClass, Finding, Mode, OutputFormat, check_workspace};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -85,6 +86,22 @@ fn findings(extra: &str, asserting: &str) -> Result<Vec<Finding>, String> {
         }
     }
     Ok(findings)
+}
+
+/// The test `through` on the macro's path stays a related test with its
+/// strong oracle, and the finding stays linked to it. Its `exposed` used to
+/// come only from the local `root` sharing the changed callee's name; the
+/// same test with the local renamed read `weakly_exposed` (#22721).
+fn through_keeps_its_oracle(extra: &str, asserting: &str) -> Result<bool, String> {
+    Ok(findings(extra, asserting)?.iter().any(|finding| {
+        matches!(
+            finding.class,
+            ExposureClass::Exposed | ExposureClass::WeaklyExposed
+        ) && finding
+            .related_tests
+            .iter()
+            .any(|test| test.name == "through" && test.oracle_strength == OracleStrength::Strong)
+    }))
 }
 
 fn exposed(extra: &str, asserting: &str) -> Result<bool, String> {
@@ -199,7 +216,7 @@ fn a_test_whose_own_path_holds_the_macro_keeps_its_credit() -> Result<(), String
             "#[test]\nfn through() {\n    let root = open(\"12345678\");\n    assert_eq!(root, 4);\n}\n",
         ),
     ] {
-        if !exposed(&extra, asserting)? {
+        if !through_keeps_its_oracle(&extra, asserting)? {
             return Err(format!("{name}: the test on the macro's path lost its credit"));
         }
     }

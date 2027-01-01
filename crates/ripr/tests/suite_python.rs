@@ -16,6 +16,8 @@ mod python_20393_python_early_raise_call_branch;
 mod python_argument_raise_first;
 #[path = "python_bom_source.rs"]
 mod python_bom_source;
+#[path = "python_caller_reach.rs"]
+mod python_caller_reach;
 #[path = "python_case_variant_sibling.rs"]
 mod python_case_variant_sibling;
 #[path = "python_cast_only_edit.rs"]
@@ -58,6 +60,8 @@ mod python_guarded_rebinding_boundary;
 mod python_helper_chain_reach_limit;
 #[path = "python_hypothesis_state_machine_registration.rs"]
 mod python_hypothesis_state_machine_registration;
+#[path = "python_if_condition_added.rs"]
+mod python_if_condition_added;
 #[path = "python_imported_raise_class_sole_site.rs"]
 mod python_imported_raise_class_sole_site;
 #[path = "python_installed_package_cross_project.rs"]
@@ -100,6 +104,8 @@ mod python_patched_class_receivers;
 mod python_plain_case_base;
 #[path = "python_preview_refusal_circle.rs"]
 mod python_preview_refusal_circle;
+#[path = "python_project_of_named_test.rs"]
+mod python_project_of_named_test;
 #[path = "python_raising_call_api.rs"]
 mod python_raising_call_api;
 #[path = "python_rebound_operand_20310.rs"]
@@ -110,6 +116,8 @@ mod python_receiver_rebound_targets;
 mod python_repair_attempt;
 #[path = "python_repair_route_format_parity.rs"]
 mod python_repair_route_format_parity;
+#[path = "python_result_other_member_credit.rs"]
+mod python_result_other_member_credit;
 #[path = "python_runpy_module_entry.rs"]
 mod python_runpy_module_entry;
 #[path = "python_src_layout_verify_confidence.rs"]

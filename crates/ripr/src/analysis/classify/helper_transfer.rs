@@ -5323,8 +5323,13 @@ fn hops_forward_owner_result_with(
             };
             let own_module = qualified_hop::own_module_qualifier(hop, callee);
             let qualifier = hop.crate_qualifier.as_deref().or(own_module.as_deref());
+            // #5330: a method delegating to the free function of its own
+            // name carries reach only. Test calls of that name are read by
+            // name in places that cannot tell the two apart, so no result is
+            // credited through it.
             if hop.reach_only()
                 || (hop.module_qualified && qualifier.is_none())
+                || (hop.module_qualified && hop.caller.name == callee)
                 || hop.receiver.is_some()
             {
                 return false;
@@ -5508,10 +5513,26 @@ fn transparent_macro_name_rebound_uncached(
     index: &RustIndex,
     in_scope: &dyn Fn(&std::path::Path) -> bool,
 ) -> bool {
+    // #11613: a file whose text a stored scan holds is not parsed again, so a
+    // repeat check reads the edited files.
+    let reuse = super::owner_pin::stored_macro_scans(index);
     let sites = |file: &crate::analysis::facts::FileData,
                  path: &std::path::Path,
                  requested: &[&str],
                  context: &[&str]| {
+        // Read in the context of its own names it is the plain binding scan,
+        // which the store holds. A wider context is asked only for a file
+        // that binds a name, and is read from source.
+        if requested == context {
+            return super::owner_pin::stored_macro_binding_sites(
+                reuse.as_deref(),
+                &file.source,
+                index.macro_scope_crates(),
+                requested,
+                &|_, _| false,
+                &|krate| index.drop_in_manifests.verified_root(path, krate),
+            );
+        }
         crate::analysis::syntax::trusted_macro_binding_sites_in_context(
             &file.source,
             index.macro_scope_crates(),
@@ -6730,6 +6751,30 @@ fn contains_word(text: &str, word: &str) -> bool {
         let after = text[at + word.len()..].chars().next();
         !before.is_some_and(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
             && !after.is_some_and(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
+    })
+}
+
+/// `chain` with the delegation above its top function: the one inherent
+/// method of that function's own name, which the name-keyed walk cannot
+/// climb (`qualified_hop::namesake_method_delegation`, #5330). `None` when
+/// there is no such edge. The classifier reads this only when `chain` relates
+/// no test that reaches `owner`.
+pub(in crate::analysis) fn namesake_delegation_chain(
+    chain: &HelperChain,
+    owner: &FunctionSummary,
+    index: &RustIndex,
+    workspace_complete: bool,
+) -> Option<HelperChain> {
+    if !workspace_complete || chain.hops.len() >= MAX_HELPER_HOPS {
+        return None;
+    }
+    let top = chain.hops.last().map_or(owner, |hop| &hop.caller);
+    let delegation = qualified_hop::namesake_method_delegation(top, index)?;
+    let mut hops = chain.hops.clone();
+    hops.push(delegation);
+    Some(HelperChain {
+        hops,
+        stop_above: None,
     })
 }
 

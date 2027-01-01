@@ -35,6 +35,13 @@
 //! * `python_module_parses`: calls that miss (or, over its per-text cap,
 //!   bypass) the per-thread Python module parse memo and reach the parser.
 //!   Snippet and body parses outside it are not counted.
+//! * `python_text_bytes_read`: bytes of text those parses read, plus the bytes
+//!   read by the passes over a whole Python file that are not parses: the lex
+//!   for strings that cross a line, the module-constant scan for writes to
+//!   the module namespace and the name walk of the unrelated-patch reach. A count of
+//!   parses cannot tell a snippet from a file; this grows with file size
+//!   times changed lines when such a pass runs once per changed line
+//!   (#20592). Other whole-file passes are not counted.
 //! * `evidence_seams_evaluated`: seams handed to a test-grip evidence pass,
 //!   summed over passes. A repo-wide reclassification (the per-edit rerun
 //!   `ripr_refresh` once did, #17051) shows as this count reaching the
@@ -65,6 +72,7 @@ static RUST_TEXT_BYTES_READ: AtomicU64 = AtomicU64::new(0);
 static TYPESCRIPT_PARSE_JOBS: AtomicU64 = AtomicU64::new(0);
 static TYPESCRIPT_PARSE_WORKERS_STARTED: AtomicU64 = AtomicU64::new(0);
 static PYTHON_MODULE_PARSES: AtomicU64 = AtomicU64::new(0);
+static PYTHON_TEXT_BYTES_READ: AtomicU64 = AtomicU64::new(0);
 static EVIDENCE_SEAMS_EVALUATED: AtomicU64 = AtomicU64::new(0);
 static COMPACT_EVIDENCE_SEAMS_EVALUATED: AtomicU64 = AtomicU64::new(0);
 static REPO_SEAM_CUTS_LIFTED: AtomicU64 = AtomicU64::new(0);
@@ -110,6 +118,13 @@ pub fn record_python_module_parse() {
     bump(&PYTHON_MODULE_PARSES);
 }
 
+/// One pass over `bytes` bytes of Python text: a parse, a string lex, a
+/// namespace-write scan or a reach name walk.
+#[cfg(feature = "lang-python")]
+pub fn record_python_text_read(bytes: usize) {
+    PYTHON_TEXT_BYTES_READ.fetch_add(u64::try_from(bytes).unwrap_or(u64::MAX), Ordering::Relaxed);
+}
+
 /// `n` seams were handed to one test-grip evidence pass.
 pub fn record_evidence_seams_evaluated(n: usize) {
     EVIDENCE_SEAMS_EVALUATED.fetch_add(u64::try_from(n).unwrap_or(u64::MAX), Ordering::Relaxed);
@@ -150,6 +165,8 @@ pub struct WorkCounts {
     pub typescript_parse_workers_started: u64,
     /// Python module parses that missed or bypassed the memo.
     pub python_module_parses: u64,
+    /// Bytes of Python text parsed, lexed for strings or scanned whole.
+    pub python_text_bytes_read: u64,
     /// Seams handed to a test-grip evidence pass, summed over passes.
     pub evidence_seams_evaluated: u64,
     /// Seams classified by the compact path.
@@ -172,6 +189,7 @@ impl WorkCounts {
             typescript_parse_jobs: read(&TYPESCRIPT_PARSE_JOBS),
             typescript_parse_workers_started: read(&TYPESCRIPT_PARSE_WORKERS_STARTED),
             python_module_parses: read(&PYTHON_MODULE_PARSES),
+            python_text_bytes_read: read(&PYTHON_TEXT_BYTES_READ),
             evidence_seams_evaluated: read(&EVIDENCE_SEAMS_EVALUATED),
             compact_evidence_seams_evaluated: read(&COMPACT_EVIDENCE_SEAMS_EVALUATED),
             repo_seam_cuts_lifted: read(&REPO_SEAM_CUTS_LIFTED),

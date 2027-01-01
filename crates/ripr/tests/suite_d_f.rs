@@ -8,6 +8,8 @@
 
 #![allow(clippy::duplicate_mod, reason = "each member mounts shared helpers")]
 
+#[path = "damaged_git_head_22108.rs"]
+mod damaged_git_head_22108;
 #[path = "dead_context_assertion_admission.rs"]
 mod dead_context_assertion_admission;
 #[path = "debug_assertion_limit.rs"]
@@ -74,10 +76,14 @@ mod early_return_int_guard;
 mod early_return_len_guard;
 #[path = "early_return_literal_guard.rs"]
 mod early_return_literal_guard;
+#[path = "early_return_outer_block_22696.rs"]
+mod early_return_outer_block_22696;
 #[path = "early_return_param_eq_guard.rs"]
 mod early_return_param_eq_guard;
 #[path = "early_return_scalar_literal_credit.rs"]
 mod early_return_scalar_literal_credit;
+#[path = "early_return_tail_crate_qualified_22622.rs"]
+mod early_return_tail_crate_qualified_22622;
 #[path = "early_return_tolerance_macro.rs"]
 mod early_return_tolerance_macro;
 #[path = "effect_carrier_std_name_shadowing.rs"]
@@ -170,6 +176,8 @@ mod free_call_return_pin;
 mod free_module_path_reach;
 #[path = "full_path_same_name_type.rs"]
 mod full_path_same_name_type;
+#[path = "function_local_rival_method_22216.rs"]
+mod function_local_rival_method_22216;
 #[path = "fuzz_inprocess.rs"]
 mod fuzz_inprocess;
 #[path = "fuzz_panic_freedom.rs"]

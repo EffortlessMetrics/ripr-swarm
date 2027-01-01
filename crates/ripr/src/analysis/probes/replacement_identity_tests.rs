@@ -205,6 +205,51 @@ fn short_constructor_replacement_keeps_its_exact_before_after_identity() -> Resu
     Ok(())
 }
 
+/// #23132: `100` is three characters long, but it is not a name that can pair
+/// the old line with the new one.
+#[test]
+fn a_long_number_beside_a_short_name_keeps_one_subject() -> Result<(), String> {
+    for (old, new, family) in [
+        ("n >= 100", "n >= 200", ProbeFamily::Predicate),
+        ("n < 100", "n < 1_500", ProbeFamily::Predicate),
+        ("id > 0xFF", "id >= 256", ProbeFamily::Predicate),
+        ("n >= 10", "n >= 12", ProbeFamily::Predicate),
+        ("n >= 100", "n > 100", ProbeFamily::Predicate),
+        ("Some(100)", "Some(200)", ProbeFamily::ReturnValue),
+    ] {
+        let source = |line: &str| match family {
+            ProbeFamily::Predicate => format!(
+                "pub fn f(n: u32, id: u32) -> u32 {{\n    if {line} {{\n        n + id\n    }} else {{\n        n\n    }}\n}}\n"
+            ),
+            _ => format!("pub fn f() -> Option<u32> {{\n    {line}\n}}\n"),
+        };
+        let probes = git_probes(&source(old), &source(new))?;
+        let case = format!("{old} -> {new}: {probes:?}");
+        assert!(historical(&probes, family.clone()).is_empty(), "{case}");
+        let current = probes
+            .iter()
+            .filter(|seed| seed.probe.family == family)
+            .map(|seed| (seed.probe.before.as_deref(), seed.probe.after.as_deref()))
+            .collect::<Vec<_>>();
+        assert_eq!(current, vec![(Some(old), Some(new))], "{case}");
+    }
+    Ok(())
+}
+
+/// A condition that was removed, not replaced, stays a finding of its own.
+#[test]
+fn a_removed_condition_with_a_long_number_stays() -> Result<(), String> {
+    let probes = git_probes(
+        "pub fn f(n: u32) -> u32 {\n    if n >= 100 {\n        return 1;\n    }\n    if n >= 300 {\n        return 2;\n    }\n    n\n}\n",
+        "pub fn f(n: u32) -> u32 {\n    if n >= 200 {\n        return 2;\n    }\n    n\n}\n",
+    )?;
+    assert!(
+        !historical(&probes, ProbeFamily::Predicate).is_empty(),
+        "{probes:?}"
+    );
+    Ok(())
+}
+
 #[test]
 fn a_replacement_without_the_old_family_keeps_deleted_error_behavior() -> Result<(), String> {
     let probes = git_probes(

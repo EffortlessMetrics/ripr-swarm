@@ -116,6 +116,10 @@ bind:
   `staticmethod` and `classmethod`), a `raises` block nested in the test's own
   `try` or `with`, a bare `raises`, and a call that raises for any other reason
   (`int("a")` above the line) keep the existing verdict.
+- An earlier exit is read only for names the function has not given a new value
+  above it. The colon that ends an `if`, `elif`, `while`, `for` or `match`
+  header (`match top:`, `if not top:`) gives the name before it none (#22125);
+  `top: int = 9`, `case top:`, `with f() as top:` and `if (top := 9):` do.
 - Every statement form (#20142): the exits are read from the parsed module,
   so a one-line `if X: return ...` reads as the two-line form does, and so
   does an arm whose body leaves through a nested `if`/`else`, a `while X:`
@@ -459,6 +463,39 @@ argument of a builtin that cannot change it (`len`, `print`, `sum`, `min`,
 `max`, `any`, `all`, `bool`, `repr`, `str`, `sorted`). A module that binds
 one of those names, or `enumerate` in the loop header, refuses it too.
 
+## Added conditions no observed input makes true (#21599)
+
+The header of a newly added arm hides an edit the same way its body does.
+When a diff adds `if X:` together with its whole body, and `X` is provably
+false for every strong related call, each observed input runs the code it
+ran before the change, so a strong assertion passes on any condition that
+is false for those calls. The header reads `weakly_exposed` and names `X`
+as the missing input (`added_condition.rs`).
+
+The reading engages only when the header is a one-line `if X:` with no
+counterpart in the old file and no `elif` or `else` arm; every line of its
+body was added by the same diff, pairs with no removed line, and carries a
+text no removed line carries; the diff removes no `if`, whose other answer
+the observed inputs may have had; every strong related call binds readable
+inputs; the owner is a module-level function that does not call itself
+(a base class or a protocol calls a method under no name this reads); and the workspace names the owner
+only on its own `def` line, on import lines that keep its name, and in test
+calls a call row was read for. A helper, a fixture, another caller, an
+alias, a renamed import, `partial`, `getattr` or a test with a weaker
+assertion may pass an input no row holds, so each of them keeps the
+existing verdict. Every operand Python evaluates must be read, in its
+short-circuit order: an operand that cannot be read may raise, which a test
+notices. A grouped `and` / `or` inside an operand is not read. An added body that holds a `yield`, an `import` or a compound statement, or binds a name the function spells elsewhere that is not a parameter, changes the function for every input and keeps the existing verdict. `X` is read with the guard
+rule's own condition reader, so a parameter rebound before the header, a
+call, or a non-literal row leaves it undecided.
+
+Everything else keeps the existing verdict: a header that replaces an old
+line, a body of moved old code (it stops running for the observed inputs,
+which a test can notice), an `elif` or `else` arm (it starts running for
+them), a multi-line header, an `elif` header, a recursive owner, and a call
+whose arguments are not read. A condition every observed input makes true
+is not read either.
+
 ## Unentered `if` arms inside a loop body (#17965)
 
 The same all-rows-excluded rule covers a changed line inside an `if` arm
@@ -538,8 +575,10 @@ stand in another project file that imports the owner by one exact
 `from core import big`. Its parameters may have names of their own, but not
 the name of another owner parameter. It may pass one by keyword when the owner's
 parameter has the same name (`big(x=x)`), hold the result in a local (`out = big(x)`, `return out`) and
-have a docstring. Both functions are the one definition of their name in their
-file, and nothing in that file rebinds it.
+have a docstring. It may add a number, a bool, `None` or a plain string of its
+own after them or by keyword (`big(x, 3)`, `big(x, limit=3)`): that literal is
+an input of the parameter it goes to (#22645). Both functions are the one
+definition of their name in their file, and nothing in that file rebinds it.
 
 A test supplies its inputs only when all of these hold:
 
@@ -911,6 +950,12 @@ text is display only and never feeds a decision:
   `python_len_guard_unentered_weakly_exposed` and
   `python_len_guard_entered_control` pin the pairs end to end.
 
+- `crates/ripr/tests/python_if_condition_added.rs` (#21599) covers an added
+  condition that is false for every observed input, and the controls: an
+  input that makes it true, a body of moved old code, an `else` arm and a
+  recursive owner. Fixtures `python_added_condition_never_true` and
+  `python_added_condition_true_control` pin the pair end to end.
+
 ## Implementation Mapping
 
 - `crates/ripr/src/analysis/language/python/guard_atoms.rs` owns the
@@ -921,6 +966,9 @@ text is display only and never feeds a decision:
   `classify.rs`.
 - `crates/ripr/src/analysis/language/python/handler_entry.rs` owns the
   `except` handler and `try ... else` entry reading, chained last.
+- `crates/ripr/src/analysis/language/python/added_condition.rs` owns the
+  added-header reading; `python.rs` supplies the all-new-arm fact from the
+  diff.
 - `crates/ripr/src/analysis/language/python/guard_activation.rs` owns the
   guard reading, row exclusion, and fail-open shapes.
 - `crates/ripr/src/analysis/language/python/boundary.rs::strong_owner_call_rows_with_gaps`

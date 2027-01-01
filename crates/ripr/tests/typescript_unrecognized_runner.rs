@@ -116,6 +116,12 @@ const UVU_TEST: (&str, &str) = (
     "test/index.js",
     "import { suite } from 'uvu';\nimport * as assert from 'uvu/assert';\nimport { isLater } from '../src/index.js';\nconst same = (a, b) => assert.ok(isLater(a, b));\nconst dates = suite('dates');\ndates('same', () => {\n  same(new Date(1), new Date(1));\n});\ndates.run();\n",
 );
+const UVU_UNRELATED_TEST: (&str, &str) = (
+    "test/index.js",
+    "import { suite } from 'uvu';\nimport * as assert from 'uvu/assert';\nconst same = (a, b) => assert.ok(a === b);\nconst dates = suite('dates');\ndates('same', () => {\n  same(1, 1);\n});\ndates.run();\n",
+);
+const UVU_PACKAGE: &str =
+    r#"{"name":"p","scripts":{"test":"uvu test"},"devDependencies":{"uvu":"^0.5.0"}}"#;
 const JEST_TEST: (&str, &str) = (
     "test/index.test.js",
     "test('unrelated', () => {\n  expect(1).toBe(1);\n});\n",
@@ -212,12 +218,19 @@ fn script_only_unrecognized_runner_is_unknown() -> Result<(), String> {
 /// where the suite registers through `suite()` (#16962 review).
 #[test]
 fn modelled_uvu_package_keeps_no_static_path() -> Result<(), String> {
-    let (class, text) = finding(
-        "uvu-control",
-        r#"{"name":"p","scripts":{"test":"uvu test"},"devDependencies":{"uvu":"^0.5.0"}}"#,
-        UVU_TEST,
-    )?;
+    let (class, text) = finding("uvu-control", UVU_PACKAGE, UVU_UNRELATED_TEST)?;
     assert_eq!(class, "no_static_path", "{text}");
+    Ok(())
+}
+
+/// A `uvu` test that runs the function through a helper of its file is found
+/// (#23070), so the reason is that helper and not the runner.
+#[test]
+fn modelled_uvu_package_with_a_checking_helper_does_not_blame_the_runner() -> Result<(), String> {
+    let (class, text) = finding("uvu-helper", UVU_PACKAGE, UVU_TEST)?;
+    assert_eq!(class, "static_unknown", "{text}");
+    assert!(!text.contains("does not recognise"), "{text}");
+    assert!(text.contains("only through other functions"), "{text}");
     Ok(())
 }
 

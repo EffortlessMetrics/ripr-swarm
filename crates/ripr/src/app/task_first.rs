@@ -2477,14 +2477,15 @@ pub(crate) fn no_test_route_refusal(
     // refuse this seam's shape. Without the source the answer is unknown and
     // the command stays, as before. So does it for a class the classified
     // lookup does not call a gap: the printed `--at ... --kind` form reads
-    // the file's shape and does not ask the class.
+    // the file's shape and does not ask the class; it is withheld when that
+    // shape would send `--at` to another line's seam (#11978).
     let stub_refuses = source.is_some_and(|text| {
         crate::analysis::test_stub::rust_test_stub_for_classified_seam(root, entry, text, None)
             .is_err_and(|refusal| {
                 refusal.reason() != crate::analysis::test_stub::TestStubRefusal::NotAGap.reason()
             })
     });
-    if stub_refuses {
+    if stub_refuses || super::test_stub::stub_selector_is_off_target(root, &entry.seam, family) {
         format!(
             "ripr did not start a repair for the change at `{file}:{line}`: {why}. Write the test by hand {place}; no repair attempt was started."
         )
@@ -4318,10 +4319,8 @@ fn repair_route_lookup(
             // preview authority's own reason names the finding's static
             // limit; a named advisory blocker is a different cause (#17693).
             return CheckRepairRoute::Refused(RepairRouteRefusal::PreviewPacketNotComplete {
-                missed_input: crate::output::typescript_preview_card::unactivated_typescript_input(
-                    finding,
-                )
-                .is_some(),
+                input_step: crate::output::typescript_preview_card::typescript_input_gap(finding)
+                    .map(|input| input.repair_refusal_step()),
                 language: language.display_name().to_string(),
                 reason: crate::output::human::plain_internal_wording(&reason),
                 production_side_limit: from_static_limit
@@ -4348,7 +4347,7 @@ fn repair_route_lookup(
             && let Some(reason) = crate::output::human::python_no_repair_packet_reason(finding)
         {
             return CheckRepairRoute::Refused(RepairRouteRefusal::PreviewPacketNotComplete {
-                missed_input: false,
+                input_step: None,
                 language: crate::domain::LanguageId::Python.display_name().to_string(),
                 reason: crate::output::human::plain_internal_wording(&reason),
                 production_side_limit: false,
@@ -4368,7 +4367,7 @@ fn repair_route_lookup(
         && let Some(reason) = crate::output::human::python_no_repair_packet_reason(finding)
     {
         return CheckRepairRoute::Refused(RepairRouteRefusal::PreviewPacketNotComplete {
-            missed_input: false,
+            input_step: None,
             language: crate::domain::LanguageId::Python.display_name().to_string(),
             reason: crate::output::human::plain_internal_wording(&reason),
             production_side_limit: false,
@@ -4391,7 +4390,7 @@ fn repair_route_lookup(
         {
             // An unplaced test input is a test-side limit, not production.
             return CheckRepairRoute::Refused(RepairRouteRefusal::PreviewPacketNotComplete {
-                missed_input: false,
+                input_step: None,
                 language: language.to_string(),
                 reason,
                 production_side_limit: false,
@@ -4577,6 +4576,15 @@ fn repair_route_lookup(
         // same screen is the whole story and no advisory is added.
         return CheckRepairRoute::Silent;
     }
+    // #22981: the seam is read from the new line alone, so for a moved limit
+    // it asks for the new limit, which may not tell the two versions apart.
+    if matches!(
+        entry.seam.required_discriminator(),
+        crate::analysis::seams::RequiredDiscriminator::BoundaryValue { .. }
+    ) && let Some(values) = moved_limit(root, &gap_file, &output.findings, finding)
+    {
+        return CheckRepairRoute::Refused(RepairRouteRefusal::MovedLimit(values));
+    }
     // `ripr repair` confines a production-file target to its inline test
     // module and starts only from the committed file. Ask the edit cage's own
     // predicate so the check screen never offers a start the attempt refuses.
@@ -4629,6 +4637,26 @@ fn repair_route_lookup(
         uncommitted_target,
         uncommitted_files,
     })
+}
+
+/// [`crate::analysis::moved_limit_values`] of `finding`, read from the changed
+/// file `file` below `root`.
+fn moved_limit(
+    root: &Path,
+    file: &Path,
+    findings: &[crate::domain::Finding],
+    finding: &crate::domain::Finding,
+) -> Option<crate::analysis::MovedLimitValues> {
+    let bytes = std::fs::read(root.join(file)).ok();
+    let source = bytes
+        .as_deref()
+        .map(|bytes| crate::analysis::rust_source_text(bytes).text);
+    let only_change = !findings.iter().any(|other| {
+        other.id != finding.id
+            && other.probe.owner == finding.probe.owner
+            && other.probe.location.file == finding.probe.location.file
+    });
+    crate::analysis::moved_limit_values(finding, source.as_deref(), only_change)
 }
 
 /// The refusal for a commit step that would not record `uncommitted_files`

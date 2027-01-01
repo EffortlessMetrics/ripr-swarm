@@ -172,3 +172,46 @@ fn changed_python_stays_partial_when_the_adapter_is_unavailable() -> Result<(), 
     );
     Ok(())
 }
+
+/// #21569: Python gets no advisory and no limitation of its own beyond the
+/// aggregate when its adapter is absent, so a diff that also skips Perl must
+/// not read as if Perl were the only unread file.
+#[cfg(not(feature = "lang-perl"))]
+#[test]
+fn badge_does_not_name_one_skipped_preview_language_beside_an_uncompiled_one()
+-> Result<(), Box<dyn Error>> {
+    let badge = |files: &[&str]| -> Result<Value, Box<dyn Error>> {
+        let workspace = FixtureRoot::create()?;
+        let root = &workspace.0;
+        let mut diff = String::new();
+        for path in files {
+            fs::write(root.join(path), "1;\n")?;
+            diff.push_str(&format!(
+                "diff --git a/{path} b/{path}\nnew file mode 100644\n--- /dev/null\n+++ b/{path}\n@@ -0,0 +1 @@\n+1;\n"
+            ));
+        }
+        let diff_file = root.join("change.diff");
+        fs::write(&diff_file, diff)?;
+        let output = try_check_workspace_with_config(
+            CheckInput {
+                root: root.to_path_buf(),
+                diff_file: Some(diff_file),
+                ..CheckInput::default()
+            },
+            &RiprConfig::default(),
+        )?;
+        Ok(serde_json::from_str(&render_check(
+            &output,
+            &OutputFormat::BadgeJson,
+        )?)?)
+    };
+
+    let perl_only = badge(&["value.pl"])?;
+    assert_eq!(perl_only["message"], "preview-skipped: perl", "{perl_only}");
+    let with_python = badge(&["value.pl", "value.py"])?;
+    assert_eq!(
+        with_python["message"], "analysis-incomplete: partial_with_limitations",
+        "{with_python}"
+    );
+    Ok(())
+}

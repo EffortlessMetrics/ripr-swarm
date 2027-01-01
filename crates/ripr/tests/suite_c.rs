@@ -42,6 +42,8 @@ mod cfg_attr_factory_receiver;
 mod cfg_disabled_module_mount;
 #[path = "cfg_exclusive_alternative_links.rs"]
 mod cfg_exclusive_alternative_links;
+#[path = "changed_constant_reader.rs"]
+mod changed_constant_reader;
 #[path = "changed_line_branch_16524.rs"]
 mod changed_line_branch_16524;
 #[path = "check_agent_repair_route_agree.rs"]
@@ -84,6 +86,8 @@ mod check_to_gate_chain;
 mod checkout_anchored_locations;
 #[path = "ci_summary_code_span_breakout.rs"]
 mod ci_summary_code_span_breakout;
+#[path = "clamp_limit_repair.rs"]
+mod clamp_limit_repair;
 #[path = "cli_error_message_snapshots.rs"]
 mod cli_error_message_snapshots;
 #[path = "cli_exit_code_contract.rs"]
@@ -166,6 +170,8 @@ mod context_json_schema;
 mod context_packet_totals;
 #[path = "crate_alias_inline_owner.rs"]
 mod crate_alias_inline_owner;
+#[path = "crate_macro_reach.rs"]
+mod crate_macro_reach;
 #[path = "crate_private_owner.rs"]
 mod crate_private_owner;
 #[path = "crate_qualified_entry_reach.rs"]

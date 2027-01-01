@@ -6,7 +6,7 @@
 //! Where every writer spells its target outright, a string that only mentions
 //! a name, such as an expected repr or an error message, writes nothing.
 
-use rustpython_parser::lexer::lex;
+use crate::analysis::language::python::rustpython_substrate::lexer::lex;
 use rustpython_parser::text_size::TextRange;
 use rustpython_parser::{Mode, Tok};
 

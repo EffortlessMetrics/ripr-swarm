@@ -1,0 +1,2 @@
+crates/ripr/tests/pilot_report_link_containment.rs|Command::new|1|pilot-report-link-containment-tests|#9365: runs the exact ripr binary (CARGO_BIN_EXE_ripr) with RIPR_CACHE_DIR set and a linked target/ripr path, to prove pilot refuses before writing, with a pilot success control. No shell or descendants, output() waits for exit, scratch dirs removed on drop.
+crates/ripr/tests/pilot_report_link_containment.rs|use std::process::Command|1|pilot-report-link-containment-tests|#9365: import for the exact-binary runs above.

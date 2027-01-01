@@ -171,7 +171,7 @@ fn is_comment_line(line: &str) -> bool {
 fn starts_with_identifier_token(text: &str, token: &str) -> bool {
     let text = text.trim_start();
     let end = text
-        .find(|ch: char| !ch.is_ascii_alphanumeric() && ch != '_')
+        .find(|ch: char| !crate::analysis::is_name_letter(ch) && ch != '_')
         .unwrap_or(text.len());
     end > 0 && &text[..end] == token
 }
