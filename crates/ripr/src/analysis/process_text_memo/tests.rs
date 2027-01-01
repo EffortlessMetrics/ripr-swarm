@@ -281,6 +281,6 @@ fn kept_whole_file_readers_equal_fresh_readings() {
             }
         }
     });
-    // Invalid UTF-8 never reaches the memo.
+    // Invalid UTF-8 disables routing, as it does without the memo.
     assert!(disables(path, &[0xff, 0xfe, 0x00]));
 }

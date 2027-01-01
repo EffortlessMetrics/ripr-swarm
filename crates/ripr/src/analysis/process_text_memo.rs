@@ -19,7 +19,8 @@
 //! compare equal by value. The hash only picks the bucket.
 //!
 //! The memos are off unless the process enables them: `ripr lsp` does,
-//! one-shot commands and tests do not, so they read every file as before.
+//! one-shot commands do not, so they read every file as before. A test reads
+//! through them only inside [`with_memos_enabled`].
 
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
@@ -232,10 +233,16 @@ thread_local! {
 /// its text and key; a test must not count readings through this route.
 #[cfg(test)]
 pub(crate) fn with_memos_enabled<T>(work: impl FnOnce() -> T) -> T {
-    let earlier = ENABLED_ON_THIS_THREAD.with(|enabled| enabled.replace(true));
-    let result = work();
-    ENABLED_ON_THIS_THREAD.with(|enabled| enabled.set(earlier));
-    result
+    /// Puts the flag back when `work` returns or unwinds, so a failing
+    /// test leaves its thread as it found it.
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            ENABLED_ON_THIS_THREAD.with(|enabled| enabled.set(self.0));
+        }
+    }
+    let _restore = Restore(ENABLED_ON_THIS_THREAD.with(|enabled| enabled.replace(true)));
+    work()
 }
 
 /// A whole-file reading that is a pure function of the text alone, kept by
