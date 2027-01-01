@@ -1,6 +1,6 @@
 //! Exercise the actual provenance producer with only the linked contract dirty.
 
-use super::{run_command, run_command_with_env, run_git};
+use super::{git_stdout, run_command, run_command_with_env, run_git};
 use std::fs;
 use std::path::Path;
 
@@ -18,7 +18,8 @@ fn contract_edit_invalidates_the_build_identity() -> Result<(), Box<dyn std::err
     fs::write(facade.join("build.rs"), "")?;
     fs::write(root.join("Cargo.lock"), "")?;
     let input = contract.join("src/lib.rs");
-    fs::write(&input, "pub const VALUE: u8 = 1;")?;
+    let original = "pub const VALUE: u8 = 1;";
+    fs::write(&input, original)?;
     run_git(root, &["init"])?;
     run_git(root, &["add", "."])?;
     run_git(
@@ -61,17 +62,20 @@ fn contract_edit_invalidates_the_build_identity() -> Result<(), Box<dyn std::err
         assert!(output.status.success(), "{output:?}");
         Ok(String::from_utf8(output.stdout)?)
     };
-    assert!(
-        run("release")?
-            .lines()
-            .any(|line| line == "cargo:rustc-env=RIPR_BUILD_COMMIT_DIRTY=false")
-    );
+    let head = git_stdout(root, &["rev-parse", "HEAD"])?;
+    let commit = format!("cargo:rustc-env=RIPR_BUILD_COMMIT={head}");
+    let assert_identity = |build: &str, dirty: bool| {
+        let flag = format!("cargo:rustc-env=RIPR_BUILD_COMMIT_DIRTY={dirty}");
+        assert!(build.lines().any(|line| line == commit), "{build}");
+        assert!(build.lines().any(|line| line == flag), "{build}");
+    };
+    let clean = run("debug")?;
+    let release = run("release")?;
+    assert_identity(&clean, false);
+    assert_identity(&release, false);
     fs::write(&input, "pub const VALUE: u8 = 2;")?;
     let dev = run("debug")?;
-    assert!(
-        dev.lines()
-            .any(|line| line == "cargo:rustc-env=RIPR_BUILD_COMMIT_DIRTY=true")
-    );
+    assert_identity(&dev, true);
     assert!(
         dev.lines()
             .any(|line| line == "cargo:rustc-env=RIPR_BUILD_SOURCE_DIGEST=")
@@ -95,6 +99,31 @@ fn contract_edit_invalidates_the_build_identity() -> Result<(), Box<dyn std::err
     assert_eq!(first, digest(run("release")?)?);
     fs::write(&input, "pub const VALUE: u8 = 3;")?;
     assert_ne!(first, digest(run("release")?)?);
+
+    // #19433: with 3 staged, both 3 and 4 on disk are dirty. Restoring
+    // 1 leaves Cargo compiling the original input even before unstage.
+    let path = "crates/ripr-contract/src/lib.rs";
+    run_git(root, &["add", path])?;
+    assert_identity(&run("debug")?, true);
+    fs::write(&input, "pub const VALUE: u8 = 4;")?;
+    assert_identity(&run("debug")?, true);
+    fs::write(&input, original)?;
+    assert_eq!(
+        git_stdout(root, &["diff", "--cached", "--name-only"])?,
+        path
+    );
+    run_git(root, &["diff", "--quiet", "HEAD", "--", path])?;
+    let restored = run("debug")?;
+    assert_eq!(restored, clean);
+    assert_eq!(run("release")?, release);
+    let git_dir = fs::canonicalize(root.join(".git"))?;
+    assert!(watched_git_state(&restored, &facade, &git_dir).is_empty());
+    run_git(root, &["restore", "--staged", path])?;
+    assert_eq!(run("debug")?, restored);
+
+    // A tracked diff alone would miss this new source.
+    fs::write(contract.join("src/new.rs"), "pub const EXTRA: u8 = 4;")?;
+    assert_identity(&run("debug")?, true);
     Ok(())
 }
 

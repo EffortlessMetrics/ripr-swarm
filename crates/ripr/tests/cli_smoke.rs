@@ -2022,10 +2022,6 @@ fn expected_version_line() -> String {
         return format!("ripr {version}\n");
     };
     let mut inputs = vec![
-        "--no-optional-locks",
-        "status",
-        "--porcelain",
-        "--untracked-files=normal",
         "--",
         "src",
         "Cargo.toml",
@@ -2038,7 +2034,20 @@ fn expected_version_line() -> String {
     if crate_dir.join("../ripr-contract/Cargo.toml").is_file() {
         inputs.extend(["../ripr-contract/src", "../ripr-contract/Cargo.toml"]);
     }
-    let Some(status) = git_stdout(&inputs) else {
+    // Compare the copy Cargo built with the commit, even if a different
+    // copy was staged and is still in the index.
+    let mut tracked = vec![
+        "--no-optional-locks",
+        "diff",
+        "--name-only",
+        "--no-ext-diff",
+        "--no-textconv",
+        &head,
+    ];
+    tracked.extend_from_slice(&inputs);
+    let mut other = vec!["ls-files", "--others", "--unmerged", "--exclude-standard"];
+    other.extend_from_slice(&inputs);
+    let (Some(changed), Some(other)) = (git_stdout(&tracked), git_stdout(&other)) else {
         return format!("ripr {version}\n");
     };
     // Whether the working tree's inputs, and the toolchain pin, equal those
@@ -2046,19 +2055,19 @@ fn expected_version_line() -> String {
     let same_inputs = |built: &str, to: Option<&str>| {
         let mut diff = vec!["diff", "--quiet", built];
         diff.extend(to);
-        diff.extend(&inputs[4..]);
+        diff.extend(&inputs);
         diff.push(":(top)rust-toolchain.toml");
         run_command("git", Some(crate_dir), &diff).is_ok_and(|output| output.status.success())
     };
     let stamped = String::from_utf8_lossy(&run_ripr(&["--version"]).stdout).to_string();
-    if !status.is_empty() {
+    if !changed.is_empty() || !other.is_empty() {
         // A ref moved without touching the files (`git reset --soft`, an
         // amend) leaves a clean build of an earlier commit in a tree Git now
         // calls modified. The binary is right to keep naming that commit when
-        // the tracked inputs on disk still equal it and nothing is untracked.
-        let untracked = status.lines().any(|line| line.starts_with("??"));
+        // the tracked inputs on disk still equal it and nothing is untracked
+        // or unmerged.
         let commit = built_at_commit(&stamped, &head, cfg!(debug_assertions), |built| {
-            !untracked && same_inputs(built, None)
+            other.is_empty() && same_inputs(built, None)
         });
         return if commit == head {
             format!("ripr {version} ({head}-dirty)\n")
