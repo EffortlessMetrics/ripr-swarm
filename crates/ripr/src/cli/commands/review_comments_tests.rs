@@ -1341,7 +1341,7 @@ fn review_comments_scopes_diff_fast_path_to_changed_files_and_immediate_callers(
         document.remove("run_receipt");
         if let Some(warnings) = document.get_mut("warnings").and_then(|w| w.as_array_mut()) {
             warnings.retain(|warning| {
-                !warning
+                !warning["message"]
                     .as_str()
                     .is_some_and(|text| text.starts_with("worktree_differs_from_head"))
             });
