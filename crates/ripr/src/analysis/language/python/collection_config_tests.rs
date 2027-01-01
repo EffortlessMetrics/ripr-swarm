@@ -1152,6 +1152,44 @@ fn unevaluable_pytest_configuration_withholds_credit() -> Result<(), String> {
     Ok(())
 }
 
+/// An indented `[` line belongs to the value above it, in every section, and
+/// a header may carry a comment. The first text is a usual bumpversion entry.
+#[test]
+fn an_indented_bracket_line_is_no_section_header() -> Result<(), String> {
+    let changelog = "[bumpversion:file:CHANGELOG.md]\nreplace = Unreleased\n\t---\n\t[{new_version}] - {now:%%Y-%%m-%%d}\n";
+    let excluding = "python_files = check_*.py\n";
+    for (label, text) in [
+        ("changelog", changelog.to_string()),
+        (
+            "commented-header",
+            "[flake8] ; style\nmax-line-length = 89\n".to_string(),
+        ),
+        (
+            "quoted-header",
+            format!("[metadata]\ndescription = see\n  [tool:pytest]\n  {excluding}"),
+        ),
+    ] {
+        assert_credited(
+            label,
+            &[("setup.cfg", &text), ("tests/test_calc.py", TEST_BODY)],
+        )?;
+    }
+    for (label, text) in [
+        (
+            "after-changelog",
+            format!("{changelog}\n[tool:pytest]\n{excluding}"),
+        ),
+        ("commented", format!("[tool:pytest]  # tests\n{excluding}")),
+    ] {
+        assert_withheld(
+            label,
+            &[("setup.cfg", &text), ("tests/test_calc.py", TEST_BODY)],
+            "pytest.collection(python_files)",
+        )?;
+    }
+    Ok(())
+}
+
 #[test]
 fn irrelevant_configuration_keeps_credit() -> Result<(), String> {
     assert_credited(

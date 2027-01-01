@@ -3274,6 +3274,11 @@ mutant calibrates the rule; ripr reports only the static shape.
     patches the changed function around `super().run(result)` keep the prior
     reading. So does a test whose assertions all read as smoke checks, which
     hold no credit to withhold (a replaced `assertTrue`, #17331).
+    `setup.cfg` and `tox.ini` are read as pytest reads them (#23420): a
+    section header starts in the first column and may carry a comment, and an
+    indented line belongs to the value above it, also when it starts with
+    `[` (a bumpversion changelog entry). With no value above it pytest
+    refuses the file, and the config is unevaluated.
     A `norecursedirs` entry with
     exactly one trailing `/` and no other `/` (`env/`) is read as the
     basename pattern without the slash. A plain relative path with an

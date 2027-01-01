@@ -512,11 +512,7 @@ fn rebinds_any(
             walk::walk_simple_assignment_target(self, target);
         }
     }
-    let Some(source) = crate::analysis::committed_source::read_source_bytes(root, file)
-        .ok()
-        .flatten()
-        .and_then(super::decode_source_bytes)
-    else {
+    let Some(source) = super::read_judged_source(root, file) else {
         return true;
     };
     let names = names.to_vec();

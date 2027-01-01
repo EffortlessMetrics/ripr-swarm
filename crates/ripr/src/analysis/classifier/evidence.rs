@@ -1056,8 +1056,9 @@ impl ClassifiedProbeEvidence {
             })
             .and_then(|owner| {
                 let file = context.index.files().get(&owner.file)?;
-                crate::analysis::test_grip_evidence::ReceiverConstructors::beside_owner(
+                crate::analysis::test_grip_evidence::ReceiverConstructors::across_change(
                     &file.source,
+                    context.owner_file_diff,
                     owner,
                 )
             });
@@ -1276,6 +1277,7 @@ impl ClassifiedProbeEvidence {
                     &test_summaries,
                     owner_has_other_callers,
                     context.index,
+                    context.owner_file_diff,
                 )
                 .unwrap_or(infect)
             }

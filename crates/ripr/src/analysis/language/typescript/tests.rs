@@ -17288,6 +17288,21 @@ fn spec_0027_ambiguous_fallback_is_never_exposed_and_punctuation_is_ignored() ->
             "`{ignored}` carries no behavior"
         );
     }
+    // #22886: a comment in front of code hides none of it.
+    for (line, code) in [
+        ("  /* a */ if (x) {", "if (x) {"),
+        ("\u{feff}/* a *//* b */\u{feff} return 1; ", "return 1;"),
+        ("  end of note */ x = 1;", "end of note */ x = 1;"),
+        ("  */ x = 1;", "x = 1;"),
+        ("  /* a */ // b", "// b"),
+        ("  /* a */ }", "}"),
+        ("  /* runs on", ""),
+        ("  /* a */", ""),
+    ] {
+        assert_eq!(code_after_leading_comments(line), code, "{line}");
+        let empty = matches!(code, "" | "}" | "// b");
+        assert_eq!(should_ignore_typescript_changed_line(line), empty, "{line}");
+    }
     for kept in [
         "  if (x) {",
         "  } else {",
@@ -19173,11 +19188,10 @@ fn branch_return_expressions_keeps_plain_nesting_and_blanked_literals() {
 }
 
 /// #7433 / #10776 through the liveness decision: at the boundary input the
-/// real pair is 1/2, so pinning `3` is dead. The scan cannot read a one-line
-/// changed `if`, and the witness has already credited the pin, so the check
-/// withholds (`Some(false)`) rather than leave a dead pin standing.
+/// real pair is 1/2, so pinning `3` is dead and either of the two is live. A
+/// one-line changed `if` reads as the same guard over three lines (#23388).
 #[test]
-fn expected_side_is_live_withholds_a_one_line_changed_if() {
+fn expected_side_is_live_reads_a_one_line_changed_if() {
     let owner = TypeScriptOwner {
         source_text: Some(
             concat!(
@@ -19194,7 +19208,7 @@ fn expected_side_is_live_withholds_a_one_line_changed_if() {
         params: vec!["s".to_string(), "admin".to_string()],
         ..boundary_witness_owner()
     };
-    for expected in ["3", "2", "1"] {
+    for (expected, live) in [("3", false), ("2", true), ("1", true)] {
         assert_eq!(
             expected_side_is_live(
                 &owner,
@@ -19204,8 +19218,8 @@ fn expected_side_is_live_withholds_a_one_line_changed_if() {
                 &["404".to_string()],
                 expected,
             ),
-            Some(false),
-            "pin {expected}: an unreadable branch pair cannot show the pin is live"
+            Some(live),
+            "pin {expected}"
         );
     }
 }

@@ -14,6 +14,7 @@ use ra_ap_syntax::{
     AstNode, NodeOrToken, SyntaxKind, SyntaxNode,
     ast::{self, HasAttrs, HasModuleItem, HasName, HasVisibility},
 };
+use rayon::prelude::*;
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -44,53 +45,64 @@ impl MovedDeclarations {
     /// Read every file of `changed`, one that only adds or only removes lines
     /// too: a line inserted into `want` moves `want`. `source` answers a file's
     /// new text. A new file, or one with a side that does not parse cleanly,
-    /// names nothing.
+    /// names nothing. Each file is read on its own, on every core.
     pub(crate) fn read<'a, S: AsRef<str>>(
         changed: impl IntoIterator<Item = &'a ChangedFile>,
-        source: impl Fn(&std::path::Path) -> Option<S>,
+        source: impl Fn(&std::path::Path) -> Option<S> + Sync,
     ) -> Self {
-        let mut keys = BTreeSet::new();
-        for file in changed {
-            if file.added_lines.is_empty() && file.removed_lines.is_empty()
-                || file.path.extension().is_none_or(|kind| kind != "rs")
-                || crate::analysis::rust_index::is_test_file(&file.path)
-            {
-                continue;
-            }
-            let Some(new) = source(&file.path) else {
-                continue;
-            };
-            let Some((old_root, new_root)) = reconstruct_old_source(new.as_ref(), file)
-                .filter(|old| !old.trim().is_empty())
-                .and_then(|old| Some((clean_root(&old)?, clean_root(new.as_ref())?)))
-            else {
-                continue;
-            };
-            let (old, new) = (declarations(&old_root), declarations(&new_root));
-            let moved: BTreeSet<Key> = old
-                .iter()
-                .filter(|(key, before)| new.get(*key).is_some_and(|after| !before.is_subset(after)))
-                .map(|(key, _)| key.clone())
-                .collect();
-            // `use a as src;` changed to `use b as src;` behind an unchanged
-            // `pub use src::E;` moves `E`.
-            for (key, paths) in &new {
-                let through_moved_import = paths.iter().any(|path| {
-                    path.strip_prefix("use ")
-                        .and_then(|path| path.split("::").next())
-                        .is_some_and(|root| moved.contains(&Key::PrivateImport(root.to_string())))
-                });
-                if matches!(key, Key::Item(_)) && through_moved_import {
-                    keys.insert(key.clone());
-                }
-            }
-            keys.extend(
-                moved
-                    .into_iter()
-                    .filter(|key| !matches!(key, Key::PrivateImport(_))),
-            );
-        }
+        let files: Vec<&ChangedFile> = changed.into_iter().collect();
+        let keys = files
+            .into_par_iter()
+            .flat_map_iter(|file| Self::of_file(file, &source))
+            .collect();
         Self { keys }
+    }
+
+    /// What one file moves.
+    fn of_file<S: AsRef<str>>(
+        file: &ChangedFile,
+        source: &impl Fn(&std::path::Path) -> Option<S>,
+    ) -> BTreeSet<Key> {
+        let mut keys = BTreeSet::new();
+        if file.added_lines.is_empty() && file.removed_lines.is_empty()
+            || file.path.extension().is_none_or(|kind| kind != "rs")
+            || crate::analysis::rust_index::is_test_file(&file.path)
+        {
+            return keys;
+        }
+        let Some(new) = source(&file.path) else {
+            return keys;
+        };
+        let Some((old_root, new_root)) = reconstruct_old_source(new.as_ref(), file)
+            .filter(|old| !old.trim().is_empty())
+            .and_then(|old| Some((clean_root(&old)?, clean_root(new.as_ref())?)))
+        else {
+            return keys;
+        };
+        let (old, new) = (declarations(&old_root), declarations(&new_root));
+        let moved: BTreeSet<Key> = old
+            .iter()
+            .filter(|(key, before)| new.get(*key).is_some_and(|after| !before.is_subset(after)))
+            .map(|(key, _)| key.clone())
+            .collect();
+        // `use a as src;` changed to `use b as src;` behind an unchanged
+        // `pub use src::E;` moves `E`.
+        for (key, paths) in &new {
+            let through_moved_import = paths.iter().any(|path| {
+                path.strip_prefix("use ")
+                    .and_then(|path| path.split("::").next())
+                    .is_some_and(|root| moved.contains(&Key::PrivateImport(root.to_string())))
+            });
+            if matches!(key, Key::Item(_)) && through_moved_import {
+                keys.insert(key.clone());
+            }
+        }
+        keys.extend(
+            moved
+                .into_iter()
+                .filter(|key| !matches!(key, Key::PrivateImport(_))),
+        );
+        keys
     }
 
     pub(crate) fn is_empty(&self) -> bool {

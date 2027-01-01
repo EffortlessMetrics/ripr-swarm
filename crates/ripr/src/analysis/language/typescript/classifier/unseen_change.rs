@@ -476,10 +476,7 @@ fn places<'a>(
 
 /// The text the analysis read `file` as.
 fn analyzed_source(root: &Path, file: &Path) -> Option<String> {
-    crate::analysis::committed_source::read_source_bytes(root, file)
-        .ok()
-        .flatten()
-        .and_then(super::super::decode_source_bytes)
+    super::super::read_judged_source(root, file)
         // Every place the analysis knows is a place in the text with `\n`.
         .map(super::super::normalize_crlf)
 }

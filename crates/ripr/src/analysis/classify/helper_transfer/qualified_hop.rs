@@ -200,9 +200,10 @@ pub(in crate::analysis) fn namesake_method_delegation(
 /// evaluates it: the call, or a method chain or `?` on it, is the body's tail
 /// expression or a `return` statement of the body itself. A call under a
 /// branch, loop, closure, block or macro, one after a statement that can leave
-/// the body early, and a body holding any attribute answer `None`.
+/// the body early, one whose own arguments can leave the method by a `?` or
+/// `return`, and a body holding any attribute answer `None`.
 fn delegation_call(body: &str, name: &str) -> Option<String> {
-    use ra_ap_syntax::{AstNode, SyntaxKind, ast, ast::HasName};
+    use ra_ap_syntax::{AstNode, SyntaxKind, ast, ast::HasArgList, ast::HasName};
     let parse = crate::analysis::syntax::parse_clean_source_file(body)?;
     let function = parse
         .tree()
@@ -250,6 +251,27 @@ fn delegation_call(body: &str, name: &str) -> Option<String> {
             return None;
         }
         value = parent;
+    }
+    // An argument that leaves the method first (`f(self.guard()?)`, a
+    // `return` in an `if` argument) means the callee may never run (#23032).
+    // A `?` or `return` in a closure, nested `fn` or `async` block of the
+    // argument leaves only that body, and a `break` or `continue` can only
+    // target a loop inside the argument, since the call is not under one.
+    if call.arg_list().is_some_and(|arguments| {
+        arguments.syntax().descendants().any(|node| {
+            (ast::ReturnExpr::can_cast(node.kind()) || ast::TryExpr::can_cast(node.kind()))
+                && !node
+                    .ancestors()
+                    .take_while(|ancestor| ancestor != arguments.syntax())
+                    .any(|ancestor| {
+                        ast::ClosureExpr::can_cast(ancestor.kind())
+                            || ast::Fn::can_cast(ancestor.kind())
+                            || ast::BlockExpr::cast(ancestor)
+                                .is_some_and(|block| block.async_token().is_some())
+                    })
+        })
+    }) {
+        return None;
     }
     let returns = matches!(value, ast::Expr::ReturnExpr(_));
     let is_tail = statements

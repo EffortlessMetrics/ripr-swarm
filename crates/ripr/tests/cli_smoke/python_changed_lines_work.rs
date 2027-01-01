@@ -12,7 +12,7 @@
 //!
 //! What counts as reading is in `analysis/work_counts.rs`
 //! (`python_text_bytes_read`): parses, the lex for strings that cross a line,
-//! one scan for writes to the module namespace and the name walk of the
+//! the two scans for writes to the module namespace and the name walk of the
 //! unrelated-patch reach. Another kind of whole-file pass per line is not
 //! seen here.
 use super::parse_work_budget::{TRACE_ENV, work_count};
@@ -28,16 +28,15 @@ const FUNCTIONS: usize = 200;
 const CHANGED: (usize, usize) = (10, 40);
 
 /// Most text one extra changed line may read, in percent of the source file.
-/// Measured 405 on main 2a340bb6: four passes over the file per changed line.
-/// Each new pass per line adds 100. With the open fixes of #20592 (#22534,
-/// #22711, #22796, #22872) it is 5; lower this to 50 when they have landed.
-const PER_LINE_CEILING_PERCENT: u64 = 450;
+/// Measured 5 on main aab90a12: a few snippets per line. One pass over the
+/// file per changed line adds 100. It was 405 on 30 December, before #22734.
+const PER_LINE_CEILING_PERCENT: u64 = 50;
 
 /// Bytes read per byte of source at the smaller size, at least and at most.
-/// Measured 66 on main and about 28 with the open fixes. The floor only notices a
-/// counter that stopped counting; the ceiling notices a pass per function or
-/// per test that is already there at both sizes.
-const PASSES: (u64, u64) = (4, 120);
+/// Measured 28. The floor only notices a counter that stopped counting; the
+/// ceiling notices a pass per function or per test that is already there at
+/// both sizes.
+const PASSES: (u64, u64) = (4, 60);
 
 struct Work {
     changed: u64,
