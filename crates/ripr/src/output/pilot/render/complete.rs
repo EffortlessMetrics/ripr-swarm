@@ -1991,7 +1991,7 @@ fn push_empty_ranking_follow_up(out: &mut String, context: PilotSummaryContext<'
             "No gap was found in the files ripr could read, but the Rust files listed above were not checked and may hold gaps: split them as described, then rerun `ripr pilot`.\n",
         ),
         None if !unparsed_rust_files(context).is_empty() => out.push_str(
-            "No gap was found in the files ripr could read, but the Rust files listed above do not parse and may hold gaps: fix them, then rerun `ripr pilot`.\n",
+            "No gap was found in the files ripr could read, but the Rust files listed above do not parse and may hold gaps: if `cargo check` fails on them, fix them, then rerun `ripr pilot`.\n",
         ),
         // #15278: no ranked gap is not "no test to add" while check
         // reports a gap on the change.
@@ -3272,7 +3272,7 @@ fn naming_skip_recovery(context: PilotSummaryContext<'_>) -> Option<&str> {
         .and_then(|routes| routes.naming_skip_recovery.as_deref())
 }
 
-const UNPARSED_RUST_GUIDANCE: &str = "ripr could not parse these files, so it checked no code in them and this run is not a complete result. Run `cargo check` to see the syntax error, fix it, then rerun `ripr pilot`.";
+const UNPARSED_RUST_GUIDANCE: &str = "ripr could not parse these files, so it checked no code in them and this run is not a complete result. Run `cargo check`: if it shows a syntax error too, fix it, then rerun `ripr pilot`. If it passes, ripr cannot read this Rust syntax yet.";
 
 fn portable_path(path: &std::path::Path) -> String {
     crate::terminal_text::terminal_safe(path.to_string_lossy().replace('\\', "/"))

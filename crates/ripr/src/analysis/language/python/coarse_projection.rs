@@ -93,6 +93,10 @@ pub(super) struct EditShape {
     /// `sorted(..)` puts both versions' elements in one order. Sets order by
     /// subset, so `sorted([{2}, {1}])` keeps the input order (#19496).
     pub(super) sort_hides_reorder: bool,
+    /// Only the order of the returned elements changed, by a call or a
+    /// `[::-1]` around them (see [`OrderOnly`]). Read with the owner's
+    /// source, so [`EditShape::of`] leaves it `None`.
+    pub(super) order_only: Option<OrderOnly>,
     /// The lines differ only in the letter case of string-literal text (or in
     /// which case folder is called), so `.lower()`-style wrappers read both
     /// alike.
@@ -133,6 +137,7 @@ impl EditShape {
             reorder_only,
             multiplicity_only,
             sort_hides_reorder: reorder_only && totally_ordered,
+            order_only: None,
             // Only literal text may change case. Swapping one case method
             // for another (`.lower()` to `.casefold()`) is a code edit: the
             // two disagree on text such as `ß`, so no folder hides it.
@@ -855,6 +860,7 @@ pub(super) fn owner_call_only_in_coarse_projection(
     };
     let mut walk = Walk {
         source,
+        statement: stmt,
         names,
         edit,
         precise: 0,
@@ -873,7 +879,8 @@ pub(super) fn owner_call_only_in_coarse_projection(
                 // `assertCountEqual` compares its operands as multisets, so it
                 // cannot see an edit that only reorders the result; it still
                 // counts repeats, so a multiplicity edit stays visible.
-                let ignores_order = walk.edit.reorder_only
+                let ignores_order = (walk.edit.reorder_only
+                    || walk.edit.order_only.is_some_and(|edit| edit.sorts_alike))
                     && expr_full_name(call.func.as_ref())
                         .is_some_and(|name| name.rsplit('.').next() == Some("assertCountEqual"));
                 for argument in &call.args {
@@ -896,6 +903,8 @@ pub(super) fn owner_call_only_in_coarse_projection(
 
 struct Walk<'a> {
     source: &'a str,
+    /// The assertion itself.
+    statement: &'a Stmt,
     names: &'a [String],
     edit: EditShape,
     precise: usize,
@@ -995,12 +1004,20 @@ impl Walk<'_> {
                     // slice (`sorted(f(x)[:1])`) a reorder changes which
                     // elements are kept.
                     (Some("sorted"), [argument]) if self.is_bare_owner_call(argument) => {
-                        coarse || (self.edit.sort_hides_reorder && call.keywords.is_empty())
+                        // A set or a dict in the call may be an element, and
+                        // sets keep the order they come in.
+                        let hidden = self.edit.sort_hides_reorder
+                            || self.edit.order_only.is_some() && !self.source.contains('{');
+                        coarse || (hidden && call.keywords.is_empty())
                     }
                     (Some("set" | "frozenset"), [argument])
                         if self.is_bare_owner_call(argument) =>
                     {
-                        coarse || self.edit.multiplicity_only
+                        coarse
+                            || self.edit.multiplicity_only
+                            || self.edit.order_only.is_some_and(|edit| {
+                                edit.sorts_alike || compares_sortable_set(self.statement)
+                            })
                     }
                     // `min(f(x), 5)` clamps: whether the edit survives depends
                     // on values the static read cannot see, so it fails closed.
@@ -1257,5 +1274,11 @@ fn literal_index(slice: &Expr) -> Option<i64> {
     Some(if negative { -value } else { value })
 }
 
+mod order_edit;
+pub(super) use self::order_edit::OrderOnly;
+use self::order_edit::compares_sortable_set;
+
+#[cfg(test)]
+mod order_edit_tests;
 #[cfg(test)]
 mod tests;

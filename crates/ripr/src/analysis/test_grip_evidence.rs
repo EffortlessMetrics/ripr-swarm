@@ -56,8 +56,8 @@ use value_contradiction::{
 };
 pub(in crate::analysis) use value_contradiction::{
     InvisibilityReason, PointerReturnChange, RangeChangeVisibility, ReceiverConstructors,
-    ReceiverDiscriminants, ReceiverReadings, SEPARATION_WIDE_GRID,
-    asserted_operand_collapses_change, asserted_operand_separates_change,
+    ReceiverDiscriminants, ReceiverReadings, ReturnedValueChange, SEPARATION_WIDE_GRID,
+    SoleVariantExit, asserted_operand_collapses_change, asserted_operand_separates_change,
     change_is_invisible_at_receiver, change_is_invisible_through_wrapper,
     change_is_invisible_with_module_constants, every_call_zeroes_a_factor_of_the_product,
     every_owner_call_separates, fold_owner_body_at, owner_change_visibility,
@@ -5581,6 +5581,7 @@ fn boundary_constant_operand(
         super::value_resolution::NamedConstant::Undeclared,
         |facts| {
             super::value_resolution::owner_scoped_constant(
+                &owner_fn.file,
                 &facts.source,
                 name,
                 owner_fn.start_line,

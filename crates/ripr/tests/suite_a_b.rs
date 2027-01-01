@@ -34,6 +34,8 @@ mod agent_stub_at_disclosure;
 mod agent_stub_compiles;
 #[path = "agent_unreferenced_owner_gap.rs"]
 mod agent_unreferenced_owner_gap;
+#[path = "agent_verify_json_schema.rs"]
+mod agent_verify_json_schema;
 #[path = "agentic_bench_agent.rs"]
 mod agentic_bench_agent;
 #[path = "agentic_bench_cage.rs"]
@@ -48,6 +50,8 @@ mod agentic_bench_provider;
 mod aggregate_binding_return;
 #[path = "agreeing_pushed_payload.rs"]
 mod agreeing_pushed_payload;
+#[path = "arm_of_returned_variant_21796.rs"]
+mod arm_of_returned_variant_21796;
 #[path = "array_row_argument_step.rs"]
 mod array_row_argument_step;
 #[path = "artifact_reuse_properties.rs"]
@@ -60,6 +64,8 @@ mod asserted_error_next_step;
 mod assertion_block_depth;
 #[path = "assertion_helper_credit.rs"]
 mod assertion_helper_credit;
+#[path = "assertion_local_scope_20189.rs"]
+mod assertion_local_scope_20189;
 #[path = "assertion_refusal_miss_split.rs"]
 mod assertion_refusal_miss_split;
 #[path = "assoc_fn_entry_chain_reach.rs"]
@@ -86,6 +92,8 @@ mod base_owner_cfg_gates;
 mod baseline_edited_by_change;
 #[path = "baseline_owner_opt_out.rs"]
 mod baseline_owner_opt_out;
+#[path = "baseline_unresolved_omissions.rs"]
+mod baseline_unresolved_omissions;
 #[path = "baseline_update_config_error.rs"]
 mod baseline_update_config_error;
 #[path = "binary_main_next_step.rs"]
@@ -100,6 +108,8 @@ mod block_on_async_block_assertions;
 mod block_on_async_block_typed_receiver_reach;
 #[path = "block_path_mod_libtest_credit.rs"]
 mod block_path_mod_libtest_credit;
+#[path = "block_tail_owner_call.rs"]
+mod block_tail_owner_call;
 #[path = "block_value_item_owner_name.rs"]
 mod block_value_item_owner_name;
 #[path = "bool_assertion_of_parsed_value.rs"]
@@ -116,8 +126,12 @@ mod boundary_weak_oracle_owning_test;
 mod branch_seam_crate_qualified_20682;
 #[path = "broken_manifest_limitation.rs"]
 mod broken_manifest_limitation;
+#[path = "broken_rust_file_first_step.rs"]
+mod broken_rust_file_first_step;
 #[path = "build_env_macro_in_test.rs"]
 mod build_env_macro_in_test;
+#[path = "build_fixed_early_return.rs"]
+mod build_fixed_early_return;
 #[path = "builder_default_override.rs"]
 mod builder_default_override;
 #[path = "byte_peek_assertion.rs"]

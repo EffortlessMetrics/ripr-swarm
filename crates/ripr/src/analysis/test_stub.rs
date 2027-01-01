@@ -765,6 +765,57 @@ fn placed_file_is_edition_2015(root: &Path, file: &Path) -> bool {
     package_edition(root, &manifest, &package) == Some(2015)
 }
 
+/// Whether the package that compiles `file` (relative to `root`) is
+/// positively on edition 2018 or later, whichever manifest above the file
+/// owns it (#21740). Every manifest at or above the file that declares a
+/// package must agree, because the nearest one need not be the one that
+/// compiles the file: a nested manifest may belong to a directory the outer
+/// crate mounts as a module. A legacy `[project]` table, a manifest that
+/// cannot be read or parsed, no package at all, an edition that does not
+/// resolve, or a target with an older `edition` of its own is `false`.
+pub(crate) fn owning_package_is_2018_or_later(root: &Path, file: &Path) -> bool {
+    let mut found_package = false;
+    for dir in file.ancestors().skip(1) {
+        let manifest = dir.join("Cargo.toml");
+        if !root.join(&manifest).exists() {
+            continue;
+        }
+        let Some(parsed) = crate::bounded_input::read_metadata_toml(root.join(&manifest))
+            .ok()
+            .and_then(|text| text.parse::<toml::Table>().ok())
+        else {
+            return false;
+        };
+        if parsed.contains_key("project") {
+            return false;
+        }
+        let Some(package) = parsed.get("package").and_then(toml::Value::as_table) else {
+            continue;
+        };
+        let targets_are_modern = ["lib", "bin", "test", "example", "bench"]
+            .iter()
+            .filter_map(|kind| parsed.get(*kind))
+            .flat_map(|target| match target {
+                toml::Value::Array(targets) => targets.iter().collect(),
+                target => vec![target],
+            })
+            .filter_map(|target| target.get("edition"))
+            .all(|edition| {
+                edition
+                    .as_str()
+                    .and_then(|year| year.parse::<u32>().ok())
+                    .is_some_and(|year| year >= 2018)
+            });
+        if !targets_are_modern
+            || !package_edition(root, &manifest, package).is_some_and(|year| year >= 2018)
+        {
+            return false;
+        }
+        found_package = true;
+    }
+    found_package
+}
+
 /// Whether the uniqueness scope already holds an actual `#[test]` function
 /// identical to `rendered` — same `name`, same rendered text, modulo line
 /// endings and indentation. Parser-backed (#8990 review X2): a copy of the

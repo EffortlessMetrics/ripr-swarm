@@ -565,8 +565,45 @@ enum WorkflowReceiptRead {
     Parsed(Value),
 }
 
+/// A report an earlier `ripr` run left for status to repeat. One that Git
+/// tracks came with the repository, not from a run here, so it reads as absent
+/// (#17514).
 fn read_repository_status_text(root: &Path, relative: &str) -> Option<String> {
-    crate::bounded_input::read_repository_artifact(root.join(relative)).ok()
+    let path = root.join(relative);
+    let text = crate::bounded_input::read_repository_artifact(&path).ok()?;
+    status_report_is_local(&path).then_some(text)
+}
+
+/// Whether Git tracks nothing in the directory of `report`. An answer Git
+/// cannot give counts as no.
+fn status_report_is_local(report: &Path) -> bool {
+    report
+        .parent()
+        .is_some_and(|directory| matches!(crate::git::tracked_files_under(directory), Ok(false)))
+}
+
+/// Says why status does not use a `ripr pilot` summary that is there.
+fn tracked_pilot_summary_warning(root: &Path) -> Option<AgentStatusWarning> {
+    let path = root.join(PILOT_SUMMARY_ARTIFACT);
+    (path.is_file() && !status_report_is_local(&path)).then(|| AgentStatusWarning {
+        kind: "pilot_summary_not_local".to_string(),
+        artifact: PILOT_SUMMARY_ARTIFACT.to_string(),
+        message: "status does not use the last `ripr pilot` summary, because Git tracks files in its directory or could not say whether it does; keep `target/` out of Git (`git rm -r --cached target/ripr`), then rerun `ripr pilot`"
+            .to_string(),
+    })
+}
+
+/// Whether `command` is the repair start `ripr pilot` writes: one command with
+/// a root, a seam id and nothing else.
+fn is_pilot_repair_start(command: &str) -> bool {
+    use crate::agent::command_specs::rendered_shell_arg;
+    command
+        .strip_prefix("ripr agent repair --root ")
+        .and_then(|rest| rest.strip_suffix(" --phase before"))
+        .and_then(|rest| rest.rsplit_once(" --seam-id "))
+        .is_some_and(|(root, seam)| {
+            rendered_shell_arg(root).is_some() && rendered_shell_arg(seam).is_some()
+        })
 }
 
 fn read_pilot_summary_text(root: &Path) -> Option<String> {
@@ -1680,7 +1717,7 @@ fn pilot_repair_command(root: &Path) -> Option<PilotRepairStart> {
     let command = summary
         .pointer("/next/repair_command")
         .and_then(Value::as_str)
-        .filter(|command| command.starts_with("ripr agent repair "))
+        .filter(|command| is_pilot_repair_start(command))
         .map(str::to_string)?;
     // Pilot records `next.repair_command` for its first ranked seam, so that
     // seam's producer-owned id (not the command text) is the gate's subject.
@@ -2582,6 +2619,7 @@ fn legacy_next_command(
 ) -> Option<AgentStatusCommand> {
     let first = missing_commands.first()?;
     let Some(seam) = seam else {
+        warnings.extend(tracked_pilot_summary_warning(root));
         if let Some(PilotRepairStart { command, seam_id }) = pilot_repair_command(root) {
             // #8766: the recorded pilot start was decided when pilot ran; it
             // is repeated only while the repair gate still admits its seam.

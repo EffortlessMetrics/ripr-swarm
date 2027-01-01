@@ -676,6 +676,14 @@ fn decision_json(decision: &GateDecision) -> Value {
             Value::String(match_kind.clone()),
         );
     }
+    if let Some(gap_id) = &decision.moved_from_gap_id
+        && let Some(object) = value.as_object_mut()
+    {
+        object.insert(
+            "moved_from_gap_id".to_string(),
+            Value::String(gap_id.clone()),
+        );
+    }
     if let Some(policy_object) = value.get_mut("policy").and_then(Value::as_object_mut) {
         insert_optional_string(
             policy_object,

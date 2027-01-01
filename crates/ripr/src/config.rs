@@ -76,9 +76,10 @@ pub(crate) use python::{
     NESTED_PYTHON_PACKAGE_MARKERS, PYTEST_CONFIG_FILE_NAMES, PYTHON_PROJECT_MARKERS,
     PYTHON_SOURCE_DIR_MARKERS, detect_python_project, is_declared_handwritten_python_path,
     is_detectable_excluded_python_path, is_detectable_generated_python_path,
-    is_detectable_python_source_name, is_python_excluded_dir_everywhere,
-    is_python_non_product_path, python_project_marker_name, python_source_dir_marker_name,
-    root_contains_detectable_python, source_dir_contains_detectable_python,
+    is_detectable_python_source_name, is_nested_python_detection_input,
+    is_python_excluded_dir_everywhere, is_python_non_product_path, python_project_marker_name,
+    python_source_dir_marker_name, root_contains_detectable_python,
+    source_dir_contains_detectable_python,
 };
 #[cfg(test)]
 pub(crate) use python::{PYTHON_EXCLUDED_DIRS, PYTHON_VENDOR_DIR};
@@ -1011,7 +1012,8 @@ pub(crate) fn generated_init_config_for_root(root: &Path) -> String {
 /// [`crate::domain::enablement_tip_keeps_rust`]). In a repository with no
 /// Rust, the preview languages whose source is present are added to the
 /// detected ones ([`init_census_preview_languages`]). An empty list keeps the
-/// built-in `["rust"]`.
+/// built-in `["rust"]`. Whatever a check with no config file analyzes stays in
+/// the list, so writing the file switches nothing off (#22083).
 pub(crate) fn init_enabled_languages(root: &Path) -> Vec<LanguageId> {
     let detected = init_detected_preview_languages(root);
     if crate::domain::enablement_tip_keeps_rust(root) {
@@ -1020,15 +1022,22 @@ pub(crate) fn init_enabled_languages(root: &Path) -> Vec<LanguageId> {
         return enabled;
     }
     let present = init_census_preview_languages(root);
-    let enabled: Vec<LanguageId> = [LanguageId::Python, LanguageId::TypeScript]
+    let nested_python = LanguageId::Python.is_available()
+        && language_detection::nested_python_turns_adapter_on(root);
+    let mut enabled: Vec<LanguageId> = [LanguageId::Python, LanguageId::TypeScript]
         .into_iter()
-        .filter(|language| detected.contains(language) || present.contains(language))
+        .filter(|language| {
+            detected.contains(language)
+                || present.contains(language)
+                || (*language == LanguageId::Python && nested_python)
+        })
         .collect();
-    if enabled.is_empty() {
-        vec![LanguageId::Rust]
-    } else {
-        enabled
+    // A crate deeper than the shallow markers read (`services/x/core/`) is
+    // still analyzed with no config file, so the list keeps it (#22083).
+    if enabled.is_empty() || crate::analysis::workspace_has_rust_source(root) {
+        enabled.insert(0, LanguageId::Rust);
     }
+    enabled
 }
 
 /// Directory entries the [`init_census_preview_languages`] walk may visit.

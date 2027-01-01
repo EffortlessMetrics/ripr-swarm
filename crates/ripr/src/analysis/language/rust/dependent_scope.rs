@@ -787,14 +787,12 @@ pub(super) fn admit_dependents(
                     // The routing probe parses the file, so it runs here on
                     // the worker beside the token scan, not on the serial
                     // fold below.
-                    let withheld = (!admit).then(|| {
-                        (
-                            FileTokens::scan(bytes),
-                            crate::analysis::workspace::withheld_source_disables_crate_root_routing(
-                                file, bytes,
-                            ),
-                        )
-                    });
+                    let withheld = (!admit)
+                        .then(|| crate::analysis::workspace::unparsed_source_may_mount(bytes))
+                        // #23182: a file that does not parse may bind any macro
+                        // for its own crate, which only the index can name.
+                        .filter(|may_mount| core_only || *may_mount != Some(false))
+                        .map(|may_mount| (FileTokens::scan(bytes), may_mount == Some(true)));
                     Ok((composed, withheld))
                 })
             })

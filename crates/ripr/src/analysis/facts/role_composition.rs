@@ -115,6 +115,7 @@ impl Context {
 /// ordered, so grants and provenance are byte-identical across runs.
 pub(super) fn compose_index_source_roles(index: &mut RustIndex, workspace_root: &Path) {
     index.workspace_root = Some(workspace_root.to_path_buf());
+    index.relative_imports_memo = Default::default();
     let mut execution_parents = BTreeMap::new();
     let mut unresolved_declaration = false;
     let module_edges = resolved_module_edges(

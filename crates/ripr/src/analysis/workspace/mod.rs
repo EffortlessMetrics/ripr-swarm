@@ -23,7 +23,7 @@ mod source_role;
 
 pub(crate) use assertion_dependency::{
     AnyhowIdentity, JsonRootEligibilityMemo, MetadataProbeFailure, ProviderPass,
-    config_snapshot_identity, locked_audited_version,
+    config_snapshot_identity, locked_audited_version, locked_audited_versions,
 };
 #[cfg(test)]
 pub(crate) use assertion_dependency::{
@@ -81,7 +81,7 @@ pub(crate) use discover::{
 };
 pub(crate) use module_graph::{keep_module_tree_scans, stored_module_tree_edges};
 pub(crate) use named_dependent_scope::{
-    composes_modules, withheld_source_disables_crate_root_routing,
+    composes_modules, unparsed_file_may_mount, unparsed_source_may_mount,
 };
 #[cfg(test)]
 pub(crate) use project_root::resolve_workspace_root;
