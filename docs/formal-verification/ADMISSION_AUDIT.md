@@ -132,11 +132,12 @@ placeholders, not authenticated source commitments. The smoke harness manually
 selects five constructors; the example does not claim compile-time exhaustiveness
 or invent an unwind attribute absent from the source.
 
-`examples/admission-controls.json` retains twelve synthetic contradictory
-observations and one honest zero-observation control. Nine contradictions are
-rejected by the revised JSON Schema; the other three require relational/count
-checks. The Rust corpus test exercises all thirteen through the same auditor.
-No fixture is a native execution receipt.
+`examples/admission-controls.json` retains 24 synthetic contradictory
+observations and five consistent controls. The revised JSON Schema rejects 20
+of the contradictions; the other four require relational/count checks. The Rust
+corpus test exercises all 29 through the same auditor. It does not evaluate the
+JSON Schema, so each case's `schema_valid` value needs a schema validator to
+check. No fixture is a native execution receipt.
 
 ## Integration and maintenance
 

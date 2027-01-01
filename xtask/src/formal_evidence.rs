@@ -331,6 +331,19 @@ fn optional_digest(value: &Option<String>, field: &str) -> AuditResult<()> {
     }
 }
 
+/// The assumption commitment is compared byte for byte with the recomputed
+/// lowercase digest, so only that spelling is admitted on any row. This matches
+/// the run schema's pattern for the field.
+fn optional_assumptions_digest(value: &Option<String>) -> AuditResult<()> {
+    optional_digest(value, "assumptions_digest")?;
+    require(
+        !value
+            .as_deref()
+            .is_some_and(|value| value.bytes().any(|b| b.is_ascii_uppercase())),
+        "assumptions_digest: expected lowercase hex digits",
+    )
+}
+
 fn git_object(value: &str, field: &str) -> AuditResult<()> {
     require(
         matches!(value.len(), 40 | 64) && value.bytes().all(|b| b.is_ascii_hexdigit()),
@@ -429,7 +442,7 @@ fn validate_row(row: &Row, claim: &Claim, run: &Run) -> AuditResult<()> {
     strings(&row.non_claims, "result non_claims", true)?;
     digest(&row.source_digest, "result source_digest")?;
     digest(&row.bounds_digest, "result bounds_digest")?;
-    optional_digest(&row.assumptions_digest, "assumptions_digest")?;
+    optional_assumptions_digest(&row.assumptions_digest)?;
     optional_digest(&row.raw_block_digest, "raw_block_digest")?;
     let counted = row
         .covers
@@ -1404,6 +1417,47 @@ mod tests {
             .reasons
             .push("observed synthetic counterexample".to_string());
         audit(&[claim], Some(&run))?;
+        Ok(())
+    }
+
+    #[test]
+    fn uppercase_assumption_commitment_rejects_in_both_contracts() -> AuditResult<()> {
+        let (claim, mut run) = fixtures()?;
+        let exact = assumptions_digest(&claim.assumptions)?;
+        let uppercase = format!(
+            "sha256:{}",
+            exact.trim_start_matches("sha256:").to_ascii_uppercase()
+        );
+        assert_ne!(exact, uppercase);
+        audit(std::slice::from_ref(&claim), Some(&run))?;
+        row(&mut run)?.assumptions_digest = Some(uppercase);
+        // A row that makes no established or failed claim is not compared with
+        // the claim array, so the spelling rule has to hold on its own.
+        for status in [Status::Established, Status::NotEstablished] {
+            row(&mut run)?.status = status;
+            let refusal = rejection(audit(std::slice::from_ref(&claim), Some(&run)))?;
+            assert!(refusal.contains("lowercase"), "{refusal}");
+        }
+        row(&mut run)?.assumptions_digest = Some(exact);
+        audit(&[claim], Some(&run))?;
+
+        let schema: serde_json::Value = parse_json(include_bytes!(
+            "../../docs/formal-verification/schema/native-proof-run-v1.schema.json"
+        ))?;
+        let mut pending = vec![&schema];
+        let mut patterns = Vec::new();
+        while let Some(node) = pending.pop() {
+            if let Some(field) = node.pointer("/properties/assumptions_digest") {
+                let typed = field.get("anyOf").and_then(|any| any.get(0)).unwrap_or(field);
+                patterns.extend(typed.get("pattern").and_then(|value| value.as_str()));
+            }
+            match node {
+                serde_json::Value::Array(items) => pending.extend(items),
+                serde_json::Value::Object(map) => pending.extend(map.values()),
+                _ => {}
+            }
+        }
+        assert_eq!(patterns, ["^sha256:[0-9a-f]{64}$"; 3]);
         Ok(())
     }
 

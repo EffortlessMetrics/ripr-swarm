@@ -2,6 +2,7 @@
 id = "RIPR-SPEC-0371"
 code = ["xtask/src/formal_evidence.rs"]
 tests = [
+  "xtask/src/formal_evidence.rs::tests::uppercase_assumption_commitment_rejects_in_both_contracts",
   "xtask/src/formal_evidence.rs::tests::observed_assumptions_are_exact_and_empty_set_is_committed",
   "xtask/src/formal_evidence.rs::tests::every_critical_provider_needs_reachability_obligations",
   "xtask/src/formal_evidence.rs::tests::consistent_documents_never_become_native_assurance",
