@@ -2927,6 +2927,19 @@ fn classify_change_for_owner_inner<'a>(
                         &focus,
                     )
                 })
+                .or_else(|| {
+                    // #23715: a changed condition on a loop element that
+                    // decides every observed element as it did before.
+                    loop_entry::python_in_loop_condition_same_answer_gap(
+                        owner,
+                        source,
+                        line,
+                        old_line_text,
+                        related_candidates,
+                        &focus,
+                        all_tests,
+                    )
+                })
             })
             })
             .flatten();
@@ -4052,6 +4065,18 @@ fn classify_change_for_owner_inner<'a>(
         // changed line never executes under an observed input and the oracle
         // cannot discriminate a line it never runs (#7392).
         guarded_arm_downgraded = true;
+        let loop_condition_gap = gap
+            .reason
+            .starts_with(super::loop_entry::LOOP_CONDITION_REASON);
+        // A named element reads as code; the fallback is prose.
+        let loop_check = if gap
+            .discriminator
+            .starts_with(super::loop_entry::LOOP_CONDITION_NO_ELEMENT)
+        {
+            gap.discriminator.clone()
+        } else {
+            format!("`{}`", gap.discriminator)
+        };
         let message = if gap.passage_not_established() {
             format!(
                 "A strong Python oracle reaches `{}`, but {}; whether any observed input runs the changed line is not established (observation_unverified).",
@@ -4081,6 +4106,13 @@ fn classify_change_for_owner_inner<'a>(
                 "A strong Python oracle reaches `{}`, but {} (observation_unverified). Add a test input that satisfies the added condition.",
                 owner.name, gap.reason,
             )
+        } else if loop_condition_gap {
+            // The changed header runs for every element; what no element
+            // does is get another answer from it than before.
+            format!(
+                "A strong Python oracle reaches `{}`, but {}, so the loop takes the same path as before the change (observation_unverified). Add a test input that has {}.",
+                owner.name, gap.reason, loop_check,
+            )
         } else {
             format!(
                 "A strong Python oracle reaches `{}`, but static evidence does not place a related test input inside the guarding arm `{}`; every observed input leaves the changed line unexecuted (observation_unverified). Add a test input that satisfies the guarding condition.",
@@ -4090,6 +4122,12 @@ fn classify_change_for_owner_inner<'a>(
         // A route static evidence does not read may run the line, so the
         // plain "add an input" advice gives way to checking that test first.
         let message = match other_route.as_ref() {
+            Some(route) if loop_condition_gap => {
+                format!(
+                    "A strong Python oracle reaches `{}`, but {}. Also, {route}, and static evidence does not read the inputs passed that way (observation_unverified). Check whether that test already has {loop_check} before adding one.",
+                    owner.name, gap.reason,
+                )
+            }
             Some(route)
                 if !gap.passage_not_established()
                     && !gap.chained_receiver
@@ -4607,6 +4645,17 @@ fn classify_change_for_owner_inner<'a>(
             })
         {
             "Related tests reach the added condition, but no strong related test call makes it true, so only one of its outcomes is observed.".to_string()
+        } else if guarded_arm_downgraded
+            && guarded_arm_gap.as_ref().is_some_and(|gap| {
+                gap.reason
+                    .starts_with(super::loop_entry::LOOP_CONDITION_REASON)
+            })
+        {
+            if other_route.is_some() {
+                "Related tests reach the changed condition, but every element a direct strong related test call passes gets the same answer from it as before the change; another test may pass elements that are not read.".to_string()
+            } else {
+                "Related tests reach the changed condition, but every element a strong related test call passes gets the same answer from it as before the change, so the loop takes the same path.".to_string()
+            }
         } else if guarded_arm_downgraded
             && guarded_arm_gap
                 .as_ref()

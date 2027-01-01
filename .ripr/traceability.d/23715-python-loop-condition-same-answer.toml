@@ -1,0 +1,18 @@
+# RIPR-SPEC-0260: a changed loop condition that decides every observed element alike (#23715).
+[[extend]]
+id = "RIPR-SPEC-0260"
+code = [
+  "crates/ripr/src/analysis/language/python/loop_entry.rs",
+]
+tests = [
+  "crates/ripr/src/analysis/language/python/loop_entry_tests.rs::a_loop_condition_that_decides_every_observed_element_alike_does_not_credit",
+  "crates/ripr/src/analysis/language/python/loop_entry_tests.rs::a_loop_condition_that_decides_an_observed_element_differently_keeps_credit",
+  "crates/ripr/src/analysis/language/python/loop_entry_tests.rs::a_loop_condition_the_reader_cannot_compare_keeps_credit",
+  "crates/ripr/src/analysis/language/python/loop_entry_tests.rs::a_loop_condition_with_an_owner_use_no_row_holds_keeps_credit",
+  "crates/ripr/src/analysis/language/python/loop_entry_tests.rs::a_loop_condition_under_a_parametrized_call_keeps_credit",
+]
+fixtures = [
+  "fixtures/python_loop_condition_same_answer_weakly_exposed",
+  "fixtures/python_loop_condition_deciding_element_control",
+  "fixtures/python_loop_condition_decorated_owner_control",
+]
