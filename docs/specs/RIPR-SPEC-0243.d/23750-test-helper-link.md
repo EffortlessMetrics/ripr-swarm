@@ -7,7 +7,7 @@ does not name the changed function is related to it as `test_helper_call` when
   one declarator and an arrow whose body is an expression, not a block, and
   which is not `async`;
 - the whole file uses the name `h` only as that declaration and as direct calls
-  `h(..)`, so nothing rebinds, shadows, compares, passes on or replaces it;
+  `h(..)` or `h<T>(..)`, so nothing rebinds, shadows, compares, passes on or replaces it;
 - the expression calls the changed function by the local name of an import of
   its module (`useCounter(..)`), that import is not a namespace import, and no
   parameter of the helper has that name;

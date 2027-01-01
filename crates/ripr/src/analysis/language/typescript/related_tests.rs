@@ -9010,14 +9010,19 @@ fn test_helper_references_owner(
     helpers.iter().any(|name| contains_bare_call(&body, name))
 }
 
-/// `name(` as a bare call: no identifier character, `.` or `#` before it.
+/// `name(` or `name<T>(` as a bare call: no identifier character, `.` or `#`
+/// before it.
 fn contains_bare_call(text: &str, name: &str) -> bool {
     text.match_indices(name).any(|(at, _)| {
         !text[..at]
             .chars()
             .next_back()
             .is_some_and(|c| is_javascript_identifier_char(c) || matches!(c, '.' | '#'))
-            && text[at + name.len()..].starts_with('(')
+            && text.get(at + name.len()..).is_some_and(|rest| {
+                rest.starts_with('(')
+                    || super::tests_extract::after_type_arguments(rest)
+                        .is_some_and(|rest| rest.starts_with('('))
+            })
     })
 }
 

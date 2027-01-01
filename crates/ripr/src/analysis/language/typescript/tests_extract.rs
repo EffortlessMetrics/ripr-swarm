@@ -3211,6 +3211,30 @@ fn identity_helpers(statements: &[Statement<'_>], code: &str) -> Vec<String> {
         .collect()
 }
 
+/// What follows the type arguments `rest` starts with (`<T, U>(..)` gives
+/// `(..)`), for a call such as `setUp<Row>(1)`. The `<` stands right after
+/// the name, and the arguments hold no `;`, so `h < 2` is no call.
+pub(super) fn after_type_arguments(rest: &str) -> Option<&str> {
+    let mut depth = 0usize;
+    for (at, ch) in rest.char_indices() {
+        match ch {
+            '<' => depth += 1,
+            // `=>` of a function type.
+            '>' if rest[..at].ends_with('=') => {}
+            '>' => {
+                depth = depth.checked_sub(1)?;
+                if depth == 0 {
+                    return rest.get(at + 1..);
+                }
+            }
+            ';' => return None,
+            _ if depth == 0 => return None,
+            _ => {}
+        }
+    }
+    None
+}
+
 /// Top-level `const h = (params) => expression;` helpers (#23750), each with
 /// the masked text of its parameters and of its expression. A helper counts
 /// only when the whole file uses its name as that declaration and as direct
@@ -3251,7 +3275,17 @@ fn expression_helpers(statements: &[Statement<'_>], code: &str) -> Vec<(String, 
             let name = id.name.to_string();
             let declared_at = id.span.start as usize;
             word_occurrences(code, &name)
-                .all(|at| at == declared_at || is_direct_call(code, at, &name))
+                .all(|at| {
+                    at == declared_at
+                        || is_direct_call(code, at, &name)
+                        || code
+                            .get(at + name.len()..)
+                            .and_then(after_type_arguments)
+                            .is_some_and(|rest| {
+                                rest.starts_with('(')
+                                    && !code[..at].trim_end().ends_with(['.', '#'])
+                            })
+                })
                 .then_some(())?;
             Some((name, text(arrow.params.span)?, text(body.span)?))
         })
