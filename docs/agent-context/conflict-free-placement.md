@@ -32,8 +32,10 @@ GitHub's server-side merge ignores `.gitattributes` merge drivers, so
   an addendum file (see the table below), not in the rule's own sentence.
   Extending the sentence re-wraps the paragraph, and every other pull request
   that edits that paragraph then conflicts on all of its lines. A change that
-  replaces a rule, and every acceptance example, still edits the spec; give a
-  new rule its own paragraph or subsection there.
+  replaces or removes a rule, or touches an acceptance example, still edits the
+  spec. A new rule of an existing spec gets its own paragraph or subsection
+  there; a new behaviour contract with its own acceptance examples is a new
+  spec ([format](../SPEC_FORMAT.md#addenda)).
 - Before adding a parameter to a function that many open pull requests call
   or extend, look for the argument struct it already takes and add a field
   there. Each pull request that appends a positional argument to the same
