@@ -5,7 +5,8 @@ It records the current authoritative owners, dependency order, qualification
 boundary, and remaining work. It is not a second claim registry and it does not
 turn a passing verifier process into assurance.
 
-Last reconciled against `main` and the live pull requests on 2026-12-26.
+Last reconciled against `main` and the live pull requests on 2026-12-26; rows 8
+and 11 again on 2027-01-01.
 
 ## Status vocabulary
 
@@ -64,10 +65,10 @@ State and source ancestry were read from the pull requests on 2026-12-26;
 | 5 | PR #14549 | DRAFT; conflicts with `main` | Contains #14478 | Land the versioned native-execution declaration and exact provider/profile/tool/configuration contract. |
 | 6 | PR #14551 and PR #14575 | DRAFT stack; each conflicts with `main` | #14551 contains #14549; #14575 contains #14551 | Land one native Kani result interpreter with unambiguous result-block attribution, exact cover admission, and schema-valid machine output. Do not retain two parser authorities. |
 | 7 | PR #14577 | DRAFT; conflicts with `main` | Targets the #14575 branch but does not contain its current head | Land passive source-input closure with exact file-set equality, duplicate rejection, supported include discovery, and fail-closed handling of unsupported nested input forms. |
-| 8 | PR #14588, PR #14597 and PR #14625 | DRAFT; each merges with `main` | No other row; each targets `main` | Land command-error, selector-domain and terminal-escape proof repairs so enum/domain drift is a compile-time or explicit coverage failure rather than a silent reduction of the proof domain. |
+| 8 | PR #14588, PR #22685 (replaced #14597) and PR #14625 | LANDED | No other row; each targets `main` | Land command-error, selector-domain and terminal-escape proof repairs so enum/domain drift is a compile-time or explicit coverage failure rather than a silent reduction of the proof domain. |
 | 9 | #14473 integration | NOT YET AUTHORITATIVE | - | Join the landed observation producer, live capture, declaration, source/configuration commitments, registry identity, parser result, required covers, and negative-control state into a local result. Replayed or supplied evidence alone must leave claims `NOT_ESTABLISHED`. |
 | 10 | #6452, #6456, #5224 | NOT IMPLEMENTED | - | Compare base/head verification authority and preserve applicable base protection until a typed replacement or retirement is accepted. |
-| 11 | #14474 / #12904 | DEFERRED; the #14474 planner is Draft #14542 (row 3), and PR #13955 (always-reported Kani Result context, #12904) is open | - | Add conservative affected-critical selection and advisory CI; required-check admission is a separate measured decision after authority-transition protection. |
+| 11 | #14474 / #12904 | DEFERRED; the #14474 planner is Draft #14542 (row 3), and PR #13955 (always-reported Kani Result context, #12904) was closed unmerged on 2027-01-01 because the label trigger it used is retired (#12973); its head `e850f909de` is the reference for a `merge_group` version | - | Add conservative affected-critical selection and advisory CI; required-check admission is a separate measured decision after authority-transition protection. |
 
 ## Qualified composition checkpoint
 

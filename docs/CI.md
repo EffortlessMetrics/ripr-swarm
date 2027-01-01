@@ -474,8 +474,9 @@ retired subscribers cannot be replaced with job guards that still allocate runs.
 
 The source retirement under #4842 removes 41 automatic event roots from 28
 workflow files. Auxiliary PR subscriptions and duplicate auxiliary main-push
-builds are gone. Callable qualification leaves remain available to the existing
-#8082 owner; explicit manual proof and separately purposed security, corpus and
+builds are gone. Callable qualification leaves remain available to the routed
+caller on `main` (PR #8082, the staged caller draft, was closed unmerged on
+2027-01-01; its landed slices stay); explicit manual proof and separately purposed security, corpus and
 maintenance schedules retain their declared scope. #14500 retires main product
 replay and makes the sentinel a native-proof observer. The protected-base
 generation selects cheap H admission, with full G qualification retained;
@@ -491,7 +492,7 @@ Native activation remains incomplete; these event edges are bootstrap debt:
 
 Do not convert the protected PR result into a cheap success while a direct merge
 could consume it. #4834/#4838 own the reviewed source/settings delta, readback and
-rollback. Preserve #8082's caller implementation; do not create a parallel
+rollback. Keep the caller implementation on `main`; do not create a parallel
 controller. The existing label route remains the bounded bootstrap interface
 until its replacement is qualified. After verified activation, admission is
 conditional authorization to land, actual G is qualified once, and the owning
