@@ -4579,8 +4579,9 @@ fn tracked_change_detector_detects_tracked_edit() -> std::io::Result<()> {
 
 /// #19023: one probe says whether the tracked files on disk are the content
 /// of a named commit. An uncommitted edit (unstaged or staged) and a checkout
-/// of another commit both differ; an untracked file and a restored edit do
-/// not; a revision that is not a resolved id is never read as a match.
+/// of another commit both differ; a restored edit and an untracked file no
+/// language adapter reads do not; an untracked source file is named
+/// (#20354); a revision that is not a resolved id is never read as a match.
 #[test]
 fn worktree_commit_match_tells_the_head_commit_from_every_other_tracked_state()
 -> std::io::Result<()> {
@@ -4603,7 +4604,37 @@ fn worktree_commit_match_tells_the_head_commit_from_every_other_tracked_state()
     // The checkout is at `second`, so it is not the content of `first`.
     assert_eq!(probe(&first), WorktreeCommitMatch::Differs);
 
+    // #20354: an untracked source file is evidence the commit does not hold.
+    // A file no language adapter reads is not.
+    fs::write(dir.join("scratch.txt"), "scratch\n")?;
+    assert_eq!(probe(&second), WorktreeCommitMatch::Matches);
     fs::write(dir.join("scratch.rs"), "fn scratch() {}\n")?;
+    assert_eq!(
+        probe(&second),
+        WorktreeCommitMatch::UntrackedEvidence {
+            files: vec!["scratch.rs".to_string()],
+            total: 1
+        }
+    );
+    // A tracked difference is reported first, whatever is untracked.
+    assert_eq!(probe(&first), WorktreeCommitMatch::Differs);
+    fs::create_dir_all(dir.join("target/debug"))?;
+    fs::write(dir.join("target/debug/built.rs"), "fn built() {}\n")?;
+    for extra in ["a.rs", "b.rs", "c.py", "d.ts", "e.rs"] {
+        fs::write(dir.join(extra), "\n")?;
+    }
+    assert_eq!(
+        probe(&second),
+        WorktreeCommitMatch::UntrackedEvidence {
+            files: ["a.rs", "b.rs", "c.py", "d.ts", "e.rs"]
+                .map(str::to_string)
+                .to_vec(),
+            total: 6
+        }
+    );
+    for extra in ["a.rs", "b.rs", "c.py", "d.ts", "e.rs", "scratch.rs"] {
+        fs::remove_file(dir.join(extra))?;
+    }
     assert_eq!(probe(&second), WorktreeCommitMatch::Matches);
 
     fs::write(dir.join("README"), "edited\n")?;

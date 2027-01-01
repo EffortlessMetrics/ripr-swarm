@@ -586,3 +586,96 @@ fn calibrated_gate_blocks_when_the_guidance_was_not_read_from_the_head_commit() 
     );
     Ok(())
 }
+
+/// One `gate check` on the fixture: exit code, stderr, and the decision.
+fn gate_check(root: &Path) -> Result<(Option<i32>, String, Value), String> {
+    let output = run(
+        root,
+        &[
+            "gate",
+            "check",
+            "--base",
+            "HEAD~1",
+            "--mode",
+            "acknowledgeable",
+        ],
+    )?;
+    Ok((
+        output.status.code(),
+        String::from_utf8_lossy(&output.stderr).into_owned(),
+        read_json(&root.join(GATE_JSON))?,
+    ))
+}
+
+/// #20354: a source file Git does not track is read as evidence like any
+/// other file on disk, so a tree that holds one is not the head commit even
+/// when every tracked file matches. Before, the comparison looked at tracked
+/// files only and an untracked test could turn a blocked commit into `pass`
+/// with no warning. A gitignored source file is read the same way. A file no
+/// language adapter reads (notes, data) changes nothing.
+#[test]
+fn an_untracked_source_file_is_not_the_head_commit() -> Result<(), String> {
+    let fixture = build_changed_repo("untracked-source")?;
+    let root = &fixture.0;
+    let says_differs = |decision: &Value| {
+        strings(decision, "/warnings")
+            .iter()
+            .any(|warning| warning.starts_with(DIFFERS))
+    };
+
+    let (control_exit, control_stderr, control) = gate_check(root)?;
+    require(
+        control_exit == Some(3) && !says_differs(&control) && !control_stderr.contains(DIFFERS),
+        || format!("control: exit {control_exit:?}\n{control_stderr}\n{control:#}"),
+    )?;
+
+    std::fs::write(root.join("NOTES.md"), "scratch notes\n")
+        .map_err(|error| format!("write NOTES.md: {error}"))?;
+    std::fs::write(root.join("data.json"), "{}\n")
+        .map_err(|error| format!("write data.json: {error}"))?;
+    let (exit, stderr, decision) = gate_check(root)?;
+    require(
+        exit == Some(3) && !says_differs(&decision) && !stderr.contains(DIFFERS),
+        || format!("untracked notes and data: exit {exit:?}\n{stderr}\n{decision:#}"),
+    )?;
+
+    let extra = "#[test]\nfn extra() {\n    assert_eq!(1 + 1, 2);\n}\n";
+    std::fs::write(root.join("tests/extra.rs"), extra)
+        .map_err(|error| format!("write tests/extra.rs: {error}"))?;
+    let (exit, stderr, decision) = gate_check(root)?;
+    require(
+        says_differs(&decision)
+            && decision["status"] != "pass"
+            && stderr.contains("untracked files")
+            && stderr.contains("`tests/extra.rs`"),
+        || format!("untracked test: exit {exit:?}\n{stderr}\n{decision:#}"),
+    )?;
+    let comments = read_json(&root.join(COMMENTS_JSON))?;
+    require(
+        receipt_categories(&comments).contains(&DIFFERS.to_string())
+            && comments["run_receipt"]["reusable_cache_identity"].is_null(),
+        || format!("receipt: {:#}", comments["run_receipt"]),
+    )?;
+
+    // The same file, gitignored: discovery does not apply `.gitignore`.
+    std::fs::remove_file(root.join("tests/extra.rs"))
+        .map_err(|error| format!("remove tests/extra.rs: {error}"))?;
+    std::fs::write(root.join(".gitignore"), "target/\nlocal/\n")
+        .map_err(|error| format!("write .gitignore: {error}"))?;
+    fixture_git_ok(root, &["add", ".gitignore"]).map_err(|error| format!("git add: {error}"))?;
+    commit(root, "ignore local")?;
+    let (exit, stderr, decision) = gate_check(root)?;
+    require(
+        !says_differs(&decision) && !stderr.contains(DIFFERS),
+        || format!("clean tree after the ignore commit: exit {exit:?}\n{stderr}\n{decision:#}"),
+    )?;
+    std::fs::create_dir_all(root.join("local"))
+        .map_err(|error| format!("create local: {error}"))?;
+    std::fs::write(root.join("local/extra.rs"), extra)
+        .map_err(|error| format!("write local/extra.rs: {error}"))?;
+    let (exit, stderr, decision) = gate_check(root)?;
+    require(
+        says_differs(&decision) && stderr.contains("`local/extra.rs`"),
+        || format!("gitignored source: exit {exit:?}\n{stderr}\n{decision:#}"),
+    )
+}

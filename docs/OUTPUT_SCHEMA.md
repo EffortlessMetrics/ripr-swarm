@@ -12291,7 +12291,8 @@ Field contract:
   `stale`; regenerate the guidance with the current ripr build. `run_receipt.reusable_cache_identity` is a string only when the
   tracked files the run read are the `head_sha` commit; otherwise it is `null`
   and the receipt carries a `worktree_differs_from_head` (uncommitted tracked
-  edit, or a checkout of another commit) or `worktree_head_unverified`
+  edit, a checkout of another commit, or an untracked or gitignored source
+  file beside a matching tree, #20354) or `worktree_head_unverified`
   limitation and a non-claim, and a `warnings` entry says the guidance is not
   bound to that commit (#19023). When the name given as `--base` or `--head` is
   both a tag and a branch at different commits, a `warnings` entry starting with

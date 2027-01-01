@@ -3717,6 +3717,11 @@ pub fn probe_working_tree_tracked_changes_within(
 pub(crate) enum WorktreeCommitMatch {
     /// Every tracked path under `root` has the commit's content.
     Matches,
+    /// Every tracked path has the commit's content, but the tree also holds
+    /// untracked or gitignored source files that no commit holds and that the
+    /// analysis reads as evidence (#20354). Sorted, at most
+    /// [`UNTRACKED_EVIDENCE_FILES_NAMED`] paths, then the total count.
+    UntrackedEvidence { files: Vec<String>, total: usize },
     /// At least one tracked path differs: an uncommitted edit, staged or not,
     /// or a checkout of some other commit.
     Differs,
@@ -3729,8 +3734,10 @@ pub(crate) enum WorktreeCommitMatch {
 /// A command that takes its diff from commits but reads evidence from files
 /// on disk uses this to say when the two are not the same subject. One
 /// `git diff --quiet <commit> -- .` answers for both an uncommitted tracked
-/// edit and a checkout that is not at `commit`. Untracked files are not
-/// compared, as in [`working_tree_has_tracked_changes`]. `commit` must be a
+/// edit and a checkout that is not at `commit`. When the tracked files match,
+/// a second call lists untracked and gitignored source files: each is
+/// evidence the commit does not hold, so the tree is not that commit either
+/// (#20354). `commit` must be a
 /// resolved object id; anything else is `Unverified` without spawning git, so
 /// an unresolved revision can never be read as an option or as a match.
 ///
@@ -3777,7 +3784,7 @@ pub(crate) fn worktree_tracked_content_matches_commit(
     );
     match result {
         Ok(out) => match out.status.code() {
-            Some(0) => WorktreeCommitMatch::Matches,
+            Some(0) => untracked_evidence_files(root, deadline),
             // `--quiet` prints nothing for a real difference. Outside a
             // repository git falls back to its no-index mode and also exits
             // 1, with an error on stderr; that is not an answer.
@@ -3797,6 +3804,51 @@ pub(crate) fn worktree_tracked_content_matches_commit(
             WorktreeCommitMatch::Unverified(format!("the comparison ran out of time: {err}"))
         }
         Err(err) => WorktreeCommitMatch::Unverified(format!("git could not be run: {err}")),
+    }
+}
+
+/// How many untracked paths [`WorktreeCommitMatch::UntrackedEvidence`] names.
+pub(crate) const UNTRACKED_EVIDENCE_FILES_NAMED: usize = 5;
+
+/// The second half of [`worktree_tracked_content_matches_commit`]: tracked
+/// content matches, so ask for the local source files no commit holds. The
+/// list is the one the committed-history read already discloses
+/// ([`untracked_and_ignored_routed_paths`]): untracked files a language
+/// adapter routes, and gitignored ones, because discovery does not apply
+/// `.gitignore`. Installed dependencies and build output are not on it, and
+/// neither are notes, logs or data. A listing that did not answer is
+/// `Unverified`, never a match.
+///
+/// [`untracked_and_ignored_routed_paths`]: crate::analysis::committed_source::untracked_and_ignored_routed_paths
+fn untracked_evidence_files(root: &Path, deadline: Option<Duration>) -> WorktreeCommitMatch {
+    let listed = crate::analysis::committed_source::untracked_and_ignored_routed_paths(
+        root,
+        Some(deadline.map_or(WORKING_TREE_PROBE_DEADLINE, |left| {
+            left.min(WORKING_TREE_PROBE_DEADLINE)
+        })),
+    );
+    match listed {
+        Ok((untracked, ignored)) => {
+            // Only what the workspace walk would read: a routed source file
+            // outside the directories the walk never enters.
+            let mut files: Vec<String> = untracked
+                .into_iter()
+                .chain(ignored)
+                .filter(|path| crate::analysis::language::route(Path::new(path)).is_some())
+                .filter(|path| !crate::analysis::workspace::path_enters_ignored_dir(path))
+                .collect();
+            if files.is_empty() {
+                return WorktreeCommitMatch::Matches;
+            }
+            files.sort();
+            files.dedup();
+            let total = files.len();
+            files.truncate(UNTRACKED_EVIDENCE_FILES_NAMED);
+            WorktreeCommitMatch::UntrackedEvidence { files, total }
+        }
+        Err(err) => WorktreeCommitMatch::Unverified(format!(
+            "the untracked files could not be listed: {err}"
+        )),
     }
 }
 

@@ -132,7 +132,7 @@ impl HeadUnbound {
     /// One warning sentence for a report that still records `head`.
     pub(crate) fn warning(self, head: &str) -> String {
         format!(
-            "{}: the PR guidance was made from a working tree that {} head `{head}`; the evidence was read from those files, so it does not describe that commit. Check out that commit with no uncommitted changes to tracked files and rerun review-comments.",
+            "{}: the PR guidance was made from a working tree that {} head `{head}`; the evidence was read from those files, so it does not describe that commit. Check out that commit with no uncommitted changes to tracked files and no untracked source files, then rerun review-comments.",
             self.category(),
             self.relation()
         )
