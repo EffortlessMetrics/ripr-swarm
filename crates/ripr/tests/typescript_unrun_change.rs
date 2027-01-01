@@ -388,6 +388,95 @@ fn a_branch_no_assertion_enters_earns_no_exact_credit() -> Result<(), String> {
     )
 }
 
+/// `guard` with its fall-through edited into a `TypeError`: only `guard("c")`
+/// stays out of it.
+const THROWS_PAST_C: &str = "export function guard(id: string) {\n  if (id === \"c\") {\n    return id;\n  }\n  <<return id;||return (null as any).x;>>\n}\n";
+const PLAIN_F: &str = "export function f(a: number) {\n  let n = 0;\n  if (a > 0) n = 1;\n  else\n<<    n = 2;\n||>>  return n;\n}\n";
+
+fn guard_tests(body: &str) -> String {
+    format!(
+        "import {{ beforeEach, it, expect }} from \"vitest\";\nimport {{ guard }} from \"./m\";\n{body}\n"
+    )
+}
+
+/// A call whose result nothing reads still runs, and fails its test when the
+/// edit makes it throw.
+#[test]
+fn a_call_the_reading_does_not_run_keeps_the_credit() -> Result<(), String> {
+    let beside = "it(\"b\", () => { expect(guard(\"c\")).toBe(\"c\"); });";
+    let case = |name, source: String, extra: &str| {
+        let test = guard_tests(&format!("{beside}\n{extra}"));
+        (name, source, test, 5)
+    };
+    let plain = THROWS_PAST_C.to_string();
+    assert_class(
+        &[
+            case("a hook", plain.clone(), "beforeEach(() => guard(\"b\"));"),
+            case(
+                "an unread const",
+                plain.clone(),
+                "it(\"n\", () => { const r = guard(\"b\"); expect(guard(\"c\")).toBe(\"c\"); });",
+            ),
+            case("a module const", plain.clone(), "const r = guard(\"b\");"),
+            case(
+                "a statement",
+                plain.clone(),
+                "it(\"n\", () => { guard(\"b\"); expect(guard(\"c\")).toBe(\"c\"); });",
+            ),
+            case(
+                "a const of the owner's file",
+                format!("{plain}export const c = guard(\"b\");\n"),
+                "",
+            ),
+        ],
+        "exposed",
+    )
+}
+
+/// The body of a brace-less `else` leaves its place to the `return`.
+#[test]
+fn a_brace_less_body_that_goes_keeps_the_credit() -> Result<(), String> {
+    assert_class(
+        &[(
+            "else",
+            PLAIN_F.to_string(),
+            expects("f", "expect(f(1)).toBe(1);"),
+            5,
+        )],
+        "exposed",
+    )
+}
+
+/// A header or parameter line runs without a statement of its own. Other rules
+/// give these their class.
+#[test]
+fn a_header_line_is_not_a_line_that_never_runs() -> Result<(), String> {
+    let call = expects("diff", "expect(diff(5, 2)).toBe(3);");
+    assert_class(
+        &[
+            (
+                "declaration",
+                "export function diff(<<a: number, b: number||b: number, a: number>>) {\n  return a - b;\n}\n".to_string(),
+                call.clone(),
+                1,
+            ),
+            (
+                "arrow",
+                "export const diff = (<<a: number, b: number||b: number, a: number>>) => {\n  return a - b;\n};\n".to_string(),
+                call,
+                1,
+            ),
+            (
+                "destructured key",
+                "export function diff(\n  <<{ a }||{ b: a }>>: any,\n) {\n  return a;\n}\n".to_string(),
+                expects("diff", "expect(diff({ a: 1, b: 2 })).toBe(1);"),
+                2,
+            ),
+        ],
+        "weakly_exposed",
+    )
+}
+
 const BUILD: &str = "export function build(a: string) {\n  const result: string[] = [];\n  result.push(<<a||a + \"!\">>);\n  return result;\n}\n";
 
 fn rewritten(rewrite: &str) -> (&str, String, String, usize) {

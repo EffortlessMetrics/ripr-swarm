@@ -5383,8 +5383,12 @@ hold:
   assertions included: the reader calls the function that `toThrow` or
   `assert.throws` is given;
 - at least one of them calls the owner, and none runs the changed line;
-- the line opens a statement that is not a `var`, function, class or type
-  declaration, so nothing else in the owner can depend on it;
+- the line is one whole statement of a function body, block or `case`
+  clause inside the owner, not a `var`, function, class or type declaration,
+  so a header line or the body of a brace-less `if` or loop never counts;
+- each test file names the owner only inside the assertions that were run and
+  its imports, and the owner's file only inside its body and export lists, so
+  a hook, a bare call or an unread `const` keeps the verdict;
 - the limits on test files in the rule above hold.
 
 A `throw` ends the call that comes to it, so of two guards with the same

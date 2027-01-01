@@ -87,7 +87,9 @@ pub(super) fn ts_change_never_runs(
         },
         files,
     )?;
-    if !judged.settle(owner, &never.globals, sources, alias_map) {
+    if !judged.every_use_is_read(owner, sources, alias_map)
+        || !judged.settle(owner, &never.globals, sources, alias_map)
+    {
         return None;
     }
     const NAMED: usize = 4;

@@ -1559,8 +1559,8 @@ fn test_file_constants_keep_exposed_when_entered_or_unread() -> Result<(), Strin
     for (label, test) in cases {
         let finding = then_arm(label, &test)?;
         // Every other file here makes only calls that leave the arm closed, so
-        // its tests pass on both versions. The last two named are not read:
-        // an assertion assigns, or the file calls the owner at top level.
+        // its tests pass on both versions. Not read: an assertion assigns, or
+        // the file names the owner outside its assertions.
         let entered_or_unread = matches!(
             label,
             "const-enter"
@@ -1571,6 +1571,7 @@ fn test_file_constants_keep_exposed_when_entered_or_unread() -> Result<(), Strin
                 | "const-object-with-entry"
                 | "const-object-mutated"
                 | "const-second-statement"
+                | "const-arrow"
         );
         let expected = if entered_or_unread {
             ExposureClass::Exposed

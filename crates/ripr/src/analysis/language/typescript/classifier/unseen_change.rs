@@ -13,6 +13,7 @@ use super::{
     owner_mentions::{
         Read, another_test_may_run_owner, calls_only_the_owner, expected_moves_with_owner,
         identifier_offsets, other_names_of_owner, owner_call_left_unread,
+        owner_named_outside_reads,
     },
     ts_mask_literals_and_comments, ts_owner_call_names, unshadowed_owner_namespace_receivers,
 };
@@ -203,6 +204,7 @@ pub(super) fn observing_files(
                     .iter()
                     .map(|observed| (observed.text.clone(), observed.start))
                     .collect(),
+                receivers: file.receivers.clone(),
                 lines: named.lines,
             })
             .collect(),
@@ -217,6 +219,8 @@ struct JudgedFile {
     path: PathBuf,
     source: String,
     observed: Vec<(String, Option<u32>)>,
+    /// Names the owner's module is imported under as a whole.
+    receivers: Vec<String>,
     lines: Vec<usize>,
 }
 
@@ -249,6 +253,29 @@ impl JudgedFiles {
             && !sources.is_some_and(|sources| {
                 another_test_may_run_owner(owner, &judged, sources, alias_map)
             })
+    }
+
+    /// Whether every test file names the owner only in the places the reading
+    /// ran, imports aside. A bare call, an unread `const` or a hook runs the
+    /// owner too, and an error there fails its test.
+    pub(super) fn every_use_is_read(
+        &self,
+        owner: &TypeScriptOwner,
+        sources: Option<&HashMap<PathBuf, String>>,
+        alias_map: Option<&TsAliasMap>,
+    ) -> bool {
+        let judged: Vec<(&Path, Vec<Read<'_>>, &[String])> = self
+            .0
+            .iter()
+            .map(|file| {
+                let observed = file.observed.iter();
+                let observed = observed.map(|(text, start)| (text.as_str(), *start));
+                let reads = places(observed, &file.lines);
+                (file.path.as_path(), reads, file.receivers.as_slice())
+            })
+            .collect();
+        sources
+            .is_some_and(|sources| !owner_named_outside_reads(owner, &judged, sources, alias_map))
     }
 }
 
