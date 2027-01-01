@@ -227,6 +227,25 @@ bind:
   across lines (`for (` / `    num,` / `) in`) and bare continuation target
   lines ending in a comma. Still missed: an import line with a trailing
   comment (`from m import name  # note`).
+  A call argument followed by a comma is no destructuring target (#23254):
+  `value = lookup(word, table)` binds only `value`, so the guard below it is
+  still read against the call-time argument. A name followed by a comma is
+  let go only when the parentheses of a call opened on the same line hold it
+  (`lookup(word, key=1)`, `d[g(word, 1)] = 2`, `make()(word, 1)`), and only
+  in a source with no line that starts with `case`: a class pattern
+  (`case Point(x=word, y=1):`, over one line or several) captures inside what
+  reads as a call, and one line cannot tell the two apart. A source with a
+  carriage return that no line feed follows keeps the earlier reading too:
+  Python ends a line there and the line reader does not. Every other such
+  name still counts as rebound, because one line cannot tell a target from a
+  value: a display (`value = [word, 1]`, `value = {word: 1, "a": 2}`), a
+  list that began on an earlier line or goes on below (`first = (word,` /
+  `other) = pair`), a parenthesis after a keyword (`for(word, other) in ..`),
+  a name after `as`, a name behind an open string or a comment mark, and any
+  line with a triple quote. The rebinding check inside a loop body and the
+  builtin-name check of the arm reader see single lines only and keep the
+  earlier reading throughout. Still missed, as before: a target list split
+  over lines with no `=` on the name's line.
 - Equality follows Python semantics for scalar literals: `True == 1` and
   `False == 0` hold, and `2 == True` does not, so a bool call argument is
   not excluded by a numeric guard (or vice versa).
@@ -850,7 +869,14 @@ the loop is a closed literal sequence:
 - a list, tuple or set display of scalar literals, a string literal, or
   `range(<ints>)`;
 - `enumerate(<such a sequence>[, <int>])` under a two-name target, where the
-  first name takes the index from the start and the second the item.
+  first name takes the index from the start and the second the item;
+- a list, tuple or set display of rows under a tuple target
+  (`for word, expected in (("cats", "cat"), ("dogs", "dog")):`, #23254), where
+  each name takes its column. Every row must be a tuple or list display with
+  as many elements as the target has names and no starred element, and only
+  the column that is read has to hold literals. A row that is a name, a call
+  or a constant from elsewhere, a row of another length, a nested target,
+  and a non-literal in the read column leave the loop unread.
 
 The name must be stored exactly once in the whole test, by that loop target,
 and the call must sit inside the loop body; `range` and `enumerate` must be
@@ -942,6 +968,14 @@ text is display only and never feeds a decision:
   `python_guard_body_loop_input` (`weakly_exposed`) and
   `python_guard_body_loop_negative_input` (`exposed`) pin the verdict pair end
   to end.
+
+- `guard_activation::tests::rebinding_scan_leaves_call_arguments_on_assignment_lines_alone`
+  and
+  `test_local_literal_tests.rs::a_tuple_target_reads_its_column_of_literal_rows`
+  (#23254) cover the call-argument reading and the row reader; fixtures
+  `python_guard_call_argument_not_rebinding` and
+  `python_guard_loop_tuple_rows` (`weakly_exposed`) and their `_control`
+  twins, where a test passes the empty word (`exposed`), pin both end to end.
 
 - `analysis::language::python::guard_activation::earlier_exit_tests` (#20142)
   covers each exit form with an input that takes it and one that gets past
