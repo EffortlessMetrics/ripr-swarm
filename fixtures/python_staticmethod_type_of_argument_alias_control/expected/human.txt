@@ -37,7 +37,7 @@ Start here:
     leads to class `Version`, and `Version.bump_prerelease` calls a method named
     `_increment_prerelease` on some object. ripr cannot tell whether that object is an instance of
     `Version`, or whether that test would notice this change
-  Evidence: reach unknown · infection unknown · propagation unknown · observation no · assertion no
+  Evidence: reach unknown · infection unknown · propagation unknown · observation unknown · assertion unknown
     - reach unknown: ripr related no test to `_increment_prerelease` or to any caller it followed, but a caller it did not follow may lead a test here; test reach is not established
     - infection unknown: Analysis limit (call chain from the tests not followed) prevents a safe Python infection claim
     - 7 more detail line(s) in --format human-full

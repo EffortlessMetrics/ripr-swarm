@@ -41,8 +41,8 @@ Evidence
   - reach unknown: ripr related no test to `_increment_prerelease` or to any caller it followed, but a caller it did not follow may lead a test here; test reach is not established
   - infection unknown: Analysis limit (call chain from the tests not followed) prevents a safe Python infection claim
   - propagation unknown: Analysis limit (call chain from the tests not followed) prevents a safe Python propagation claim
-  - observation no: Strongest extracted Python oracle kind: `unknown` (rank 0)
-  - discriminator no: Analysis limit (call chain from the tests not followed) prevents a safe Python discriminator claim
+  - observation unknown: Strongest extracted Python oracle kind: `unknown` (rank 0)
+  - discriminator unknown: Analysis limit (call chain from the tests not followed) prevents a safe Python discriminator claim
   - owner: Version._increment_prerelease
   - owner_kind: class_method
   - owner_decorators: staticmethod
