@@ -818,7 +818,9 @@ fn refuses_a_whole_snapshot_paired_with_a_seam_file_snapshot() -> Result<(), Str
     assert_eq!(error.disposition, DISPOSITION_REJECTED);
     assert!(
         error.reason.contains("cover different scopes")
-            && error.reason.contains("`ripr agent repair --phase before`"),
+            && error
+                .reason
+                .contains("`ripr repair` lists each gap's start command"),
         "the refusal must name the scopes and the next step, got: {}",
         error.reason
     );

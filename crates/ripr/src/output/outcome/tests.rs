@@ -2870,7 +2870,7 @@ fn mixed_scope_pairs_are_refused_with_a_next_step() -> Result<(), String> {
         };
         assert!(
             error.contains("cover different scopes")
-                && error.contains("`ripr agent repair --phase before`"),
+                && error.contains("`ripr repair` lists each gap's start command"),
             "{what}: {error}"
         );
     }
@@ -2903,7 +2903,7 @@ fn mixed_scope_pairs_are_refused_with_a_next_step() -> Result<(), String> {
     };
     assert!(
         error.contains("lists a seam of another file")
-            && error.contains("`ripr agent repair --phase before`"),
+            && error.contains("`ripr repair` lists each gap's start command"),
         "{error}"
     );
     Ok(())

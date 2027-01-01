@@ -16,7 +16,7 @@
       "type": "string"
     },
     "scope": {
-      "description": "`repo` is the repository's inventory. `seam_file` is the snapshot a repair attempt writes in a repository past the seam limit (#23777): `seams[]` holds only the seams of the production file `scope_file` names, so a seam of another file is absent, not resolved.",
+      "description": "`repo` is the repository's inventory. `seam_file` is a snapshot of one production file, defined for a repair attempt in a repository past the seam limit (#23777; no command writes it yet): `seams[]` holds only the seams of the production file `scope_file` names, so a seam of another file is absent, not resolved.",
       "enum": ["repo", "seam_file"]
     },
     "scope_file": {

@@ -14415,7 +14415,7 @@ fn parse_repo_exposure_static_seams(json: &str) -> Result<Vec<StaticSeamRecord>,
         (Some(Value::String(scope)), None) if scope == "repo" => {}
         (scope, _) => {
             return Err(format!(
-                "repo exposure JSON does not cover the repository (scope {}); pass a file written by `ripr check --format repo-exposure-json`",
+                "repo exposure JSON does not cover the repository (scope {}); pass a file written by `ripr check --format repo-exposure-json` (in a repository past the seam limit, with `RIPR_REPO_EXPOSURE_SEAM_LIMIT=0`)",
                 scope.map_or_else(|| "none".to_string(), Value::to_string)
             ));
         }

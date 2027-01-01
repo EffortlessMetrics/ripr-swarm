@@ -308,6 +308,7 @@ fn static_movement(
                 summary: action_summary.to_string(),
                 recommended_action: recommended_action.to_string(),
             }),
+            scope_statement: None,
         };
     };
 
@@ -320,11 +321,19 @@ fn static_movement(
         grip_class: receipt.grip_class.clone(),
         evidence_artifact: Some(WORKFLOW_AGENT_RECEIPT_ARTIFACT.to_string()),
         verify_artifact: receipt.verify_artifact.clone(),
+        // #23777: the movement of a seam-file receipt is never stated
+        // without what its comparison covered.
         summary: format!(
-            "Static movement is {} ({before} -> {after}).",
-            receipt.movement
+            "Static movement is {} ({before} -> {after}).{}",
+            receipt.movement,
+            receipt
+                .scope_statement
+                .as_deref()
+                .map(|statement| format!(" {statement}"))
+                .unwrap_or_default()
         ),
         next_action: receipt.next_action.clone(),
+        scope_statement: receipt.scope_statement.clone(),
     }
 }
 

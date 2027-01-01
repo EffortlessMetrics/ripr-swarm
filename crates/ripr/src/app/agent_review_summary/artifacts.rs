@@ -239,7 +239,9 @@ pub(super) fn surface_summary(name: &str, value: &Value) -> String {
             .map(|receipt| {
                 // #23777: a receipt from a seam-file pair says what was
                 // compared, through the receipt owner's own statement.
-                let scope = crate::output::agent_receipt::snapshot_scope_statement(value)
+                let scope = receipt
+                    .scope_statement
+                    .as_deref()
                     .map(|statement| format!(" {statement}"))
                     .unwrap_or_default();
                 format!(

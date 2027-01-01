@@ -1801,7 +1801,7 @@ impl std::fmt::Display for ComparablePairError {
             ComparablePairError::InputDrift => f.write_str("analysis input identities differ"),
             ComparablePairError::ScopeMismatch { before, after } => write!(
                 f,
-                "the two snapshots cover different scopes (before covers {}, after covers {}), so a seam missing from one cannot be compared; start the repair attempt again with `ripr agent repair --phase before`",
+                "the two snapshots cover different scopes (before covers {}, after covers {}), so a seam missing from one cannot be compared; start the repair attempt again (`ripr repair` lists each gap's start command)",
                 before.described(),
                 after.described()
             ),

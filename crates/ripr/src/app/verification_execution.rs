@@ -669,7 +669,7 @@ fn bind_producer_route(root: &Path, candidate: CandidateRoute) -> Result<Validat
     // are not a pair; refuse before constructing a route over them.
     if before.artifact.scope != after.artifact.scope {
         return Err(rejected(
-            "verify inputs are incomparable: the two snapshots cover different scopes; start the repair attempt again with `ripr agent repair --phase before`",
+            "verify inputs are incomparable: the two snapshots cover different scopes; start the repair attempt again (`ripr repair` lists each gap's start command)",
         ));
     }
 

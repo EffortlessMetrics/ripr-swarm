@@ -626,12 +626,12 @@ fn parse_static_snapshot(value: &Value) -> Result<StaticSnapshot, String> {
                     .filter(|file| !file.trim().is_empty())
                     .map(normalize_report_path)
                     .ok_or_else(|| {
-                        "static snapshot declares the `seam_file` scope but names no `scope_file`; regenerate it by starting the repair attempt again with `ripr agent repair --phase before`".to_string()
+                        "static snapshot declares the `seam_file` scope but names no `scope_file`; regenerate it by starting the repair attempt again (`ripr repair` lists each gap's start command)".to_string()
                     })?,
             ),
             (scope, _) => {
                 return Err(format!(
-                    "static snapshot declares an unsupported scope ({}{}), so what its seams[] covers is unknown and a missing seam cannot be read as removed; regenerate it with the current ripr (`ripr check --format repo-exposure-json` for a whole-repository snapshot)",
+                    "static snapshot declares an unsupported scope ({}{}), so what its seams[] covers is unknown and a missing seam cannot be read as removed; regenerate it with the current ripr (`ripr check --format repo-exposure-json` for a whole-repository snapshot; in a repository past the seam limit, with `RIPR_REPO_EXPOSURE_SEAM_LIMIT=0`)",
                     scope.map_or_else(|| "none".to_string(), Value::to_string),
                     if scope_file.is_some() { " with a `scope_file`" } else { "" }
                 ));
@@ -643,7 +643,7 @@ fn parse_static_snapshot(value: &Value) -> Result<StaticSnapshot, String> {
             && seams_parsed.iter().any(|seam| seam.file != *file)
         {
             return Err(format!(
-                "static snapshot declares the seam-file scope `{file}` but lists a seam of another file; regenerate it by starting the repair attempt again with `ripr agent repair --phase before`"
+                "static snapshot declares the seam-file scope `{file}` but lists a seam of another file; regenerate it by starting the repair attempt again (`ripr repair` lists each gap's start command)"
             ));
         }
         return Ok(StaticSnapshot {
@@ -890,7 +890,7 @@ fn build_targeted_test_outcome_report_from_snapshots(
             None => "its whole analysis".to_string(),
         };
         return Err(format!(
-            "the two snapshots cover different scopes (before covers {}, after covers {}), so a seam missing from one cannot be compared; regenerate both snapshots in one scope (for a repair attempt, start it again with `ripr agent repair --phase before`)",
+            "the two snapshots cover different scopes (before covers {}, after covers {}), so a seam missing from one cannot be compared; regenerate both snapshots in one scope (for a repair attempt, start it again; `ripr repair` lists each gap's start command)",
             covers(&before.seam_file_scope),
             covers(&after.seam_file_scope)
         ));

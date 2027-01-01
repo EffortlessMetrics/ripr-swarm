@@ -10908,8 +10908,7 @@ without language-specific receipt commands.
 
 Both snapshots must cover the same scope (#23777). Two whole-repository
 snapshots compare as before and the report is unchanged. Two seam-file
-snapshots of the same file (`"scope": "seam_file"` with the same `scope_file`,
-the snapshots a repair attempt writes in a repository past the seam limit)
+snapshots of the same file (`"scope": "seam_file"` with the same `scope_file`)
 compare that file's seams only: the JSON report then carries the additive
 top-level `snapshot_scope` object (`kind: "seam_file"`, `file`, and a plain
 `statement` saying seams in other files were not compared), and the Markdown

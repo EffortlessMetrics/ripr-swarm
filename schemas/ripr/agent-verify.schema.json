@@ -61,7 +61,7 @@
       "description": "Present only when the after snapshot was produced from a dirty worktree and is now historical."
     },
     "snapshot_scope": {
-      "description": "Present only when both compared snapshots were repair-attempt snapshots scoped to one production file (`scope: \"seam_file\"`, #23777): every count and list in the document then covers that file's seams only, and seams in other files were not compared.",
+      "description": "Present only when both compared snapshots were scoped to one production file (`scope: \"seam_file\"`, #23777): every count and list in the document then covers that file's seams only, and seams in other files were not compared.",
       "type": "object",
       "additionalProperties": false,
       "required": ["kind", "file", "statement"],

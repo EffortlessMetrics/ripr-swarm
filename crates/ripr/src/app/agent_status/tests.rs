@@ -4098,6 +4098,53 @@ fn open_gap_reading() -> AgentReceiptReading {
     }
 }
 
+/// #23777 review: a receipt whose snapshots covered one production file
+/// says so wherever status reports its movement: the attempt table cell, the
+/// one-line receipt reading and the receipt JSON. A whole-repository receipt
+/// carries none of it.
+#[test]
+fn seam_file_receipt_states_its_scope_in_every_status_reading() {
+    const STATEMENT: &str = "This comparison covered only the seams of `src/pricing.rs`; seams in other files were not compared";
+    for scope in [Some("src/pricing.rs"), None] {
+        let receipt = AgentStatusAttemptReceipt::Issued {
+            path: "receipt.json".to_string(),
+            reading: Box::new(AgentReceiptReading {
+                snapshot_scope_file: scope.map(str::to_string),
+                ..open_gap_reading()
+            }),
+        };
+        let scoped = scope.is_some();
+
+        let json = attempt_receipt_json(&receipt);
+        assert_eq!(json["movement"], "unchanged", "{json}");
+        if scoped {
+            assert_eq!(json["snapshot_scope"]["kind"], "seam_file", "{json}");
+            assert_eq!(json["snapshot_scope"]["file"], "src/pricing.rs", "{json}");
+            assert_eq!(
+                json["snapshot_scope"]["statement"],
+                format!("{STATEMENT}."),
+                "{json}"
+            );
+        } else {
+            assert!(json.get("snapshot_scope").is_none(), "{json}");
+        }
+
+        let line = receipt_summary(&receipt);
+        assert!(line.contains("movement `unchanged`"), "{line}");
+        assert_eq!(line.contains(STATEMENT), scoped, "{line}");
+
+        let mut attempt = canonical_test_view();
+        attempt.receipt = receipt;
+        let cell = attempt_outcome(&attempt);
+        assert!(cell.contains("movement `unchanged`"), "{cell}");
+        assert_eq!(
+            cell.contains("(compared only the seams of `src/pricing.rs`)"),
+            scoped,
+            "{cell}"
+        );
+    }
+}
+
 /// #10984: the aggregate status of a current finished gap-bound attempt
 /// is not `incomplete` solely because legacy seam files are absent, and
 /// every unconfirmed variant keeps the absence counted.

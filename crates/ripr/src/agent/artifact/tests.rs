@@ -4102,7 +4102,7 @@ fn seam_file_snapshots_verify_only_against_the_same_scope() -> Result<(), String
             }
             let message = error.to_string();
             if !message.contains("cover different scopes")
-                || !message.contains("`ripr agent repair --phase before`")
+                || !message.contains("`ripr repair` lists each gap's start command")
             {
                 return Err(format!(
                     "{what}: refusal must name the next step: {message}"
