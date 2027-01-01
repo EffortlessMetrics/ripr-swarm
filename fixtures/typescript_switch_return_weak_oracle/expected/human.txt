@@ -24,7 +24,7 @@ Analysis outcome: findings below (analysis complete)
 
 Start here:
   State: preview language, advisory only
-  Safe next action: this TypeScript preview finding's repair packet is not ready (TypeScript preview found related test evidence but cannot name a safe target check or observer shape); `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it; add a test input that exercises the changed behavior, then rerun `ripr check`
+  Safe next action: add a test input that exercises the changed behavior, then rerun `ripr check`. No repair is started for this finding (TypeScript preview found related test evidence but cannot name a safe target check or observer shape): `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it
   File: src/rate.ts:6
   Language: typescript
   Language status: preview
