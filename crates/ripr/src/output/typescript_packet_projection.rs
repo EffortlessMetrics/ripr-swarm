@@ -1885,16 +1885,6 @@ pub(crate) fn typescript_gap_record_for(finding: &Finding) -> Option<GapRecord> 
         return None;
     }
 
-    // The observed call is repeated in the targeted test, so a name that only
-    // another test has would not resolve there.
-    if finding
-        .evidence
-        .iter()
-        .any(|line| line == "typescript_repair_observed_scope: not_portable")
-    {
-        return None;
-    }
-
     // G-C: non-dynamic oracle: `typescript_oracle_expected` must be present,
     // except for a bare `toThrow()` on an error-path change whose missing
     // discriminator names a specific thrown variant (#12953): that variant
@@ -2167,6 +2157,14 @@ pub(crate) fn typescript_gap_record_for(finding: &Finding) -> Option<GapRecord> 
             .as_deref()
             .is_some_and(assertion_style::contains_rejection_check);
     let assertion_shape = assertion_shape.filter(|_| !no_wait_form);
+    // The observed call is repeated in the targeted test, so a name that only
+    // another test has would not resolve there.
+    let borrowed_names = assertion_shape.is_some()
+        && finding
+            .evidence
+            .iter()
+            .any(|line| line == "typescript_repair_observed_scope: not_portable");
+    let assertion_shape = assertion_shape.filter(|_| !borrowed_names);
     let mut stop_conditions = vec![
         "Stop if the gap record is no longer present or loses agent-packet eligibility."
             .to_string(),
@@ -2260,6 +2258,13 @@ pub(crate) fn typescript_gap_record_for(finding: &Finding) -> Option<GapRecord> 
                     "write the rejection assertion by hand: the related test takes a `done` \
                      callback or ripr could not read its callback, so no awaited or returned \
                      assertion is known to be valid there"
+                        .to_string(),
+                );
+            }
+            if borrowed_names {
+                return Some(
+                    "write the assertion by hand: the observed call was read from another \
+                     related test and names something the targeted test may not have"
                         .to_string(),
                 );
             }

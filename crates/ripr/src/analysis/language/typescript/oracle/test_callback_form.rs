@@ -60,7 +60,10 @@ pub(super) fn bind_target_test_evidence(
             ));
         }
     }
-    if !observed_call_is_portable(finding, tests, &file, row.line) {
+    // An `exposed` finding has no repair to paste it into.
+    if finding.class != ExposureClass::Exposed
+        && !observed_call_is_portable(finding, tests, &file, row.line)
+    {
         lines.push("typescript_repair_observed_scope: not_portable".to_string());
     }
     finding.evidence.extend(lines);
