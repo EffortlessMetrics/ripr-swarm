@@ -23,6 +23,20 @@ impl<'a> PageElement<'a> {
         out
     }
 
+    /// The text a text query reads. A button made of `<input>` shows its value.
+    fn queried_text(&self) -> Run<String> {
+        if self.tag != "input" {
+            return Ok(self.own_text());
+        }
+        match self.attribute("type")?.as_deref() {
+            Some("submit" | "button" | "reset") => match prop(&self.props, "value") {
+                Some(value) => value.to_text().map(|value| value.to_string()),
+                None => Ok(String::new()),
+            },
+            _ => Ok(String::new()),
+        }
+    }
+
     fn own_text(&self) -> String {
         self.children
             .iter()
@@ -150,7 +164,7 @@ impl<'a> Machine<'a> {
                 let answered = match by {
                     "Text" => {
                         !matches!(element.tag, "script" | "style")
-                            && answers(wanted, &normalized(&element.own_text()))?
+                            && answers(wanted, &normalized(&element.queried_text()?))?
                     }
                     "TestId" => match element.attribute("data-testid")? {
                         Some(id) => answers(wanted, &normalized(&id))?,

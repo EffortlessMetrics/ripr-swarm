@@ -1,0 +1,11 @@
+# A module-level name that a nested function only shares (#21882), RIPR-SPEC-0238 rule 31.
+[[extend]]
+id = "RIPR-SPEC-0238"
+tests = [
+  "crates/ripr/src/analysis/language/python/module_namesake_tests.rs::a_test_of_the_modules_own_name_is_no_test_of_the_nested_function",
+  "crates/ripr/src/analysis/language/python/module_namesake_tests.rs::a_module_name_that_may_run_the_nested_function_keeps_the_credit",
+  "crates/ripr/src/analysis/language/python/module_namesake_tests.rs::a_name_the_enclosing_definition_fills_keeps_the_credit",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/module_namesake.rs",
+]

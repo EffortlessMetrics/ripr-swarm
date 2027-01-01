@@ -154,7 +154,10 @@ then not read; when the changed files lie in several packages, the note names
 each of them and points at enabling Python at the root instead of one
 `--root` (#17537). A Rust or
 TypeScript/JavaScript root with a nested Python package is not a Python
-monorepo. JSON `preview_languages[]`, `ripr check --format agent`, `ripr pilot`
+monorepo, so it gets no package list. Unless an `enabled` list says otherwise it
+still turns the Python adapter on (`python/pyproject.toml` beside `Cargo.toml`,
+#22769), when the package sits outside test, fixture, example, benchmark,
+template, documentation and `third_party` directories. JSON `preview_languages[]`, `ripr check --format agent`, `ripr pilot`
 language routes and the LSP not-enabled notice carry the same `nested_packages`
 list, changed-package selection and optional `suggested_check_root` as the
 human note (#13761).
@@ -420,7 +423,8 @@ line as printed, runs `ripr config validate`, and reruns the check),
 ## Test Mapping
 
 - `crates/ripr/tests/python_nested_packages_default_on.rs::packages_below_a_bare_root_are_read_together`
-- `crates/ripr/tests/python_nested_packages_default_on.rs::a_claimed_root_or_an_explicit_list_keeps_python_off`
+- `crates/ripr/tests/python_nested_packages_default_on.rs::packages_below_a_rust_or_web_root_are_read_too`
+- `crates/ripr/tests/python_nested_packages_default_on.rs::sample_packages_or_an_explicit_list_keep_python_off`
 - `crates/ripr/tests/python_nested_packages_root_hint.rs::the_single_package_root_hint_says_sibling_package_tests_are_not_read`
 - `crates/ripr/tests/python_nested_packages_root_hint.rs::changes_in_two_packages_name_both_and_offer_no_single_root`
 - `crates/ripr/tests/preview_language_diff_reads_no_rust.rs::json_agent_and_pilot_agree_on_single_nested_package_root`

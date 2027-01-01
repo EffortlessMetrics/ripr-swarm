@@ -1703,8 +1703,8 @@ fn pilot_adds_no_check_clause_for_a_withheld_spot_off_the_change() -> Result<(),
     let repo = Repo::create(PRICING_OLD, &new, PRICING_ONE_TEST)?;
     let pilot = repo.ripr(&["pilot", "--root", "."])?;
     assert!(
-        pilot.contains("src/lib.rs:10 label") && pilot.contains("withheld: 1 spot"),
-        "precondition, pilot leads with the unreached label and withholds one spot:\n{pilot}"
+        pilot.contains("src/lib.rs:10 label") && pilot.contains("withheld: 2 spots"),
+        "precondition, pilot leads with the unreached label and withholds two spots:\n{pilot}"
     );
     let line = pilot_change_line(&pilot)?;
     assert_eq!(

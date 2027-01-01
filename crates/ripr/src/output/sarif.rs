@@ -14,7 +14,7 @@ use crate::domain::{
     ExposureClass, Finding, LanguageId, LanguageStatus, MissingDiscriminatorFact, RelatedTest,
     StageEvidence, StageState,
 };
-use crate::output::next_step::reconcile_next_step;
+use crate::output::next_step::self_contained_next_step;
 use crate::output::observed_values::{bounded_observed_values, elided_observed_values_total};
 use crate::output::path::{CheckoutAnchor, display_path_text, path_display_lossy};
 use crate::output::perl_gap_record_projection::perl_preview_projection_json;
@@ -1454,11 +1454,11 @@ fn finding_properties(finding: &Finding, severity: ConfigSeverity) -> Value {
         "missing_discriminators".to_string(),
         missing_discriminators(&finding.activation.missing_discriminators),
     );
-    // RIPR-SPEC-0088 §PR8: use the shared reconciliation fn so SARIF
-    // suggested_next_action agrees with the human and JSON surfaces.
+    // RIPR-SPEC-0088 §PR8: reconcile like other surfaces; SARIF inlines the
+    // not-credited reason because alerts lack the human `Not credited:` line.
     properties.insert(
         "suggested_next_action".to_string(),
-        json!(reconcile_next_step(finding)),
+        json!(self_contained_next_step(finding)),
     );
     Value::Object(properties)
 }
@@ -1850,7 +1850,7 @@ fn finding_message(finding: &Finding) -> String {
     // is never cut, so a blocked-state or complete-packet disclosure at its end
     // survives; only whitespace and the internal analyzer-routing sentence go.
     if finding.recommended_next_step.is_some() {
-        let step = alert_next_step(&reconcile_next_step(finding));
+        let step = alert_next_step(&self_contained_next_step(finding));
         if !step.is_empty() {
             parts.push(format!("Next step: {step}"));
         }

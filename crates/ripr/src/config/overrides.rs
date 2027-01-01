@@ -12,6 +12,7 @@ use super::model::{
 use crate::analysis::path_glob::{path_glob_matches, segment_glob_matches};
 use crate::analysis::seams::SeamGripClass;
 use crate::domain::{ExposureClass, OracleStrength};
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
 
@@ -605,6 +606,40 @@ fn unknown_crate_message(name: &str, known: &[&str]) -> String {
             known.join(", ")
         )
     }
+}
+
+/// Repo-relative workspace member directories with glob `members` expanded and
+/// `exclude` applied (literal members are kept even when excluded).
+pub(crate) fn workspace_member_package_dirs(root: &Path) -> Vec<String> {
+    let manifest = root.join("Cargo.toml");
+    let Ok(text) = crate::bounded_input::read_metadata_toml(&manifest) else {
+        return Vec::new();
+    };
+    let Ok(document) = toml::from_str::<toml::Value>(&text) else {
+        return Vec::new();
+    };
+    let members = workspace_string_list(&document, "members");
+    if members.is_empty() {
+        return Vec::new();
+    }
+    let excludes = workspace_string_list(&document, "exclude");
+    let mut dirs = BTreeSet::new();
+    for pattern in members {
+        let literal_entry = !pattern.contains(['*', '?', '[']);
+        for dir in expand_workspace_member(root, &pattern) {
+            if dir.is_empty() {
+                continue;
+            }
+            if literal_entry
+                || !excludes
+                    .iter()
+                    .any(|exclude| member_pattern_matches(exclude, &dir))
+            {
+                dirs.insert(dir);
+            }
+        }
+    }
+    dirs.into_iter().collect()
 }
 
 /// Package names and directories from `Cargo.toml` workspace members.

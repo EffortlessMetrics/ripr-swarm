@@ -145,6 +145,10 @@ const EXACT_ASSERTION_PRESENT_PHRASES: [&str; 2] = [
 /// variant was detected" would contradict it. The older steps above ask for
 /// another input's exact error, which that line does not contradict.
 const CHANGED_ERROR_ASSERTED_PHRASE: &str = "which this line returns, but ripr could not confirm";
+/// #20742: a related test asserts an exact error of the changed variant, so
+/// neither "no assertion of the exact error" nor "no strong assertion" holds.
+const CHANGED_VARIANT_ASSERTED_PHRASE: &str =
+    "error, but ripr could not confirm that the changed line returned it";
 
 /// The banned snake_case state tokens (#10697). A classifier may lead a
 /// `missing` entry with one as a label (`propagation_unknown: changed value
@@ -190,9 +194,19 @@ pub(crate) fn plain_default_missing_for(finding: &crate::domain::Finding, text: 
         .recommended_next_step
         .as_deref()
         .is_some_and(|step| step.contains(CHANGED_ERROR_ASSERTED_PHRASE));
+    let changed_variant_asserted = finding
+        .recommended_next_step
+        .as_deref()
+        .is_some_and(|step| step.contains(CHANGED_VARIANT_ASSERTED_PHRASE));
     for (contradicted, entry) in [
-        (exact_assertion_present, STRONG_DISCRIMINATOR_ENTRY),
-        (changed_error_asserted, ERROR_VARIANT_DISCRIMINATOR_ENTRY),
+        (
+            exact_assertion_present || changed_variant_asserted,
+            STRONG_DISCRIMINATOR_ENTRY,
+        ),
+        (
+            changed_error_asserted || changed_variant_asserted,
+            ERROR_VARIANT_DISCRIMINATOR_ENTRY,
+        ),
     ] {
         if contradicted && text.contains(entry) {
             return text.replace(entry, "No assertion was tied to the changed value");
@@ -542,9 +556,9 @@ fn evidence_path<T>(
             // claim can be checked in the source.
             let mut line = format!(
                 "related test {}:{} {} {why}",
-                display_path(&test.file),
+                crate::output::path::prose_path_text(&display_path(&test.file)),
                 test.line,
-                test.name,
+                crate::output::path::prose_path_text(&test.name),
             );
             if let Some(oracle) = &test.oracle {
                 line.push_str(&format!(
@@ -569,9 +583,9 @@ fn evidence_path<T>(
         }
         let mut line = format!(
             "related test {}:{} {} uses {}",
-            display_path(&test.file),
+            crate::output::path::prose_path_text(&display_path(&test.file)),
             test.line,
-            test.name,
+            crate::output::path::prose_path_text(&test.name),
             crate::output::related_test_miss::oracle_projection(
                 &test.oracle_strength,
                 &test.oracle_kind,
@@ -717,7 +731,7 @@ fn evidence_path<T>(
                 .evidence
                 .iter()
                 .filter(|line| !is_preview_actionability_evidence_line(line))
-                .map(|line| project(line.clone(), EvidenceSource::Literal(line))),
+                .map(|line| project(limitation_row(line), EvidenceSource::Literal(line))),
         );
     } else if let Some(line) = finding
         .evidence
@@ -735,6 +749,19 @@ fn evidence_path<T>(
     }
 
     lines
+}
+
+/// An evidence entry as its row. A TypeScript limitation entry is one sentence
+/// of ripr's own that quotes a file name or import specifier, so a line break
+/// there is spelled (#17514). Other entries can quote multi-line source.
+fn limitation_row(line: &str) -> String {
+    if line.starts_with("typescript_limitation_sample: ")
+        || line.starts_with("typescript_limitation_why: ")
+    {
+        crate::output::path::prose_path_text(line)
+    } else {
+        line.to_string()
+    }
 }
 
 /// Whether a missing-discriminator reason already lists this function-argument

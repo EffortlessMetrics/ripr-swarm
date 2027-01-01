@@ -119,6 +119,9 @@ fn a_helper_read_into_its_tests_hides_no_input() -> Result<(), String> {
         "{verify}@pytest.mark.slow\n{alike}",
         "{verify}def test_path(tmp_path):\n    assert tmp_path\n\n\n{alike}",
         "{method}    @pytest.mark.slow\n    def test_months(self):\n        self.verify()\n",
+        // Nothing in the file can run it, so it passes no input (#22204). A
+        // caller outside the file is read where the whole run is known.
+        "{verify}def test_months():\n    assert months(31) == 1\n",
     ];
     let exposed = [
         "{verify}def test_months():\n    verify(137, 5)\n",
@@ -126,8 +129,6 @@ fn a_helper_read_into_its_tests_hides_no_input() -> Result<(), String> {
         "{verify}{alike}\n\ndef test_loop():\n    for days in DAYS:\n        verify(*days)\n",
         "{verify}{alike}\n\nverify(137, 5)\n",
         "{verify}{alike}\n\nBIG = months(137)\n",
-        // Nothing here calls it, but a framework or another file may.
-        "{verify}def test_months():\n    assert months(31) == 1\n",
     ];
     let weak = weak.map(|tests| (tests, ExposureClass::WeaklyExposed));
     let exposed = exposed.map(|tests| (tests, ExposureClass::Exposed));
@@ -394,6 +395,58 @@ fn shapes_the_evaluator_cannot_decide_keep_the_exposed_verdict() -> Result<(), S
             "{source:?} -> {new_line:?}"
         );
     }
+    Ok(())
+}
+
+/// A returned comparison whose operator changes, on an input off the edge and
+/// on the edge (#22036).
+#[test]
+fn a_changed_operator_in_a_returned_comparison_needs_an_input_on_the_edge() -> Result<(), String> {
+    for (old, new) in [
+        ("0 <= n < 10", "0 <= n <= 10"),
+        ("(0 <= n < 10)", "(0 <= n <= 10)"),
+        ("not 0 <= n < 10", "not 0 <= n <= 10"),
+        ("not n < 10", "not n <= 10"),
+        ("(n < 10)", "(n <= 10)"),
+        ("bool(n < 10)", "bool(n <= 10)"),
+        ("n < 10", "n <= 10  # the limit counts too"),
+        ("n < 10  # was", "n <= 10  # n < 10 before"),
+        ("0 <= n < 10", "0 <= n <= 10  # both ends"),
+    ] {
+        let read = |input: i64| {
+            classify_edit(
+                &format!("def f(n):\n    return {old}\n"),
+                2,
+                &format!("    return {new}"),
+                &format!(
+                    "from src.lib import f\n\n\ndef test_f():\n    assert f({input}) == True\n"
+                ),
+            )
+        };
+        let (off, on) = (read(3)?, read(10)?);
+        assert_eq!(off.class, ExposureClass::WeaklyExposed, "{old} -> {new}");
+        assert_eq!(on.class, ExposureClass::Exposed, "{old} -> {new}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_changed_operator_reads_every_operand_of_the_chain() -> Result<(), String> {
+    let read = |arguments: &str| {
+        classify_edit(
+            "def f(low, n, high):\n    return low <= n < high\n",
+            2,
+            "    return low <= n <= high",
+            &format!(
+                "from src.lib import f\n\n\ndef test_f():\n    assert f({arguments}) == True\n"
+            ),
+        )
+        .map(|finding| finding.class)
+    };
+    assert_eq!(read("0, 3, 10")?, ExposureClass::WeaklyExposed);
+    // On the edge, but the first comparison already fails.
+    assert_eq!(read("20, 10, 10")?, ExposureClass::WeaklyExposed);
+    assert_eq!(read("0, 10, 10")?, ExposureClass::Exposed);
     Ok(())
 }
 

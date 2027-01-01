@@ -49,15 +49,15 @@ Evidence
   - static_limit decorator_indirection: `property`
 
 Weakness
-  - Analysis limit (a decorator or framework wrapper in between): owner `Account.balance` is decorated with `property`; syntax-first preview evidence does not resolve decorator-modified call behavior
+  - Analysis limit (a decorator or framework wrapper in between): owner `Account.balance` is decorated with `property`; syntax-first preview evidence does not resolve decorator-modified call behavior. Reading the property runs the decorated getter; calling the undecorated function directly would not exercise the property read the test performs
 
 Stop reasons:
   - ripr could not model this change well enough to classify it (static_probe_unknown)
     Next: Add a test that calls the changed code and asserts an exact result.
 
 Static limitation
-  decorator_indirection — A decorator wraps the changed owner, so ripr cannot statically confirm a test exercises the underlying behavior.
-  Next: Test the undecorated function directly, and assert on the decorated result with an exact value so a wrong result fails.
+  decorator_indirection — Reading the property runs the decorated getter; calling the undecorated function directly would not exercise the property read the test performs.
+  Next: Assert the property with an exact comparison on a receiver ripr can read (for example `assert Box(12).<name> == <literal>`, or the same through a literal fixture or parametrized row).
 Drill in:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/python_adversarial_changed_sink_non_delta_operand/input --diff <cwd>/fixtures/python_adversarial_changed_sink_non_delta_operand/diff.patch --mode fast probe:src_account.py:python_preview:c7d70a2d

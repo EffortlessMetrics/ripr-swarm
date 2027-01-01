@@ -304,7 +304,8 @@ merge base with `main` and selects from them (`cargo policy focused-selection`):
 | `.github/**`, `policy/**`, `.config/**` or other `tools/**` | every `xtask` and `repo-policy` test |
 | root `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`, `clippy.toml`, `.cargo/**` | every library, `xtask` and `repo-policy` test (no integration test binary) |
 
-With `touched`, the `Focused checks` job also runs `cargo fmt --check`, the
+With `touched`, the `Focused checks` job also runs `cargo fmt --check`,
+admission's relocation owner list check (`mechanical_relocation.py indirect-owners --check`), the
 queue's three Clippy commands and, when `crates/ripr/**` outside `tests/`,
 `crates/ripr-contract/**`, `fixtures/**`, `tests/fixtures/**` or a workspace
 input from the last table row changed, `cargo xtask goldens check-with-fixtures`.

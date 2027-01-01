@@ -161,6 +161,11 @@ pub(crate) struct TestStubResolution {
     /// `return_value` never substitutes (#8444 item 2); this note is for
     /// other `--kind` families only.
     pub(crate) at_note: Option<String>,
+    /// Set when the substituted seam does not cover the requested `--at`
+    /// line at all, so the stub is for another target. The CLI refuses it as
+    /// `no_gap_at_line` unless `--nearest` was passed (#11978). A multi-line
+    /// seam containing the requested line is not off target.
+    pub(crate) at_off_target: bool,
     /// The repair journey this stub feeds (#8727): the documented
     /// `ripr agent repair` start for the same seam plus the repair packet's
     /// admitted edit surface, projected from the classified entry that
@@ -336,8 +341,10 @@ fn reuse_classified_at_entry(
     // (#13383). A refused shape must not become a ready stub.
     if kind.is_some() && resolution.outcome.is_ok() && entry.class.is_headline_eligible() {
         let at_note = resolution.at_note.take();
+        let at_off_target = resolution.at_off_target;
         resolution = resolution_for(root, config, &entry, resolution.source, old);
         resolution.at_note = at_note;
+        resolution.at_off_target = at_off_target;
     } else {
         if kind.is_some() && resolution.outcome.is_ok() {
             // An earlier write can strengthen the seam. Keep the classified
@@ -502,6 +509,7 @@ impl<'a> AtCandidate<'a> {
                     outcome,
                     grip_class: None,
                     at_note: None,
+                    at_off_target: false,
                     // A file-parse selection carries no classified entry, so
                     // the repair packet's surface cannot be established; no
                     // route is invented (#8727).
@@ -1032,11 +1040,41 @@ pub(crate) fn stub_selector(
     }
 }
 
+/// Whether `ripr agent stub --at` refuses the selector [`stub_selector_args`]
+/// prints for `seam` as `no_gap_at_line`: its own shape is refused and another
+/// seam of the kind in the function stubs instead (#11978). Printing that
+/// command would offer a next step that refuses.
+pub(crate) fn stub_selector_is_off_target(
+    root: &Path,
+    seam: &analysis::seams::RepoSeam,
+    family: &str,
+) -> bool {
+    let TestStubSelector::At { file, line, kind } = stub_selector(Some(root), seam, family) else {
+        return false;
+    };
+    let config = crate::config::load_for_root(root).unwrap_or_default();
+    resolve_at_location(
+        root,
+        &config,
+        &file,
+        line,
+        kind.as_deref(),
+        &mut None,
+        OldCondition::Unstated,
+    )
+    .is_ok_and(|resolution| resolution.at_off_target)
+}
+
 /// How a finding's MCP stub route command selects its seam.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum StubRouteSeamChoice {
     /// `--at FILE:LINE --kind FAMILY` picks one seam.
     Location,
+    /// `--at` must name `line` and `kind`, the ones `ripr check` prints, not
+    /// the finding's own (#11978): the gap is another line's. A changed
+    /// constant's consumer differs in both: its own family,
+    /// `static_unknown`, is not a `--kind` value.
+    Line { line: usize, kind: &'static str },
     /// `--at` would refuse as ambiguous; exactly one seam on the line produces
     /// a stub (`StubRouteDecision::SeamStub`, the route `ripr check` renders),
     /// so the command names `--seam-id ID`.
@@ -1069,33 +1107,41 @@ fn stub_route_seam_choice_from_decision(
         Some(StubRouteDecision::Ambiguous { .. } | StubRouteDecision::Withheld { .. }) => {
             StubRouteSeamChoice::Unrunnable
         }
-        Some(
-            StubRouteDecision::Stub { .. }
-            | StubRouteDecision::Refused { .. }
-            | StubRouteDecision::WeakOracle { .. },
-        )
-        | None => {
+        decision => {
             // A refused or weak-oracle fold, and a route the resolver could
             // not build (an ambiguity that names no seam ids), can also come
-            // from an ambiguous line; re-ask the `--at` resolver.
-            let ambiguous = stub_route_location(finding, root).is_some_and(|(file, line, kind)| {
-                matches!(
-                    resolve_at_location(
-                        root,
-                        config,
-                        &file,
-                        line,
-                        Some(kind),
-                        seam_index,
-                        OldCondition::Unstated,
-                    ),
-                    Err(TestStubError::Ambiguous { .. })
-                )
-            });
-            if ambiguous {
-                StubRouteSeamChoice::Unrunnable
-            } else {
-                StubRouteSeamChoice::Location
+            // from an ambiguous line; re-ask the `--at` resolver about the
+            // finding's own line. Any off-target answer there fails closed,
+            // whatever the route decided (#11978).
+            let Some((file, at, kind)) = stub_route_location(finding, root) else {
+                return StubRouteSeamChoice::Location;
+            };
+            let own = resolve_at_location(
+                root,
+                config,
+                &file,
+                at,
+                Some(kind),
+                seam_index,
+                OldCondition::Unstated,
+            );
+            match &own {
+                Err(TestStubError::Ambiguous { .. }) => return StubRouteSeamChoice::Unrunnable,
+                Ok(resolution) if resolution.at_off_target => {
+                    return StubRouteSeamChoice::Unrunnable;
+                }
+                _ => {}
+            }
+            match decision {
+                Some(StubRouteDecision::Stub {
+                    line,
+                    kind: stub_kind,
+                    ..
+                }) if *line != at => StubRouteSeamChoice::Line {
+                    line: *line,
+                    kind: stub_kind,
+                },
+                _ => StubRouteSeamChoice::Location,
             }
         }
     }
@@ -1122,12 +1168,31 @@ pub(crate) fn stub_route_mcp_projection(
 ) -> (StubRouteSeamChoice, Option<String>) {
     let config = crate::config::load_for_root(root).unwrap_or_default();
     let mut index = None;
+    // A changed constant has no seam of its own, so only a consumer's stub is
+    // a command: the location form would name `--kind static_unknown`, which
+    // `agent stub` rejects (#11978).
+    if finding.probe.changed_const_name().is_some() {
+        let route = stub_route_for_finding(root, &config, finding, changed, &mut index);
+        return match route.map(|route| route.decision) {
+            Some(StubRouteDecision::Stub {
+                line, kind, was, ..
+            }) => (StubRouteSeamChoice::Line { line, kind }, was),
+            _ => (StubRouteSeamChoice::Unrunnable, None),
+        };
+    }
     // One seam on the line: the shape of the changed file alone names the
     // threshold `--was` states. The whole route classifies the package, so
     // only an ambiguous line, whose seam it picks, pays for that.
     if let Some((file, line, kind)) = stub_route_location(finding, root) {
         let old = OldCondition::of_finding(root, finding, changed);
         match resolve_at_location(root, &config, &file, line, Some(kind), &mut index, old) {
+            // The gap is another line's: `agent stub` refuses that without
+            // `--nearest`, so no command is named (#11978).
+            Ok(resolution) if resolution.at_off_target => {
+                return (StubRouteSeamChoice::Unrunnable, None);
+            }
+            // A line inside a multi-line gap: the whole route names the line.
+            Ok(resolution) if resolution.at_note.is_some() => {}
             Ok(resolution) => {
                 let was = resolution
                     .outcome
@@ -1840,7 +1905,11 @@ fn return_value_direct_at_probe_line(
         ExpectedSink::ReturnValue,
         &crlf_pairs,
     );
-    let outcome = rust_test_stub(&seam, None, source, Some(root));
+    let outcome = if analysis::line_is_help_text(source, line) {
+        Err(TestStubRefusal::HelpText)
+    } else {
+        rust_test_stub(&seam, None, source, Some(root))
+    };
     Some(TestStubResolution {
         seam_id: seam.id().as_str().to_string(),
         owner: seam.owner().to_string(),
@@ -1848,6 +1917,7 @@ fn return_value_direct_at_probe_line(
         outcome,
         grip_class: None,
         at_note: None,
+        at_off_target: false,
         next_repair: None,
         seam_line: line,
         seam_expression: expression.to_string(),
@@ -2036,6 +2106,7 @@ fn resolve_at(
                 "note: {file}:{line} has no stubbable gap; this stub is for the nearest one in `{}`, {file}:{seam_line}",
                 resolution.owner
             ));
+            resolution.at_off_target = true;
         }
         // An exact predicate selector has enough evidence to explain why its
         // input cannot distinguish the operators. A different line's stub
@@ -2149,6 +2220,7 @@ fn resolution_for(
         outcome,
         grip_class: Some(entry.class),
         at_note: None,
+        at_off_target: false,
         next_repair,
         seam_line: entry.seam.display_line(),
         seam_expression: entry.seam.expression().to_string(),
@@ -2482,7 +2554,13 @@ fn is_predominantly_crlf(file: &str) -> bool {
 /// read (oversized, not a regular file, unreadable) ends it with `None`, so a
 /// parent package is never named for a member it does not own.
 pub(crate) fn package_manifest_for(root: &Path, stub: &RustTestStub) -> Option<PathBuf> {
-    for dir in stub.placement.file().ancestors().skip(1) {
+    package_manifest_for_file(root, stub.placement.file())
+}
+
+/// Path form of [`package_manifest_for`] for a root-relative file that is not
+/// spelled as a stub placement (for example a proposed packet test file).
+pub(crate) fn package_manifest_for_file(root: &Path, file: &Path) -> Option<PathBuf> {
+    for dir in file.ancestors().skip(1) {
         let manifest = dir.join("Cargo.toml");
         let text = match crate::bounded_input::read_metadata_toml(root.join(&manifest)) {
             Ok(text) => text,
@@ -2774,6 +2852,52 @@ pub(crate) fn package_outside_default_members(root: &Path, manifest: &Path) -> O
             .is_some_and(|member| member.is_empty())
     });
     (!names_root && !name.is_empty()).then(|| name.to_string())
+}
+
+/// The suggested `cargo test` command for a new Rust test `test_name` in
+/// root-relative `test_file` (#22077). Selecting the owning package manifest
+/// (and `-p` when the root package is outside `default-members`) keeps a run
+/// from the repository root from executing 0 tests in another default package.
+/// Falls back to the bare filter when no owning package manifest is readable,
+/// or when the file path is not root-relative; the command remains advisory
+/// until the proposed test exists (`suggested_test_command_status`).
+pub(crate) fn suggested_new_test_run_command(
+    root: &Path,
+    test_file: &str,
+    test_name: &str,
+) -> String {
+    let filter = shell_arg(test_name);
+    let normalized = test_file.replace('\\', "/");
+    let relative = normalized.strip_prefix("./").unwrap_or(&normalized);
+    let file_path = Path::new(relative);
+    if file_path.is_absolute()
+        || file_path.components().any(|component| {
+            !matches!(
+                component,
+                std::path::Component::Normal(_) | std::path::Component::CurDir
+            )
+        })
+    {
+        return format!("cargo test {filter}");
+    }
+    let Some(manifest) = package_manifest_for_file(root, file_path).filter(|path| {
+        path.components().all(|component| {
+            matches!(
+                component,
+                std::path::Component::Normal(_) | std::path::Component::CurDir
+            )
+        })
+    }) else {
+        return format!("cargo test {filter}");
+    };
+    let manifest_text = manifest.to_string_lossy().replace('\\', "/");
+    let manifest_display = manifest_text.strip_prefix("./").unwrap_or(&manifest_text);
+    let manifest_arg = shell_arg(manifest_display);
+    let package = package_outside_default_members(root, &manifest);
+    let select = package
+        .map(|name| format!(" -p {}", shell_arg(&name)))
+        .unwrap_or_default();
+    format!("cargo test --manifest-path {manifest_arg}{select} {filter}")
 }
 
 /// The native command that runs one named Rust test in `test_file` (#14320),

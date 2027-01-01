@@ -1,0 +1,12 @@
+diff --git a/src/lib.rs b/src/lib.rs
+index 1111111..2222222 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -6,6 +6,6 @@ pub mod backend {
+     }
+     #[cfg(not(unix))]
+     pub fn threshold(n: u32) -> u32 {
+-        if n >= 10 { 1 } else { 0 }
++        if n > 10 { 1 } else { 0 }
+     }
+ }

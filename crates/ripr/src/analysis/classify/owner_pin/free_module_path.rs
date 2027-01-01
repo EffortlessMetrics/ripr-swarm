@@ -14,6 +14,7 @@ use super::{
     module_declaration_is, parse_clean_source_file, partition_name_uses, split_binding_use,
     split_glob_prefix, test_crate_binds_root, use_statement_binds_name, whole_word_offsets,
 };
+use crate::analysis::classify::reveal::UsePath;
 use crate::analysis::extract::mask_comments_and_strings;
 use crate::analysis::facts::BUILT_IN_TEST_ATTRIBUTE_PATHS;
 use crate::analysis::facts::inert_attribute::{
@@ -23,6 +24,10 @@ use crate::analysis::rust_index::{RustIndex, TestSummary};
 use crate::analysis::syntax::parse_clean_source_file_memoized;
 use ra_ap_syntax::{AstNode, ast, ast::HasAttrs, ast::HasName};
 use std::path::{Path, PathBuf};
+
+/// How many re-exports the followed reading takes before the one that names
+/// the owner's module (#22700).
+pub(super) const FURTHER_REEXPORTS: u8 = 3;
 
 /// Whether a `mod` declaration carries a `path` attribute spelled in any way
 /// but `#[path = "..."]` or `#[path = r"..."]`. The module edges read the plain spelling; with a
@@ -597,17 +602,19 @@ impl FreeOwnerBinding<'_> {
         true
     }
 
-    /// The child module `first` of a crate root file. A path that starts
-    /// with a child module's name means that module in the root in every
-    /// edition; below the root the 2015 edition reads the same spelling from
-    /// the crate root, so only the root is read here.
-    pub(super) fn root_child_module(
+    /// The child module `first` of `scope`. A path that starts with a child
+    /// module's name means that module in a crate root in every edition.
+    /// Below the root the 2015 edition reads the same spelling from the crate
+    /// root, so there the package must be of a later one (#22700).
+    pub(super) fn written_child_module(
         first: &str,
         scope: ScopeContext<'_>,
         index: &RustIndex,
         syntax: &OwnerPinSyntax,
     ) -> Option<(PathBuf, Vec<String>)> {
-        if !scope.stack.is_empty() || composed_root(scope.file, index) != scope.file {
+        if (!scope.stack.is_empty() || composed_root(scope.file, index) != scope.file)
+            && index.member_crates.use_paths_start_at_the_root(scope.file)
+        {
             return None;
         }
         let (file, stack) =
@@ -641,16 +648,53 @@ impl FreeOwnerBinding<'_> {
             })
     }
 
+    /// The crate root of the one other workspace library that `first` names in
+    /// `scope`'s crate (#22716). A second crate may hand on the owner:
+    /// `pub use fx::scale;` in `facade`, and `use facade::scale;` in a test.
+    pub(super) fn facade_crate_root(
+        &self,
+        first: &str,
+        scope: ScopeContext<'_>,
+        index: &RustIndex,
+        syntax: &OwnerPinSyntax,
+    ) -> Option<PathBuf> {
+        if first.is_empty()
+            || self.krate_root_names_owner_crate(first, scope.file, scope.source, index)
+        {
+            return None;
+        }
+        let owner_root = composed_root(self.owner_file, index);
+        let mut named = index
+            .member_crates
+            .library_root_files()?
+            .into_iter()
+            .filter(|root| {
+                *root != owner_root
+                    && index
+                        .member_crates
+                        .test_import_names(scope.file, root, self.doctest)
+                        .iter()
+                        .any(|name| name == first)
+            });
+        let (Some(root), None) = (named.next(), named.next()) else {
+            return None;
+        };
+        (self.followed_module_is_plain(&root, &[], index, syntax)
+            && !self.crate_name_may_be_rebound(first, scope.file, &root, index, syntax))
+        .then_some(root)
+    }
+
     /// Whether `first`, read from `scope_file`, may name something other
     /// than the crate of that name. An `extern crate .. as first;`, a module
     /// or an import of the name in any file of the test's crate takes it
-    /// from the dependency, and so may a glob import there. The owner's
-    /// crate root may not hold a module or a rename of the name either: a
+    /// from the dependency, and so may a glob import there. The crate's own
+    /// root, `named_root`, may not hold a module or a rename of the name either: a
     /// glob import of the crate would bring it into the test.
     pub(super) fn crate_name_may_be_rebound(
         &self,
         first: &str,
         scope_file: &Path,
+        named_root: &Path,
         index: &RustIndex,
         syntax: &OwnerPinSyntax,
     ) -> bool {
@@ -658,10 +702,9 @@ impl FreeOwnerBinding<'_> {
         let Some(test_root) = roots.root(scope_file, index) else {
             return true;
         };
-        let owner_root = composed_root(self.owner_file, index);
         let key = (
             test_root,
-            format!("followed {first} for {}", owner_root.display()),
+            format!("followed {first} for {}", named_root.display()),
         );
         if let Some(known) = syntax.path_memo.borrow().test_crate_binds.get(&key) {
             return *known;
@@ -674,7 +717,7 @@ impl FreeOwnerBinding<'_> {
         };
         let rebound = index
             .files()
-            .get(&owner_root)
+            .get(named_root)
             .is_none_or(|facts| binds(&facts.data().source))
             || index.files().iter().any(|(path, facts)| {
                 let source: &str = &facts.data().source;
@@ -699,7 +742,7 @@ impl FreeOwnerBinding<'_> {
     }
 
     /// [`Self::resolve_use_prefix`] for a path as written. A path that does
-    /// not start with `::` may start at a child module of the crate root.
+    /// not start with `::` may start at a child module of the scope.
     #[allow(
         clippy::too_many_arguments,
         reason = "policy:21350: the written path beside the use-prefix walk's own arguments"
@@ -716,7 +759,7 @@ impl FreeOwnerBinding<'_> {
     ) -> Option<(PathBuf, Vec<String>)> {
         if self.follow
             && !written.trim_start().starts_with("::")
-            && let Some((file, stack)) = Self::root_child_module(first, scope, index, syntax)
+            && let Some((file, stack)) = Self::written_child_module(first, scope, index, syntax)
         {
             return self.resolve_module_path(
                 index,
@@ -778,18 +821,20 @@ impl FreeOwnerBinding<'_> {
             })
     }
 
-    /// Whether the one glob import of `target` names the owner's module.
+    /// Whether the one glob import of `target` names the owner's module, or a
+    /// module that hands over the owner in `further_steps` more re-exports.
     ///
     /// With one glob and no import of the name, the name in `target` is the
     /// owner or nothing. A second glob could supply the name when the first
     /// cannot see a private owner, so two globs give no answer.
-    pub(super) fn sole_glob_names_owner_module(
+    pub(super) fn sole_glob_leads_to_owner(
         &self,
         target: &ModuleScope,
         context: ScopeContext<'_>,
         owner_inline: &[String],
         index: &RustIndex,
         syntax: &OwnerPinSyntax,
+        further_steps: u8,
     ) -> bool {
         if !self.follow {
             return false;
@@ -812,9 +857,48 @@ impl FreeOwnerBinding<'_> {
             return false;
         };
         self.resolve_written_use(&glob.path, first, &prefix, context, index, syntax, 0)
-            .is_some_and(|(file, stack)| {
-                file == *self.owner_file && stack.as_slice() == owner_inline
+            .is_some_and(|module| {
+                self.module_is_or_reaches_owner(module, owner_inline, index, syntax, further_steps)
             })
+    }
+
+    /// Whether the binding `use_path` names the owner in the owner's own
+    /// module, or in a module that hands it over in `further_steps` more
+    /// re-exports (#22700).
+    pub(super) fn use_leads_to_owner(
+        &self,
+        use_path: &UsePath,
+        scope: ScopeContext<'_>,
+        owner_inline: &[String],
+        index: &RustIndex,
+        syntax: &OwnerPinSyntax,
+        further_steps: u8,
+    ) -> bool {
+        let Some((first, middle)) = split_binding_use(use_path, self.name) else {
+            return false;
+        };
+        self.resolve_written_use(&use_path.path, first, &middle, scope, index, syntax, 0)
+            .is_some_and(|module| {
+                self.module_is_or_reaches_owner(module, owner_inline, index, syntax, further_steps)
+            })
+    }
+
+    /// Each step ends at the owner's module or uses up one of
+    /// `further_steps`, so a cycle of imports ends too.
+    fn module_is_or_reaches_owner(
+        &self,
+        module: (PathBuf, Vec<String>),
+        owner_inline: &[String],
+        index: &RustIndex,
+        syntax: &OwnerPinSyntax,
+        further_steps: u8,
+    ) -> bool {
+        if module.0 == *self.owner_file && module.1.as_slice() == owner_inline {
+            return true;
+        }
+        further_steps.checked_sub(1).is_some_and(|left| {
+            self.module_delivers_owner_within(module, owner_inline, index, syntax, left)
+        })
     }
 
     /// Whether `prefix::name` walks, module by module, to a module that
@@ -850,9 +934,14 @@ impl FreeOwnerBinding<'_> {
         if composed_root(self.owner_file, index) != owner_root {
             return false;
         }
-        let Some(nesting) =
-            syntax.item_nesting(index, self.owner_file, self.name, self.owner_start_line)
-        else {
+        let Some(nesting) = syntax.item_nesting(
+            index,
+            self.owner_file,
+            self.name,
+            self.owner_start_line,
+            Some(&test.file),
+            false,
+        ) else {
             return false;
         };
         let own_invocation = index.files().get(self.owner_file).and_then(|facts| {
@@ -889,10 +978,19 @@ impl FreeOwnerBinding<'_> {
                 .then(|| (owner_root.clone(), Vec::new())),
             _ if self.library_root_names_owner(root, test, test_source, index, syntax) => {
                 self.note_name(root);
-                (!self.crate_name_may_be_rebound(root, &test.file, index, syntax))
+                (!self.crate_name_may_be_rebound(root, &test.file, &owner_root, index, syntax))
                     .then(|| (owner_root.clone(), Vec::new()))
             }
-            _ => self.imported_module(root, test, test_source, index, syntax),
+            _ => {
+                let scope = ScopeContext {
+                    file: &test.file,
+                    source: test_source,
+                    stack: &[],
+                };
+                self.facade_crate_root(root, scope, index, syntax)
+                    .map(|facade| (facade, Vec::new()))
+                    .or_else(|| self.imported_module(root, test, test_source, index, syntax))
+            }
         };
         let Some((file, stack)) = start else {
             return false;

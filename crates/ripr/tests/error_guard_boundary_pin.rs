@@ -86,6 +86,36 @@ pub fn check(n: u32) -> Result<u32, E> {
         test: "assert_eq!(check(30).unwrap_err(), E::HeavyE);",
     },
     Row {
+        name: "numeric_u16",
+        owner: "pub fn check(n: u32) -> Result<u32, u16> {
+    if n >= 30 {
+        return Err(404);
+    }
+    Ok(5)
+}",
+        test: "assert_eq!(check(30), Err(404));",
+    },
+    Row {
+        name: "numeric_u16_assert_suffix",
+        owner: "pub fn check(n: u32) -> Result<u32, u16> {
+    if n >= 30 {
+        return Err(404);
+    }
+    Ok(5)
+}",
+        test: "assert_eq!(check(30), Err(404u16));",
+    },
+    Row {
+        name: "numeric_u8",
+        owner: "pub fn check(n: u32) -> Result<u32, u8> {
+    if n >= 30 {
+        return Err(9);
+    }
+    Ok(5)
+}",
+        test: "assert_eq!(check(30), Err(9));",
+    },
+    Row {
         name: "message",
         owner: "pub fn check(n: u32) -> Result<u32, String> {
     if n >= 30 {
@@ -192,6 +222,28 @@ impl Letter {
 ];
 
 const REFUSED: &[Row] = &[
+    Row {
+        name: "numeric_equal_fallback_binary",
+        owner: "pub fn check(n: u32) -> Result<u32, u16> {
+    if n >= 30 {
+        return Err(404);
+    }
+    Err(0b110010100)
+}",
+        test: "assert_eq!(check(30), Err(404));",
+    },
+    // The constant holds the number the guard returns.
+    Row {
+        name: "numeric_constant_fallback",
+        owner: "const NOT_FOUND: u16 = 404;
+pub fn check(n: u32) -> Result<u32, u16> {
+    if n >= 30 {
+        return Err(404);
+    }
+    Err(NOT_FOUND)
+}",
+        test: "assert_eq!(check(30), Err(404));",
+    },
     // The old code reaches the second guard and returns the same error.
     Row {
         name: "second_guard",

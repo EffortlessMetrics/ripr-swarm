@@ -20,8 +20,8 @@ use super::{
     ScopeBindings, collect_scope_bindings, collect_target_names, visit_exprs_in_statements,
     visit_statements, walrus_target_names, words,
 };
+use crate::analysis::language::python::rustpython_substrate::{Mode, Tok, lexer::lex};
 use rustpython_parser::ast::{self, Expr, ExprContext, Ranged, Stmt};
-use rustpython_parser::{Mode, Tok, lexer::lex};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ops::Range;
 

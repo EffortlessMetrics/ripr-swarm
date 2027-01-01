@@ -30,7 +30,9 @@
 //!
 //! # Missing evidence is a failure, not a pass
 //!
-//! Test failures are advisory: the lane does not gate merges on them. Failure to
+//! Known test failures are advisory, and the lane gates no merge. With
+//! `--known-failures` a repeated failure that the checked-in list does not name
+//! fails the command, and so does an entry that passed twice. Failure to
 //! *produce trustworthy evidence* is different, and this command exits non-zero
 //! for it — a missing log, a missing exit status, an unreadable file, or a zero
 //! exit status over a log that does not show a test run ([`RunState::
@@ -49,12 +51,19 @@
 //! test. A control that is *absent* from a usable run is an evidence failure:
 //! the seam would otherwise read as covered by a green lane that never executed
 //! its only native proof.
+//!
+//! A run this lane refuses supplies no observation at all, so its column reads
+//! `run_refused`: the run is what was refused, not the seam. The refusal itself
+//! already fails the lane; the row must not also claim that the seam has no
+//! native Windows proof, which a refused run cannot establish either way.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::path::Path;
 
 use crate::windows_advisory_run::is_runner_diagnostic_line;
+
+mod known_failures;
 
 /// One named native-Windows control for a release seam (#3922).
 pub(crate) struct SeamControl {
@@ -407,6 +416,8 @@ struct Inputs {
     /// the unsplit workspace run would start, and that build's captured exit
     /// status (`--expected-targets <log> <status>`).
     expected_targets: Option<(String, String)>,
+    /// The checked-in list the night's failures are compared with.
+    known_failures: Option<String>,
 }
 
 /// Parse the argument list exhaustively.
@@ -423,6 +434,7 @@ fn parse_inputs(args: &[String]) -> Result<Inputs, String> {
     let mut run1_parts: Vec<(String, String)> = Vec::new();
     let mut run2_parts: Vec<(String, String)> = Vec::new();
     let mut expected_targets: Option<(String, String)> = None;
+    let mut known_failures: Option<String> = None;
 
     fn path_value(args: &[String], index: usize, flag: &str) -> Result<String, String> {
         let value = args
@@ -472,9 +484,10 @@ fn parse_inputs(args: &[String]) -> Result<Inputs, String> {
             "--run1-status" => &mut run1_status,
             "--run2" => &mut run2_log,
             "--run2-status" => &mut run2_status,
+            "--known-failures" => &mut known_failures,
             other => {
                 return Err(format!(
-                    "windows-advisory-summary got unexpected argument {other:?}; expected only --run1, --run1-status, --run2, --run2-status, --run1-part, --run2-part, --expected-targets"
+                    "windows-advisory-summary got unexpected argument {other:?}; expected only --run1, --run1-status, --run2, --run2-status, --run1-part, --run2-part, --expected-targets, --known-failures"
                 ));
             }
         };
@@ -523,6 +536,7 @@ fn parse_inputs(args: &[String]) -> Result<Inputs, String> {
         run1_parts,
         run2_parts,
         expected_targets,
+        known_failures,
     };
 
     // Every role must be a distinct artifact. Two runs sharing a log would
@@ -573,6 +587,7 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
         run1_parts,
         run2_parts,
         expected_targets,
+        known_failures,
     } = parse_inputs(args)?;
 
     let mut first = load_sample((run1_log, run1_status), run1_parts);
@@ -584,8 +599,20 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
         }
     }
     print!("{}", render(&first, &second));
+    // Both halves travel the pipe: the comparison is printed before a refusal.
+    let comparison = match &known_failures {
+        Some(path) if first.state.is_usable() && second.state.is_usable() => {
+            let list = std::fs::read_to_string(path)
+                .map_err(|error| format!("windows-advisory-summary: read {path}: {error}"))?;
+            let known = known_failures::parse(&list)?;
+            let difference = known_failures::compare(&known, &first, &second);
+            print!("{}", difference.render(path, known.len()));
+            difference.verdict(path)
+        }
+        _ => Ok(()),
+    };
 
-    // Advisory applies to test outcomes, not to evidence. A run whose log or
+    // A known test failure is advisory; missing evidence is not. A run whose log or
     // status is missing means this lane cannot be trusted, so fail loudly.
     let mut unusable = Vec::new();
     for (label, outcome) in [("run 1", &first), ("run 2", &second)] {
@@ -595,7 +622,7 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
     }
     unusable.extend(unobserved_controls(&first, &second, RELEASE_SEAM_CONTROLS));
     if unusable.is_empty() {
-        Ok(())
+        comparison
     } else {
         Err(format!(
             "windows-advisory-summary could not produce trustworthy evidence: {}",
@@ -1698,9 +1725,15 @@ fn close_failure_block(outcome: &mut RunOutcome, block: Option<FailureBlock>) {
     }
 }
 
+/// What one run's column says about one control.
+///
+/// A refused run is reported as `run_refused`, never as missing evidence for
+/// the seam. Its log may well hold the control passing; nothing in a refused
+/// run is credited, so the only honest claim is about the run. Only a usable
+/// run that never observed the control says `not_observed`.
 fn observation_label(outcome: &RunOutcome, subject: Option<&TestIdentity>) -> &'static str {
     if !outcome.state.is_usable() {
-        return "no_evidence";
+        return "run_refused";
     }
     match subject.map_or(TestObservation::NotObserved, |subject| {
         outcome.observe(subject)
@@ -2035,7 +2068,7 @@ fn render(first: &RunOutcome, second: &RunOutcome) -> String {
     render_failure_reasons(&mut out, first, second);
 
     out.push_str("### Release-seam controls (#3922)\n\n");
-    out.push_str("Native Windows proof for release seams. A failure here is advisory like any test; an unobserved control fails this lane.\n\n");
+    out.push_str("Native Windows proof for release seams. A failure here is advisory like any test; an unobserved control fails this lane. `run_refused` marks a run this lane refused: nothing in such a run is credited, and the row says nothing about whether the seam has native proof, because a refused run cannot establish that either way.\n\n");
     out.push_str("| Seam | Issue | Control | Run 1 | Run 2 |\n|---|---|---|---|---|\n");
     for control in RELEASE_SEAM_CONTROLS {
         out.push_str(&format!(
@@ -3245,7 +3278,45 @@ mod tests {
         let unusable = RunOutcome::missing(RunState::StatusMissing);
         assert!(
             render(&unusable, &second)
-                .contains(&format!("`{}` | no_evidence | pass |", first_control.test))
+                .contains(&format!("`{}` | run_refused | pass |", first_control.test))
+        );
+        Ok(())
+    }
+
+    /// A refused run is not a missing seam.
+    ///
+    /// The refused run's own log observed the control passing. What the lane
+    /// refuses is the run, so the row has to say that; `no_evidence` claimed
+    /// the seam had no native Windows proof, which is the one thing a refused
+    /// run cannot establish. A usable run that never observed the control
+    /// still says `not_observed`, and that claim is kept.
+    #[test]
+    fn a_refused_run_is_not_reported_as_a_missing_native_proof() -> Result<(), String> {
+        let [control, ..] = RELEASE_SEAM_CONTROLS else {
+            return Err("the lane must watch at least one release-seam control".to_string());
+        };
+        let refused = outcome(RunState::StatusMissing, &[], &[control.test]);
+        assert!(
+            !refused.state.is_usable(),
+            "the fixture run must be one this lane refuses"
+        );
+        let rendered = render(&refused, &refused);
+        assert!(
+            rendered.contains(&format!("`{}` | run_refused | run_refused |", control.test)),
+            "{rendered}"
+        );
+        assert!(
+            !rendered.contains("no_evidence"),
+            "a refused run must not claim the seam has no native proof: {rendered}"
+        );
+
+        let usable = outcome(RunState::CompletedClean, &[], &[]);
+        assert!(
+            render(&usable, &usable).contains(&format!(
+                "`{}` | not_observed | not_observed |",
+                control.test
+            )),
+            "a usable run that never observed the control must still say so"
         );
         Ok(())
     }
@@ -4012,6 +4083,7 @@ mod tests {
                 run1_parts: Vec::new(),
                 run2_parts: Vec::new(),
                 expected_targets: None,
+                known_failures: None,
             })
         );
     }
@@ -4044,6 +4116,7 @@ mod tests {
                 run1_parts: vec![("a1.log".to_string(), "a1.status".to_string())],
                 run2_parts: vec![("a2.log".to_string(), "a2.status".to_string())],
                 expected_targets: Some(("build.log".to_string(), "build.status".to_string())),
+                known_failures: None,
             })
         );
     }

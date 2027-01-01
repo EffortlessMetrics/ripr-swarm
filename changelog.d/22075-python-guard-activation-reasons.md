@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Python guarded-arm activation now treats continuation-line `for`/`case` targets as parameter rebinds, accounts for `pytest.raises` calls beside unproven loop exits when deciding reachability, and names earlier exits and raising calls with more accurate reason text (including per-file raising-line deduplication). (#22075)

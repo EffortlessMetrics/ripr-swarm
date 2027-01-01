@@ -23,7 +23,10 @@ fn run_file(component: &str, test: &str, line: usize) -> Result<bool, &'static s
     // The product runs on the parse worker, whose stack is larger still.
     std::thread::Builder::new()
         .stack_size(64 * 1024 * 1024)
-        .spawn(move || run_test(&component, &test, line, &Allocator::default()))
+        .spawn(move || {
+            run_test(&component, &test, line, &Allocator::default())
+                .map(|answer| answer == TestAnswer::Passes)
+        })
         .map_err(|_error| "no thread")?
         .join()
         .unwrap_or(Err("panicked"))
@@ -239,6 +242,10 @@ fn anything_outside_the_subset_stops_the_run() {
             "attribute name",
         ),
         (
+            "render(<C n={1} />);\nexpect(screen.findByText('9')).toBeTruthy();",
+            "query not awaited",
+        ),
+        (
             "render(<C n={1} />);\nexpect(screen.getByRole('button')).toBeNull();",
             "query",
         ),
@@ -248,6 +255,12 @@ fn anything_outside_the_subset_stops_the_run() {
         ),
     ] {
         assert_eq!(run(plain, body), Err(why), "{body}");
+    }
+    for (text, passes) in [("1", true), ("9", false)] {
+        let body = format!(
+            "render(<C n={{1}} />);\nexpect(await screen.findByText('{text}')).toBeTruthy();"
+        );
+        assert_eq!(run(plain, &body), Ok(passes), "{text}");
     }
 }
 
@@ -259,14 +272,204 @@ fn a_test_file_that_changes_its_environment_is_not_read() {
             "{HEAD}{setup}\nit('works', () => {{\nrender(<C n={{1}} />);\nexpect(screen.getByText('1').textContent).toBe('1');\n}});\n"
         )
     };
-    assert_eq!(run_file(component, &test("const unused = 1;"), 5), Ok(true));
+    for setup in [
+        "const unused = 1;",
+        "describe('x', () => { const n = 1; it('y', () => {}); });",
+        "const rows = [{ n: 1, pick: vi.fn() }, { n: String(2), pick: () => patch() }];",
+        "const row = (n) => ({ n });\nconst rows = [row(1)];",
+        "import '@testing-library/jest-dom'; const URL = 'x'; const rows = [URL, String(1)];",
+        "describe('x', () => { const pick = vi.fn(); it.each([1, 2])('y %s', () => { patch(); }); });",
+    ] {
+        let line = 5 + setup.matches('\n').count();
+        assert_eq!(run_file(component, &test(setup), line), Ok(true), "{setup}");
+    }
     for setup in [
         "vi.mock('./C', () => ({ C: () => null }));",
         "vi.spyOn(Math, 'round');",
         "beforeEach(() => { document.body.innerHTML = ''; });",
         "install();",
+        "import './patch';",
+        "describe('x', () => { patch(); });",
+        "describe.skip('x', () => { const made = patch(); });",
+        "describe('x', () => { const rows = [patch()]; it('y', () => {}); });",
+        "describe('x', () => { const rows = { a: [...patch()] }; it('y', () => {}); });",
+        "describe('x', () => { it('y', patch()); });",
+        "describe('x', () => { it.each([patch()])('y', () => {}); });",
+        "describe(patch(), () => {});",
+        "it.each(patch())('y', () => {});",
+        "it.each`${patch()}`('y', () => {});",
+        "it('y', patch());",
+        "patch();",
+        "const rows = [patch()];",
+        "const rows = Array.from([1], patch);",
+        "const rows = { a: n => n, b: `${patch()}` };",
+        "export const { rows } = patch();",
+        "const view = render(<C n={2} />);",
+        "beforeAll(() => { render(<C n={2} />); });",
+        "const hoisted = vi.hoisted(() => patch());",
+        "if (patch) { patch(); }",
+        "class Rows { static all = patch(); }",
+        "import 'lib/patch';",
+        "const Math = { random: () => patch() }; const rows = [Math.random()];",
+        "describe('x', () => { const rows = [String(1)]; it('y', () => {}); }); function String() { patch(); }",
+        "import { Map } from './map'; describe('x', () => { const rows = [new Map()]; });",
+        "import { describe } from './suite'; describe('x', () => {});",
+        "import { test } from 'lib/test'; test('x', () => {});",
+        "const vi = { fn: () => patch() }; const rows = [vi.fn()];",
     ] {
         assert!(run_file(component, &test(setup), 5).is_err(), "{setup}");
+    }
+}
+
+/// `C` compares with `S.n`, which other code may change before the test runs.
+#[test]
+fn an_object_that_outlives_a_test_is_known_only_when_nothing_changes_it() {
+    let own =
+        "const S = { n: 9 };\nexport function C({ n }) { return <b>{n > S.n ? '9+' : n}</b>; }";
+    let shared = format!("export {own}");
+    let head = HEAD.replace("{ C }", "{ C, S }");
+    let test = "it('works', () => { render(<C n={10} />); expect(screen.getByText('9+')).toBeTruthy(); });\n";
+    let run = |component: &str, head: &str, before: &str| {
+        let line = 4 + before.matches('\n').count();
+        run_file(component, &format!("{head}{before}{test}"), line)
+    };
+    let unknown = Err("object that other code may change");
+    for before in [
+        "",
+        "const patch = () => { let n = 1; n += 1; };\n",
+        "const row = { n: 1 };\nit('a', () => { render(<C {...row} />); });\n",
+    ] {
+        assert_eq!(run(own, HEAD, before), Ok(true), "{before}");
+    }
+    // Another file of the project may be handed `S` by the component.
+    assert_eq!(run(own, HEAD, "import { row } from './rows';\n"), unknown);
+    // The file shares `S`, and the test file or a helper takes it.
+    assert_eq!(run(&shared, HEAD, ""), Ok(true));
+    assert_eq!(run(&shared, &head, ""), unknown);
+    assert_eq!(
+        run(&shared, HEAD, "import { patch } from './patch';\n"),
+        unknown
+    );
+    assert_eq!(
+        run(
+            &shared,
+            HEAD,
+            "import '@testing-library/jest-dom/vitest';\n"
+        ),
+        Ok(true)
+    );
+    let star = HEAD.replace("{ C }", "* as file");
+    assert_eq!(
+        run(&shared, &star, "const C = file.C;\n"),
+        Err("missing export")
+    );
+    // The component's file writes to it.
+    for write in [
+        "S.n = 50;",
+        "S['n'] = 50;",
+        "S.n++;",
+        "delete S.n;",
+        "Object.assign(S, { n: 50 });",
+        "const same = S; same.n = 50;",
+        "for (const one of [S]) one.n = 50;",
+        "let one = {}; one = S; one.n = 50;",
+        "let one = {}; if (S) one = S; one.n = 50;",
+        "let one = {}; for (one of [S]) one.n = 50;",
+        "try { throw S; } catch (one) { one.n = 50; }",
+        "for (S.n of [50]) {}",
+        "for ([S.n] of [[50]]) {}",
+        "for ({ n: S.n } of [{ n: 50 }]) {}",
+        "for (S.n in { a: 1 }) {}",
+        "Object.assign.call(null, S, { n: 50 });",
+        "const { assign } = Object; assign(S, { n: 50 });",
+        "const put = Object.assign; put(S, { n: 50 });",
+        "Array.prototype.push.call(S, 50);",
+        "const add = [].push.bind(S); add(50);",
+        "Reflect.set(S, 'n', 50);",
+    ] {
+        let component = format!("{own}\nexport function Other() {{ {write} return null; }}");
+        assert_eq!(run(&component, HEAD, ""), unknown, "{write}");
+    }
+    let given =
+        format!("import {{ patch }} from './patch';\n{own}\nexport const D = () => patch(S);");
+    assert_eq!(run(&given, HEAD, ""), unknown);
+    // Code that is not read may be handed it under another name.
+    for (more, answer) in [
+        ("const D = () => <Kid o={S} />;", unknown),
+        ("const D = ({ o = S }) => <Kid {...o} />;", unknown),
+        ("const D = () => <Kid>{S.n}</Kid>;", unknown),
+        ("const D = () => { const o = S; useKid(o); };", unknown),
+        (
+            "const D = () => { const put = useKid(); const o = S; put(o); };",
+            unknown,
+        ),
+        ("const Same = Kid; const D = () => <Same o={S} />;", unknown),
+        (
+            "const D = () => React.cloneElement(<Kid />, { o: S });",
+            unknown,
+        ),
+        ("const D = () => <Kid size=\"2\"><b>go</b></Kid>;", Ok(true)),
+        ("const D = (p: Kid) => <b>{p.n}</b>;", Ok(true)),
+    ] {
+        let component = format!("import {{ Kid, useKid }} from './kid';\n{own}\n{more}");
+        assert_eq!(run(&component, HEAD, ""), answer, "{more}");
+    }
+    // Writes to values made on the spot change nothing else.
+    for write in [
+        "const out = []; out.push(1);",
+        "const box = useRef(null); box.current = 1;",
+        "[3, 1].sort();",
+        "const less = (n) => n - S.n; [3, 1].map((n) => less(n) + S.n).join(', '); less(S);",
+        "document.title = 'x';",
+    ] {
+        let component = format!("{own}\nexport function Other() {{ {write} return null; }}");
+        assert_eq!(run(&component, HEAD, ""), Ok(true), "{write}");
+    }
+    // An object of the test file, changed by an earlier test.
+    let plain = "export function C({ row }) { return <b>{row.n}</b>; }";
+    for (earlier, answer) in [
+        ("", Ok(true)),
+        ("it('a', () => { row.n = 2; });\n", unknown),
+    ] {
+        for suite in [false, true] {
+            let (open, close) = if suite {
+                ("describe('s', () => {\n", "});\n")
+            } else {
+                ("", "")
+            };
+            let before = format!("{HEAD}{open}const row = {{ n: 1 }};\n{earlier}");
+            let line = 1 + before.matches('\n').count();
+            let file = format!(
+                "{before}it('works', () => {{ render(<C row={{row}} />); expect(screen.getByText('1')).toBeTruthy(); }});\n{close}"
+            );
+            assert_eq!(run_file(plain, &file, line), answer, "{earlier} {suite}");
+        }
+    }
+    // The component changes the object it is given.
+    let sorting = "export function C({ row }) { return <b>{row.n}</b>; }\nexport const Other = ({ rows }) => rows.sort();";
+    let file = format!(
+        "{HEAD}const row = {{ n: 1 }};\nit('works', () => {{ render(<C row={{row}} />); expect(screen.getByText('1')).toBeTruthy(); }});\n"
+    );
+    assert_eq!(run_file(sorting, &file, 5), unknown);
+}
+
+#[test]
+fn what_the_component_file_runs_when_it_loads_is_read() {
+    let body = "render(<C n={1} />);\nexpect(screen.getByText('1').textContent).toBe('1');";
+    let file =
+        |more: &str| format!("{more}\nexport function C({{ n }}) {{ return <b>{{n}}</b>; }}");
+    for more in [
+        "import { cva } from 'class-variance-authority';\nconst box = cva('p-2');",
+        "const twice = (n) => n * 2;\nconst four = twice(2);",
+    ] {
+        assert_eq!(run(&file(more), body), Ok(true), "{more}");
+    }
+    for more in [
+        "import { patch } from './patch';\nconst rows = [patch()];",
+        "import { patch } from '@/patch';\nconst rows = patch();",
+        "for (const key of ['a']) { document.title = key; }",
+    ] {
+        assert!(run(&file(more), body).is_err(), "{more}");
     }
 }
 
@@ -307,4 +510,47 @@ fn an_attribute_under_another_name_is_not_read_as_absent() {
     }
     let body = "render(<C />);\nexpect(screen.getByTestId('b').getAttribute('id')).toBeNull();\nexpect((-0).toFixed(2)).toBe('0.00');";
     assert_eq!(run(component, body), Ok(true));
+}
+
+#[test]
+fn a_failing_test_names_the_statement_that_fails() {
+    let source = |file: &str, source: String| RunSource {
+        file: PathBuf::from(file),
+        source,
+    };
+    let component = source(
+        "src/C.tsx",
+        "export function C({ n }) { return <b>{n}</b>; }".to_string(),
+    );
+    for (body, lines) in [
+        (
+            "render(<C n={1} />);\nexpect(screen.getByText('1')).toBeTruthy();\nexpect(\n  screen.getByText('2'),\n).toBeInTheDocument();",
+            (7, 9),
+        ),
+        (
+            "render(<C n={1} />);\n{\n  screen.getByText('2');\n}",
+            (7, 7),
+        ),
+    ] {
+        let test = source(
+            "src/C.test.tsx",
+            format!("{HEAD}it('works', () => {{\n{body}\n}});\n"),
+        );
+        assert_eq!(
+            run_test(&component, &test, 4, &Allocator::default()),
+            Ok(TestAnswer::FailsAt(lines.0, lines.1)),
+            "{body}"
+        );
+    }
+}
+
+#[test]
+fn a_text_query_reads_the_value_of_an_input_button() {
+    let component = "export function C({ n }) { return <form><input type=\"submit\" value={`Send ${n}`} /><input /></form>; }";
+    for (text, passes) in [("Send 1", true), ("Send", false)] {
+        let body = format!(
+            "render(<C n={{1}} />);\nexpect(screen.queryByText('{text}')).toBeInTheDocument();"
+        );
+        assert_eq!(run(component, &body), Ok(passes), "{text}");
+    }
 }

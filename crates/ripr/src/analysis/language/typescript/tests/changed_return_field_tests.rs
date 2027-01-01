@@ -63,6 +63,23 @@ fn a_projection_both_field_values_share_is_not_an_observation() -> Result<(), St
     Ok(())
 }
 
+/// #21281: names and text in another alphabet before the `return` change
+/// neither reading.
+#[test]
+fn text_in_another_alphabet_before_the_return_changes_no_reading() -> Result<(), String> {
+    let owner = |members: &str| {
+        format!(
+            "export function make() {{\n  const größe = '日本語'; // имя\n  return {{ {members} }};\n}}\n"
+        )
+    };
+    let body = one("expect(make().label.length).toBe(3);");
+    let same = class_for("same", &owner("label: 'yep', n: 1"), 3, OLD, &body)?;
+    assert_eq!(same, ExposureClass::WeaklyExposed);
+    let longer = class_for("longer", &owner("label: 'nope', n: 1"), 3, OLD, &body)?;
+    assert_eq!(longer, ExposureClass::Exposed);
+    Ok(())
+}
+
 #[test]
 fn a_reading_that_can_see_the_field_change_keeps_exposed() -> Result<(), String> {
     let new = owner("label: 'yep', n: 1");

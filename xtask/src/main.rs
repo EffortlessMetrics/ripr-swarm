@@ -3294,7 +3294,9 @@ fn workflow_run_xtask_invocation(line: &str) -> Option<WorkflowXtaskInvocation> 
     }
     // The measured gate expands only this alias to capture Cargo's real unit
     // records; its workflow contract still pins the native failure exit.
-    if line == "cargo run -p xtask --message-format=json-render-diagnostics -- ci-policy" {
+    if line
+        == "cargo run -p xtask --message-format=json-render-diagnostics -- ci-policy ${{ inputs.test-shards != 1 && '--covered-by-in-test-shards' || '' }}"
+    {
         return Some(("ci-policy".to_string(), String::new()));
     }
     if line
@@ -15683,6 +15685,11 @@ fn check_rust_source_role_authority() -> Result<(), String> {
     /// module decides no role of its own.
     const BASE_READER: &str = "crates/ripr/src/analysis/diff/base_owner.rs";
 
+    /// #21966: advice to write a first test is held back when a folder the
+    /// TypeScript walk skips holds a test file. It asks `is_test_file` about
+    /// files below such folders only and decides no Rust role.
+    const SKIPPED_TESTS_READER: &str = "crates/ripr/src/analysis/language/first_test_workspace.rs";
+
     let files = tracked_files()?;
     // #15193: unit tests move to out-of-line `#[cfg(test)] mod tests;` files.
     // Such a file is test code as a whole, exactly like the interior of the
@@ -15743,6 +15750,7 @@ fn check_rust_source_role_authority() -> Result<(), String> {
             && !IS_TEST_FILE_CONSUMERS.contains(&file.as_str())
             && !MOVED_EXPECTATION_CONSUMERS.contains(&file.as_str())
             && file.as_str() != BASE_READER
+            && file.as_str() != SKIPPED_TESTS_READER
         {
             violations.push(format!(
                 "{file} calls `rust_index::is_test_file` outside the approved consumer inventory\n  owner: `rust_index::is_test_file` is the typed test-file authority; extend the inventory in `check_rust_source_role_authority` with a reviewed reason or route through `SourceRoleContext`\n  reason: #3534 - role consumers stay reviewable against the producer contract"
@@ -23444,6 +23452,29 @@ pub(crate) fn is_non_rust_programming_candidate(path: &str) -> bool {
 }
 
 pub(crate) fn non_rust_programming_retention_reason(path: &str) -> Option<&'static str> {
+    if matches!(
+        path,
+        "fixtures/go_example_empty_output/input/policy.go"
+            | "fixtures/go_example_empty_output/input/policy_test.go"
+            | "fixtures/go_receiver_owner/input/policy.go"
+            | "fixtures/go_receiver_owner/input/policy_test.go"
+            | "fixtures/go_result_slots/input/policy.go"
+            | "fixtures/go_result_slots/input/policy_test.go"
+            | "fixtures/go_same_line_predicates/input/policy.go"
+            | "fixtures/go_same_line_predicates/input/policy_test.go"
+            | "fixtures/go_skip_activation/input/policy.go"
+            | "fixtures/go_skip_activation/input/policy_test.go"
+            | "fixtures/go_subtest_registration/input/policy.go"
+            | "fixtures/go_subtest_registration/input/policy_test.go"
+            | "fixtures/go_threshold_clamp/input/policy.go"
+            | "fixtures/go_threshold_clamp/input/policy_test.go"
+            | "fixtures/go_threshold_discount/input/policy.go"
+            | "fixtures/go_threshold_discount/input/policy_test.go"
+    ) {
+        return Some(
+            "Literal Go subjects and matching tests for the RIPR-SPEC-0414 owner, relation, return slot, same-line predicate, skip, threshold, example and subtest fixtures (#6373).",
+        );
+    }
     if path == "tools/ci/test_queue_group_current.py" {
         return Some(
             "Stdlib Python controls execute the real pre-build GitHub Actions Bash/gh boundary using local Git and framed API fixtures; the Rust-owned queue_group_current integration target runs this exact offline harness during workspace qualification (#16731).",
@@ -23667,6 +23698,12 @@ pub(crate) fn non_rust_programming_retention_reason(path: &str) -> Option<&'stat
     if path.starts_with("fixtures/go-judged-corpus/input/") && path.ends_with(".go") {
         return Some(
             "The governed Go synthetic corpus must keep its subjects and tests as Go source: they are content-pinned, never executed inputs whose exact spans and tree hashes `cargo xtask check-fixture-contracts` validates (RIPR-SPEC-0414, #6545).",
+        );
+    }
+
+    if glob_matches("fixtures/go-judged-corpus/upstream/*/input/*.go", path) {
+        return Some(
+            "Verbatim files from a licensed public Go change, retained with their upstream license: content-pinned, never executed by repository checks, and validated by `cargo xtask check-fixture-contracts` (RIPR-SPEC-0414, #6547).",
         );
     }
 

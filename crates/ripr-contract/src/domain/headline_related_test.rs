@@ -15,7 +15,11 @@ impl RelatedTest {
         )
     }
 
-    fn uncertain_preview_relation<'a>(&self, finding: &'a Finding) -> Option<&'a str> {
+    fn uncertain_preview_relation<'a>(
+        &self,
+        finding: &Finding,
+        mut uncertain: impl Iterator<Item = &'a str>,
+    ) -> Option<&'a str> {
         if self.relation_reason.is_some()
             || !matches!(
                 finding.language,
@@ -24,32 +28,34 @@ impl RelatedTest {
         {
             return None;
         }
-        finding
-            .evidence
-            .iter()
-            .filter_map(|line| line.strip_prefix("related_test_uncertain: "))
-            .find_map(|value| {
-                let (relation, name) = value.split_once(" (")?;
-                if name.strip_suffix(')') == Some(self.name.as_str()) {
-                    return Some(relation);
-                }
-                if !matches!(finding.language, Some(LanguageId::Python)) {
-                    return None;
-                }
-                let (name, location) = name.split_once(") at ")?;
-                let (file, line) = location.rsplit_once(':')?;
-                (name == self.name
-                    && self.line == line.parse::<usize>().ok()?
-                    && self.file.to_string_lossy().replace('\\', "/") == file)
-                    .then_some(relation)
-            })
+        uncertain.find_map(|value| {
+            let (relation, name) = value.split_once(" (")?;
+            if name.strip_suffix(')') == Some(self.name.as_str()) {
+                return Some(relation);
+            }
+            if !matches!(finding.language, Some(LanguageId::Python)) {
+                return None;
+            }
+            let (name, location) = name.split_once(") at ")?;
+            let (file, line) = location.rsplit_once(':')?;
+            (name == self.name
+                && self.line == line.parse::<usize>().ok()?
+                && self.file.to_string_lossy().replace('\\', "/") == file)
+                .then_some(relation)
+        })
     }
 
-    pub(super) fn headline_has_path(&self, finding: &Finding) -> bool {
+    fn headline_has_path<'a>(
+        &self,
+        finding: &Finding,
+        uncertain: impl Iterator<Item = &'a str>,
+    ) -> bool {
         // A missing relation is the legacy representation, including Python's
         // adapter. Its alignment and row grade can supply independent evidence.
         if self.miss == Some(RelatedTestMiss::NoCallPath)
-            || self.uncertain_preview_relation(finding).is_some()
+            || self
+                .uncertain_preview_relation(finding, uncertain)
+                .is_some()
         {
             return false;
         }
@@ -84,10 +90,24 @@ impl RelatedTest {
 }
 
 impl Finding {
+    pub(super) fn uncertain_relations(&self) -> impl Iterator<Item = &str> {
+        self.evidence
+            .iter()
+            .filter_map(|line| line.strip_prefix("related_test_uncertain: "))
+    }
+
+    pub(super) fn headline_candidate(&self, row: &RelatedTest) -> bool {
+        self.headline_candidate_in(row, self.uncertain_relations())
+    }
+
     /// Keep uncertain or examined rows in the evidence table. Multiple such
     /// rows cannot single out a test whose assertion observes this change.
-    pub(super) fn headline_candidate(&self, row: &RelatedTest) -> bool {
-        if !row.headline_has_path(self) || !row.is_contributing() {
+    pub(super) fn headline_candidate_in<'a>(
+        &self,
+        row: &RelatedTest,
+        uncertain: impl Iterator<Item = &'a str>,
+    ) -> bool {
+        if !row.headline_has_path(self, uncertain) || !row.is_contributing() {
             return false;
         }
         if self.related_tests.len() == 1 {
@@ -147,7 +167,7 @@ impl Finding {
         let only_location_matches = !self.related_tests.is_empty()
             && self.related_tests.iter().all(|row| {
                 matches!(
-                    row.uncertain_preview_relation(self),
+                    row.uncertain_preview_relation(self, self.uncertain_relations()),
                     Some(
                         "same_stem"
                             | "test_name_similarity"
@@ -201,7 +221,7 @@ impl Finding {
         (rows.next().is_none()
             && row.is_contributing()
             && row.miss.is_none()
-            && row.headline_has_path(self))
+            && row.headline_has_path(self, self.uncertain_relations()))
         .then_some(row)
     }
 

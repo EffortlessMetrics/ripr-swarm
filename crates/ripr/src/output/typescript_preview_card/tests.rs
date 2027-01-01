@@ -2,6 +2,7 @@
 use super::{
     TypeScriptBunCrossLanguageGrip, TypeScriptBunTestPlacement, bun_cross_language_advisory_packet,
     stable_byte_proof_mode, typescript_preview_card, typescript_preview_card_json_value,
+    unactivated_typescript_input,
 };
 use crate::domain::{
     ActivationEvidence, Confidence, DeltaKind, DiscriminatorShape, ExposureClass, Finding,
@@ -370,6 +371,44 @@ fn typescript_preview_card_strong_check_untied_gate() -> Result<(), String> {
     let mut mock = eligible.clone();
     mock.related_tests[0].oracle_kind = OracleKind::MockExpectation;
     assert!(!shape(&mock)?.contains(untied));
+    Ok(())
+}
+
+#[test]
+fn unactivated_input_advice_requires_established_reach() -> Result<(), String> {
+    let mut finding = sample_finding(OracleKind::SmokeOnly, OracleStrength::Smoke);
+    finding.class = ExposureClass::ReachableUnrevealed;
+    finding.ripr.reach = stage(StageState::Weak);
+    finding.ripr.infect = stage(StageState::No);
+    finding.ripr.infect.summary =
+        "No related test call enters `amount == 0`: observed values: 1.".into();
+    assert!(
+        unactivated_typescript_input(&finding).is_none(),
+        "weak reach must not read as a missing-input predicate"
+    );
+    finding.ripr.reach = stage(StageState::Yes);
+    assert!(
+        unactivated_typescript_input(&finding).is_some(),
+        "established reach with infection no still names the missed input"
+    );
+    let mut card = typescript_preview_card(&finding)
+        .ok_or_else(|| "expected TypeScript preview card".to_string())?;
+    assert!(
+        card.suggested_assertion_shape
+            .contains("Add a test input that exercises the changed behavior."),
+        "{}",
+        card.suggested_assertion_shape
+    );
+    finding.ripr.reach = stage(StageState::Weak);
+    card = typescript_preview_card(&finding)
+        .ok_or_else(|| "expected TypeScript preview card".to_string())?;
+    assert!(
+        !card
+            .suggested_assertion_shape
+            .contains("Add a test input that exercises the changed behavior."),
+        "{}",
+        card.suggested_assertion_shape
+    );
     Ok(())
 }
 
