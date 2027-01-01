@@ -1738,6 +1738,25 @@ fn may_be_assignment_target(line: &str, at: usize) -> bool {
 /// or `subtotal` never match, and skips attribute access (`self.total`)
 /// which names a different binding.
 pub(super) fn line_rebinds_parameter(line: &str, name: &str) -> bool {
+    line_rebinds(line, name, false)
+}
+
+/// Whether the lines hold a `case` header. A class pattern
+/// (`case Point(x=name, y=1):`, over one line or several) captures inside
+/// what reads as a call, and a single line cannot tell the two apart, so a
+/// source with such a line keeps a call argument followed by a comma as a
+/// possible target (review on #23716).
+fn has_case_line(lines: &[&str]) -> bool {
+    lines
+        .iter()
+        .any(|line| case_header_opens(line.trim_start()))
+}
+
+/// [`line_rebinds_parameter`], with `calls_let_go` saying whether a name
+/// followed by a comma inside a call's own parentheses is let go (#23254).
+/// Only a reader that has seen the whole source and found no `case` line
+/// passes `true`.
+fn line_rebinds(line: &str, name: &str, calls_let_go: bool) -> bool {
     let bytes = line.as_bytes();
     let mut search = 0;
     while let Some(offset) = line[search..].find(name) {
@@ -1787,7 +1806,7 @@ pub(super) fn line_rebinds_parameter(line: &str, name: &str) -> bool {
         // line is an assignment.
         if rest.starts_with(',')
             && line_is_assignment(line)
-            && may_be_assignment_target(line, start)
+            && !(calls_let_go && !may_be_assignment_target(line, start))
         {
             return true;
         }
@@ -1805,7 +1824,7 @@ pub(super) fn line_rebinds_parameter(line: &str, name: &str) -> bool {
                 .is_some_and(|after| !after.starts_with('='))
                 || (closed.starts_with(',')
                     && line_is_assignment(line)
-                    && may_be_assignment_target(line, start)))
+                    && !(calls_let_go && !may_be_assignment_target(line, start))))
         {
             return true;
         }
@@ -1923,13 +1942,14 @@ pub(super) fn parameter_rebound_before(
     if folding_code_in_lines(owner_source, owner_start..scan_end) {
         return true;
     }
+    let calls_let_go = !has_case_line(&lines);
     let mut index = owner_start;
     while index < scan_end {
         let Some(raw) = lines.get(index) else {
             break;
         };
         if let Some(end) = multiline_header_end(&lines, index, scan_end) {
-            if header_line_rebinds(&joined_header_text(&lines, index, end), name)
+            if header_line_rebinds(&joined_header_text(&lines, index, end), name, calls_let_go)
                 || multiline_header_span_rebinds(&lines, index, end, name)
             {
                 return true;
@@ -1943,7 +1963,7 @@ pub(super) fn parameter_rebound_before(
         {
             return true;
         }
-        if header_line_rebinds(trimmed, name) {
+        if header_line_rebinds(trimmed, name, calls_let_go) {
             return true;
         }
         index += 1;
@@ -2148,96 +2168,12 @@ fn multiline_header_end(lines: &[&str], start: usize, end: usize) -> Option<usiz
         .unwrap_or(first);
     let closes_with = if head.starts_with("for ") && !outside_brackets(head, " in ") {
         " in "
-    } else if case_header_opens(head)
-        && !outside_brackets(super::arm_activation::strip_comment(head), ":")
-    {
+    } else if case_header_opens(head) && !outside_brackets(head, ":") {
         ":"
     } else {
         return None;
     };
-    let per_line = || {
-        (start..end.min(lines.len()))
-            .find(|index| outside_brackets(lines[*index].trim(), closes_with))
-    };
-    if closes_with != ":" || starts_inside_triple_quotes(lines, start) {
-        // A line of a docstring that starts with `case` is no header; it
-        // keeps the line-by-line reading it always had.
-        return per_line();
-    }
-    // A pattern's own brackets may hold a colon on a line of their own
-    // (`case {` / `"a": 1,` / `"b": Point(x=name, y=1),` / `}:`), so the
-    // closing colon is the first one in code outside every bracket the
-    // header has opened, with strings (over lines too) and comments skipped
-    // (review on #23716).
-    case_header_closing_line(lines, start, end).or_else(per_line)
-}
-
-/// Whether line `start` begins inside a triple-quoted string. Only a source
-/// with a triple quote above the line is lexed: the text above a line that
-/// sits in an open string does not lex to its end. A triple quote in a
-/// comment or inside another string (`# never use ''' here`) lexes fine and
-/// leaves the line in code.
-fn starts_inside_triple_quotes(lines: &[&str], start: usize) -> bool {
-    let above = &lines[..start.min(lines.len())];
-    if !above
-        .iter()
-        .any(|line| line.contains("\"\"\"") || line.contains("'''"))
-    {
-        return false;
-    }
-    let source = above.join("\n");
-    rustpython_parser::lexer::lex(&source, rustpython_parser::Mode::Module)
-        .any(|token| token.is_err())
-}
-
-/// The line on which the `case` header opening at `start` closes: the first
-/// colon in code outside all brackets. Strings are skipped, a triple-quoted
-/// one over as many lines as it spans, and a comment ends its line.
-fn case_header_closing_line(lines: &[&str], start: usize, end: usize) -> Option<usize> {
-    let mut depth = 0usize;
-    // The quote byte of a triple-quoted string still open from a line above.
-    let mut triple: Option<u8> = None;
-    for (index, line) in lines.iter().enumerate().take(end).skip(start) {
-        let bytes = line.as_bytes();
-        let mut at = 0;
-        while at < bytes.len() {
-            let byte = bytes[at];
-            if let Some(quote) = triple {
-                if byte == b'\\' {
-                    at += 2;
-                    continue;
-                }
-                if bytes[at..].starts_with(&[quote, quote, quote]) {
-                    triple = None;
-                    at += 3;
-                    continue;
-                }
-                at += 1;
-                continue;
-            }
-            match byte {
-                b'#' => break,
-                b'"' | b'\'' => {
-                    if bytes[at..].starts_with(&[byte, byte, byte]) {
-                        triple = Some(byte);
-                        at += 3;
-                        continue;
-                    }
-                    // A one-line string ends at its quote or with the line.
-                    at += 1;
-                    while at < bytes.len() && bytes[at] != byte {
-                        at += if bytes[at] == b'\\' { 2 } else { 1 };
-                    }
-                }
-                b'(' | b'[' | b'{' => depth += 1,
-                b')' | b']' | b'}' => depth = depth.saturating_sub(1),
-                b':' if depth == 0 => return Some(index),
-                _ => {}
-            }
-            at += 1;
-        }
-    }
-    None
+    (start..end.min(lines.len())).find(|index| outside_brackets(lines[*index].trim(), closes_with))
 }
 
 fn joined_header_text(lines: &[&str], start: usize, end: usize) -> String {
@@ -2248,8 +2184,8 @@ fn joined_header_text(lines: &[&str], start: usize, end: usize) -> String {
         .join(" ")
 }
 
-fn header_line_rebinds(joined: &str, name: &str) -> bool {
-    line_rebinds_parameter(joined, name)
+fn header_line_rebinds(joined: &str, name: &str, calls_let_go: bool) -> bool {
+    line_rebinds(joined, name, calls_let_go)
         || for_target_rebinds(joined, name)
         || header_target_rebinds(joined, name)
         || import_binds(joined, name)
@@ -2486,6 +2422,7 @@ fn scan_owner_binding_lines(
     // from the line after `owner.start_line`.
     let body_start = owner_header_end(owner_source, owner).unwrap_or(owner.start_line);
     let line_texts: Vec<&str> = owner_source.lines().collect();
+    let calls_let_go = !has_case_line(&line_texts);
     let end = owner.end_line;
     let mut offset = 0;
     owner_source
@@ -2508,6 +2445,7 @@ fn scan_owner_binding_lines(
                 return header_line_rebinds(
                     &joined_header_text(&line_texts, *index, header_end),
                     name,
+                    calls_let_go,
                 ) || multiline_header_span_rebinds(&line_texts, *index, header_end, name);
             }
             // A condition header ends in `:`, which the annotated-assignment
@@ -2524,10 +2462,10 @@ fn scan_owner_binding_lines(
                 // statement of its own, and a rule that needs the complete
                 // answer confirms it against the syntax tree.
                 return inline_suite(line).is_some_and(|suite| {
-                    line_rebinds_parameter(suite, name) || import_binds(suite, name)
+                    line_rebinds(suite, name, calls_let_go) || import_binds(suite, name)
                 });
             }
-            header_line_rebinds(line, name)
+            header_line_rebinds(line, name, calls_let_go)
         })
         .map(|(index, (start, line))| (index, start..start + line.len()))
         .collect()

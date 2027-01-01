@@ -221,23 +221,19 @@ bind:
   `value = lookup(word, table)` binds only `value`, so the guard below it is
   still read against the call-time argument. A name followed by a comma is
   let go only when the parentheses of a call opened on the same line hold it
-  (`lookup(word, key=1)`, `d[g(word, 1)] = 2`, `rows[0](word, 1)`). Every
-  other such name still counts as rebound, because one line cannot tell a
-  target from a value: a display (`value = [word, 1]`,
-  `value = {word: 1, "a": 2}`), a list that began on an earlier line or goes
-  on below (`first = (word,` / `other) = pair`), a parenthesis after a
-  keyword (`for(word, other) in ..`), a line that starts with `case`, whose
-  class pattern `Point(x=word, y=1)` captures inside what reads as a call, a
-  name after `as`, a name behind an open string or a comment mark, and any
-  line with a triple quote. A `case` header split over lines is read as one
-  header up to the first colon in code outside all of its brackets, with
-  strings (triple-quoted ones over lines too) and comments skipped, so a
-  mapping pattern's own `"a": 1,` line does not end it. A line inside a
-  docstring that starts with `case` keeps the line-by-line reading. Still missed: a class pattern on a
-  continuation line of a multi-line `case` header where only the single-line
-  scan is used (the rebinding check inside a loop body and the
-  builtin-name check of the arm reader), and, as before, a
-  target list split over lines with no `=` on the name's line.
+  (`lookup(word, key=1)`, `d[g(word, 1)] = 2`, `rows[0](word, 1)`), and only
+  in a source with no line that starts with `case`: a class pattern
+  (`case Point(x=word, y=1):`, over one line or several) captures inside what
+  reads as a call, and one line cannot tell the two apart. Every other such
+  name still counts as rebound, because one line cannot tell a target from a
+  value: a display (`value = [word, 1]`, `value = {word: 1, "a": 2}`), a
+  list that began on an earlier line or goes on below (`first = (word,` /
+  `other) = pair`), a parenthesis after a keyword (`for(word, other) in ..`),
+  a name after `as`, a name behind an open string or a comment mark, and any
+  line with a triple quote. The rebinding check inside a loop body and the
+  builtin-name check of the arm reader see single lines only and keep the
+  earlier reading throughout. Still missed, as before: a target list split
+  over lines with no `=` on the name's line.
 - Equality follows Python semantics for scalar literals: `True == 1` and
   `False == 0` hold, and `2 == True` does not, so a bool call argument is
   not excluded by a numeric guard (or vice versa).

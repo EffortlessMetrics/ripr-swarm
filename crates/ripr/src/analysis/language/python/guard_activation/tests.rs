@@ -875,10 +875,19 @@ fn rebinding_scan_leaves_call_arguments_on_assignment_lines_alone() {
         ("value = 1  # lookup(total, 1)", true),
         ("see g(\" \"\"\"; total, y = 1, 2", true),
     ] {
-        assert_eq!(line_rebinds_parameter(line, "total"), binds, "{line}");
+        assert_eq!(line_rebinds(line, "total", true), binds, "{line}");
+        // A reader that has not ruled out a `case` header keeps every one
+        // of these spellings but a statement with no `=` at all.
+        if line_is_assignment(line) && !line.contains('#') && !line.contains('\'') {
+            assert!(line_rebinds_parameter(line, "total"), "strict: {line}");
+        }
     }
-    // A `case` pattern split over lines keeps its capture: the colon of a
-    // mapping pattern's own line does not end the header.
+    // A source with a `case` line keeps the call argument as a possible
+    // target: a class pattern captures inside what reads as a call.
+    let matched = "def quote(total):\n    value = lookup(total, {})\n    match value:\n        case 1:\n            pass\n    if total > 1000:\n        return 42\n";
+    assert!(parameter_rebound_before(matched, 1, 5, "total"));
+    // A `case` pattern split over lines keeps its capture, whatever its
+    // lines hold (review on #23716).
     let split = "def quote(total):\n    match rows():\n        case {\n            \"a\": 1,\n            \"b\": Point(x=total, y=1),\n        }:\n            pass\n    if total > 1000:\n        return 42\n";
     assert!(parameter_rebound_before(split, 1, 7, "total"));
     for comment in [
@@ -893,35 +902,16 @@ fn rebinding_scan_leaves_call_arguments_on_assignment_lines_alone() {
             "{comment}"
         );
     }
-    // A triple-quoted key with a colon or a comment mark does not end the
-    // header either.
     let keyed = split.replacen("\"a\": 1,", "\"\"\"a#\"\"\": 1, \"\"\"}:\"\"\": 2,", 1);
     assert!(parameter_rebound_before(&keyed, 1, 7, "total"));
-    // A triple quote in a comment above leaves the header in code.
     let mentioned = split.replacen(
         "    match rows():",
         "    # never use ''' here\n    match rows():",
         1,
     );
     assert!(parameter_rebound_before(&mentioned, 1, 8, "total"));
-    // A docstring line that starts with `case` is no header: a line that
-    // begins inside a triple-quoted string keeps the line-by-line reading,
-    // so the span ends at the first line with a colon as before and the
-    // statements below stay visible (review on #23716).
-    let docstring = [
-        "def rate(n):",
-        "    \"\"\"Rate n, and say which band,",
-        "    case-insensitively.",
-        "    \"\"\"",
-        "    if n < 0:",
-        "        raise ValueError(n)",
-        "    n = n * 10",
-        "    return \"low: \" + str(n)",
-    ];
-    assert_eq!(
-        multiline_header_end(&docstring, 2, docstring.len()),
-        Some(4)
-    );
+    let continued = split.replacen("        case {", "        \\\n        case {", 1);
+    assert!(parameter_rebound_before(&continued, 1, 8, "total"));
     // The guard stays readable below such a call.
     let row = test_row(&[("total", "100.0")]);
     let source = "def quote(total):\n    value = lookup(total, {})\n    if total > 1000:\n        return 42\n";
