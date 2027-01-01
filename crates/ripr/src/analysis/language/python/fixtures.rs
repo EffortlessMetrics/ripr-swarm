@@ -77,6 +77,7 @@ pub(super) fn collect_fixture_defs(
                     inert_tool: None,
                     literal_params: None,
                     isolated: false,
+                    test_module_writes_late: false,
                     scope_imports: Vec::new(),
                     client_fixture_chain: Vec::new(),
                     extra_decorators: decorators.len() > 1,
@@ -122,6 +123,7 @@ pub(super) fn collect_fixture_defs(
                 |name| is_fixture_decorator_name(name, &aliases),
             ),
             isolated: false,
+            test_module_writes_late: false,
             scope_imports: Vec::new(),
             client_fixture_chain: Vec::new(),
             extra_decorators: decorators.len() > 1,
@@ -931,8 +933,12 @@ pub(super) fn mark_isolated_fixture_defs<'src>(
 ) {
     let module_files = ModuleFiles::new(side_by_file);
     // Tests of one file share a scope, so the answer is per (file, fixture).
-    type Scope = (bool, Vec<(PathBuf, PythonImport)>);
+    // The second part names the other fixtures that spell this one but can
+    // only run for a test that asks for them (`None`: one of them may run
+    // for any test).
+    type Scope = (bool, Option<Vec<String>>, Vec<(PathBuf, PythonImport)>);
     let mut cache: BTreeMap<(PathBuf, PathBuf, String), Scope> = BTreeMap::new();
+    let mut late_writers: BTreeMap<PathBuf, bool> = BTreeMap::new();
     let mut monkeypatch_scopes = BTreeMap::new();
     let mut monkeypatch_files = BTreeMap::new();
     let mut client_patch_cache: BTreeMap<(PathBuf, PathBuf, String), bool> = BTreeMap::new();
@@ -1034,6 +1040,9 @@ pub(super) fn mark_isolated_fixture_defs<'src>(
                 .collect();
             test.constant_rebinding.module_route_clients = std::sync::Arc::new(kept);
         }
+        let (decorators, body_text) = (&test.decorators, &test.body_text);
+        let module_level = test.qualified_name == test.name;
+        let module_opaque = test.constant_rebinding.module_opaque;
         for (def, patch) in test.fixture_defs.iter_mut().zip(client_patch) {
             if let Some(patch) = patch {
                 def.client_patch_possible = patch;
@@ -1046,10 +1055,11 @@ pub(super) fn mark_isolated_fixture_defs<'src>(
                 continue;
             }
             let key = (test_file.clone(), def.file.clone(), def.binding.clone());
-            let (isolated, scope_imports) = cache
+            let (isolated, on_request, scope_imports) = cache
                 .entry(key)
                 .or_insert_with(|| {
                     let mut scope_imports = Vec::new();
+                    let mut spellers: Vec<&PythonFixtureDef> = Vec::new();
                     let mut scope_modules: Vec<String> = Vec::new();
                     let isolated = std::iter::once(test_file.clone())
                         .chain(conftest_chain(&test_file))
@@ -1089,13 +1099,51 @@ pub(super) fn mark_isolated_fixture_defs<'src>(
                                     return false;
                                 }
                             }
-                            !defs_by_file.get(&file).is_some_and(|defs| {
-                                defs.iter().any(|other| {
+                            if let Some(defs) = defs_by_file.get(&file) {
+                                spellers.extend(defs.iter().filter(|other| {
                                     !(other.file == def.file && other.binding == def.binding)
                                         && mentions_identifier(&other.body_text, &def.name)
-                                })
-                            })
+                                }));
+                            }
+                            true
                         });
+                    // Another fixture that takes this one (`he_pm(request, pm)`)
+                    // reaches a test only when something asks for it. It is
+                    // left to the test's own text when it is a plain fixture
+                    // no other fixture and no module-level statement of the
+                    // scope spells (#23798).
+                    let on_request = (isolated
+                        && spellers.iter().all(|speller| {
+                            !speller.autouse
+                                && !speller.extra_decorators
+                                && speller.binding == speller.name
+                                && !mentions_identifier(&def.body_text, &speller.name)
+                                && std::iter::once(test_file.clone())
+                                    .chain(conftest_chain(&test_file))
+                                    .all(|file| {
+                                        side_by_file.get(&file).is_none_or(|side| {
+                                            !side.texts.iter().any(|text| {
+                                                mentions_identifier(text, &speller.name)
+                                            })
+                                        }) && defs_by_file.get(&file).is_none_or(|defs| {
+                                            defs.iter().all(|other| {
+                                                (other.file == speller.file
+                                                    && other.binding == speller.binding)
+                                                    || !mentions_identifier(
+                                                        &other.body_text,
+                                                        &speller.name,
+                                                    )
+                                            })
+                                        })
+                                    })
+                        }))
+                    .then(|| {
+                        spellers
+                            .iter()
+                            .map(|speller| speller.name.clone())
+                            .collect::<Vec<_>>()
+                    });
+                    let isolated = isolated && spellers.is_empty();
                     // A name imported into the scope can be an autouse fixture
                     // defined in a workspace module that spells this one (#11016);
                     // the tool read refuses it, unlike the owner-module rule.
@@ -1110,11 +1158,28 @@ pub(super) fn mark_isolated_fixture_defs<'src>(
                                 &module_files,
                             )
                         });
-                    (isolated, scope_imports)
+                    (isolated, on_request, scope_imports)
                 })
                 .clone();
-            def.isolated = isolated;
+            // The test asks for a fixture by a parameter, a `usefixtures`
+            // mark or `getfixturevalue`; each spells the name in its text,
+            // and a decorated test is not read.
+            def.isolated = isolated
+                || on_request.is_some_and(|names| {
+                    module_level
+                        && decorators.is_empty()
+                        && names
+                            .iter()
+                            .all(|name| !mentions_identifier(body_text, name))
+                });
             def.scope_imports = scope_imports;
+            def.test_module_writes_late = module_opaque
+                && def.file != test_file
+                && def.literal_construction.is_some()
+                && *late_writers.entry(test_file.clone()).or_insert_with(|| {
+                    read_source(&test_file)
+                        .is_some_and(|source| dynamic_writers_run_late(&test_file, source))
+                });
         }
     }
 }
@@ -1341,6 +1406,58 @@ fn imported_modules_may_touch_fixture(
     false
 }
 
+/// Whether every dynamic namespace writer of a test module (`setattr`,
+/// `__dict__`, `globals`, ...) sits in the body of a top-level `def` that
+/// nothing else in the file names (#23798). Such a body runs when pytest
+/// calls the test, after the module's fixtures were collected, so it cannot
+/// put a fixture of some name into the module. The text outside those bodies
+/// (module level, class bodies, decorators, defaults) must hold no writer,
+/// and a `def` whose body holds one must be spelled once in the file, so no
+/// import-time statement or other function can call it. A file that does
+/// not parse answers `false`.
+fn dynamic_writers_run_late(file: &Path, source: &str) -> bool {
+    let Ok(module) = super::module_parse::parse_module_shared(file, source) else {
+        return false;
+    };
+    let Mod::Module(module) = &*module else {
+        return false;
+    };
+    let mut import_time = source.as_bytes().to_vec();
+    for stmt in &module.body {
+        let (name, body, end) = match stmt {
+            Stmt::FunctionDef(function) => (&function.name, &function.body, function.range.end()),
+            Stmt::AsyncFunctionDef(function) => {
+                (&function.name, &function.body, function.range.end())
+            }
+            _ => continue,
+        };
+        let Some(first) = body.first() else {
+            return false;
+        };
+        let (start, end) = (usize::from(first.range().start()), usize::from(end));
+        let Some(body_text) = source.get(start..end) else {
+            return false;
+        };
+        if !super::module_constants::writes_namespace_dynamically(body_text) {
+            continue;
+        }
+        let spellings = source
+            .split(|c: char| !(c == '_' || c.is_alphanumeric()))
+            .filter(|word| *word == name.as_str())
+            .count();
+        if spellings != 1 {
+            return false;
+        }
+        for byte in &mut import_time[start..end] {
+            if *byte != b'\n' {
+                *byte = b' ';
+            }
+        }
+    }
+    String::from_utf8(import_time)
+        .is_ok_and(|text| !super::module_constants::writes_namespace_dynamically(&text))
+}
+
 /// A fixture that hands the test a fresh `OwnerClass(<literals>)` (#9619):
 /// an isolated plain fixture returning a literal-built instance of the
 /// method owner's class, imported under its own name from the owner's
@@ -1374,8 +1491,12 @@ pub(super) fn literal_owner_instance_fixture(
         return false;
     };
     let rebinding = &test.constant_rebinding;
+    // A writer that only runs inside a test or helper body cannot register a
+    // fixture: pytest has collected the module's fixtures by then (#23798).
+    let module_opaque = rebinding.unenumerable_bindings
+        || (rebinding.module_opaque && !def.test_module_writes_late);
     if def.file != test.file
-        && (rebinding.module_opaque || rebinding.module_bound.iter().any(|name| name == fixture))
+        && (module_opaque || rebinding.module_bound.iter().any(|name| name == fixture))
     {
         return false;
     }
@@ -1459,8 +1580,12 @@ pub(super) fn inert_tool_fixture(test: &PythonTest, fixture: &str) -> bool {
         return false;
     };
     let rebinding = &test.constant_rebinding;
+    // A writer that only runs inside a test or helper body cannot register a
+    // fixture: pytest has collected the module's fixtures by then (#23798).
+    let module_opaque = rebinding.unenumerable_bindings
+        || (rebinding.module_opaque && !def.test_module_writes_late);
     if def.file != test.file
-        && (rebinding.module_opaque || rebinding.module_bound.iter().any(|name| name == fixture))
+        && (module_opaque || rebinding.module_bound.iter().any(|name| name == fixture))
     {
         return false;
     }

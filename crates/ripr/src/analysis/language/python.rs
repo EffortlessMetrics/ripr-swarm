@@ -1282,6 +1282,12 @@ struct PythonFixtureDef {
     /// `fixture_owner_call` relation.
     #[serde(default)]
     client_fixture_chain: Vec<PythonFixtureDef>,
+    /// Set when attached from another file (a `conftest.py`): every dynamic
+    /// namespace writer of the test's own module sits in the body of a
+    /// top-level `def` nothing else in the file names, so none runs while
+    /// pytest collects the module and registers its fixtures (#23798).
+    #[serde(default)]
+    test_module_writes_late: bool,
     /// The def carries a decorator besides its fixture decorator. Such a
     /// decorator can replace the value pytest registers, so the recorded body
     /// no longer says what the test receives (#19385).
