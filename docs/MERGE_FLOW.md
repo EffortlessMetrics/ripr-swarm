@@ -998,15 +998,19 @@ must not already be in that base tip. A moved head, a base that already carries
 
 The continuity witness (`history_sync_live.py`), read at admission and again
 before the terminal result, binds the admitted base, not the live tip. With
-`B0` the base this request carried, the live PR must still name head `H`, base
-`B0` and merge commit `G`; `G`'s parents must be exactly `[B0, H]`; and `B0`
-must be live `main` or an ancestor of it. `main` landing other work during the
-hosted run therefore does not refuse the run, because the tested tree is still
-`B0` merged with `H`. A `main` that no longer contains `B0` (rewritten,
-diverged, or unreadable), a moved head, or a recomposed merge commit refuses.
-What the result then proves is that exact composition: commits that landed on
-`main` after `B0` are not in the hosted-tested tree. The landing step binds the
-qualified `H`. The relaxation covers a clean move only. The Rust gates still
+`B0` the first parent of the tested commit `G`, the live PR must still name head
+`H`; `G`'s parents must be exactly `[B0, H]`; and `B0` must be live `main` or an
+ancestor of it. GitHub keeps recording the PR base of the last push while it
+rebuilds the merge on a later `main`, so that recorded base may be `B0` or an
+ancestor of it. The PR's live merge commit must be `G`, or GitHub's own rebuild
+of the same `H` onto a `main` commit that contains `B0`. `main` landing other
+work between the push and the end of the hosted run therefore does not refuse
+the run, because the tested tree is still `B0` merged with `H`. A `main` that no
+longer contains `B0` (rewritten, diverged, or unreadable), a moved head, or any
+other merge commit refuses. What the result then proves is that exact
+composition: commits that landed on `main` after `B0` are not in the
+hosted-tested tree. The landing step binds the qualified `H`. The relaxation
+covers a clean move only. The Rust gates still
 refuse a moved `main` that conflicts with `H` ("Base moved and now conflicts",
 in `Prepare fresh base merge for goldens` and `Base still merges cleanly`),
 with no history-sync exemption, and GitHub refuses a conflicting merge at

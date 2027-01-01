@@ -4,9 +4,15 @@ Read-only companion to candidate_admission.history_sync_check. Its digest is
 an invocation-local continuity witness, not product proof or an atomic base
 lease. It never admits a different head, publishes a check, or merges a PR.
 
-The admitted base B is the first parent of the tested merge G. Live main may
+The admitted base B is the first parent of the tested merge G. GitHub builds G
+on the main it sees at that moment but keeps recording the PR base of the last
+push, so the recorded base may be B or an ancestor of B, never a commit B lacks.
+Live main may
 advance while the hosted run is in flight, so B must be live main or one of its
 ancestors, not necessarily its tip. A main that no longer contains B refuses.
+GitHub also recomposes the live PR's merge commit once main moves cleanly. That
+recomposition is accepted only when it merges the same head H onto a main commit
+that descends from B; the tested G stays the witnessed subject.
 """
 from __future__ import annotations
 
@@ -52,26 +58,58 @@ def snapshot(api: Callable[..., Any], validator: Callable[..., dict[str, str]],
         return (pr.get('number') == number and pr.get('state') == 'open'
                 and pr.get('draft') is False and h.get('sha') == head
                 and (h.get('repo') or {}).get('full_name') == repository
-                and b.get('sha') == base and b.get('ref') == 'main'
+                and b.get('ref') == 'main'
                 and (b.get('repo') or {}).get('full_name') == repository
-                and pr.get('merge_commit_sha') == integration
                 and isinstance(labels, list)
                 and {'history-sync', 'merge-ready'} <= {
                     label.get('name') for label in labels if isinstance(label, dict)})
 
-    require(identity(current), 'live PR no longer binds the admitted H/B/G')
+    require(identity(current), 'live PR no longer binds the admitted H')
 
-    def contains_base(ref: Any) -> bool:
-        """Whether this main tip is B or a descendant of B. Unread refuses."""
-        tip = (ref.get('object') or {}).get('sha') if isinstance(ref, dict) else None
+    def descends(tip: Any, ancestor: str) -> bool:
+        """Whether tip is ancestor or a descendant of it. Unread refuses."""
         if not (isinstance(tip, str) and OID.fullmatch(tip)):
             return False
-        if tip == base:
+        if tip == ancestor:
             return True
-        compared = api(f'{root}/compare/{base}...{tip}?per_page=1')
+        compared = api(f'{root}/compare/{ancestor}...{tip}?per_page=1')
         return (isinstance(compared, dict) and compared.get('status') == 'ahead'
-                and (compared.get('base_commit') or {}).get('sha') == base
-                and (compared.get('merge_base_commit') or {}).get('sha') == base)
+                and (compared.get('base_commit') or {}).get('sha') == ancestor
+                and (compared.get('merge_base_commit') or {}).get('sha') == ancestor)
+
+    def records_base(pr: Any) -> bool:
+        """The PR's recorded base is B, or older main that B contains."""
+        recorded = (pr.get('base') or {}).get('sha')
+        return (isinstance(recorded, str) and bool(OID.fullmatch(recorded))
+                and descends(base, recorded))
+
+    require(records_base(current), 'recorded PR base is not contained in the admitted base')
+
+    def tip_of(ref: Any) -> Any:
+        return (ref.get('object') or {}).get('sha') if isinstance(ref, dict) else None
+
+    def contains_base(ref: Any) -> bool:
+        return descends(tip_of(ref), base)
+
+    def binds_integration(pr: Any) -> bool:
+        """G itself, or GitHub's recomposition of H onto a later main."""
+        live = pr.get('merge_commit_sha')
+        if live == integration:
+            return True
+        if not (isinstance(live, str) and OID.fullmatch(live)):
+            return False
+        merge = api(f'{root}/git/commits/{live}')
+        parents = merge.get('parents') if isinstance(merge, dict) else None
+        if not (isinstance(parents, list) and len(parents) == 2
+                and merge.get('sha') == live
+                and all(isinstance(p, dict) for p in parents)
+                and parents[1].get('sha') == head):
+            return False
+        onto = parents[0].get('sha')
+        return (descends(onto, base)
+                and descends(tip_of(api(base_path)), onto))
+
+    require(binds_integration(current), 'live merge commit is not H on a main that contains B')
 
     # Main landing other work during the run keeps G = [B,H] intact; only a
     # main that dropped B (rewritten, diverged, behind or unreadable) refuses.
@@ -116,7 +154,8 @@ def snapshot(api: Callable[..., Any], validator: Callable[..., dict[str, str]],
     # Reduce the acquisition window. This is readback, not a compare-and-swap
     # lease: protected expected-base enforcement remains independently required.
     reread = api(pr_path)
-    require(identity(reread) and reread.get('body') == current.get('body')
+    require(identity(reread) and records_base(reread) and binds_integration(reread)
+            and reread.get('body') == current.get('body')
             and contains_base(api(base_path)),
             'subject moved while reading its continuity witness')
     return dict(schema='ripr.history_sync_live.v1', repository=repository, pr=number,

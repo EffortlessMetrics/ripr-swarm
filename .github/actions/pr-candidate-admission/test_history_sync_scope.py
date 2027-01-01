@@ -914,5 +914,74 @@ class DocsGateBaseTests(unittest.TestCase):
         self.assertFalse(self.outputs.exists())
 
 
+class ContinuityWiringTests(WorkflowFixture):
+    """Both continuity steps judge the base that tested G was built on.
+
+    The PR's recorded base stays at the last push while GitHub rebuilds G on a
+    later main (run 52021824212), so it cannot stand in for G's first parent.
+    The bundle here is a stub that records its arguments.
+    """
+
+    CAPTURE = 'Capture history-sync authorization and composition'
+    RECHECK = 'Recheck history-sync authorization and composition'
+
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory(prefix='ripr-sync-wiring-')
+        self.addCleanup(self.temporary.cleanup)
+        self.trusted = Path(self.temporary.name) / '.admission-trusted'
+        bundle = self.trusted / '.github/actions/pr-candidate-admission'
+        bundle.mkdir(parents=True)
+        for name in ('candidate_admission.py', 'mechanical_relocation.py', 'release_cut_admission.py'):
+            (bundle / name).write_bytes(b'')
+        self.helper = bundle / 'history_sync_live.py'
+        self.helper.write_bytes(b'import sys\nprint("args=" + " ".join(sys.argv[1:]))\n')
+        self.git('init', '-q')
+        self.git('add', '-A')
+        self.git('-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgsign=false',
+                 'commit', '-q', '-m', 'bundle')
+        self.base = self.git('rev-parse', 'HEAD')
+
+    def git(self, *args):
+        return subprocess.run(['git', *args], cwd=self.trusted, text=True, check=True,
+                              capture_output=True).stdout.strip()
+
+    def run_step(self, name, base):
+        return execute(step_block(self.source, name), {
+            'GITHUB_WORKSPACE': self.temporary.name, 'RUNNER_TEMP': self.temporary.name,
+            'REPOSITORY': 'o/r', 'PR_NUMBER': '42', 'EXPECTED_HEAD': HEAD, 'EXPECTED_BASE': base,
+            'EXPECTED_G': 'c' * 40, 'EXPECTED_DIGEST': 'd' * 64,
+            'SYNC_SOURCE': 'o/s@' + 'e' * 40, 'SYNC_BASE': 'f' * 40})
+
+    def test_both_steps_take_the_base_from_the_trusted_source_of_g(self):
+        for name, expression in ((self.CAPTURE, 'steps.trusted.outputs.sha'),
+                                 (self.RECHECK, 'needs.admission.outputs.trusted_sha')):
+            step = self.source.split(f'      - name: {name}\n', 1)[1].split('\n      - ', 1)[0]
+            with self.subTest(step=name):
+                self.assertIn('          EXPECTED_BASE: ${{ ' + expression + ' }}\n', step)
+                self.assertNotIn('pull_request.base.sha', step)
+
+    def test_both_steps_pass_that_base_to_the_helper(self):
+        for name in (self.CAPTURE, self.RECHECK):
+            with self.subTest(step=name):
+                code, text, log = self.run_step(name, self.base)
+                self.assertEqual(code, 0, log)
+                self.assertIn(f'--base {self.base} --integration {"c" * 40}', text + log)
+
+    def test_recheck_refuses_a_base_that_is_not_the_bundle_commit(self):
+        for base in ('b' * 40, '', 'main'):
+            with self.subTest(base=base):
+                code, text, log = self.run_step(self.RECHECK, base)
+                self.assertNotEqual(code, 0)
+                self.assertNotIn('args=', text + log)
+
+    def test_edited_helper_refuses_before_it_runs(self):
+        self.helper.write_bytes(self.helper.read_bytes() + b'# edited\n')
+        for name in (self.CAPTURE, self.RECHECK):
+            with self.subTest(step=name):
+                code, text, log = self.run_step(name, self.base)
+                self.assertNotEqual(code, 0)
+                self.assertNotIn('args=', text + log)
+
+
 if __name__ == '__main__':
     unittest.main()

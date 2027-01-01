@@ -604,10 +604,12 @@ jobs:
             DOCS_ONLY=false
           fi
           echo "docs_only=$DOCS_ONLY" >> "$GITHUB_OUTPUT"
-      # EXPECTED_BASE is the admitted base B0: the PR base this request carried,
-      # which the helper also requires to be the first parent of tested G. It is
-      # not the declared destination base B of the PR body. Live main must
-      # contain B0; it need not still be B0 (see MERGE_FLOW history-sync).
+      # EXPECTED_BASE is the admitted base B0: the first parent of tested G, which
+      # the trusted-source step read from G and found on main. The PR's recorded
+      # base stays at the last push while GitHub rebuilds G, so it may be older;
+      # the helper requires B0 to contain it. B0 is not the declared destination
+      # base B of the PR body. Live main must contain B0; it need not still be B0
+      # (see MERGE_FLOW history-sync).
       - name: Capture history-sync authorization and composition
         id: sync-live
         if: steps.candidate.outputs.reason == 'history_sync_admitted'
@@ -617,7 +619,7 @@ jobs:
           REPOSITORY: ${{ github.repository }}
           PR_NUMBER: ${{ steps.entry.outputs.pr }}
           EXPECTED_HEAD: ${{ steps.entry.outputs.head }}
-          EXPECTED_BASE: ${{ github.event.pull_request.base.sha }}
+          EXPECTED_BASE: ${{ steps.trusted.outputs.sha }}
           EXPECTED_G: ${{ github.sha }}
           SYNC_SOURCE: ${{ steps.candidate.outputs.history_sync_source }}
           SYNC_BASE: ${{ steps.candidate.outputs.history_sync_destination_base }}
@@ -1767,8 +1769,7 @@ jobs:
           REPOSITORY: ${{ github.repository }}
           PR_NUMBER: ${{ needs.admission.outputs.pr }}
           EXPECTED_HEAD: ${{ needs.admission.outputs.head }}
-          EXPECTED_BASE: ${{ github.event.pull_request.base.sha }}
-          EXPECTED_TRUSTED: ${{ needs.admission.outputs.trusted_sha }}
+          EXPECTED_BASE: ${{ needs.admission.outputs.trusted_sha }}
           EXPECTED_G: ${{ github.sha }}
           EXPECTED_DIGEST: ${{ needs.admission.outputs.history_sync_digest }}
           SYNC_SOURCE: ${{ needs.admission.outputs.history_sync_source }}
@@ -1776,8 +1777,8 @@ jobs:
         run: |
           set -euo pipefail
           trusted="$GITHUB_WORKSPACE/.admission-trusted"
-          [[ "$EXPECTED_TRUSTED" =~ ^[0-9a-f]{40}$ ]] && [ "$EXPECTED_TRUSTED" = "$EXPECTED_BASE" ]
-          [ "$(git -C "$trusted" rev-parse HEAD)" = "$EXPECTED_TRUSTED" ]
+          [[ "$EXPECTED_BASE" =~ ^[0-9a-f]{40}$ ]]
+          [ "$(git -C "$trusted" rev-parse HEAD)" = "$EXPECTED_BASE" ]
           for name in history_sync_live.py candidate_admission.py mechanical_relocation.py release_cut_admission.py; do
             path=".github/actions/pr-candidate-admission/$name"
             # #15217: absent at a trusted base from before the relocation verifier.
