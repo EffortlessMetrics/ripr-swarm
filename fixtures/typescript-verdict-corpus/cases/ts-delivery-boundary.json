@@ -1,0 +1,46 @@
+{
+  "case_id": "ts-delivery-boundary",
+  "subject_id": "authored-ts-nodetest-delivery",
+  "diff": "cases/ts-delivery-boundary.diff",
+  "anchor": {
+    "file": "src/delivery.ts",
+    "line": 2
+  },
+  "edit_kind": "behavior_change",
+  "behavior_family": "predicate_boundary",
+  "test_shape": "nodetest_exact_pin_local",
+  "hard_case": null,
+  "truth": {
+    "state": "discriminated",
+    "method": "runtime_mutant_kill",
+    "test_command": "node --experimental-strip-types --test --test-reporter=tap test/delivery.test.ts",
+    "toolchain": "Node.js v24.22.1, node:test on Linux x86_64. The same test also ran on fresh TypeScript 6.0.3 output. See evidence/6554-delivery.txt.",
+    "mutants": [
+      {
+        "replacement": "return parcels > 3 ? 2 : 5;",
+        "mutated_line": null,
+        "outcome": "tests_failed",
+        "failing_test": "delivery fee",
+        "equivalence_review": "At three parcels the old comparison includes the order and the new one excludes it. The fee rises from 2 to 5."
+      }
+    ]
+  },
+  "expected": {
+    "ideal_verdict": "credited",
+    "acceptable_verdicts": [
+      "credited",
+      "limited",
+      "silent"
+    ]
+  },
+  "reasoning": "The test stores deliveryFee(3) in fee and checks it against 2. That exact assertion fails on 5. Changing only the input to 4 keeps both returns at 2.",
+  "labeling_observation": {
+    "ripr_commit": "db598f3b54d2f72634d1660f9bb9d77f5d5b77cd",
+    "full_checkout_verdict": "credited",
+    "full_checkout_classifications": [
+      "exposed"
+    ],
+    "excerpt_parity": "matched"
+  },
+  "record_reach": true
+}

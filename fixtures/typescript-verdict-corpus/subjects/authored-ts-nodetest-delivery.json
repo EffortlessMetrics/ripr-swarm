@@ -1,0 +1,25 @@
+{
+  "subject_id": "authored-ts-nodetest-delivery",
+  "origin": "authored",
+  "version_label": "authored@6554",
+  "license": "MIT OR Apache-2.0",
+  "shared_corpus": null,
+  "retained_files": [
+    {
+      "path": "package.json",
+      "sha256": "7d54e4d7aad3775a3b1567aa97b6dd874beb5c4cd98c862fdd0ca94579bc9c9e"
+    },
+    {
+      "path": "ripr.toml",
+      "sha256": "fd4bef0be0af8666a5f559a03d235c19c6ab225d5eb26a1c6ea5cf022bf00043"
+    },
+    {
+      "path": "src/delivery.ts",
+      "sha256": "740add197c8222d6fa153b1b7fe9e169757be44d3f4217bf2804b3005c9c73aa"
+    },
+    {
+      "path": "test/delivery.test.ts",
+      "sha256": "f84cf01b416158f85563d3b8a64708dcec933f6b6c23f470501251498ad7ba8e"
+    }
+  ]
+}

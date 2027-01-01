@@ -1,0 +1,30 @@
+{
+  "case_id": "ts-delivery-standard",
+  "subject_id": "authored-ts-nodetest-delivery",
+  "origin": "authored",
+  "anchor": "src/delivery.ts:2",
+  "behavior_family": "return_value",
+  "test_shape": "nodetest_exact_pin_local",
+  "hard_case": false,
+  "truth": "not_discriminated",
+  "ideal_verdict": "gap",
+  "observed_verdict": "gap",
+  "followed_retarget": false,
+  "changed_since_labeling": false,
+  "observed_classifications": [
+    "weakly_exposed"
+  ],
+  "observed_reach": [
+    {
+      "state": "yes",
+      "summary": "1 related test(s) found for owner `deliveryFee`",
+      "related_tests_total": 1
+    }
+  ],
+  "stop_reasons": [],
+  "outcome": "ideal",
+  "contradictions": [],
+  "findings_scored": 1,
+  "findings_contradicted": 0,
+  "contradiction_counts": {}
+}
