@@ -9,6 +9,8 @@
 
 use super::{
     OwnerKind, Path, PathBuf, TsAliasMap, TypeScriptOwner, TypeScriptRelatedCandidate,
+    projected_read::identifier_offsets,
+    ts_mask_literals_and_comments,
     unseen_change::{analyzed_source, observing_files},
 };
 use crate::analysis::diff::ChangedFile;
@@ -120,6 +122,12 @@ fn side(source: String, line: usize) -> Option<Side> {
         .map(str::len)
         .sum();
     let text = source.lines().nth(line - 1)?;
+    // A `throw` behind a guard on its own line is read by the one-line guard
+    // rules (#20478): a helper that throws first is theirs to report.
+    let code = ts_mask_literals_and_comments(text);
+    if !code.trim_start().starts_with("throw") && !identifier_offsets(&code, "throw").is_empty() {
+        return None;
+    }
     let start = u32::try_from(before).ok()?;
     let end = u32::try_from(before + text.len()).ok()?;
     Some(Side {

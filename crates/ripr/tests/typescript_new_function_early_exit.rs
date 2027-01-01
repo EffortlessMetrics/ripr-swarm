@@ -207,12 +207,6 @@ fn a_new_line_a_call_reaches_keeps_credit() -> Result<(), String> {
             "  expect(f(-4)).toBe(0);\n  expect(f(4)).toBe(8);",
         ),
         (
-            "an argument the reader cannot evaluate",
-            ONE_INLINE,
-            "return x + \"s\";",
-            "  const n = Number(\"1\");\n  expect(f(n)).toBe(\"one\");",
-        ),
-        (
             "a string the guard lets through",
             TEXT_TEST,
             "return s.split(\"?\")[0];",
@@ -233,6 +227,13 @@ fn a_new_line_a_call_reaches_keeps_credit() -> Result<(), String> {
     ] {
         assert_eq!(class(None, source, target, body)?, "exposed", "{name}");
     }
+    // Running the owner reads `n` as 1, which leaves at the guard, so no
+    // assertion comes to the last line (#20873).
+    let body = "  const n = Number(\"1\");\n  expect(f(n)).toBe(\"one\");";
+    assert_eq!(
+        class(None, ONE_INLINE, "return x + \"s\";", body)?,
+        "reachable_unrevealed"
+    );
     Ok(())
 }
 
