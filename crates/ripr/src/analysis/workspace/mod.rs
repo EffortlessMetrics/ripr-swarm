@@ -77,7 +77,8 @@ pub(crate) use discover::{
     worktree_regular_source_file,
 };
 pub(crate) use discover::{
-    clear_command_walk_prune_cache, is_ignored_dir_name, path_enters_ignored_dir,
+    clear_command_walk_prune_cache, is_ignored_dir_name, is_source_target_dir,
+    path_enters_ignored_dir, walk_enters, walk_skips_build_dir, walk_skips_rust_dir,
 };
 pub(crate) use module_graph::{keep_module_tree_scans, stored_module_tree_edges};
 pub(crate) use named_dependent_scope::{

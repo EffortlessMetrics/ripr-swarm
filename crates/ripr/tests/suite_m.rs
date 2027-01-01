@@ -88,6 +88,8 @@ mod method_hop_field_read_activation;
 mod method_hop_relations;
 #[path = "mixed_macro_reach.rs"]
 mod mixed_macro_reach;
+#[path = "module_named_target.rs"]
+mod module_named_target;
 #[path = "module_qualified_hop_forwarding.rs"]
 mod module_qualified_hop_forwarding;
 #[path = "moved_card_commands_20561.rs"]
