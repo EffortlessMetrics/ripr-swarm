@@ -140,18 +140,39 @@ fn write(root: &Path, (path, text): (String, String)) -> TestResult {
     Ok(())
 }
 
+/// Writes a file that is already a minute old.
+///
+/// Git reads a tracked file again in every command while the file is as new
+/// as the index, to the second. Whether a commit lands in the second of the
+/// write is chance, and it moved one file's opens by five, once for each Git
+/// command of the check: 17 or 22 in either size of repository (#23739). A
+/// file a minute old is never that new. Only for files whose next content
+/// differs in length, because Git takes an equal length and time as unchanged.
+fn write_settled(root: &Path, file: (String, String)) -> TestResult {
+    let path = root.join(&file.0);
+    write(root, file)?;
+    let settled = std::time::SystemTime::now()
+        .checked_sub(std::time::Duration::from_secs(60))
+        .ok_or("the clock is within a minute of its origin")?;
+    std::fs::File::options()
+        .write(true)
+        .open(&path)?
+        .set_modified(settled)?;
+    Ok(())
+}
+
 /// A project of `files` source files whose last commit changes one line in
 /// each of the first `changed`.
 fn project(language: &Language, files: usize, changed: usize) -> TestResult<Workspace> {
     let workspace = Workspace(super::unique_temp_workspace("repo-growth"));
     let root = workspace.0.join("repo");
     for file in (language.fixed)(files) {
-        write(&root, file)?;
+        write_settled(&root, file)?;
     }
-    write(&root, (".gitignore".to_string(), "target\n".to_string()))?;
+    write_settled(&root, (".gitignore".to_string(), "target\n".to_string()))?;
     for index in 0..files {
-        write(&root, (language.source)(index, ">"))?;
-        write(&root, (language.test)(index))?;
+        write_settled(&root, (language.source)(index, ">"))?;
+        write_settled(&root, (language.test)(index))?;
     }
     git(&root, &["-c", "init.templateDir=", "init", "-q"])?;
     git(&root, &["config", "user.email", "t@example.com"])?;
@@ -159,7 +180,7 @@ fn project(language: &Language, files: usize, changed: usize) -> TestResult<Work
     git(&root, &["add", "-A"])?;
     git(&root, &["commit", "-q", "--no-gpg-sign", "-m", "base"])?;
     for index in 0..changed {
-        write(&root, (language.source)(index, ">="))?;
+        write_settled(&root, (language.source)(index, ">="))?;
     }
     git(&root, &["add", "-A"])?;
     git(&root, &["commit", "-q", "--no-gpg-sign", "-m", "change"])?;
