@@ -229,6 +229,15 @@ pub(super) fn for_each_head(head: &mut PatternHead, change: &mut dyn FnMut(&mut 
         for component in components {
             for_each_head(component, change);
         }
+    } else if let PatternHead::Slice {
+        head: first,
+        tail: last,
+        ..
+    } = head
+    {
+        for element in first.iter_mut().chain(last) {
+            for_each_head(element, change);
+        }
     } else {
         change(head);
     }

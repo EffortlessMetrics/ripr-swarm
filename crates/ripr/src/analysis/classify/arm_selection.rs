@@ -857,9 +857,11 @@ pub(in crate::analysis::classify) use parent_scope::cfg_value;
 use parent_scope::{ParentModule, ParentQuery, TestFileScopes};
 mod workspace_names;
 pub(super) use workspace_names::WorkspaceNameMemos;
+mod called_closure;
 mod literal_payload;
 pub(in crate::analysis) mod match_layout;
 mod shared_result;
+mod slice_pattern;
 mod tuple_return;
 pub(in crate::analysis) use guard_entry::{GuardEntry, GuardEntryEvidence, named_integer_bound};
 pub(in crate::analysis) use shared_result::shared_result_variants;
@@ -1233,6 +1235,13 @@ enum PatternHead {
     },
     /// A tuple pattern or input of two or more components (#17419).
     Tuple(Vec<PatternHead>),
+    /// #6649: a slice pattern (`[1, len, ..]`) or an array-literal input,
+    /// whose elements are literals or bindings.
+    Slice {
+        head: Vec<PatternHead>,
+        rest: bool,
+        tail: Vec<PatternHead>,
+    },
     /// `_`: matches every input.
     CatchAll,
     /// A bare lowercase name (`other`, `ref v`): a binding that matches
@@ -1972,8 +1981,14 @@ impl ArmSelector {
         // An item macro (`def_const!(p);`) may declare a constant the
         // pattern name then resolves to (#7863), so a file with one reads
         // every bare binding as unreadable.
-        let macro_may_declare = owner_source
-            .is_some_and(|source| may_declare_items_in_owner_scope(source, &self.owner));
+        // #6649: a test module's macros declare nothing the owner can see, so
+        // its generators do not leave a pattern binding unreadable.
+        let macro_may_declare = owner_source.is_some_and(|source| {
+            may_declare_items_in_owner_scope(
+                &without_foreign_test_modules(source, &self.owner),
+                &self.owner,
+            )
+        });
         let module_names = std::sync::Arc::clone(&self.module_names);
         let resolves = |name: &str| {
             macro_may_declare
@@ -3297,8 +3312,19 @@ fn judge_alternative(alternative: &PatternHead, input: &PatternHead) -> ArmSelec
         }
         (
             PatternHead::CatchAll | PatternHead::Binding(_),
-            PatternHead::Literal(_) | PatternHead::Variant { .. } | PatternHead::Tuple(_),
+            PatternHead::Literal(_)
+            | PatternHead::Variant { .. }
+            | PatternHead::Tuple(_)
+            | PatternHead::Slice { .. },
         ) => ArmSelection::Selects,
+        (
+            PatternHead::Slice { head, rest, tail },
+            PatternHead::Slice {
+                head: inputs,
+                rest: false,
+                ..
+            },
+        ) => slice_pattern::judge_slice(head, *rest, tail, inputs),
         _ => ArmSelection::Unknown,
     }
 }
@@ -3441,6 +3467,9 @@ fn top_level_alternatives(pattern: &str) -> Option<Vec<&str>> {
 fn pattern_head(alternative: &str) -> PatternHead {
     if let Some(tuple) = tuple_scrutinee::tuple_pattern(alternative, pattern_head) {
         return tuple;
+    }
+    if let Some(slice) = slice_pattern::slice_pattern(alternative) {
+        return slice;
     }
     if let Some(literal) = literal_value(alternative) {
         return PatternHead::Literal(literal);
@@ -3897,6 +3926,68 @@ pub(in crate::analysis) fn may_declare_items_in_owner_scope(source: &str, owner:
         .syntax()
         .descendants()
         .any(|node| may_shadow_in_owner_scope(&node, owner))
+}
+
+/// `source` without its inline `#[cfg(test)]` modules that hold no function
+/// named `owner`. An item or textual `macro_rules!` inside such a module is
+/// not in scope outside it, unless the module is `#[macro_use]` or exports a
+/// macro. A glob import of the module is read by the callers' import rules.
+#[cfg(feature = "lang-rust")]
+fn without_foreign_test_modules(source: &str, owner: &str) -> String {
+    use ra_ap_syntax::{
+        AstNode,
+        ast::{self, HasAttrs},
+    };
+    let Some(parse) = crate::analysis::syntax::parse_clean_source_file(source) else {
+        return source.to_string();
+    };
+    let mut kept = source.to_string();
+    let modules = parse
+        .tree()
+        .syntax()
+        .descendants()
+        .filter_map(ast::Module::cast)
+        .filter(|module| {
+            let attrs = module
+                .attrs()
+                .map(|attr| {
+                    attr.syntax()
+                        .text()
+                        .to_string()
+                        .chars()
+                        .filter(|ch| !ch.is_whitespace())
+                        .collect::<String>()
+                })
+                .collect::<Vec<_>>();
+            module.item_list().is_some()
+                && attrs.iter().any(|attr| attr == "#[cfg(test)]")
+                && !attrs.iter().any(|attr| attr.contains("macro_use"))
+                && !module.syntax().text().to_string().contains("macro_export")
+                && !module
+                    .syntax()
+                    .descendants()
+                    .filter_map(ast::Fn::cast)
+                    .any(|function| may_be_owner(&function, owner))
+        })
+        .map(|module| std::ops::Range::<usize>::from(module.syntax().text_range()))
+        .collect::<Vec<_>>();
+    // Back to front, skipping a module nested in one already removed.
+    let mut removed_from = kept.len();
+    for range in modules.iter().rev() {
+        let outer = modules
+            .iter()
+            .any(|other| other.start < range.start && range.end <= other.end);
+        if !outer && range.end <= removed_from {
+            removed_from = range.start;
+            kept.replace_range(range.clone(), "");
+        }
+    }
+    kept
+}
+
+#[cfg(not(feature = "lang-rust"))]
+fn without_foreign_test_modules(source: &str, _owner: &str) -> String {
+    source.to_string()
 }
 
 /// Whether `node` may bring an unread local item into the owner's scope:
@@ -4411,6 +4502,9 @@ fn parent_glob_outside_this_file(node: &ra_ap_syntax::SyntaxNode) -> bool {
 /// selects by name whatever its payload is.
 fn input_head(input: &str) -> PatternHead {
     let input = input.trim();
+    if let Some(slice) = slice_pattern::slice_input(input) {
+        return slice;
+    }
     if let Some(literal) = literal_value(input) {
         return PatternHead::Literal(literal);
     }

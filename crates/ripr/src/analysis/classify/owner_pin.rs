@@ -1853,6 +1853,29 @@ impl OwnerPinSyntax {
         }
     }
 
+    /// The site that binds the assertion macro `name`, invoked on `line` of
+    /// `test`, to something other than the standard one.
+    pub(in crate::analysis) fn rebound_assertion_macro_site(
+        &self,
+        test: &TestSummary,
+        line: usize,
+        name: &str,
+        index: &RustIndex,
+    ) -> Option<(PathBuf, MacroBindingSite)> {
+        // A test-file `macro_rules!` that cannot leave its body binds the name
+        // only after its definition (Rust textual scope), so a later one does
+        // not rebind this assertion; the lookup then still reads every other
+        // covering or workspace site.
+        let in_scope = |site: &MacroBindingSite| !defined_after(site, line);
+        if !ADMITTED_ASSERTION_MACROS.contains(&name)
+            || !super::activation::macro_names_rebound(index, &ADMITTED_ASSERTION_MACROS)
+        {
+            return None;
+        }
+        self.macro_binding_site_accepting(test, line, name, index, &in_scope)
+            .filter(|(_, site)| rebinds(site))
+    }
+
     /// #15183: whether `assertion` is a bare standard assertion invocation
     /// (`assert_eq!`, `assert!`, ..) whose name is really rebound where the
     /// test runs it: a `macro_rules!`/`macro` definition or an import
@@ -1873,19 +1896,7 @@ impl OwnerPinSyntax {
         // workspace that binds none of these names without the per-test site
         // lookup, which would otherwise pay the workspace macro-site scan
         // for every assertion of a small stage.
-        // A test-file `macro_rules!` that cannot leave its body binds the name
-        // only after its definition (Rust textual scope), so a later one does
-        // not rebind this assertion; the lookup then still reads every other
-        // covering or workspace site.
-        let in_scope = |site: &MacroBindingSite| !defined_after(site, assertion.line);
-        if !ADMITTED_ASSERTION_MACROS.contains(&name)
-            || !super::activation::macro_names_rebound(index, &ADMITTED_ASSERTION_MACROS)
-        {
-            return None;
-        }
-        let site = self
-            .macro_binding_site_accepting(test, assertion.line, name, index, &in_scope)
-            .filter(|(_, site)| rebinds(site))?;
+        let site = self.rebound_assertion_macro_site(test, assertion.line, name, index)?;
         Some(AssertionRefusal::MacroBinding {
             name: name.to_owned(),
             site: Some(site),

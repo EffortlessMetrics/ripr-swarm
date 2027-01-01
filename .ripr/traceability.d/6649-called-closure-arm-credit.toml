@@ -1,0 +1,27 @@
+# A result read through an always-called closure or nested fn credits the arm (#6649).
+[[extend]]
+id = "RIPR-SPEC-0229"
+tests = [
+  "crates/ripr/tests/macro_generated_tests.rs::an_always_called_closure_or_nested_fn_credits_its_assertion",
+  "crates/ripr/tests/macro_generated_tests.rs::a_closure_not_provably_run_on_the_owner_result_stays_uncredited",
+  "crates/ripr/tests/macro_generated_tests.rs::a_slice_arm_is_selected_only_by_a_fitting_array_literal",
+  "crates/ripr/tests/macro_generated_tests.rs::a_macro_call_beside_the_owner_keeps_the_binding_unread",
+  "crates/ripr/tests/macro_generated_tests.rs::a_call_that_does_not_reach_the_closure_stays_uncredited",
+  "crates/ripr/tests/macro_generated_tests.rs::a_statement_that_may_not_return_before_the_call_stays_uncredited",
+  "crates/ripr/tests/macro_generated_tests.rs::an_assertion_that_may_not_pin_the_call_result_stays_uncredited",
+  "crates/ripr/tests/macro_generated_tests.rs::an_operand_or_argument_that_may_leave_stays_uncredited",
+  "crates/ripr/tests/macro_generated_tests.rs::a_test_module_that_can_reach_the_owner_keeps_the_binding_unread",
+  "crates/ripr/tests/macro_generated_tests.rs::an_expected_side_behind_a_name_stays_uncredited",
+  "crates/ripr/tests/macro_generated_tests.rs::a_rebound_assertion_macro_in_the_test_stays_uncredited",
+  "crates/ripr/tests/macro_generated_tests.rs::an_uppercase_function_is_not_read_as_a_constructor",
+  "crates/ripr/tests/macro_generated_tests.rs::an_uppercase_const_is_not_read_as_a_constructor",
+  "crates/ripr/tests/macro_generated_tests.rs::an_uppercase_import_rename_is_not_read_as_a_constructor",
+  "crates/ripr/tests/macro_generated_tests.rs::an_uppercase_local_closure_is_not_read_as_a_constructor",
+  "crates/ripr/tests/macro_generated_tests.rs::a_message_that_formats_a_value_stays_uncredited",
+  "crates/ripr/tests/macro_generated_tests.rs::a_hand_written_impl_that_may_run_stays_uncredited",
+  "crates/ripr/tests/macro_generated_tests.rs::a_trait_renamed_on_import_for_a_hand_written_impl_stays_uncredited",
+]
+code = [
+  "crates/ripr/src/analysis/classify/arm_selection/called_closure.rs::with_called_closures",
+  "crates/ripr/src/analysis/classify/arm_selection/slice_pattern.rs::judge_slice",
+]

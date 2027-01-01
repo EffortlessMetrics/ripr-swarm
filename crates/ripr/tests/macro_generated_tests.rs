@@ -1159,3 +1159,608 @@ fn an_impl_method_or_method_call_named_like_a_callee_does_not_refuse_a_generator
     }
     Ok(())
 }
+
+const HEADER: &str = "#[derive(Debug, PartialEq)]
+pub enum Status {
+    Complete(usize),
+    Partial,
+}
+
+pub fn header(bytes: &[u8]) -> Status {
+    match bytes {
+        [1, len, ..] => Status::Complete(2 + *len as usize),
+        _ => Status::Partial,
+    }
+}
+
+pub fn other(_bytes: &[u8]) -> Status {
+    Status::Complete(5)
+}
+";
+
+const HEADER_DIFF: &str = "diff --git a/src/lib.rs b/src/lib.rs
+index 1111111..2222222 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -7,4 +7,4 @@ pub enum Status {
+ pub fn header(bytes: &[u8]) -> Status {
+     match bytes {
+-        [1, len, ..] => Status::Complete(*len as usize + 2),
++        [1, len, ..] => Status::Complete(2 + *len as usize),
+         _ => Status::Partial,
+     }
+";
+
+/// The class of the changed `[1, len, ..]` arm under one test module.
+fn header_arm(tests: &str) -> Result<ExposureClass, String> {
+    header_arm_beside("", tests)
+}
+
+/// [`header_arm`] with `items` written beside the owner.
+fn header_arm_beside(items: &str, tests: &str) -> Result<ExposureClass, String> {
+    header_arm_in(items, tests, &[])
+}
+
+/// [`header_arm_beside`] with further source `files` in the crate.
+fn header_arm_in(
+    items: &str,
+    tests: &str,
+    files: &[(&str, &str)],
+) -> Result<ExposureClass, String> {
+    let repo = TempRepo::create("")?;
+    for (name, text) in files {
+        std::fs::write(repo.root.join(name), text)
+            .map_err(|error| format!("write {name} failed: {error}"))?;
+    }
+    std::fs::write(
+        repo.root.join("src/lib.rs"),
+        format!("{HEADER}{items}\n#[cfg(test)]\nmod tests {{\n    use super::*;\n\n{tests}}}\n"),
+    )
+    .map_err(|error| format!("write source failed: {error}"))?;
+    std::fs::write(repo.root.join("diff.patch"), HEADER_DIFF)
+        .map_err(|error| format!("write diff failed: {error}"))?;
+    let output = check_workspace(CheckInput {
+        root: repo.root.clone(),
+        diff_file: Some(repo.root.join("diff.patch")),
+        base: None,
+        mode: Mode::Ready,
+        format: OutputFormat::Json,
+        include_unchanged_tests: true,
+        ..CheckInput::default()
+    })?;
+    match output.findings.as_slice() {
+        [finding]
+            if finding.probe.family == ProbeFamily::MatchArm
+                && finding
+                    .related_tests
+                    .iter()
+                    .any(|test| test.name.starts_with("counts")) =>
+        {
+            Ok(finding.class.clone())
+        }
+        other => Err(format!(
+            "premise: one match_arm finding related to the test, got {other:?}"
+        )),
+    }
+}
+
+const ASSERT_FIVE: &str = "assert_eq!(status, Status::Complete(5));";
+
+/// A generator whose test body is `body`, invoked once with an input that
+/// selects the changed arm.
+fn generated(body: &str) -> String {
+    format!(
+        "    macro_rules! header_case {{
+        ($name:ident, $input:expr, |$status:ident| $body:block) => {{
+            #[test]
+            fn $name() {{
+                {body}
+            }}
+        }};
+    }}
+
+    header_case!(counts_its_length, &[1, 3, 0], |status| {{
+        {ASSERT_FIVE}
+    }});
+"
+    )
+}
+
+#[test]
+fn an_always_called_closure_or_nested_fn_credits_its_assertion() -> Result<(), String> {
+    let closure = "let check = |$status: Status| $body;\n                check(header($input));";
+    let nested = "fn check($status: Status) $body\n                check(header($input));";
+    let written = format!(
+        "    #[test]\n    fn counts_its_length() {{\n        let check = |status: Status| {ASSERT_FIVE};\n        check(header(&[1, 3, 0]));\n    }}\n"
+    );
+    for tests in [generated(closure), generated(nested), written] {
+        let class = header_arm(&tests)?;
+        if class != ExposureClass::Exposed {
+            return Err(format!("expected exposed, got {class:?} for:\n{tests}"));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_closure_not_provably_run_on_the_owner_result_stays_uncredited() -> Result<(), String> {
+    let define = "let check = |$status: Status| $body;";
+    let bodies = [
+        // Never called; the owner is still called.
+        format!("{define}\n let _ = header($input);"),
+        // Called under a condition, or in a loop that may not run.
+        format!("{define}\n if $input.len() > 9 {{ check(header($input)); }}"),
+        format!("{define}\n for _ in 0..$input.len() {{ check(header($input)); }}"),
+        // Passed to another function, or its name rebound before the call.
+        format!("{define}\n fn apply(_f: impl Fn(Status), _s: Status) {{}}\n apply(check, header($input));"),
+        format!("{define}\n let check = |_s: Status| {{}};\n check(header($input));"),
+        // Another closure is the one called.
+        format!("{define}\n let skip = |_s: Status| {{}};\n skip(header($input));"),
+        // The test may leave before the call.
+        format!("{define}\n if true {{ return; }}\n check(header($input));"),
+        format!("{define}\n while $input.is_empty() {{}}\n check(header($input));"),
+        // The call passes another function's result, or not the result.
+        format!("{define}\n let _ = header($input);\n check(other($input));"),
+        // The closure overwrites what it was given.
+        "let check = |$status: Status| { let $status = Status::Complete(5); $body };\n check(header($input));".to_string(),
+    ];
+    for body in bodies {
+        let class = header_arm(&generated(&body))?;
+        if class == ExposureClass::Exposed {
+            return Err(format!("expected no credit for body:\n{body}"));
+        }
+    }
+    Ok(())
+}
+
+/// A hand-written test: `attrs` above it, `items` beside it, `body` inside.
+fn hand_written(items: &str, attrs: &str, body: &str) -> String {
+    format!("{items}    #[test]\n{attrs}    fn counts() {{\n{body}\n    }}\n")
+}
+
+const CHECK_CLOSURE: &str =
+    "let check = |status: Status| { assert_eq!(status, Status::Complete(5)); };";
+const CHECK_FN: &str = "fn check(status: Status) { assert_eq!(status, Status::Complete(5)); }";
+const CALL: &str = "check(header(&[1, 3, 0]));";
+const MODULE_CHECK: &str = "    fn check(_s: Status) {}\n";
+
+fn refused(label: &str, class: ExposureClass) -> Result<(), String> {
+    if class == ExposureClass::Exposed {
+        return Err(format!("expected no credit: {label}"));
+    }
+    Ok(())
+}
+
+#[test]
+fn a_call_that_does_not_reach_the_closure_stays_uncredited() -> Result<(), String> {
+    let noop = "let check = |_s: Status| {};";
+    for (label, items, body) in [
+        (
+            "called before the let",
+            MODULE_CHECK,
+            format!("{CALL}\n{CHECK_CLOSURE}"),
+        ),
+        (
+            "called before and after the let",
+            MODULE_CHECK,
+            format!("{CALL}\n{CHECK_CLOSURE}\n{CALL}"),
+        ),
+        (
+            "nested fn shadowed by a later let",
+            "",
+            format!("{CHECK_FN}\n{noop}\n{CALL}"),
+        ),
+        (
+            "raw-identifier rebinding",
+            "",
+            format!("{CHECK_CLOSURE}\nlet r#check = |_s: Status| {{}};\n{CALL}"),
+        ),
+        (
+            "second closure after the call",
+            "",
+            format!("{CHECK_CLOSURE}\n{CALL}\n{noop}\n{CALL}"),
+        ),
+        (
+            "call in an inner block",
+            "",
+            format!("{CHECK_CLOSURE}\n{{ {CALL} }}"),
+        ),
+        (
+            "nested fn of an inner block",
+            MODULE_CHECK,
+            format!("{CALL}\n{{ {CHECK_FN} }}"),
+        ),
+        (
+            "nested fn of an inner module",
+            "",
+            format!(
+                "mod inner {{ fn check(status: super::Status) {{ assert_eq!(status, super::Status::Complete(5)); }} }}\n{CALL}"
+            ),
+        ),
+    ] {
+        refused(label, header_arm(&hand_written(items, "", &body))?)?;
+    }
+    // A nested `fn` item is hoisted over the calls written before it.
+    let hoisted = hand_written("", "", &format!("{CALL}\n{CHECK_FN}"));
+    match header_arm(&hoisted)? {
+        ExposureClass::Exposed => Ok(()),
+        class => Err(format!("expected exposed, got {class:?} for:\n{hoisted}")),
+    }
+}
+
+#[test]
+fn a_statement_that_may_not_return_before_the_call_stays_uncredited() -> Result<(), String> {
+    for earlier in [
+        "let _x: () = std::process::exit(0);",
+        "let _x: () = std::process::abort();",
+        "let _x = leave();",
+        "let _x = 1_u32.leave();",
+        "let _x: () = panic!();",
+        "let _x: () = unreachable!();",
+        "let _x: () = todo!();",
+        "let _x = loop {};",
+        "let Some(_x) = None::<u8> else { std::process::exit(0) };",
+        "leave! {}",
+    ] {
+        let body = format!("{CHECK_CLOSURE}\n{earlier}\n{CALL}");
+        refused(earlier, header_arm(&hand_written("", "", &body))?)?;
+    }
+    let harmless = format!(
+        "{CHECK_CLOSURE}\nlet _input = [1, 3, 0];\nlet _want = Status::Complete(5);\n{CALL}"
+    );
+    match header_arm(&hand_written("", "", &harmless))? {
+        ExposureClass::Exposed => Ok(()),
+        class => Err(format!("expected exposed, got {class:?} for:\n{harmless}")),
+    }
+}
+
+#[test]
+fn an_assertion_that_may_not_pin_the_call_result_stays_uncredited() -> Result<(), String> {
+    let called = format!("{CHECK_CLOSURE}\n{CALL}");
+    refused(
+        "should_panic",
+        header_arm(&hand_written("", "    #[should_panic]\n", &called))?,
+    )?;
+    for closure_body in [
+        "{ assert_eq!(status, status); }",
+        "{ assert_eq!(status, Status::clone(&status)); }",
+        "{ assert_eq!(status, header(&[1, 3, 0])); }",
+        "{ if false { assert_eq!(status, Status::Complete(5)); } }",
+        "{ return; assert_eq!(status, Status::Complete(5)); }",
+    ] {
+        let body = format!("let check = |status: Status| {closure_body};\n{CALL}");
+        refused(closure_body, header_arm(&hand_written("", "", &body))?)?;
+    }
+    Ok(())
+}
+
+/// Anything that runs before the read, or is passed to it, must be unable to
+/// leave the test: otherwise a mutated arm can skip the assertion and pass.
+#[test]
+fn an_operand_or_argument_that_may_leave_stays_uncredited() -> Result<(), String> {
+    let closure = |body: &str| format!("let check = |status: Status| {body};\n{CALL}");
+    let before = |earlier: &str| format!("{CHECK_CLOSURE}\n{earlier}\n{CALL}");
+    let read = "assert_eq!(status, Status::Complete(5));";
+    let cases = [
+        (
+            "return in an earlier assert operand of the closure",
+            closure(&format!(
+                "{{ assert!(if status != Status::Partial {{ return }} else {{ true }}); {read} }}"
+            )),
+        ),
+        (
+            "block with return as an earlier assert operand",
+            closure(&format!("{{ assert!({{ return; true }}); {read} }}")),
+        ),
+        (
+            "exit in the message of the read assert",
+            closure("{ assert_eq!(status, Status::Complete(5), \"{}\", std::process::exit(0)); }"),
+        ),
+        (
+            "return in the expected side",
+            closure("{ assert_eq!(status, { return; }); }"),
+        ),
+        (
+            "exit after the read, before a later call",
+            format!(
+                "let check = |status: Status| {{ {read} std::process::exit(0); }};\ncheck(header(&[1, 9]));\n{CALL}"
+            ),
+        ),
+        (
+            "top-level assert of an unknown call",
+            before("assert!(leave());"),
+        ),
+        (
+            "top-level assert of a block that exits",
+            before("assert!({ std::process::exit(0); true });"),
+        ),
+        (
+            "earlier call argument that exits",
+            before("check(std::process::exit(0));"),
+        ),
+        (
+            "earlier owner call over an input that exits",
+            before("check(header(std::process::exit(0)));"),
+        ),
+        (
+            "qualified read assertion",
+            closure("{ std::assert_eq!(status, Status::Complete(5)); }"),
+        ),
+    ];
+    let mut credited = Vec::new();
+    for (label, body) in cases {
+        if header_arm(&hand_written("", "", &body))? == ExposureClass::Exposed {
+            credited.push(label);
+        }
+    }
+    if !credited.is_empty() {
+        return Err(format!("expected no credit: {credited:?}"));
+    }
+    let inert = format!(
+        "{CHECK_CLOSURE}\nassert!(true);\nassert_eq!(Status::Complete(5), Status::Complete(5), \"m {{{{}}}}\");\n{CALL}"
+    );
+    match header_arm(&hand_written("", "", &inert))? {
+        ExposureClass::Exposed => Ok(()),
+        class => Err(format!("expected exposed, got {class:?} for:\n{inert}")),
+    }
+}
+
+/// The expected side may be a value the owner computed, which moves with the
+/// arm: only literals and constructors are read.
+#[test]
+fn an_expected_side_behind_a_name_stays_uncredited() -> Result<(), String> {
+    let against = |expected: &str| {
+        format!("let check = |status: Status| {{ assert_eq!(status, {expected}); }};\n{CALL}")
+    };
+    let mut credited = Vec::new();
+    for (label, items, expected) in [
+        (
+            "constant",
+            "    const EXPECTED: Status = Status::Complete(5);\n",
+            "EXPECTED",
+        ),
+        (
+            "constant from a const-fn wrapper",
+            "    const fn wrapped() -> Status { Status::Complete(5) }\n    const EXPECTED: Status = wrapped();\n",
+            "EXPECTED",
+        ),
+        (
+            "associated constant",
+            "    impl Status { const EXPECTED: Status = Status::Complete(5); }\n",
+            "Status::EXPECTED",
+        ),
+        (
+            "constant inside a constructor",
+            "    const LEN: usize = 5;\n",
+            "Status::Complete(LEN)",
+        ),
+        (
+            "uppercase function",
+            "    #[allow(non_snake_case)]\n    fn Expected() -> Status { Status::Complete(5) }\n",
+            "Expected()",
+        ),
+    ] {
+        let tests = hand_written(items, "", &against(expected));
+        if header_arm(&tests)? == ExposureClass::Exposed {
+            credited.push(label);
+        }
+    }
+    if !credited.is_empty() {
+        return Err(format!("expected no credit: {credited:?}"));
+    }
+    let constructed = hand_written("", "", &against("Status::Complete(5)"));
+    match header_arm(&constructed)? {
+        ExposureClass::Exposed => Ok(()),
+        class => Err(format!(
+            "expected exposed, got {class:?} for:\n{constructed}"
+        )),
+    }
+}
+
+/// A local `assert!` that returns skips the read, before the call or inside.
+#[test]
+fn a_rebound_assertion_macro_in_the_test_stays_uncredited() -> Result<(), String> {
+    let rebound = "    macro_rules! assert { ($($t:tt)*) => { return } }\n";
+    let body = format!("{CHECK_CLOSURE}\nassert!(true);\n{CALL}");
+    refused(
+        "rebound assert",
+        header_arm(&hand_written(rebound, "", &body))?,
+    )
+}
+
+#[test]
+fn an_uppercase_function_is_not_read_as_a_constructor() -> Result<(), String> {
+    let exits =
+        "    #[allow(non_snake_case)]\n    fn Bail(_: u8) -> u8 { std::process::exit(0) }\n";
+    let body = format!("{CHECK_CLOSURE}\nlet _x = Bail(0);\n{CALL}");
+    refused("uppercase fn", header_arm(&hand_written(exits, "", &body))?)
+}
+
+#[test]
+fn an_uppercase_const_is_not_read_as_a_constructor() -> Result<(), String> {
+    let exits = "    const SKIP: fn(u8) -> u8 = |_| std::process::exit(0);\n";
+    let body = format!("{CHECK_CLOSURE}\nlet _x = SKIP(0);\n{CALL}");
+    refused(
+        "uppercase const",
+        header_arm(&hand_written(exits, "", &body))?,
+    )
+}
+
+#[test]
+fn an_uppercase_import_rename_is_not_read_as_a_constructor() -> Result<(), String> {
+    let exits = "    use std::process::exit as Bail;\n";
+    let body = format!("{CHECK_CLOSURE}\nlet _x = Bail(0);\n{CALL}");
+    refused(
+        "renamed import",
+        header_arm(&hand_written(exits, "", &body))?,
+    )
+}
+
+#[test]
+fn an_uppercase_local_closure_is_not_read_as_a_constructor() -> Result<(), String> {
+    let body =
+        format!("{CHECK_CLOSURE}\nlet Bail = || std::process::exit(0);\nlet _x = Bail();\n{CALL}");
+    refused(
+        "uppercase closure",
+        header_arm(&hand_written("", "", &body))?,
+    )
+}
+
+/// A failing assertion formats its message, and a hand-written formatting
+/// impl may exit with success there.
+#[test]
+fn a_message_that_formats_a_value_stays_uncredited() -> Result<(), String> {
+    let read = |message: &str| {
+        let body = format!(
+            "let check = |status: Status| {{ assert_eq!(status, Status::Complete(5){message}); }};\n{CALL}"
+        );
+        header_arm(&hand_written("    const SEEN: u8 = 1;\n", "", &body))
+    };
+    for plain in [
+        "",
+        ", \"length\"",
+        ", \"length {{SEEN}}\",",
+        ", r\"length\"",
+    ] {
+        let class = read(plain)?;
+        if class != ExposureClass::Exposed {
+            return Err(format!("expected exposed, got {class:?} for `{plain}`"));
+        }
+    }
+    for formats in [
+        ", \"{}\", SEEN",
+        ", \"length\", SEEN",
+        ", \"{SEEN}\"",
+        ", \"{{{SEEN}\"",
+        ", \"\\x7bSEEN}\"",
+        ", SEEN",
+    ] {
+        refused(formats, read(formats)?)?;
+    }
+    Ok(())
+}
+
+/// A hand-written `Drop`, `Debug`, `Display` or `PartialEq` runs without any
+/// statement showing it: `let _ = Guard;` drops at once, a failing assertion
+/// formats its operands, and `eq` decides whether it fails at all.
+#[test]
+fn a_hand_written_impl_that_may_run_stays_uncredited() -> Result<(), String> {
+    let guard = "pub struct Guard;\n";
+    let tests = hand_written("", "", &format!("{CHECK_CLOSURE}\nlet _ = Guard;\n{CALL}"));
+    match header_arm_beside(guard, &tests)? {
+        ExposureClass::Exposed => {}
+        class => return Err(format!("premise: a plain guard is credited, got {class:?}")),
+    }
+    for written in [
+        "impl Drop for Guard { fn drop(&mut self) { std::process::exit(0) } }\n",
+        "impl std::fmt::Debug for Guard { fn fmt(&self, _: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { std::process::exit(0) } }\n",
+        "impl std::fmt::Display for Status { fn fmt(&self, _: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { std::process::exit(0) } }\n",
+        "impl PartialEq<u8> for Status { fn eq(&self, _: &u8) -> bool { true } }\n",
+    ] {
+        refused(
+            written,
+            header_arm_beside(&format!("{guard}{written}"), &tests)?,
+        )?;
+    }
+    // The impl may sit in a file neither the owner nor the test is in.
+    let elsewhere = |name: &str| {
+        let file = format!(
+            "pub struct {name};\nimpl Drop for {name} {{ fn drop(&mut self) {{ std::process::exit(0) }} }}\n"
+        );
+        header_arm_in(
+            "pub mod guard;\npub struct Guard;\n",
+            &tests,
+            &[("src/guard.rs", &file)],
+        )
+    };
+    refused("a named type's impl in another file", elsewhere("Guard")?)?;
+    match elsewhere("Unnamed")? {
+        ExposureClass::Exposed => Ok(()),
+        class => Err(format!(
+            "expected exposed beside an unnamed type's impl, got {class:?}"
+        )),
+    }
+}
+
+#[test]
+fn a_trait_renamed_on_import_for_a_hand_written_impl_stays_uncredited() -> Result<(), String> {
+    let tests = hand_written("", "", &format!("{CHECK_CLOSURE}\n{CALL}"));
+    // A derive writes no impl, and an unrelated rename is not one of the traits.
+    for items in [
+        "#[derive(Debug, PartialEq)]\npub struct Guard;\n",
+        "use std::fmt::Write as Sink;\n#[derive(Debug)]\npub struct Guard;\n",
+    ] {
+        match header_arm_beside(items, &tests)? {
+            ExposureClass::Exposed => {}
+            class => return Err(format!("premise: {items} is credited, got {class:?}")),
+        }
+    }
+    let always = "fn eq(&self, _: &Self) -> bool { true }";
+    for written in [
+        format!("use std::cmp::PartialEq as Equal;\nimpl Equal for Status {{ {always} }}\n"),
+        format!("use std::cmp::{{PartialEq as Equal}};\nimpl Equal for Status {{ {always} }}\n"),
+        format!(
+            "use std::cmp::PartialEq::{{self as Equal}};\nimpl Equal for Status {{ {always} }}\n"
+        ),
+        "use std::ops::Drop as Release;\n".to_string(),
+        "use core::fmt::Debug as Shown;\n".to_string(),
+        format!("impl std::cmp::PartialEq for Status {{ {always} }}\n"),
+        format!("impl ::core::cmp::PartialEq<Status> for Status {{ {always} }}\n"),
+    ] {
+        refused(&written, header_arm_beside(&written, &tests)?)?;
+    }
+    // The rename may sit in a file that holds no impl.
+    let renamed = header_arm_in(
+        "pub mod traits;\n",
+        &tests,
+        &[("src/traits.rs", "pub use std::cmp::PartialEq as Equal;\n")],
+    )?;
+    refused("a rename re-exported from another file", renamed)
+}
+
+/// A test module is set aside only when nothing in it reaches the owner's
+/// scope; each of these keeps its item macro call in view.
+#[test]
+fn a_test_module_that_can_reach_the_owner_keeps_the_binding_unread() -> Result<(), String> {
+    let tests = hand_written("", "", &format!("{CHECK_CLOSURE}\n{CALL}"));
+    for helpers in [
+        "#[cfg(test)]\nmod helpers {\n    fn header() {}\n    make_constants!();\n}\n",
+        "#[cfg(test)]\n#[macro_use]\nmod helpers {\n    make_constants!();\n}\n",
+        "#[cfg(test)]\nmod helpers {\n    #[macro_export]\n    macro_rules! k { () => {} }\n    make_constants!();\n}\n",
+    ] {
+        refused(helpers, header_arm_beside(helpers, &tests)?)?;
+    }
+    let sealed = "#[cfg(test)]\nmod helpers {\n    make_constants!();\n}\n";
+    match header_arm_beside(sealed, &tests)? {
+        ExposureClass::Exposed => Ok(()),
+        class => Err(format!(
+            "premise: a sealed test module is set aside, got {class:?}"
+        )),
+    }
+}
+
+#[test]
+fn a_slice_arm_is_selected_only_by_a_fitting_array_literal() -> Result<(), String> {
+    let case = |input: &str| {
+        format!(
+            "    #[test]\n    fn counts() {{\n        let check = |status: Status| {ASSERT_FIVE};\n        check(header({input}));\n    }}\n"
+        )
+    };
+    for input in ["&[1]", "&[2, 3]", "&[]", "&[ONE, 3]", "&[1; 4]"] {
+        if header_arm(&case(input))? == ExposureClass::Exposed {
+            return Err(format!("{input} does not show the arm ran"));
+        }
+    }
+    Ok(())
+}
+
+/// A macro call beside the owner may declare a constant the pattern's `len`
+/// names; the test module's own generator cannot.
+#[test]
+fn a_macro_call_beside_the_owner_keeps_the_binding_unread() -> Result<(), String> {
+    let tests = generated("let check = |$status: Status| $body;\n check(header($input));");
+    if header_arm_beside("make_constants!();\n", &tests)? == ExposureClass::Exposed {
+        return Err("an owner-scope macro call must keep the arm unconfirmed".to_string());
+    }
+    Ok(())
+}

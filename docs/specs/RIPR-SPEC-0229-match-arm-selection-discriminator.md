@@ -225,6 +225,91 @@ it fails on any other value (`crates/ripr/src/analysis/syntax/pattern_pin.rs`):
 Anything else leaves the assertion to the token rule. Any invocation
 delimiter takes the same rule, so it opens no other credit path.
 
+### A result read through an always-called closure or nested `fn` (#6649)
+
+A test may hand the owner's result to a local closure or nested `fn` and
+assert on the parameter:
+
+```text
+let check = |status: Status| {
+    assert_eq!(status, Status::Complete(5));
+};
+check(header(&[1, 3, 0, 0, 0]));
+```
+
+The assertion credits the arm when the call's argument is exactly a direct
+owner call whose input selects it. A `macro_rules!` test generator that
+expands to this shape is read the same way. Every condition must hold:
+
+- the closure (`let name = |p| ..`) or nested `fn name(p: T)` is a statement
+  of the test's own top-level block, with one named parameter. An `async`
+  closure and an `async`, `const`, `unsafe` or generic nested `fn` refuse;
+- the assertion is the only one of its text in the test, and is an unqualified
+  `assert_eq!` (`std::assert_eq!` does not credit) comparing the bare parameter
+  with an expected expression built only from literals and constructors:
+  tuples, arrays, references, struct literals, variants of an enum the owner's
+  or the test's file declares, tuple structs they declare, and `Some`, `Ok`,
+  `Err` and `None`, recursively. Any other path refuses (a `const`, `static`,
+  associated constant or variable), as does any other call or macro: the owner
+  may have computed that value, which then moves with the arm. This is
+  stricter than the direct `assert_eq!(owner(..), expected)` reading, which
+  does not inspect the expected side beyond the owner's name;
+- the closure or `fn` body is that assertion, or a block holding only
+  `assert!`, `assert_eq!` and `assert_ne!` statements, before and after it;
+- a file that defines or imports an assertion macro name the test invokes
+  (`assert!`, `assert_eq!`, `assert_ne!`), where that definition or import
+  binds it for the test, refuses. A site that only may rebind the name (a
+  foreign glob, an unresolved `#[macro_use]`) does not refuse;
+- the name appears only in its definition and in top-level `name(argument);`
+  calls, so it is never passed away, rebound or called under a condition or
+  loop;
+- a closure counts only calls after its `let`; a nested `fn` is hoisted, so a
+  call before its item counts;
+- nothing that runs may leave the test or never return. Every assertion
+  operand (message arguments included), every call's argument and every
+  earlier `let` initializer must be a literal, a path, a tuple, array,
+  reference or struct literal of such parts, or a constructor call over them:
+  a variant or tuple struct that the owner's or the test's file declares, or
+  `Some`, `Ok` or `Err`, read as in the expected expression. Any other callee
+  refuses whatever its case, such as a `const`, `static` or renamed import
+  that holds a function. A call's argument may also be a direct owner call
+  over such inputs, and a `let` may hold a closure literal. Any other
+  function or method call, a macro, an operator other than a
+  negated literal, a block, branch or loop, `return`, `?` or `break` refuses;
+- before each call stand only such `let`s, items other than macro calls, such
+  assertions and other such calls;
+- every assertion in the test block or the closure carries at most one
+  message, a string literal whose every `{` is escaped as `{{` and which has no
+  `\x` escape, and no further argument: a failing assertion would run the
+  formatting impl of anything it formats;
+- no indexed file hand-implements `Drop`, `Debug`, `Display` or `PartialEq`
+  for a type that the owner's file, the test's file or the test names. Such an
+  impl runs without a statement showing it (`let _ = Guard;` drops at once,
+  a failing assertion formats its operands) and may exit with success, or make
+  the assertion hold for any result. The impl's trait is matched by its last
+  path segment, and a `use` that renames one of these traits (`PartialEq as
+  Equal`) in any indexed file refuses too, since an impl under the new name
+  does not spell it. Derived impls do not count. This is
+  stricter than the direct `assert_eq!(owner(..), expected)` reading, which
+  credits beside a hand-written `PartialEq` or `Debug`. Not seen: an impl a
+  macro writes, one from outside the indexed files, and one for a type those
+  files and the test never name;
+- the body holds no attribute, `use` or `macro_rules!`, and the test is not
+  `should_panic`.
+
+The direct path's identity gates apply as in decision 7. An owner result bound
+with `let` and asserted later is not read by this rule.
+
+A slice pattern (`[1, len, ..]`) is judged against an array-literal input
+(`&[1, 3, 0]`) by length and literal elements. Its elements are literals,
+`_` or plain bindings, with at most one `..`; any other element, a
+non-literal input element or a repeat array (`[0; 4]`) reads as unknown.
+
+A lowercase binding in a pattern is unreadable when an item macro may declare
+a constant of that name. A macro call or `macro_rules!` inside an inline
+`#[cfg(test)]` module that holds no function of the owner's name cannot, unless
+the module is `#[macro_use]` or exports a macro.
+
 ### Selection outranks tokens
 
 When every related call is resolved and none selects the changed arm, a
@@ -923,6 +1008,11 @@ the diff changes `None => 1` to `None => 0`.
   `spec0229-range-widened-inside-input` and
   `spec0229-range-widened-moved-input` (example 8).
 - Planned: a fixture for example 3 once `let` arguments are implemented.
+
+- `crates/ripr/tests/macro_generated_tests.rs` (#6649): the always-called
+  closure and nested `fn` credit, its refusals, the slice-pattern selection
+  and the owner-scope macro control. Verdict corpus case
+  `mined-macro-closure-header-length`.
 
 ## Implementation Mapping
 

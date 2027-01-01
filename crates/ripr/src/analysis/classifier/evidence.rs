@@ -2011,6 +2011,13 @@ impl ClassifiedProbeEvidence {
                     // #17419: `let`-bound tuple arguments of a projected
                     // tuple scrutinee, the shape `ripr agent stub` prints.
                     .with_let_bound_inputs(context.related_tests.iter().map(|(test, _)| *test))
+                    // #6649: a result read through an always-called local
+                    // closure or nested `fn`.
+                    .with_called_closures(
+                        context.related_tests.iter().map(|(test, _)| *test),
+                        pin_syntax,
+                        context.index,
+                    )
             });
         let field_oracle_needs_admission = arm_selector
             .as_ref()
