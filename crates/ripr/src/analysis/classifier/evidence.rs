@@ -1569,8 +1569,30 @@ impl ClassifiedProbeEvidence {
                 PropagationWitnessDiagnostic::Valid(witness) => Some(witness),
                 PropagationWitnessDiagnostic::InvalidDigest(_) => None,
             });
-        let propagate =
-            propagation_evidence_with_witness(context.probe, &flow_sinks, valid_witness);
+        // #23718. An argument on its own line can look like a direct
+        // return. The tail's selection applies to the sink, its witness
+        // and every pin that could otherwise confirm the return.
+        let discarded_position = match (flow_sinks.as_slice(), fold_helpers.as_ref()) {
+            ([sink], Some(helpers))
+                if sink.kind == FlowSinkKind::ReturnValue
+                    && sink.line == context.probe.location.line =>
+            {
+                crate::analysis::classify::discarded_return_position(context, helpers)
+            }
+            _ => None,
+        };
+        let (flow_sinks, propagation_witness, propagate) = match discarded_position {
+            Some(reason) => (
+                Vec::new(),
+                None,
+                StageEvidence::new(StageState::Weak, Confidence::Medium, reason),
+            ),
+            None => {
+                let stage =
+                    propagation_evidence_with_witness(context.probe, &flow_sinks, valid_witness);
+                (flow_sinks, propagation_witness, stage)
+            }
+        };
         // #6780 review B2: when the owner is reached only through the
         // RIPR-SPEC-0159 chain (no related test calls it directly), the
         // tests observe a hop caller's result, not the owner's. Unless every
@@ -2533,7 +2555,7 @@ impl ClassifiedProbeEvidence {
                 .collect()
         };
         let owner_pin_admits = |test: &TestSummary, assertion: &OracleFact| {
-            if !range_input_may_pin(test, assertion) {
+            if discarded_position.is_some() || !range_input_may_pin(test, assertion) {
                 return false;
             }
             // Refuses every owner-pin route, not only token overlap: none of them
@@ -3067,7 +3089,9 @@ impl ClassifiedProbeEvidence {
                 agreeing_tuple_token_withhold: &agreeing_tuple_token_withhold,
                 tolerance_pins: &tolerance_pins,
                 fixture_receiver_pin: &fixture_receiver_pin_admits,
-                owner_return_pin_required: map_callback_pin_required || early_err_pin_required,
+                owner_return_pin_required: discarded_position.is_some()
+                    || map_callback_pin_required
+                    || early_err_pin_required,
                 wrapper_return_pin: &|test, assertion| {
                     wrapper_boundary_probe.is_some()
                         && context.related_tests.iter().any(|(related, reason)| {

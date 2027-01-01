@@ -1,0 +1,53 @@
+{
+  "kind": "returned_position_expected_test_projection",
+  "summary": {
+    "findings": 5
+  },
+  "findings": [
+    {
+      "id": "second_argument",
+      "classification": "weakly_exposed",
+      "probe": {
+        "family": "return_value"
+      },
+      "reach": "yes",
+      "propagate": "weak"
+    },
+    {
+      "id": "first_argument",
+      "classification": "weakly_exposed",
+      "probe": {
+        "family": "return_value"
+      },
+      "reach": "yes",
+      "propagate": "weak"
+    },
+    {
+      "id": "second_element",
+      "classification": "weakly_exposed",
+      "probe": {
+        "family": "return_value"
+      },
+      "reach": "yes",
+      "propagate": "weak"
+    },
+    {
+      "id": "joined_argument",
+      "classification": "weakly_exposed",
+      "probe": {
+        "family": "return_value"
+      },
+      "reach": "yes",
+      "propagate": "weak"
+    },
+    {
+      "id": "direct_argument",
+      "classification": "weakly_exposed",
+      "probe": {
+        "family": "return_value"
+      },
+      "reach": "yes",
+      "propagate": "weak"
+    }
+  ]
+}

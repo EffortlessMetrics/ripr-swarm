@@ -19,9 +19,9 @@
 //! No workspace type may act when dropped or stand for another one (`Deref`),
 //! and the changed line must be the owner's only one. The changed text must be
 //! known neither to panic nor to act later ([`is_plain`],
-//! [`fed_parts_are_inert`], [`ReturnedParts::may_have_large_input`]): such code shows in more
-//! than its own part. Anything this module cannot read keeps the previous
-//! answer.
+//! [`fed_parts_are_inert`], [`SmallInputs::may_have_large_input`]): such code
+//! shows in more than its own part. Anything this module cannot read keeps
+//! the previous answer.
 //! It narrows credit and never adds any.
 
 use super::activation::{mounts_path_module, tests_may_reach_owner_unread};
@@ -204,6 +204,160 @@ impl PartReadWorkspace {
     }
 }
 
+/// #23718, #23527. A line can run and its argument or element can change while the
+/// tail returns a different position. Only a single paired edit inside an
+/// unchanged consumer establishes that separation.
+pub(in crate::analysis) fn discarded_return_position(
+    context: &super::ProbeContext<'_>,
+    helpers: &crate::analysis::test_grip_evidence::FoldHelpers,
+) -> Option<&'static str> {
+    let owner = context.owner_fn?;
+    let before = context.owner_sole_change.as_deref()?;
+    let diff = context.owner_file_diff?;
+    if !matches!(owner.item.container, FunctionContainer::Free)
+        || !context.workspace_complete
+        || !context.owner_file_attributes_inert
+        || context.owner_may_be_swapped
+        || diff.added_lines.len() != 1
+        || diff.removed_lines.len() != 1
+        || context.related_tests.is_empty()
+    {
+        return None;
+    }
+    let body = owner.body.as_str();
+    let line = line_range(
+        body,
+        context.probe.location.line.checked_sub(owner.start_line)?,
+    )?;
+    let function = parsed_function(body)?;
+    let tail = function.body()?.stmt_list()?.tail_expr()?;
+    let tail_range = tail.syntax().text_range();
+    let (value, selected, reason) = match &tail {
+        ast::Expr::CallExpr(call) => {
+            let position = returned_parameter(call, &function, owner, helpers)?;
+            (
+                tail,
+                position,
+                "The callee returns a different argument from the one that changed",
+            )
+        }
+        ast::Expr::IndexExpr(read) => {
+            let array @ ast::Expr::ArrayExpr(_) = read.base()? else {
+                return None;
+            };
+            let ast::Expr::Literal(index) = read.index()? else {
+                return None;
+            };
+            let position = usize::try_from(number_in(index.syntax())?).ok()?;
+            (
+                array,
+                position,
+                "The return reads a different array element from the one that changed",
+            )
+        }
+        _ => return None,
+    };
+    // An attribute can remove a position. A macro can introduce a binding.
+    if !(value.syntax().text_range().contains_range(line) || line == tail_range)
+        || function
+            .syntax()
+            .descendants()
+            .any(|node| node.kind() == SyntaxKind::ATTR)
+        || has_macro(function.syntax())
+    {
+        return None;
+    }
+    let index = context.index;
+    let parts = direct_parts(&value)?;
+    let selected = parts.get(selected)?;
+    // The old tail alone can hide another edit. Removing `let x = 5;`
+    // before `first(x, x * 2)` can change the selected argument too.
+    // Replacing the one position must recover the whole old line.
+    let before = without_line_comment(before).trim();
+    let old_in_place = |part: TextRange| {
+        let prefix = body.get(usize::from(line.start())..usize::from(part.start()))?;
+        let suffix = body.get(usize::from(part.end())..usize::from(line.end()))?;
+        before.strip_prefix(prefix)?.strip_suffix(suffix)
+    };
+    let changed = changed_parts(
+        index,
+        &value,
+        &parts,
+        line,
+        before,
+        body,
+        |range, new, old| {
+            old_in_place(range) == Some(old)
+                && [new, old]
+                    .into_iter()
+                    .all(|argument| super::offset_core_is_primitive_integer(argument, owner, index))
+        },
+    )?;
+    if changed.len() != 1 || changed.contains(&selected.name) {
+        return None;
+    }
+
+    // Evaluating even a discarded expression can write or panic. Require a
+    // plain integer on both sides, and keep the existing small-input bound
+    // for a sum or product, including calls through the wrapper.
+    let after = body.get(usize::from(line.start())..usize::from(line.end()))?;
+    let workspace = PartReadWorkspace::of(index);
+    if workspace.runs_unseen || workspace.has_unusual_names {
+        return None;
+    }
+    let inputs = SmallInputs {
+        index,
+        owner,
+        line,
+        type_name: None,
+    };
+    if (may_overflow(before) || may_overflow(after))
+        && context
+            .related_tests
+            .iter()
+            .any(|(test, _)| inputs.may_have_large_input(test))
+    {
+        return None;
+    }
+    Some(reason)
+}
+
+/// The one parameter returned by a uniquely resolved, statement-free callee.
+fn returned_parameter(
+    call: &ast::CallExpr,
+    function: &ast::Fn,
+    owner: &FunctionSummary,
+    helpers: &crate::analysis::test_grip_evidence::FoldHelpers,
+) -> Option<usize> {
+    let name = call_path(call)?.as_single_name_ref()?;
+    if simple_parameters(&function.param_list()?)?
+        .iter()
+        .any(|param| param == name.text())
+    {
+        return None;
+    }
+    let callee = parsed_function(helpers.unshadowed_body(owner, name.text())?)?;
+    let parameters = callee.param_list()?;
+    let params = simple_parameters(&parameters)?;
+    let block = callee.body()?.stmt_list()?;
+    if params.len() != call.arg_list()?.args().count()
+        // `impl Trait` is generic even without a type parameter list.
+        || !parameters.params().all(|param| is_inert(param.ty()))
+        || block.statements().next().is_some()
+        || callee
+            .syntax()
+            .descendants()
+            .any(|node| node.kind() == SyntaxKind::ATTR)
+    {
+        return None;
+    }
+    let ast::Expr::PathExpr(path) = block.tail_expr()? else {
+        return None;
+    };
+    let returned = path.path()?.as_single_name_ref()?;
+    params.iter().position(|param| param == returned.text())
+}
+
 /// The locals of a test that hold the owner's result, or `None` when the test
 /// takes more from it than untouched parts.
 type Holders = Option<Rc<BTreeSet<String>>>;
@@ -253,7 +407,7 @@ impl<'a> ReturnedParts<'a> {
                     && is_returned(value.syntax(), function.syntax())
             })?;
         let parts = direct_parts(&value)?;
-        let changed = changed_parts(index, &value, &parts, line, before, body)?;
+        let changed = changed_parts(index, &value, &parts, line, before, body, |_, _, _| true)?;
         if changed.is_empty() {
             return None;
         }
@@ -305,6 +459,12 @@ impl<'a> ReturnedParts<'a> {
     /// owner: a trait's method runs without its name, and every other route
     /// has to spell it somewhere.
     fn runs_outside(&self, related: &[&TestSummary]) -> bool {
+        let inputs = SmallInputs {
+            index: self.index,
+            owner: self.owner,
+            line: self.line,
+            type_name: self.type_name.as_deref(),
+        };
         !matches!(
             self.owner.item.container,
             FunctionContainer::Free | FunctionContainer::Inherent { .. }
@@ -320,7 +480,7 @@ impl<'a> ReturnedParts<'a> {
                 .attrs
                 .iter()
                 .any(|attribute| attribute.contains("export_name"))
-            || self.adds && related.iter().any(|test| self.may_have_large_input(test))
+            || self.adds && related.iter().any(|test| inputs.may_have_large_input(test))
             || self.index.files().iter().any(|(path, file)| {
                 let read = related
                     .iter()
@@ -335,7 +495,17 @@ impl<'a> ReturnedParts<'a> {
                 mentions(file.source.as_ref(), &self.owner.name) != read + header
             })
     }
+}
 
+/// A panic during evaluation is observable even when the result is discarded.
+struct SmallInputs<'a> {
+    index: &'a RustIndex,
+    owner: &'a FunctionSummary,
+    line: TextRange,
+    type_name: Option<&'a str>,
+}
+
+impl SmallInputs<'_> {
     /// Whether the test, or a function it names, may work with a number that
     /// is not written out in four digits or fewer. The changed line may hold
     /// one sum or product.
@@ -352,8 +522,13 @@ impl<'a> ReturnedParts<'a> {
             || !self.has_only_small_numbers(test.body.as_str(), None)
             || reached(self.index, named_by_test).is_none_or(|functions| {
                 !functions.iter().all(|function| {
-                    let step = (function.id == self.owner.id).then_some(self.line);
-                    self.has_only_small_numbers(function.body.as_str(), step)
+                    // The line's offsets belong to the owner being read. Its
+                    // tail can be laid out differently in the original index.
+                    if function.id == self.owner.id {
+                        self.has_only_small_numbers(self.owner.body.as_str(), Some(self.line))
+                    } else {
+                        self.has_only_small_numbers(function.body.as_str(), None)
+                    }
                 })
             })
     }
@@ -444,7 +619,6 @@ impl<'a> ReturnedParts<'a> {
                 || name == self.owner.name
                 || self
                     .type_name
-                    .as_deref()
                     .is_some_and(|ty| associated(self.index, ty, &name).is_some())
                     && !may_be_of_a_number(&name);
         }
@@ -471,7 +645,9 @@ impl<'a> ReturnedParts<'a> {
             Some(_) => false,
         }
     }
+}
 
+impl ReturnedParts<'_> {
     fn reads_untouched(&self, test: &TestSummary, assertion: &OracleFact) -> Option<bool> {
         let operands = assertion_comparison_operands(&assertion.text)?;
         // Every read of the result in the test picks an untouched part, so
@@ -1168,8 +1344,7 @@ fn inside_closure(node: &SyntaxNode, function: &SyntaxNode) -> bool {
         })
 }
 
-/// The parts written in `value`: named fields, or positions of a tuple or of
-/// the call's arguments.
+/// Named fields or the positions in a tuple, array literal or call.
 fn direct_parts(value: &ast::Expr) -> Option<Vec<Part>> {
     let positional = |values: Vec<ast::Expr>| {
         values
@@ -1195,6 +1370,9 @@ fn direct_parts(value: &ast::Expr) -> Option<Vec<Part>> {
             })
             .collect(),
         ast::Expr::TupleExpr(tuple) => Some(positional(tuple.fields().collect())),
+        ast::Expr::ArrayExpr(array) if array.semicolon_token().is_none() => {
+            Some(positional(array.exprs().collect()))
+        }
         ast::Expr::CallExpr(call) => Some(positional(call.arg_list()?.args().collect())),
         ast::Expr::MethodCallExpr(call) => {
             let mut parts = direct_parts(&call.receiver()?)?;
@@ -1223,7 +1401,7 @@ fn setter_argument(earlier: usize, position: usize) -> String {
 
 /// The names of the parts whose text differs from `before`, the changed
 /// line's old text. `None` when more than parts may have changed, or when
-/// either version of a changed part is not plain.
+/// either version of a changed part is not plain or fails the caller's extra check.
 fn changed_parts(
     index: &RustIndex,
     value: &ast::Expr,
@@ -1231,6 +1409,7 @@ fn changed_parts(
     line: TextRange,
     before: &str,
     body: &str,
+    accepts: impl Fn(TextRange, &str, &str) -> bool,
 ) -> Option<BTreeSet<String>> {
     let text = |range: TextRange| body.get(usize::from(range.start())..usize::from(range.end()));
     let whole = value.syntax().text_range();
@@ -1290,10 +1469,14 @@ fn changed_parts(
             return None;
         }
         let old_text = source.get(usize::from(old.range.start())..usize::from(old.range.end()))?;
-        if text(new.range)? == old_text {
+        let new_text = text(new.range)?;
+        if new_text == old_text {
             continue;
         }
-        if !part_is_plain(index, value, new) || !part_is_plain(index, &old_value, old) {
+        if !part_is_plain(index, value, new)
+            || !part_is_plain(index, &old_value, old)
+            || !accepts(new.range, new_text, old_text)
+        {
             return None;
         }
         changed.insert(new.name.clone());

@@ -208,6 +208,17 @@ impl FoldHelpers {
         self.bodies.is_empty() && self.owner.is_none()
     }
 
+    /// #23718. A same-module function whose name is used only as a bare
+    /// call in the owner's block. The caller checks the parameter bindings.
+    pub(in crate::analysis) fn unshadowed_body(
+        &self,
+        owner: &FunctionSummary,
+        name: &str,
+    ) -> Option<&str> {
+        let body = self.body(name)?;
+        every_occurrence_is_bare_call(&block_tokens(&owner.body)?, name).then_some(body)
+    }
+
     pub(super) fn body(&self, name: &str) -> Option<&str> {
         self.bodies.get(name).map(String::as_str)
     }
