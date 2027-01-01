@@ -6514,7 +6514,7 @@ the readers treat it. `ripr agent verify` accepts a pair only when both sides
 declare the same scope and, for `seam_file`, the same file; a mixed pair is
 refused. A reader that takes the document as the repository's inventory must
 check `scope` first. These ripr readers refuse a `seam_file` document
-with the step that produces a whole-repository file:
+with a next step:
 `ripr calibrate cargo-mutants --repo-exposure-json`, `ripr reports gap-ledger
 --repo-exposure` (and so a badge count read from that ledger), `ripr outcome`
 for a pair that is not one shared `seam_file` scope, and the PR evidence
@@ -17942,7 +17942,10 @@ Field contract:
   `baseline_unavailable`, `head_unknown`,
   `not_published`, `finished`, `gap_open`, `unconfirmed`, or `ended`), `manifest`, `command` (the command
   that would move this attempt or its seam forward, or `null`),
-  `receipt`, and `last_after_refusal`. A `ready_to_finish` attempt reads
+  `receipt`, and `last_after_refusal`. An attempt whose issued receipt compared
+  seam-file snapshots (#23777) also carries `receipt_snapshot_scope` (`kind:
+  "seam_file"`, `file`, `statement`): its movement covers that file's seams
+  only. The member is absent for every other attempt. A `ready_to_finish` attempt reads
   `finished` only when its receipt is `advisory` with movement `improved`;
   `gap_open` when its receipt shows movement `unchanged`, `changed`, or
   `regressed` (the seam is restarted unless the repair eligibility gate refuses it, in
@@ -18217,7 +18220,10 @@ Field contract:
 - `attempt.currentness` is `current`, `historical`, or `unknown`, derived
   from `HEAD` alone and reported separately from the class.
 - `attempt.receipt` is the same receipt object the inventory document
-  reports (`null` unless the attempt is `ready_to_finish`).
+  reports (`null` unless the attempt is `ready_to_finish`), and
+  `attempt.receipt_snapshot_scope` is the same member the inventory document
+  reports beside it: present only for a receipt that compared seam-file
+  snapshots (#23777).
 - `next_action` is one exact next or recovery command: the after phase's
   recorded command for `awaiting_edit`, a typed restart (or head-recovery)
   command for `stale`, `incomparable`, `failed`, `prepared`, and the
