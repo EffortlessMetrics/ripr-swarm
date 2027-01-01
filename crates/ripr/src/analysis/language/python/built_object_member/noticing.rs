@@ -6,13 +6,16 @@
 //! keep the credit, so any use this reader cannot follow counts as noticing.
 
 use super::{collect_result_bindings, dedented, result_locals, result_reads};
-use crate::analysis::language::is_test_file;
 use crate::analysis::language::python::related_tests::owner_module_callees;
 use crate::analysis::language::python::source_facts::parse_module_result;
+use crate::analysis::language::python::source_utils::is_test_file;
 use crate::analysis::language::python::{PythonOwner, PythonTest};
 use rustpython_parser::ast::Mod;
 use std::collections::BTreeSet;
 use std::path::Path;
+
+#[cfg(test)]
+mod tests;
 
 /// The members of a built object, by whether reading one can reach the
 /// changed attribute.
