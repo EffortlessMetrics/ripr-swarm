@@ -1,0 +1,13 @@
+diff --git a/lib/Captures.pm b/lib/Captures.pm
+index a2e24d7..da55800 100644
+--- a/lib/Captures.pm
++++ b/lib/Captures.pm
+@@ -50,7 +50,7 @@ sub discount {
+ 
+ sub scale {
+     my ($start) = @_;
+-    my $factor = $start;
++    my $factor = $start + 0;
+     return sub {
+         my ($input) = @_;
+         return $input * $factor;

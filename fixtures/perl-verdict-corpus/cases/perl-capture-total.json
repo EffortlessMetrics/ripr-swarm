@@ -1,0 +1,59 @@
+{
+  "case_id": "perl-capture-total",
+  "subject_id": "authored-perl-testmore-captures",
+  "diff": "cases/perl-capture-total.diff",
+  "anchor": {
+    "file": "lib/Captures.pm",
+    "line": 8
+  },
+  "edit_kind": "behavior_preserving_rewrite",
+  "behavior_family": "closure_state",
+  "test_shape": "closure_second_call",
+  "hard_case": "The first deposit updates the captured total. Only the second call appears in an assertion.",
+  "truth": {
+    "state": "discriminated",
+    "method": "runtime_mutant_kill",
+    "test_command": "prove -l t",
+    "toolchain": "perl 5.40.1 (x86_64-linux-gnu-thread-multi), Test::More 1.302199, TAP::Harness 3.48",
+    "mutants": [
+      {
+        "replacement": "my $total = $start + 1;",
+        "mutated_line": "my $total = $start + 1;",
+        "outcome": "tests_failed",
+        "failing_test": "t/total.t: total includes both deposits",
+        "equivalence_review": "The second return after deposits of 2 and 3 changes from 10 to 11."
+      },
+      {
+        "replacement": "my $total = -$start;",
+        "mutated_line": "my $total = -$start;",
+        "outcome": "tests_failed",
+        "failing_test": "t/total.t: total includes both deposits",
+        "equivalence_review": "The second return after deposits of 2 and 3 changes from 10 to 0."
+      }
+    ]
+  },
+  "expected": {
+    "ideal_verdict": "credited",
+    "acceptable_verdicts": [
+      "credited",
+      "limited",
+      "silent"
+    ]
+  },
+  "reasoning": "t/total.t adds 2 and then 3 to the same running total. Its single assertion expects 10. Both changed starts fail that assertion. The producer links the test to the factory call without linking an oracle to it (#9416).",
+  "labeling_observation": {
+    "ripr_commit": "677c623fa31870807d0983f1ead70e62744895de",
+    "full_checkout_verdict": "limited",
+    "full_checkout_classifications": [
+      "static_unknown"
+    ],
+    "excerpt_parity": "matched"
+  },
+  "perl_facts": {
+    "packet": "packets/perl-capture-total.json",
+    "sha256": "3d453bdbaffd8275779a8ec58530a6f4e069476a6edcc4ec5607c15726db6aab",
+    "provenance": "producer"
+  },
+  "record_evidence": true,
+  "record_reach": true
+}

@@ -1,0 +1,13 @@
+diff --git a/lib/Captures.pm b/lib/Captures.pm
+index a2e24d7..087ec0b 100644
+--- a/lib/Captures.pm
++++ b/lib/Captures.pm
+@@ -32,7 +32,7 @@ sub reading {
+ 
+ sub ticket_counter {
+     my ($start, $issued) = @_;
+-    my $next = $start;
++    my $next = $start + 0;
+     return sub {
+         ++$$issued;
+         return $next++;

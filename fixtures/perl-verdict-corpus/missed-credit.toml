@@ -25,6 +25,14 @@ case = "perl-bless-counter-start"
 reason = "Discriminated at runtime, abstained: ripr lists no related test for this change from the pinned producer packet, so the row reads static_unknown; why the packet's relations do not link a test is not yet attributed (#12764). Delete this entry when the row credits."
 
 [[entry]]
+case = "perl-capture-adder"
+reason = "Both changed offsets fail t/adder.t. The direct factory call has no linked oracle and ripr abstains on the code reference (dynamic_dispatch, #9416). Remove this entry when the row credits."
+
+[[entry]]
+case = "perl-capture-total"
+reason = "Both changed starts fail the second-call assertion in t/total.t. The direct factory call has no linked oracle and ripr abstains on the code reference (dynamic_dispatch, #9416). Remove this entry when the row credits."
+
+[[entry]]
 case = "perl-hostile-autoload-field"
 reason = "Tests catch the rewrite, but the changed sub is reached only through AUTOLOAD or a glob-assigned closure, so ripr abstains (limited) on purpose rather than credit a test it cannot attribute statically (#9483)."
 

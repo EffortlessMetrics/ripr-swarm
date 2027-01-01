@@ -1,0 +1,13 @@
+diff --git a/lib/Captures.pm b/lib/Captures.pm
+index a2e24d7..3d717f0 100644
+--- a/lib/Captures.pm
++++ b/lib/Captures.pm
+@@ -5,7 +5,7 @@ use warnings;
+ 
+ sub running_total {
+     my ($start) = @_;
+-    my $total = $start;
++    my $total = $start + 0;
+     return sub {
+         my ($deposit) = @_;
+         $total += $deposit;

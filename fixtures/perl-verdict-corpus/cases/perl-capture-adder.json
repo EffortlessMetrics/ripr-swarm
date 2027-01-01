@@ -1,0 +1,59 @@
+{
+  "case_id": "perl-capture-adder",
+  "subject_id": "authored-perl-testmore-captures",
+  "diff": "cases/perl-capture-adder.diff",
+  "anchor": {
+    "file": "lib/Captures.pm",
+    "line": 18
+  },
+  "edit_kind": "behavior_preserving_rewrite",
+  "behavior_family": "return_value_arithmetic",
+  "test_shape": "closure_return_is",
+  "hard_case": "The test checks a return value computed with a captured offset, through a code reference.",
+  "truth": {
+    "state": "discriminated",
+    "method": "runtime_mutant_kill",
+    "test_command": "prove -l t",
+    "toolchain": "perl 5.40.1 (x86_64-linux-gnu-thread-multi), Test::More 1.302199, TAP::Harness 3.48",
+    "mutants": [
+      {
+        "replacement": "my $offset = $start + 1;",
+        "mutated_line": "my $offset = $start + 1;",
+        "outcome": "tests_failed",
+        "failing_test": "t/adder.t: offset is added to the input",
+        "equivalence_review": "The sum for input 3 changes from 8 to 9."
+      },
+      {
+        "replacement": "my $offset = -$start;",
+        "mutated_line": "my $offset = -$start;",
+        "outcome": "tests_failed",
+        "failing_test": "t/adder.t: offset is added to the input",
+        "equivalence_review": "The sum for input 3 changes from 8 to -2."
+      }
+    ]
+  },
+  "expected": {
+    "ideal_verdict": "credited",
+    "acceptable_verdicts": [
+      "credited",
+      "limited",
+      "silent"
+    ]
+  },
+  "reasoning": "t/adder.t checks the sum returned for input 3. Both changes to the offset break the exact value 8. The producer links the test to the factory call without linking an oracle to it (#9416).",
+  "labeling_observation": {
+    "ripr_commit": "677c623fa31870807d0983f1ead70e62744895de",
+    "full_checkout_verdict": "limited",
+    "full_checkout_classifications": [
+      "static_unknown"
+    ],
+    "excerpt_parity": "matched"
+  },
+  "perl_facts": {
+    "packet": "packets/perl-capture-adder.json",
+    "sha256": "3cbbad18dd5cf993dd984be269a601e2b3ab4e95e7c04ce554fbae7dfb1f29c1",
+    "provenance": "producer"
+  },
+  "record_evidence": true,
+  "record_reach": true
+}
