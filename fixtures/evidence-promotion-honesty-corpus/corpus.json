@@ -30280,6 +30280,78 @@
           "class": "static_unknown"
         }
       ]
+    },
+    {
+      "id": "typescript_entry_differential_unselected_file",
+      "language": "typescript",
+      "tier": "pure",
+      "source_fixture": "fixtures/typescript_entry_differential_unselected_file",
+      "vector": "an_exact_assertion_in_a_test_file_the_runner_does_not_select_does_not_credit_the_changed_helper_arm",
+      "probe_family": "predicate",
+      "assertions": [
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "expected_finding_count",
+          "count": 1
+        },
+        {
+          "type": "must_not_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "static_unknown"
+        }
+      ]
+    },
+    {
+      "id": "typescript_entry_differential_patched_object_is",
+      "language": "typescript",
+      "tier": "pure",
+      "source_fixture": "fixtures/typescript_entry_differential_patched_object_is",
+      "vector": "an_exact_assertion_after_a_sibling_patches_object_is_does_not_credit_the_changed_helper_arm",
+      "probe_family": "predicate",
+      "assertions": [
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "expected_finding_count",
+          "count": 1
+        },
+        {
+          "type": "must_not_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "static_unknown"
+        }
+      ]
+    },
+    {
+      "id": "typescript_entry_differential_environment_docblock",
+      "language": "typescript",
+      "tier": "pure",
+      "source_fixture": "fixtures/typescript_entry_differential_environment_docblock",
+      "vector": "an_exact_assertion_under_an_environment_docblock_does_not_credit_the_changed_helper_arm",
+      "probe_family": "predicate",
+      "assertions": [
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "expected_finding_count",
+          "count": 1
+        },
+        {
+          "type": "must_not_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "static_unknown"
+        }
+      ]
     }
   ]
 }

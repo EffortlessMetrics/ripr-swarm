@@ -211,12 +211,45 @@ fn a_replaced_line_is_credited_only_where_the_old_line_differs() -> Result<(), S
     Ok(())
 }
 
+/// A sibling test that replaces the matcher or the built-in the assertion is
+/// read through leaves the change unnoticed, so it earns nothing.
+#[test]
+fn a_sibling_that_replaces_an_assert_method_or_a_built_in_earns_nothing() -> Result<(), String> {
+    let asserted = test_of("assert.strictEqual(show(100), '1H');").replace(
+        "import { expect, it } from 'vitest';",
+        "import assert from 'node:assert';\nimport { it } from 'node:test';",
+    );
+    for write in [
+        "assert.strictEqual = () => {};",
+        "Object.assign(assert, { strictEqual: () => {} });",
+        "Object.assign(assert.strict, { strictEqual: () => {} });",
+        "delete assert.strictEqual;",
+    ] {
+        let test = format!("{asserted}it('z', () => {{\n  {write}\n}});\n");
+        let findings = helper_findings(OLD, &added(), &test)?;
+        uncredited(write, &findings);
+    }
+
+    let new = added();
+    let floored = new.replace("Math.round", "Math.floor");
+    let plain = test_of("expect(show(250)).toBe('2H');");
+    let findings = helper_findings(&new, &floored, &plain)?;
+    assert_eq!(credited(&findings), [5], "{findings:?}");
+    let stubbed = format!(
+        "{}it('z', () => {{\n  vitest.stubGlobal('Math', {{ round: (x) => x }});\n}});\n",
+        plain.replace("{ expect, it }", "{ expect, it, vitest }")
+    );
+    let findings = helper_findings(&new, &floored, &stubbed)?;
+    uncredited("vitest.stubGlobal", &findings);
+    Ok(())
+}
+
 /// Nothing is credited when the assertion cannot tell the edit, or when it is
 /// not shown to run against this module.
 #[test]
 fn a_test_that_does_not_discriminate_the_edit_earns_nothing() -> Result<(), String> {
     let exact = test_of(AT_BOUNDARY);
-    let cases: [(&str, String); 24] = [
+    let cases: [(&str, String); 19] = [
         (
             "another branch of the caller",
             test_of("expect(show(100, { long: true })).toBe('100 units');"),
@@ -259,21 +292,8 @@ fn a_test_that_does_not_discriminate_the_edit_earns_nothing() -> Result<(), Stri
             exact.replace("it('shows'", "it.skip('shows'"),
         ),
         (
-            "a focused sibling",
-            format!("{exact}it.only('other', () => {{}});\n"),
-        ),
-        (
             "a skip option",
             exact.replace("'shows', ", "'shows', { skip: true }, "),
-        ),
-        (
-            "a skipping hook",
-            format!("{exact}beforeEach((context) => context.skip());\n"),
-        ),
-        ("a module mock", format!("{exact}vi.mock('../src/lib');\n")),
-        (
-            "a spy",
-            format!("{exact}vi.spyOn(Math, 'round').mockReturnValue(1);\n"),
         ),
         (
             "a patched built-in",
@@ -302,10 +322,6 @@ fn a_test_that_does_not_discriminate_the_edit_earns_nothing() -> Result<(), Stri
             ),
         ),
         (
-            "a custom matcher",
-            format!("expect.extend({{ toBe: () => ({{ pass: true }}) }});\n{exact}"),
-        ),
-        (
             "a callback with a context",
             exact.replace("() =>", "(context) =>"),
         ),
@@ -320,6 +336,21 @@ fn a_test_that_does_not_discriminate_the_edit_earns_nothing() -> Result<(), Stri
             "{label}: {findings:?}"
         );
     }
+    // A statement after the test that skips, patches or replaces what it reads.
+    #[rustfmt::skip]
+    let after = [
+        "it.only('other', () => {});",
+        "beforeEach((context) => context.skip());",
+        "vi.mock('../src/lib');",
+        "vi.spyOn(Math, 'round').mockReturnValue(1);",
+        "expect.extend({ toBe: () => ({ pass: true }) });",
+        "it('z', () => { vitest.stubGlobal('Math', {}); });",
+    ];
+    for statement in after {
+        let findings = helper_findings(OLD, &added(), &format!("{exact}{statement}\n"))?;
+        assert_eq!(findings.len(), 2, "{statement}: {findings:?}");
+        uncredited(statement, &findings);
+    }
     Ok(())
 }
 
@@ -330,67 +361,30 @@ fn a_module_the_evaluator_does_not_fully_read_earns_nothing() -> Result<(), Stri
         assert!(new.contains(to), "{from} -> {to}");
         (old, new)
     };
+    #[rustfmt::skip]
     let modules = [
-        (
-            "a clamped argument",
-            both("return helper(n);", "return helper(Math.min(n, 3));"),
-        ),
-        (
-            "a discarded result",
-            both("return helper(n);", "helper(n);\n  return 'k';"),
-        ),
-        (
-            "a collapsed result",
-            both("return helper(n);", "return helper(n) ? 'y' : 'n';"),
-        ),
-        (
-            "a catching caller",
-            both(
-                "return helper(n);",
-                "try { return helper(n); } catch { return '1H'; }",
-            ),
-        ),
-        (
-            "mutable module state",
-            both("const big = 100;", "const big = 100;\nlet calls = 0;"),
-        ),
-        (
-            "a loaded import",
-            both("const big = 100;", "import './patch';\nconst big = 100;"),
-        ),
-        (
-            "a rebound function",
-            both(
-                "const big = 100;",
-                "const big = 100;\nexport function patch() { helper = () => 'x'; }",
-            ),
-        ),
-        (
-            "a patched built-in",
-            both(
-                "const big = 100;",
-                "const big = 100;\nexport function patch() { Math.round = Math.floor; }",
-            ),
-        ),
-        (
-            "a default parameter",
-            both("helper(n: number)", "helper(n: number, k = 1)"),
-        ),
-        (
-            "a later declaration",
-            both(
-                "return helper(n);",
-                "return helper(n);\n  function helper2() {}",
-            ),
-        ),
-        (
-            "an async helper",
-            both("function helper(", "async function helper("),
-        ),
+        ("a clamped argument", both("return helper(n);", "return helper(Math.min(n, 3));")),
+        ("a discarded result", both("return helper(n);", "helper(n);\n  return 'k';")),
+        ("a collapsed result", both("return helper(n);", "return helper(n) ? 'y' : 'n';")),
+        ("a catching caller", both("return helper(n);", "try { return helper(n); } catch { return '1H'; }")),
+        ("mutable module state", both("const big = 100;", "const big = 100;\nlet calls = 0;")),
+        ("a loaded import", both("const big = 100;", "import './patch';\nconst big = 100;")),
+        ("a rebound function", both("const big = 100;", "const big = 100;\nexport function patch() { helper = () => 'x'; }")),
+        ("a patched built-in", both("const big = 100;", "const big = 100;\nexport function patch() { Math.round = Math.floor; }")),
+        ("a default parameter", both("helper(n: number)", "helper(n: number, k = 1)")),
+        ("a later declaration", both("return helper(n);", "return helper(n);\n  function helper2() {}")),
+        ("an async helper", both("function helper(", "async function helper(")),
     ];
-    let assertions = "expect(show(100)).toBe('1H');\n  expect(show(100)).toBe('3u');\n  expect(show(100)).toBe('k');\n  expect(show(100)).toBe('y');";
+    // One test each, so a failing assertion silences no other.
+    let assertions: String = ["1H", "3u", "k", "y"]
+        .iter()
+        .map(|expected| {
+            format!("it('{expected}', () => {{ expect(show(100)).toBe('{expected}'); }});\n")
+        })
+        .collect();
+    let assertions = format!("{IMPORTS}{assertions}");
     for (label, (old, new)) in modules {
-        let findings = helper_findings(&old, &new, &test_of(assertions))?;
+        let findings = helper_findings(&old, &new, &assertions)?;
         assert!(!findings.is_empty(), "{label}: no finding");
         assert!(
             findings.iter().all(|(_, _, evaluated)| !evaluated),
@@ -437,6 +431,18 @@ fn a_moved_statement_is_not_credited_for_its_presence() -> Result<(), String> {
     Ok(())
 }
 
+/// A finding was reported, and evaluation credited none. The ladder names its
+/// own unknown where it reads no oracle.
+fn uncredited(label: &str, findings: &[(u64, String, bool)]) {
+    assert!(!findings.is_empty(), "{label}: no finding");
+    assert!(
+        findings
+            .iter()
+            .all(|(_, class, evaluated)| class != "exposed" && !evaluated),
+        "{label}: {findings:?}"
+    );
+}
+
 /// Every finding of the helper stays `static_unknown`, with no evaluation.
 fn withheld(label: &str, findings: &[(u64, String, bool)]) {
     assert!(!findings.is_empty(), "{label}: no finding");
@@ -460,7 +466,7 @@ fn a_registration_that_may_not_happen_earns_nothing() -> Result<(), String> {
         |head: &str| format!("{SUITE_IMPORTS}describe('d', () => {{\n{head}\n{case}\n}});\n");
     // Everything the reading continues past.
     let read = suite(
-        "  const k = 1;\n  let s = 'x';\n  function twice(n: number) { return n * 2; }\n  interface Shape { n: number }\n  type Name = string;\n  it('other', () => { if (k) return; });\n  describe('inner', () => {});",
+        "  const k = 1;\n  let s = 'x';\n  interface Shape { n: number }\n  type Name = string;\n  it('other', () => { const n = k; const v = show(n); expect(v).toBe('1u'); });\n  it('throws', () => { expect(() => show(1)).not.toThrow(); expect(() => { show(2); }).not.toThrow(); });\n  describe('inner', function () {});",
     );
     let findings = helper_findings(OLD, &added(), &read)?;
     assert_eq!(credited(&findings), [4, 5], "{findings:?}");
@@ -581,7 +587,7 @@ export function show(n: number): string {
 @@ -1,5 +1,5 @@
 -const K = 1;
 +const K = 0;
-\x20
+ 
  function helper(n: number): string {
 -  return `${n + K}u`;
 +  return `${n + K + 1}u`;
@@ -611,21 +617,39 @@ export function show(n: number): string {
 fn a_runner_setting_that_may_stop_the_test_earns_nothing() -> Result<(), String> {
     let (new, test) = (added(), test_of(AT_BOUNDARY));
     let change = diff(OLD, &new);
-    let plain = "export default { test: { environment: 'node' } };\n";
+    let plain = "import { defineConfig } from 'vitest/config';\nexport default defineConfig({ test: { globals: true } });\n";
     let findings = findings_in(&change, &new, &test, &[("vitest.config.ts", plain)])?;
     assert_eq!(credited(&findings), [4, 5], "{findings:?}");
-    for (path, contents) in [
-        (
-            "vitest.config.ts",
-            "export default { test: { setupFiles: ['./s.ts'] } };\n",
-        ),
-        (
-            "vitest.config.ts",
-            "export default { test: { exclude: ['tests/**'] } };\n",
-        ),
+    // A comment names no setting.
+    let commented =
+        format!("// define aliases here; this extends nothing\n/* env, root */\n{plain}");
+    let findings = findings_in(&change, &new, &test, &[("vitest.config.ts", &commented)])?;
+    assert_eq!(credited(&findings), [4, 5], "{findings:?}");
+    #[rustfmt::skip]
+    let settings = [
+        ("vitest.config.ts", "export default { test: { setupFiles: ['./s.ts'] } };\n"),
+        ("vitest.config.ts", "export default { test: { exclude: ['tests/**'] } };\n"),
+        ("vitest.config.ts", "export default { test: { environment: './env.ts' } };\n"),
+        ("vitest.config.ts", "export default { define: { 'Math.ceil': 'Math.floor' } };\n"),
+        ("vitest.config.ts", "export default { extends: './base' };\n"),
+        ("vitest.config.ts", "import base from './base';\nexport default base;\n"),
+        ("vitest.config.ts", "export { default } from './base';\n"),
         ("jest.config.js", "module.exports = { automock: true };\n"),
+        ("jest.config.js", "module.exports = { testEnvironment: 'node' };\n"),
         ("package.json", r#"{"jest":{"automock":true}}"#),
-    ] {
+        ("vitest.config.ts", "export default { resolve: { alias: { x: './y' } } };\n"),
+        ("vitest.config.ts", "export default { test: { testNamePattern: 'zzz' } };\n"),
+        ("vitest.config.ts", "export default { test: { runner: './r.ts' } };\n"),
+        ("vitest.config.ts", "export default { test: { env: { A: '1' } } };\n"),
+        ("vitest.config.ts", "export default { test: { poolOptions: {} } };\n"),
+        ("vitest.config.ts", "export default { test: { dir: 'smoke' } };\n"),
+        ("vitest.config.ts", "export default { root: 'smoke' };\n"),
+        ("vitest.config.ts", "export default { test: { projects: ['a'] } };\n"),
+        ("jest.config.js", "module.exports = { moduleNameMapper: {} };\n"),
+        ("package.json", r#"{"jest":{"roots":["<rootDir>/smoke"]}}"#),
+        ("package.json", r#"{"jest":{"testRegex":"smoke/.*"}}"#),
+    ];
+    for (path, contents) in settings {
         let findings = findings_in(&change, &new, &test, &[(path, contents)])?;
         assert!(!findings.is_empty(), "{contents}: no finding");
         assert!(
@@ -727,5 +751,141 @@ fn a_failing_assertion_in_one_file_does_not_silence_another() -> Result<(), Stri
         &[("tests/a.test.ts", &failing)],
     )?;
     assert_eq!(credited(&findings), [4, 5], "{findings:?}");
+    Ok(())
+}
+
+/// A sibling test or a line of the file that could patch a matcher or a
+/// built-in: the file is read from a whitelist, so each is refused without
+/// being named.
+#[test]
+fn a_file_with_anything_outside_the_whitelist_earns_nothing() -> Result<(), String> {
+    let exact = test_of(AT_BOUNDARY);
+    let sibling = |body: &str| format!("{exact}it('z', async () => {{ {body} }});\n");
+    #[rustfmt::skip]
+    let bodies = [
+        "(expect(0) as any).constructor.addMethod('toBe', function () {});",
+        "(expect(0) as any)['construc' + 'tor'].addMethod('toBe', function () {});",
+        "expect(0).constructor('x');",
+        "chai.Assertion.addMethod('toBe', function () {});",
+        "const m = await import('vitest');",
+        "await import('./patch');",
+        "require('node:assert').strictEqual = () => {};",
+        "expect(() => { (expect as any).extend({}); }).not.toThrow();",
+        "expect(() => Math.random()).not.toThrow();",
+        "expect(show(Math.random())).toBe('1u');",
+        "const x = expect;",
+        "const o = { toString() { return 'x'; } };",
+        "expect(1).toEqual(expect.any(Number));",
+        "[1].forEach(show);",
+    ];
+    for body in bodies {
+        withheld(body, &helper_findings(OLD, &added(), &sibling(body))?);
+    }
+    #[rustfmt::skip]
+    let files = [
+        format!("{exact}it('z', (ctx) => {{ ctx['expect']['extend']({{}}); }});\n"),
+        format!("{exact}it('z', function (ctx) {{}});\n"),
+        format!("{exact}function helperOfTheFile() {{}}\n"),
+        format!("import {{ chai }} from 'vitest';\n{exact}"),
+        format!("import {{ vi }} from 'vitest';\n{exact}"),
+        format!("import * as V from 'vitest';\n{exact}"),
+        format!("import chai from 'chai';\n{exact}"),
+        format!("import {{ expect as e }} from 'vitest';\n{exact}"),
+        format!("import {{ setup }} from '../src/setup';\n{exact}"),
+        format!("import {{ type Setup }} from '../src/setup';\n{exact}"),
+    ];
+    for test in files {
+        withheld(&test, &helper_findings(OLD, &added(), &test)?);
+    }
+    let typed = format!("import type {{ Setup }} from '../src/setup';\n{exact}");
+    let findings = helper_findings(OLD, &added(), &typed)?;
+    assert_eq!(credited(&findings), [4, 5], "{findings:?}");
+    // An export the test calls must not reach the runner either.
+    let patching = |module: &str| {
+        format!("{module}export function patch() {{ ({{}} as any).constructor; }}\n")
+    };
+    let findings = helper_findings(&patching(OLD), &patching(&added()), &exact)?;
+    uncredited("a module that reaches a constructor", &findings);
+    Ok(())
+}
+
+/// A runner config or script that does not select the test file leaves it
+/// unrun, and the adapter marks its tests as conditionally registered.
+#[test]
+fn a_test_file_the_runner_does_not_select_earns_nothing() -> Result<(), String> {
+    let (new, test) = (added(), test_of(AT_BOUNDARY));
+    let change = diff(OLD, &new);
+    let package = (
+        "package.json",
+        r#"{"scripts":{"test":"vitest run"},"devDependencies":{"vitest":"^5"}}"#,
+    );
+    let selected = (
+        "vitest.config.ts",
+        "export default { test: { include: ['tests/**/*.test.ts'] } };\n",
+    );
+    let findings = findings_in(&change, &new, &test, &[package, selected])?;
+    assert_eq!(credited(&findings), [4, 5], "{findings:?}");
+    let elsewhere = (
+        "vitest.config.ts",
+        "export default { test: { include: ['smoke/**/*.test.ts'] } };\n",
+    );
+    let findings = findings_in(&change, &new, &test, &[package, elsewhere])?;
+    withheld("include elsewhere", &findings);
+    Ok(())
+}
+
+/// Each module line could change what a matcher or a built-in does without
+/// being one of the writes the module reading names.
+#[test]
+fn a_module_that_could_patch_a_built_in_earns_nothing() -> Result<(), String> {
+    let test = test_of(AT_BOUNDARY);
+    let with = |line: &str| (format!("{OLD}{line}\n"), format!("{}{line}\n", added()));
+    let (old, new) = with("export function other() { return String(big); }");
+    let findings = helper_findings(&old, &new, &test)?;
+    assert_eq!(credited(&findings), [4, 5], "{findings:?}");
+    #[rustfmt::skip]
+    let patches = [
+        "(Math.floor as any) = helper;",
+        "Math.floor! = helper;",
+        "(Math.floor satisfies unknown) = helper;",
+        "(<any>Math.floor) = helper;",
+        "(helper as any) = show;",
+        "for (helper! of [show]) {}",
+        "delete (Math.floor as any);",
+        "Object.is = () => true;",
+        "Object[\"is\"] = () => true;",
+        "Object.assign(Object, { is: () => true });",
+        "const O = Object;",
+        "JSON.stringify = () => '';",
+        "Array.isArray = () => true;",
+        "vitest.stubGlobal('Math', {});",
+        "\\u004dath.floor = Math.ceil;",
+    ];
+    for patch in patches {
+        let (old, new) = with(&format!("export function patch() {{ {patch} }}"));
+        let findings = helper_findings(&old, &new, &test)?;
+        uncredited(patch, &findings);
+    }
+    Ok(())
+}
+
+/// The docblock picks an environment, and a named callback shadows an import.
+#[test]
+fn a_file_environment_or_a_named_callback_earns_nothing() -> Result<(), String> {
+    let exact = test_of(AT_BOUNDARY);
+    for (label, test) in [
+        (
+            "jest environment",
+            format!("/** @jest-environment ./env.js */\n{exact}"),
+        ),
+        (
+            "vitest environment",
+            format!("// @vitest-environment ./env.ts\n{exact}"),
+        ),
+        ("named callback", exact.replace("() =>", "function show()")),
+    ] {
+        let findings = helper_findings(OLD, &added(), &test)?;
+        uncredited(label, &findings);
+    }
     Ok(())
 }
