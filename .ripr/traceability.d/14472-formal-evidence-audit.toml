@@ -24,4 +24,5 @@ tests = [
   "xtask/src/formal_evidence.rs::tests::checked_in_examples_do_not_claim_execution",
   "xtask/src/formal_evidence.rs::tests::retained_admission_controls_have_the_expected_semantic_disposition",
   "xtask/src/formal_evidence.rs::tests::cleanup_and_process_completion_remain_separate",
+  "xtask/src/formal_evidence.rs::tests::every_struct_and_unit_enum_keeps_the_schema_json_kind",
 ]

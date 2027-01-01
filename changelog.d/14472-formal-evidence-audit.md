@@ -8,3 +8,6 @@
   the command retains its existing arguments, output and exit contract (#14472).
 
 - Preserve diagnostic-bearing negative controls while making the shared auditor tests comply with test-inclusive strict Clippy; document consistency remains separate from native assurance (#14472).
+- Refuse claim and run documents whose JSON kinds differ from the schemas, so
+  an array in place of an object and an object in place of an enum string are no
+  longer reported as consistent (#14472).
