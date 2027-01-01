@@ -454,6 +454,95 @@ fn an_expression_outside_the_model_is_not_read() {
     assert!(read.is_empty(), "read: {read:?}");
 }
 
+/// Whether the one assertion `observed` never comes to the line of `source`
+/// that holds `marked`.
+fn never_runs(source: &str, marked: &str, observed: &str) -> bool {
+    let Some(at) = source.find(marked) else {
+        return false;
+    };
+    let start = source[..at].rfind('\n').map_or(0, |end| end + 1);
+    let end = source[at..].find('\n').map_or(source.len(), |end| at + end);
+    let (Ok(start), Ok(end)) = (u32::try_from(start), u32::try_from(end)) else {
+        return false;
+    };
+    let test = format!("import {{ f }} from \"./m\";\nexpect({observed});\n");
+    let Some(place) = test.find(observed).and_then(|at| u32::try_from(at).ok()) else {
+        return false;
+    };
+    unrun::line_never_runs(
+        unrun::Subject {
+            file: PathBuf::from("m.ts"),
+            name: "f".to_string(),
+            sides: vec![unrun::Side {
+                source: source.to_string(),
+                line: start..end,
+            }],
+        },
+        vec![ObservingFile {
+            path: PathBuf::from("m.test.ts"),
+            source: test,
+            receivers: Vec::new(),
+            observed: vec![Observed {
+                text: observed.to_string(),
+                start: Some(place),
+                by_content: false,
+            }],
+        }],
+    )
+    .is_some()
+}
+
+#[test]
+fn only_a_whole_statement_of_a_list_can_be_a_line_that_never_runs() {
+    let block = "export function f(a: number) {\n  if (a > 0) {\n    a += 1; // more\n  }\n  return a;\n}\n";
+    assert!(never_runs(block, "a += 1", "f(0)"));
+    let lines = [
+        (
+            "a header",
+            "export function f(a: number) {\n  return a;\n}\n",
+            "(a: number)",
+        ),
+        (
+            "an arrow header",
+            "export const f = (a: number) => {\n  return a;\n};\n",
+            "(a: number)",
+        ),
+        (
+            "a parameter",
+            "export function f(\n  { a }: any,\n) {\n  return a;\n}\n",
+            "{ a }",
+        ),
+        (
+            "a brace-less if",
+            "export function f(a: number) {\n  if (a > 0)\n    a += 1;\n  return a;\n}\n",
+            "a += 1",
+        ),
+        (
+            "a brace-less loop",
+            "export function f(a: number) {\n  while (a > 0)\n    a -= 1;\n  return a;\n}\n",
+            "a -= 1",
+        ),
+        (
+            "a brace after the statement",
+            "export function f(a: number) {\n  if (a > 0) {\n    a += 1; }\n  return a;\n}\n",
+            "a += 1",
+        ),
+        (
+            "a next line that would join",
+            "export function f(a: number) {\n  if (a > 0) {\n    a += 1;\n    (a);\n  }\n  return a;\n}\n",
+            "a += 1",
+        ),
+        (
+            "a call of the module",
+            "export function f(a: number) {\n  if (a > 0) {\n    a += 1;\n  }\n  return a;\n}\nexport const c = f(1);\n",
+            "a += 1",
+        ),
+    ];
+    for (label, source, marked) in lines {
+        assert!(!never_runs(source, marked, "f(0)"), "{label}");
+    }
+}
+
 #[test]
 fn a_pattern_finds_what_javascript_finds() {
     budget::start();

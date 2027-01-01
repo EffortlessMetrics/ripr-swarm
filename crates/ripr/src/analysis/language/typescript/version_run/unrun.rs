@@ -53,9 +53,14 @@ pub(in super::super) fn line_never_runs(
             globals: BTreeSet::new(),
         };
         for side in &subject.sides {
-            starts_a_statement(path, side, allocator)?;
             let mut version =
                 Version::read(path, &side.source, &subject.name, &side.line, allocator)?;
+            let Value::Func(owner) = &version.owner else {
+                return None;
+            };
+            let body = owner.body.span;
+            is_a_whole_statement(path, side, body, allocator)?;
+            named_only_in_its_body(path, side, &subject.name, body, allocator)?;
             for file in &files {
                 let test = test_scope::TestFile::read(file, &subject.name, allocator)?;
                 let from = version.run.next_frame();
@@ -92,35 +97,140 @@ pub(in super::super) fn line_never_runs(
     .flatten()
 }
 
-/// `Some` when the first code of the line opens a statement. Only then does
-/// a run that never comes to the line leave the rest of the owner as it was:
-/// a `case` label, a declaration other code can name or part of an
-/// expression can matter without running.
-fn starts_a_statement(path: &Path, side: &Side, allocator: &Allocator) -> Option<()> {
+/// `Some` when the line is one whole statement of a list inside the owner's
+/// body: a function body, a block or a `case` clause. Only then does a run
+/// that never comes to the line leave the rest of the owner as it was. A
+/// header or parameter line runs without a statement of its own, and the body
+/// of a brace-less `if`, `else` or loop hands that place to the next line
+/// when it goes.
+fn is_a_whole_statement(
+    path: &Path,
+    side: &Side,
+    body: oxc_span::Span,
+    allocator: &Allocator,
+) -> Option<()> {
     let text = side
         .source
         .get(side.line.start as usize..side.line.end as usize)?;
     let indent = text.len() - text.trim_start().len();
     let mut finder = StatementAt {
         at: side.line.start + u32::try_from(indent).ok()?,
+        end: None,
+    };
+    finder.visit_program(parsed(path, &side.source, allocator)?);
+    let end = finder.end?;
+    if finder.at <= body.start || end >= body.end || end > side.line.end {
+        return None;
+    }
+    // Nothing but a comment may follow on the line.
+    let rest = side
+        .source
+        .get(end as usize..side.line.end as usize)?
+        .trim();
+    let is_comment = rest.starts_with("//")
+        || rest
+            .strip_prefix("/*")
+            .and_then(|rest| rest.strip_suffix("*/"))
+            .is_some_and(|inside| !inside.contains("*/"));
+    if !rest.is_empty() && !is_comment {
+        return None;
+    }
+    // Without this line, one that starts like this would continue the line
+    // above it.
+    let mut after = side.source.get(side.line.end as usize..)?.trim_start();
+    loop {
+        after = if let Some(comment) = after.strip_prefix("//") {
+            comment.split_once('\n').map_or("", |(_, next)| next)
+        } else if let Some(comment) = after.strip_prefix("/*") {
+            comment.split_once("*/").map_or("", |(_, next)| next)
+        } else {
+            break;
+        }
+        .trim_start();
+    }
+    (!after.starts_with(['(', '[', '`', '+', '-', '*', '/'])).then_some(())
+}
+
+/// `Some` when the owner's file names the owner only inside its body and in
+/// export lists. Code of the module around it is not run here, so a call there
+/// (`export const c = guard("c")`) could come to the line unseen.
+fn named_only_in_its_body(
+    path: &Path,
+    side: &Side,
+    name: &str,
+    body: oxc_span::Span,
+    allocator: &Allocator,
+) -> Option<()> {
+    let mut finder = NamedOutside {
+        name,
+        body,
         found: false,
     };
     finder.visit_program(parsed(path, &side.source, allocator)?);
-    finder.found.then_some(())
+    (!finder.found).then_some(())
 }
 
-struct StatementAt {
-    at: u32,
+struct NamedOutside<'n> {
+    name: &'n str,
+    body: oxc_span::Span,
     found: bool,
 }
 
+impl<'a> Visit<'a> for NamedOutside<'_> {
+    fn visit_identifier_reference(&mut self, name: &IdentifierReference<'a>) {
+        let inside = self.body.start <= name.span.start && name.span.end <= self.body.end;
+        self.found |= name.name == self.name && !inside;
+    }
+
+    fn visit_export_named_declaration(&mut self, export: &ExportNamedDeclaration<'a>) {
+        if let Some(declaration) = &export.declaration {
+            self.visit_declaration(declaration);
+        }
+    }
+
+    fn visit_export_default_declaration(&mut self, export: &ExportDefaultDeclaration<'a>) {
+        if !matches!(
+            export.declaration,
+            ExportDefaultDeclarationKind::Identifier(_)
+        ) {
+            walk::walk_export_default_declaration(self, export);
+        }
+    }
+}
+
+/// The end of the statement of a list that starts at `at`.
+struct StatementAt {
+    at: u32,
+    end: Option<u32>,
+}
+
+impl StatementAt {
+    fn look(&mut self, statements: &[Statement<'_>]) {
+        for statement in statements {
+            let hoisted = match statement {
+                Statement::VariableDeclaration(declaration) => declaration.kind.is_var(),
+                other => other.as_declaration().is_some(),
+            };
+            if statement.span().start == self.at && !hoisted {
+                self.end = Some(statement.span().end);
+            }
+        }
+    }
+}
+
 impl<'a> Visit<'a> for StatementAt {
-    fn visit_statement(&mut self, statement: &Statement<'a>) {
-        let hoisted = match statement {
-            Statement::VariableDeclaration(declaration) => declaration.kind.is_var(),
-            other => other.as_declaration().is_some(),
-        };
-        self.found |= statement.span().start == self.at && !hoisted;
-        walk::walk_statement(self, statement);
+    fn visit_function_body(&mut self, body: &FunctionBody<'a>) {
+        self.look(&body.statements);
+        walk::walk_function_body(self, body);
+    }
+
+    fn visit_block_statement(&mut self, block: &BlockStatement<'a>) {
+        self.look(&block.body);
+        walk::walk_block_statement(self, block);
+    }
+
+    fn visit_switch_case(&mut self, case: &SwitchCase<'a>) {
+        self.look(&case.consequent);
+        walk::walk_switch_case(self, case);
     }
 }
