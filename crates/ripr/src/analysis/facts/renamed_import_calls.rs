@@ -150,8 +150,9 @@ type FileScopes = Vec<Option<KeptAnswer>>;
 /// the pass parsed every test file that renames an import one after
 /// another. Each answer is the one `read_scopes` gives the pass, from the
 /// same snapshot; the answers are handed over rather than left in the
-/// snapshot memo, which keeps only a few megabytes of files. One file, or
-/// a caller already on a pool worker, reads in the pass as before.
+/// snapshot memo, which keeps only a few megabytes of files. One file, a
+/// caller already on a pool worker, or a pool that cannot be built reads in
+/// the pass as before.
 fn read_scopes_ahead(
     index: &RustIndex,
     renaming: &[&super::index::IndexedFileFacts],
@@ -162,30 +163,45 @@ fn read_scopes_ahead(
         return Ok(Vec::new());
     }
     #[cfg(test)]
-    {
-        if READ_AHEAD_OFF.with(std::cell::Cell::get) {
-            return Ok(Vec::new());
-        }
-        READ_AHEAD_FILES.with(|files| files.set(files.get() + renaming.len()));
+    if READ_AHEAD_OFF.with(std::cell::Cell::get) {
+        return Ok(Vec::new());
     }
+    // The read recurses over the file's macros and nesting, and the pass ran
+    // on the analysis thread's stack: the workers get the same, not the
+    // 2 MiB default of the global pool's.
+    let Ok(pool) = rayon::ThreadPoolBuilder::new()
+        .stack_size(READ_AHEAD_STACK_BYTES)
+        .thread_name(|worker| format!("ripr-renamed-imports-{worker}"))
+        .build()
+    else {
+        return Ok(Vec::new());
+    };
+    #[cfg(test)]
+    READ_AHEAD_FILES.with(|files| files.set(files.get() + renaming.len()));
     let token = cancellation::current_token();
-    renaming
-        .par_iter()
-        .map(|facts| {
-            cancellation::with_optional_token(token.as_ref(), || {
-                facts
-                    .tests
-                    .iter()
-                    .map(|&id| {
-                        cancellation::checkpoint()?;
-                        let test = &index.test_facts[id];
-                        Ok(reads_scopes(test).then(|| read_scopes(index, test)))
-                    })
-                    .collect()
+    pool.install(|| {
+        renaming
+            .par_iter()
+            .map(|facts| {
+                cancellation::with_optional_token(token.as_ref(), || {
+                    facts
+                        .tests
+                        .iter()
+                        .map(|&id| {
+                            cancellation::checkpoint()?;
+                            let test = &index.test_facts[id];
+                            Ok(reads_scopes(test).then(|| read_scopes(index, test)))
+                        })
+                        .collect()
+                })
             })
-        })
-        .collect()
+            .collect()
+    })
 }
+
+/// Stack of a read-ahead worker; matches the `--budget` analysis thread and
+/// the classify workers.
+const READ_AHEAD_STACK_BYTES: usize = 16 * 1024 * 1024;
 
 #[cfg(test)]
 thread_local! {
