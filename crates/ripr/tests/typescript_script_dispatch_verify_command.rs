@@ -686,6 +686,11 @@ fn a_pnpm_member_uses_the_root_runner_under_a_root_config() -> Result<(), Box<dy
         ),
         ("in a describe", nested.as_str(), SPREAD_CONFIG),
         (
+            "quoted globals",
+            globals.as_str(),
+            r#"export default { test: { "globals": true } };"#,
+        ),
+        (
             "globals",
             globals.as_str(),
             "export default { test: { globals: true } };",
@@ -713,6 +718,11 @@ fn a_pnpm_project_with_its_own_vitest_config_uses_the_root_runner()
             "shared config",
             MEMBER_TEST,
             "export { default } from '../../vitest.shared.ts';",
+        ),
+        (
+            "quoted globals",
+            globals.as_str(),
+            r#"export default { test: { "globals": true } };"#,
         ),
         (
             "globals",
