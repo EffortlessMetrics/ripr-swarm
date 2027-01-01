@@ -1399,18 +1399,23 @@ fn ready_cli_start(
             ));
         }
     }
-    // #23777: the before phase still builds its packet from the capped
-    // whole-repository inventory, which the seam limit judged on the change
-    // (#23758) no longer stands for. A seam past that cap cannot start there,
-    // so the command is offered only when the uncapped locator places the
-    // seam inside it. An unreadable answer withholds the command too.
-    let within_cap =
-        crate::analysis::locate_seam_file_at_with_config(root, &producers.config, seam_id)
-            .ok()
-            .flatten()
-            .is_some_and(|location| location.within_inventory_limit);
-    if !within_cap {
-        return Err("(the CLI before phase reads a seam inventory capped at the seam limit, and this repository holds more seams than that, so it cannot start this item); use the repair packet in this result, which needs no CLI start".to_string());
+    // #23777: the repair attempt still builds its packet and snapshots from
+    // the capped whole-repository inventory, which the seam limit judged on
+    // the change (#23758) no longer stands for. A seam past the cap cannot
+    // start there, and the after phase refuses a cut snapshot, so the start
+    // is withheld for any seam of a repository the cap cuts. With no limit
+    // nothing is cut and the locator is not asked. An unreadable answer
+    // withholds the command too.
+    if !matches!(crate::analysis::repo_exposure_seam_limit(), Ok(None)) {
+        match crate::analysis::locate_seam_file_at_with_config(root, &producers.config, seam_id) {
+            Ok(Some(location)) if !location.inventory_truncated => {}
+            Ok(Some(_)) => {
+                return Err("(the CLI repair attempt reads a seam inventory capped at the seam limit, and this repository holds more seams than that, so it cannot start or verify this item); use the repair packet in this result, which needs no CLI start".to_string());
+            }
+            Ok(None) | Err(_) => {
+                return Err("(the seam could not be located in the repository now, so no CLI start is offered); run ripr_refresh, then ripr_prepare_repair again".to_string());
+            }
+        }
     }
     let portable_root =
         crate::agent::loop_commands::root_display(crate::agent::command_specs::PORTABLE_ROOT);

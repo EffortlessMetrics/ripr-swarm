@@ -12485,3 +12485,45 @@ fn cancelled_fingerprint_cannot_publish_or_reuse_a_key() -> Result<(), String> {
     );
     std::fs::remove_dir_all(root).map_err(|e| e.to_string())
 }
+
+/// #23777: the locator reports whether the capped whole-repository inventory
+/// is cut at all, which is what a consumer of that inventory's snapshots
+/// (the CLI repair attempt) must know, beside where the seam itself falls.
+#[test]
+fn seam_locator_reports_a_cut_whole_repository_inventory() -> Result<(), String> {
+    let _seam_limit_mutators = hold_seam_limit_mutators();
+    if std::env::var_os(REPO_EXPOSURE_SEAM_LIMIT_ENV).is_some() {
+        return Err(format!(
+            "unset {REPO_EXPOSURE_SEAM_LIMIT_ENV} to observe the default-limit rule"
+        ));
+    }
+    for (name, bulk, cut) in [
+        ("seam-locator-uncut", 0, false),
+        ("seam-locator-cut", BULK_WITHIN_CEILING, true),
+    ] {
+        let root = make_tempdir(name)?;
+        bound_seams_layout(&root)?;
+        let mut text = std::fs::read_to_string(root.join("src/unrelated.rs")).unwrap_or_default();
+        for i in 0..bulk {
+            text.push_str(&format!("pub fn bulk_{i}(v: i32) -> bool {{ v > {i} }}\n"));
+        }
+        write_file(&root.join("src/unrelated.rs"), &text)?;
+        let config = RiprConfig::default();
+        let scoped = inventory_diff_scoped_bound_seams_at_with_config(
+            &root,
+            &config,
+            &[PathBuf::from("src/pricing.rs")],
+            &["discounted_total".to_string()],
+        )?;
+        let seam = scoped
+            .classified
+            .first()
+            .ok_or_else(|| format!("{name}: the fixture must classify a seam"))?;
+        let location = locate_seam_file_at_with_config(&root, &config, seam.seam.id().as_str())?
+            .ok_or_else(|| format!("{name}: the locator must find the seam"))?;
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(location.inventory_truncated, cut, "{name}");
+        assert!(location.file.ends_with("src/pricing.rs"), "{name}");
+    }
+    Ok(())
+}

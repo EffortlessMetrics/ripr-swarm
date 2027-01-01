@@ -1063,19 +1063,37 @@ fn order_no_eligible_reasons(
 /// the same actionable recovery. The cap is an environment variable, not a flag.
 pub(crate) const WIDEN_SEAM_BUDGET: &str = "rerun with a wider gap budget (set RIPR_REPO_EXPOSURE_SEAM_LIMIT to a larger count, or 0 to remove the cap)";
 
-/// Discover the bounded repair inventory and choose its final prefix before
-/// classifying seams. CLI, agent status and MCP share this completeness gate.
 /// The recovery for a cut of the seams one change or one named item holds
 /// (#23758): the scope itself is past the limit, so narrowing it helps as
 /// much as widening the budget does.
 pub(crate) const NARROW_OR_WIDEN_SEAM_BUDGET: &str = "narrow the change (a nearer `--base`, or fewer changed files), or rerun with a wider gap budget (set RIPR_REPO_EXPOSURE_SEAM_LIMIT to a larger count, or 0 to remove the cap)";
 
-/// The refusal for a scoped repair inventory whose own seams the limit cut.
-fn scoped_cut_refusal(subject: &str, info: Option<&crate::analysis::SeamLimitInfo>) -> String {
+/// The refusal for a repair start whose changed files' own seams the limit
+/// cut.
+fn scoped_cut_refusal(info: Option<&crate::analysis::SeamLimitInfo>) -> String {
     let (analyzed, total) = info.map_or((0, 0), |info| (info.analyzed, info.total));
     format!(
-        "{subject} refused: the change's seam inventory is truncated ({analyzed} of {total} seams in the files it names); next step: {NARROW_OR_WIDEN_SEAM_BUDGET}"
+        "repair start refused: the change's seam inventory is truncated ({analyzed} of {total} seams in the files it names); next step: {NARROW_OR_WIDEN_SEAM_BUDGET}"
     )
+}
+
+/// The refusal for an explicit item whose own files' seams the limit cut. A
+/// nearer base cannot shrink a file, so only the budget is named, unless the
+/// scope was the change a `probe:` id reads.
+fn item_scope_cut_refusal(
+    info: Option<&crate::analysis::SeamLimitInfo>,
+    scope_is_the_change: bool,
+) -> String {
+    let (analyzed, total) = info.map_or((0, 0), |info| (info.analyzed, info.total));
+    if scope_is_the_change {
+        format!(
+            "repair item refused: the change's seam inventory is truncated ({analyzed} of {total} seams in the files it names); next step: {NARROW_OR_WIDEN_SEAM_BUDGET}"
+        )
+    } else {
+        format!(
+            "repair item refused: the seam inventory is truncated in the item's own file ({analyzed} of {total} seams); next step: {WIDEN_SEAM_BUDGET}"
+        )
+    }
 }
 
 /// A scoped inventory for one explicit repair item, and the live diff it
@@ -1096,6 +1114,8 @@ struct ItemScopedInventory {
 /// * A Rust producer gap id (`gap:rust:{file}:...`) is minted from its seam's
 ///   own file, so every seam it can name sits in a file whose stable path the
 ///   id starts with.
+/// * An exact seam id is found by the uncapped seam locator, and the scope is
+///   the file that declares it.
 /// * A `probe:` id names a seam on the change `ripr check` reads, so the
 ///   scope is that change's files and the files of its const readers, as for
 ///   a repair start (#17045). `change` is that diff, loaded once.
@@ -1128,25 +1148,35 @@ fn item_scoped_inventory(
                 .collect()
         });
     let named = item.strip_prefix("gap:rust:");
-    if named.is_none() && keep_files.is_none() {
+    // An exact seam id names no file, so the uncapped locator finds its file
+    // (cached file facts, no evidence), as `agent stub --seam-id` does.
+    let seam_file = if super::selector::is_seam_id_selector(item) {
+        crate::analysis::locate_seam_file_at_with_config(root, config, item)?
+            .map(|location| normalized_relative_path(&location.file))
+    } else {
+        None
+    };
+    if named.is_none() && seam_file.is_none() && keep_files.is_none() {
         return Ok(None);
     }
     let scoped = crate::analysis::inventory_repair_scoped_seams_report(
         root,
         config,
         crate::analysis::RepositorySeamTotal::NotNeeded,
-        &|file| match (named, &keep_files) {
-            (Some(named), _) => named
+        &|file| match (named, &seam_file, &keep_files) {
+            (Some(named), _, _) => named
                 .strip_prefix(crate::analysis::stable_path_text(file).as_str())
                 .is_some_and(|rest| rest.starts_with(':')),
-            (None, Some(keep_files)) => keep_files.contains(&normalized_relative_path(file)),
-            (None, None) => false,
+            (None, Some(seam_file), _) => *seam_file == normalized_relative_path(file),
+            (None, None, Some(keep_files)) => keep_files.contains(&normalized_relative_path(file)),
+            (None, None, None) => false,
         },
     )?;
+    let scope_is_the_change = named.is_none() && seam_file.is_none();
     if scoped.limit_info.is_some() {
-        return Err(scoped_cut_refusal(
-            "repair item",
+        return Err(item_scope_cut_refusal(
             scoped.limit_info.as_ref(),
+            scope_is_the_change,
         ));
     }
     scoped.require_complete_evidence("seam inventory")?;
@@ -1155,10 +1185,13 @@ fn item_scoped_inventory(
     }
     Ok(Some(ItemScopedInventory {
         classified: scoped.classified,
-        miss_reads_whole_repository: named.is_none(),
+        miss_reads_whole_repository: scope_is_the_change,
     }))
 }
 
+/// Discover the bounded repair inventory and choose its final prefix before
+/// classifying seams. The whole-repository routes of the CLI and the agent
+/// status gate share this completeness gate.
 pub(crate) fn inventory_for_repair(
     root: &Path,
     config: &crate::config::RiprConfig,
@@ -1218,10 +1251,7 @@ fn repair_start_inventory(
                 match scoped {
                     // #23758: the limit is judged on the change's own seams.
                     Ok(scoped) if scoped.limit_info.is_some() => {
-                        return Err(scoped_cut_refusal(
-                            "repair start",
-                            scoped.limit_info.as_ref(),
-                        ));
+                        return Err(scoped_cut_refusal(scoped.limit_info.as_ref()));
                     }
                     Ok(scoped) => {
                         scoped.require_complete_evidence("seam inventory")?;

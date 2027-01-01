@@ -1757,7 +1757,7 @@ pub(crate) struct RepoSeamCacheKey {
     /// for an explicit `RIPR_REPO_EXPOSURE_SEAM_LIMIT`. Different limits produce
     /// different filenames, so a capped cache entry is never served for an
     /// unbounded run and vice-versa; the source is bound too, because a
-    /// default cut may be widened for repair (`repair_widens_cut`) while an
+    /// default cut may be widened for repair (`scoped_seam_limit_info`) while an
     /// explicit cut of the same count never is (#1887).
     pub(crate) seam_limit_key: String,
 }

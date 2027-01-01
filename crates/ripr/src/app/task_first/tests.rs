@@ -573,6 +573,14 @@ fn named_gap_item_resolves_in_a_repository_past_the_seam_ceiling() -> Result<(),
         _ => return Err(format!("{gap_id} must name its seam")),
     };
     assert_eq!(resolved, entry.seam.id().as_str());
+    // The menu of a bare start prints exact seam ids, so those resolve too.
+    let by_seam_id = match resolve_repair_subject_outcome(&root, entry.seam.id().as_str())? {
+        RepairSubjectOutcome::Seam(seam_id) | RepairSubjectOutcome::Ineligible { seam_id, .. } => {
+            seam_id
+        }
+        _ => return Err("an exact seam id must name its seam".to_string()),
+    };
+    assert_eq!(by_seam_id, entry.seam.id().as_str());
 
     let past = resolve_repair_subject_outcome(
         &root,
@@ -582,8 +590,9 @@ fn named_gap_item_resolves_in_a_repository_past_the_seam_ceiling() -> Result<(),
         return Err("an item in a file past the ceiling must refuse".to_string());
     };
     assert!(
-        refusal.contains("the change's seam inventory is truncated")
-            && refusal.contains("narrow the change"),
+        refusal.contains("the seam inventory is truncated in the item's own file")
+            && refusal.contains("wider gap budget")
+            && !refusal.contains("narrow the change"),
         "{refusal}"
     );
 

@@ -68,7 +68,7 @@ pub(crate) const CODE_POLICY_OMITTED: &str = "policy_omitted";
 pub(crate) const CODE_WITNESS_UNAVAILABLE: &str = "witness_unavailable";
 pub(crate) const CODE_IDENTITY_UNNAMEABLE: &str = "identity_unnameable";
 pub(crate) const CODE_BUDGET_OVERFLOW: &str = "budget_overflow";
-/// Raised when the repo-wide seam inventory is truncated by the seam limit or
+/// Raised when the change's seam inventory (#23758) is truncated by the seam limit or
 /// its completeness cannot be established (#9231), mirroring `ripr agent
 /// card`'s own incomplete-inventory refusal.
 pub(crate) const CODE_INCOMPLETE_INVENTORY: &str = "incomplete_inventory";
@@ -90,7 +90,7 @@ pub(crate) struct SnapshotCardProducers {
     /// The candidate seams discovered during commit, used for most-specific
     /// span selection (#7179).
     pub(crate) candidate_seams: Vec<ClassifiedSeam>,
-    /// Whether the repo-wide seam inventory `ripr agent card` consults was
+    /// Whether the change's seam inventory (#23758) was
     /// complete when this snapshot committed (#9231). A card read refuses
     /// with `incomplete_inventory` unless it is `Complete`, exactly like the
     /// CLI, so a truncated or unverified inventory never reports a ready card.
@@ -162,8 +162,8 @@ fn inventory_changed_files(root: &Path, findings: &[Finding]) -> Vec<PathBuf> {
 pub(crate) struct SeamInventory {
     pub(crate) repository_head: String,
     pub(crate) candidate_seams: Vec<ClassifiedSeam>,
-    /// Whether the repo-wide inventory `ripr repair` consults is complete
-    /// (#9108); the diff-scoped `candidate_seams` carry no seam-limit fact.
+    /// Whether the diff-scoped inventory `candidate_seams` came from is
+    /// complete (#9108), judged on its own seams (#23758).
     pub(crate) completeness: super::repair_admission::InventoryCompleteness,
     /// The configuration the inventory ran under, carried to the card read.
     pub(crate) config: RiprConfig,

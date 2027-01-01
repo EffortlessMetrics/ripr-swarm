@@ -1308,7 +1308,7 @@ durable manifest that fails canonical validation; `seam_not_found`,
 `identity_unnameable`, `budget_overflow`, and `incomplete_inventory` are
 reachable on the repair-card read (an item no seam owner-discriminated binds,
 an unnameable portable workspace identity, a card over its detail budget, a
-truncated or unverified repo-wide seam inventory). The card uses the CLI-pinned
+truncated or unverified seam inventory of the change). The card uses the CLI-pinned
 `incomplete_inventory` code, while the list/get/prepare readiness fields keep
 `seam_inventory_truncated`. `policy_omitted` is reachable on the same read
 (#10718): the card applies the repository's agent policy to the seam's class

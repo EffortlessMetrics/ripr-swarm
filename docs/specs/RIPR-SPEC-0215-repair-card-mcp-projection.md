@@ -116,8 +116,9 @@ and without execution authority (ADR 0022):
   the detail budget fails with `budget_overflow`; a document over the
   response bound fails with `result_too_large`; an unavailable workspace
   root (the durable store cannot be read) fails with
-  `workspace_unavailable`; a card read while the repo-wide seam inventory
-  `ripr agent card` consults is truncated by the seam limit
+  `workspace_unavailable`; a card read while the seam inventory of the
+  change (the seams that could bind a changed item, #23758) is truncated by
+  the seam limit
   (`analyzed < total`) or its completeness could not be established fails
   with `incomplete_inventory` (#9231), ahead of every binding lookup, from the
   same completeness fact the refresh derived for the list/get/prepare
@@ -150,7 +151,7 @@ and without execution authority (ADR 0022):
   (#9210). Caller-file seams widen the scope but are not evaluated and are
   counted as unevaluated; every seam the card binding and the shared repair
   validator can name is evaluated exactly as before. The classified result,
-  with its repo-wide seam-limit fact, is reused only for an identical
+  with its seam-limit fact (judged on the scoped seams, #23758), is reused only for an identical
   workspace cache key, changed-file set and owner set, so a reuse hit
   returns the completeness fact its cold run derived and any corpus,
   configuration, scope or seam-limit change misses.

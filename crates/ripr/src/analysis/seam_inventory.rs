@@ -571,8 +571,18 @@ pub(crate) fn inventory_repair_scoped_seams_report(
         .filter(|path| keep_file(path))
         .cloned()
         .collect::<Vec<_>>();
-    let (kept, shared_context) =
-        seams_from_index_files_with_seed_context(&kept_files, index, shared_context)?;
+    // The checked walk prints the index's lexical-fallback and limit
+    // disclosures, which a caller that skipped the count walk has not seen.
+    let (kept, shared_context) = match total {
+        RepositorySeamTotal::Counted => {
+            seams_from_index_files_with_seed_context(&kept_files, index, shared_context)?
+        }
+        RepositorySeamTotal::NotNeeded => inventory_seams_from_index_checked_with_seed_context(
+            &kept_files,
+            index,
+            shared_context,
+        )?,
+    };
     cancellation::checkpoint()?;
     let limit_info = scoped_seam_limit_info(
         kept.len(),
@@ -1588,9 +1598,8 @@ pub(crate) struct ScopedClassifiedSeamInventory {
     /// in the working tree (#4586). Empty when every changed source file
     /// is on disk.
     pub(crate) absent_changed_files: Vec<PathBuf>,
-    /// The repo-wide seam-limit fact, derived from the index this run already
-    /// built (a count-only seam walk, no evidence or classification), exactly
-    /// as the repo-wide inventory computes `limit_info`. `None` when this run
+    /// The seam-limit fact, judged on the seams of this scope that could bind
+    /// a changed item (#23758), not on the repository. `None` when this run
     /// was not asked for it or took the no-impact fast path (no index built);
     /// `Some(Err)` is an invalid seam-limit override.
     pub(crate) repo_seam_limit: Option<Result<Option<SeamLimitInfo>, String>>,
@@ -3421,7 +3430,7 @@ struct DiffScopeInputs<'a> {
     changed_files: &'a [PathBuf],
     changed_owner_names: &'a [String],
     generated_context: Option<&'a [PathBuf]>,
-    /// Also derive the repo-wide seam-limit fact from the built index.
+    /// Also derive the seam-limit fact for the scoped seams (#23758).
     with_repo_seam_limit: bool,
     /// Explicit opt-in for exact-path reuse of a canonical file scope (whole,
     /// or one selected seam of it), independently of the two-stage consumer.
@@ -5182,6 +5191,11 @@ pub(crate) struct SeamLocation {
     /// capped inventory (the repair packet's before phase) cannot find a seam
     /// for which this is `false`.
     pub(crate) within_inventory_limit: bool,
+    /// Whether the capped workspace inventory is cut at all: the repository
+    /// holds more distinct seams than the effective limit. A consumer whose
+    /// later phases refuse a cut inventory (the repair attempt's snapshots,
+    /// #23777) cannot finish there even for a seam inside the cap.
+    pub(crate) inventory_truncated: bool,
 }
 
 /// The production file that declares `seam_id`, or `None` when no seam has
@@ -5213,15 +5227,12 @@ pub(crate) fn locate_seam_file_at_with_config(
     // Unique keys that sort before the seam: the capped inventory keeps the
     // first `limit` of them, so the seam is inside it exactly when fewer than
     // `limit` precede it.
-    let preceding = seams
-        .iter()
-        .map(SeamSortKey::of)
-        .filter(|key| *key < target_key)
-        .collect::<HashSet<_>>()
-        .len();
+    let keys = seams.iter().map(SeamSortKey::of).collect::<HashSet<_>>();
+    let preceding = keys.iter().filter(|key| **key < target_key).count();
     Ok(Some(SeamLocation {
         file: target.file().to_path_buf(),
         within_inventory_limit: limit.is_none_or(|limit| preceding < limit),
+        inventory_truncated: limit.is_some_and(|limit| keys.len() > limit),
     }))
 }
 

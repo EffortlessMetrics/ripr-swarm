@@ -155,10 +155,10 @@ read-only and without execution authority (ADR 0022):
   test target), `seam_ambiguous`
   (several seams name the finding; the resolver never picks) or
   `seam_not_found` (no classified seam names it). Before any item is
-  resolved, the refresh also reads the truncation fact by the rule the CLI's
-  scoped repair routes use (`limit_info.analyzed < total`): when the seams
-  the change can bind are truncated by the seam limit, or the limit is
-  invalid, the CLI errors for every item, so the adapter refuses every item
+  resolved, the refresh also reads the truncation fact
+  (`limit_info.analyzed < total`): when the seams the change can bind are
+  truncated by the seam limit, or the limit is invalid, the adapter refuses
+  every item
   with `seam_inventory_truncated` (#9108), ahead of every finding-level gate,
   and the validator's per-seam verdicts are not consulted. The limit is
   judged on those seams alone (#23758): the diff-scoped inventory counts the
