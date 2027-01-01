@@ -9001,11 +9001,25 @@ fn test_helper_references_owner(
         .filter(|(_, called)| called.iter().any(|name| locals.contains(&name.as_str())))
         .map(|(name, _)| name.as_str())
         .collect();
-    // A spy may stand in for the owner; which member it replaces is not read.
+    // A spy on the owner's module may stand in for the owner; which member
+    // it replaces is not read. `spyOn(console, ..)` is no such spy.
     let spies = || {
-        test.masked_file_text
-            .first()
-            .is_some_and(|code| code.contains("spyOn"))
+        let mut from_owner = same_source_once(|import| {
+            import_source_matches_owner(import, &test.file, owner, alias_map, workspace_root)
+        });
+        let code = test.masked_file_text.first().map_or("", String::as_str);
+        test.imports_in_file
+            .iter()
+            .filter(|import| from_owner(import))
+            .any(|import| {
+                code.match_indices("spyOn").any(|(at, _)| {
+                    code[at + "spyOn".len()..]
+                        .trim_start()
+                        .strip_prefix('(')
+                        .and_then(|rest| rest.trim_start().strip_prefix(import.local.as_str()))
+                        .is_some_and(|rest| !rest.starts_with(is_javascript_identifier_char))
+                })
+            })
     };
     if helpers.is_empty()
         || test_mocks_owner_module(test, owner, alias_map, workspace_root)

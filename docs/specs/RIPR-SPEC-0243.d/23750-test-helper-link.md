@@ -13,8 +13,8 @@ does not name the changed function is related to it as `test_helper_call` when
   code, so a name in a string, a pattern, a type or a method definition is no
   call), that import is not a namespace import, and nothing inside the helper
   binds that name (a parameter, an inner parameter, a local);
-- the file does not mock the changed function's module and spells `spyOn`
-  nowhere; and
+- the file does not mock the changed function's module, and no `spyOn(` in it
+  takes an import of that module as its first argument; and
 - the test body calls `h(..)` outside strings and comments.
 
 `const setUp = (n) => renderHook(() => useCounter(n))` is the shape this reads.

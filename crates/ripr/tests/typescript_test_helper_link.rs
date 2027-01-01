@@ -122,6 +122,8 @@ fn a_test_that_calls_a_one_expression_helper_is_named_and_earns_no_credit() -> R
         "const setUp = <T extends number>(n: T) => renderHook(() => useCount(n));",
         // The helper calls the hook itself.
         "const setUp = (n: number) => useCount(n);",
+        // A spy on something else does not stand in for the hook.
+        "const setUp = (n: number) => renderHook(() => useCount(n));\nconst quiet = () => jest.spyOn(console, 'error').mockImplementation(() => {});",
         // No semicolons, and another declaration right below.
         "const setUp = (n: number) => renderHook(() => useCount(n))\nconst other = () => useOther(1)",
     ] {
@@ -309,10 +311,10 @@ fn a_helper_that_is_not_one_expression_over_the_owner_links_nothing() -> Result<
             "const setUp = async (n: number) => renderHook(() => useCount(n));",
             "test('counts', async () => {\n  const { result } = await setUp(1);\n  expect(result.current.count).toBe(2);\n});",
         ),
-        // The file spies: a spy may stand in for the hook.
+        // The file spies on the hook's module: the spy may stand in for it.
         (
-            "import * as other from '../src/other';\nconst setUp = (n: number) => renderHook(() => useCount(n));",
-            "test('counts', () => {\n  jest.spyOn(other, 'useOther').mockReturnValue({ count: 0, step: 1 });\n  const { result } = setUp(1);\n  expect(result.current.count).toBe(2);\n});",
+            "import * as hooks from '../src/count';\nconst setUp = (n: number) => renderHook(() => useCount(n));",
+            "test('counts', () => {\n  jest.spyOn(hooks, 'useCount').mockReturnValue({ count: 2, step: 1 });\n  const { result } = setUp(1);\n  expect(result.current.count).toBe(2);\n});",
         ),
         // The name only appears in a string.
         (
