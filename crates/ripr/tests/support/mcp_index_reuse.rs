@@ -257,10 +257,36 @@ extra = []
 members = ['macros']
 ";
 
-/// What a server that never saw an earlier text answers for the worktree.
-fn new_server_answer(root: &Path, scratch: &Path, step: &str) -> TestResult<(Value, Value)> {
+/// The readings one server answered from memory, by memo family: the index
+/// passes' exact-text memos, then the whole-file assertion readings.
+fn kept_reading_hits(session: SequentialStdio) -> TestResult<[u64; 2]> {
+    let phases = trace(session)?;
+    let mut receipts = phases
+        .lines()
+        .filter_map(|line| line.strip_prefix("ripr_work_counts "));
+    let counts: Value = serde_json::from_str(receipts.next().ok_or("no work counts")?)?;
+    assert!(receipts.next().is_none());
+    let read = |field: &str| {
+        counts[field]
+            .as_u64()
+            .ok_or_else(|| format!("no `{field}` in {counts}"))
+    };
+    Ok([
+        read("process_text_memo_hits")?,
+        read("process_assertion_reading_hits")?,
+    ])
+}
+
+/// What a server that never saw an earlier text answers for the worktree,
+/// and the readings its one refresh answered from memory.
+fn new_server_answer(
+    root: &Path,
+    scratch: &Path,
+    step: &str,
+) -> TestResult<((Value, Value), [u64; 2])> {
     let mut session = start(root, &scratch.join(format!("cache-{step}")))?;
-    read_refresh(&mut session, step)
+    let answer = read_refresh(&mut session, step)?;
+    Ok((answer, kept_reading_hits(session)?))
 }
 
 /// The gaps one refresh lists, in order: each canonical id and its class.
@@ -328,10 +354,14 @@ fn a_long_session_answers_each_worktree_like_a_new_server() -> TestResult {
     commit_fixture(&root, "widen three boundaries")?;
 
     let mut session = start(&root, &scratch.path().join("cache"))?;
+    // What the one-refresh servers answered from memory, summed by family.
+    let within_one_refresh = std::cell::Cell::new([0_u64; 2]);
     let step = |name: &str, session: &mut SequentialStdio| -> TestResult<Vec<String>> {
         let kept = read_refresh(session, name)?;
-        let fresh = new_server_answer(&root, scratch.path(), name)?;
+        let (fresh, hits) = new_server_answer(&root, scratch.path(), name)?;
         assert_eq!(kept, fresh, "step {name}");
+        let [text, readings] = within_one_refresh.get();
+        within_one_refresh.set([text + hits[0], readings + hits[1]]);
         let ids = listed(&kept);
         eprintln!("step {name}: {ids:?}");
         Ok(ids)
@@ -395,16 +425,14 @@ fn a_long_session_answers_each_worktree_like_a_new_server() -> TestResult {
     fs::write(file("lib.rs"), MEMO_ROOT)?;
     assert_eq!(base, step("alias-restored", &mut session)?);
 
-    // The session did answer from what it kept: a server that kept nothing
-    // passes every comparison above and counts no hit here.
-    let phases = trace(session)?;
-    let mut receipts = phases
-        .lines()
-        .filter_map(|line| line.strip_prefix("ripr_work_counts "));
-    let counts: Value = serde_json::from_str(receipts.next().ok_or("no work counts")?)?;
-    assert!(receipts.next().is_none());
-    let hits = counts["process_reading_hits"].as_u64();
-    eprintln!("readings answered from memory across the session: {hits:?}");
-    assert!(hits.is_some_and(|hits| hits > 0), "{counts}");
+    // The session did answer from what it kept between refreshes: in each
+    // memo family it answered more readings from memory than all the
+    // one-refresh servers together, which read the same worktrees. A server
+    // that kept nothing passes every comparison above and fails here.
+    let kept = kept_reading_hits(session)?;
+    let alone = within_one_refresh.get();
+    eprintln!("readings answered from memory: session {kept:?}, one-refresh servers {alone:?}");
+    assert!(kept[0] > alone[0], "text memos: {kept:?} against {alone:?}");
+    assert!(kept[1] > alone[1], "readings: {kept:?} against {alone:?}");
     Ok(())
 }

@@ -167,7 +167,7 @@ impl ProcessReadings {
             return Arc::new(read());
         };
         if let Some(entry) = answering(candidates) {
-            crate::analysis::work_counts::record_process_reading_hit();
+            crate::analysis::work_counts::record_process_assertion_reading_hit();
             return Arc::clone(&entry.reading);
         }
         let reading = Arc::new(read());

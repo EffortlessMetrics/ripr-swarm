@@ -52,10 +52,11 @@
 //!   facts whose built-in default cut was lifted because the total is within
 //!   the repair ceiling, and the largest unique seam total such a fact
 //!   counted. They let a guard prove its subject sits in that band.
-//! * `process_reading_hits`: per-file readings a long-lived server answered
-//!   from memory instead of reading the text again: the exact-text memos of
-//!   the index passes and the whole-file assertion readings (#13754, #21685).
-//!   Zero in a process that did not enable them, such as a one-shot command.
+//! * `process_text_memo_hits` and `process_assertion_reading_hits`: per-file
+//!   readings a long-lived server answered from memory instead of reading
+//!   the text again: the exact-text memos of the index passes, and the
+//!   whole-file assertion readings (#13754, #21685). Zero in a process that
+//!   did not enable them, such as a one-shot command.
 //!
 //! The counters are process-wide and never reset, so a long-lived server
 //! (LSP, MCP) reports cumulative counts at exit.
@@ -81,7 +82,8 @@ static EVIDENCE_SEAMS_EVALUATED: AtomicU64 = AtomicU64::new(0);
 static COMPACT_EVIDENCE_SEAMS_EVALUATED: AtomicU64 = AtomicU64::new(0);
 static REPO_SEAM_CUTS_LIFTED: AtomicU64 = AtomicU64::new(0);
 static REPO_SEAM_TOTAL_MAX: AtomicU64 = AtomicU64::new(0);
-static PROCESS_READING_HITS: AtomicU64 = AtomicU64::new(0);
+static PROCESS_TEXT_MEMO_HITS: AtomicU64 = AtomicU64::new(0);
+static PROCESS_ASSERTION_READING_HITS: AtomicU64 = AtomicU64::new(0);
 static EMITTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 fn bump(counter: &AtomicU64) {
@@ -153,9 +155,15 @@ pub fn record_repo_seam_limit_fact(total: usize, lifted: bool) {
     }
 }
 
-/// A long-lived server answered one per-file reading from memory.
-pub fn record_process_reading_hit() {
-    bump(&PROCESS_READING_HITS);
+/// A long-lived server answered one index-pass reading from its exact-text
+/// memo.
+pub fn record_process_text_memo_hit() {
+    bump(&PROCESS_TEXT_MEMO_HITS);
+}
+
+/// A long-lived server answered one whole-file assertion reading from memory.
+pub fn record_process_assertion_reading_hit() {
+    bump(&PROCESS_ASSERTION_READING_HITS);
 }
 
 /// The counts so far in this process.
@@ -185,8 +193,10 @@ pub struct WorkCounts {
     pub repo_seam_cuts_lifted: u64,
     /// Largest unique seam total such a fact recorded.
     pub repo_seam_total_max: u64,
-    /// Per-file readings a long-lived server answered from memory.
-    pub process_reading_hits: u64,
+    /// Index-pass readings a long-lived server answered from memory.
+    pub process_text_memo_hits: u64,
+    /// Whole-file assertion readings a long-lived server answered from memory.
+    pub process_assertion_reading_hits: u64,
 }
 
 impl WorkCounts {
@@ -206,7 +216,8 @@ impl WorkCounts {
             compact_evidence_seams_evaluated: read(&COMPACT_EVIDENCE_SEAMS_EVALUATED),
             repo_seam_cuts_lifted: read(&REPO_SEAM_CUTS_LIFTED),
             repo_seam_total_max: read(&REPO_SEAM_TOTAL_MAX),
-            process_reading_hits: read(&PROCESS_READING_HITS),
+            process_text_memo_hits: read(&PROCESS_TEXT_MEMO_HITS),
+            process_assertion_reading_hits: read(&PROCESS_ASSERTION_READING_HITS),
         }
     }
 

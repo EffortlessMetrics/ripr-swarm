@@ -5,8 +5,9 @@
 //! passes parse one file's text for an answer that depends on nothing else:
 //! the name scopes around a test, the file's `use .. as test` import. Every
 //! save asked again for every unchanged file. `ripr lsp` keeps those answers
-//! in memory, and so does `ripr mcp` between refreshes (#21685). A reading that is as cheap as the lookup (a line scan) is not
-//! worth keeping: a hit hashes and compares the whole text.
+//! in memory, and so does `ripr mcp` between refreshes (#21685). A reading
+//! that is as cheap as the lookup (a line scan) is not worth keeping: a hit
+//! hashes and compares the whole text.
 //!
 //! The byte limit is an estimate, not a measurement: a text is charged its
 //! length and an answer what its reading's cheap count says, so the memory
@@ -142,7 +143,7 @@ impl<K: Eq + Hash + Clone, V: Clone> ProcessTextMemo<K, V> {
             .ok()
             .and_then(|answers| answers.get(key).cloned())
         {
-            super::work_counts::record_process_reading_hit();
+            super::work_counts::record_process_text_memo_hit();
             return found;
         }
         let answer = read();
