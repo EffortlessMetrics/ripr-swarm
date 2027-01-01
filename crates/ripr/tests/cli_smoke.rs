@@ -244,6 +244,9 @@ mod related_test_headline;
 #[path = "cli_smoke/related_test_miss.rs"]
 mod related_test_miss;
 #[cfg(feature = "lang-rust")]
+#[path = "cli_smoke/related_test_scan_budget.rs"]
+mod related_test_scan_budget;
+#[cfg(feature = "lang-rust")]
 #[path = "cli_smoke/repair_orderfile.rs"]
 mod repair_orderfile;
 #[path = "cli_smoke/repo_growth_work.rs"]
