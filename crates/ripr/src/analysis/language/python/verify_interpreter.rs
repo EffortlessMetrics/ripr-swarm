@@ -108,7 +108,7 @@ pub(super) fn owns_python_project(dir: &Path) -> bool {
 /// ([`owns_python_project`]) and contains `test_file`, as a root-relative
 /// POSIX path. `None` when the owning project is the root (or no directory
 /// below it owns one), so the command stays root-relative exactly as before.
-fn nested_project_dir(root: &Path, test_file: &str) -> Option<String> {
+pub(super) fn nested_project_dir(root: &Path, test_file: &str) -> Option<String> {
     let path = Path::new(test_file);
     let parts: Vec<&str> = path
         .components()

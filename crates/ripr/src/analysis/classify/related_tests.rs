@@ -1871,7 +1871,7 @@ fn collect_related_tests<'a>(
                     .contains(owner_name)
             }
         };
-        let calls_owner_by_name = !owner_name.is_empty()
+        let spells_owner_name = !owner_name.is_empty()
             && !property_only_owner_call
             && if receiver_calls_cannot_reach_owner {
                 // The body fallback must preserve the same free-call identity
@@ -1881,6 +1881,11 @@ fn collect_related_tests<'a>(
                 test.calls.iter().any(|call| call.name == owner_name)
                     || body_contains_owner_call(&test.body, owner_name)
             };
+        // #21526: inherent/free call identity is enforced in
+        // `owner_call_relation_reason` when the relation is chosen; keeping
+        // `calls_owner_by_name` syntax-only here preserves SCIP admission for
+        // cross-package field-receiver calls (`wrapper.widget.refresh()`).
+        let calls_owner_by_name = spells_owner_name;
         // A formatting macro or `to_string()` on a value typed as the owner's
         // self type runs a changed `Display`/`Debug` `fmt` without naming it.
         let dispatches_to_fmt = !owner_line_is_dead_fmt_code
@@ -2070,7 +2075,6 @@ fn collect_related_tests<'a>(
                 })
             })
         });
-
         if calls_owner
             && !equality_asserts_owner
             && !calls_helper_entry
@@ -2216,9 +2220,21 @@ fn collect_related_tests<'a>(
         // `config` can occur in unrelated test paths (for example
         // `reconfigure.rs`).
         let file_path_token_matches = test_path_names_probe_stem(&test.file, &file_name);
+        // The owner's name must start a word of the test name, so `upscaled` does
+        // not name `scale` (#21526) while `reminds_after_grace` still names
+        // `remind`. Single-character owners keep the broader `contains` rule so a
+        // nested `#[path]` helper chain is not dropped when the only test spelling
+        // shares the letter (`strong` / `g`, #20044).
         let owner_name_in_test = !owner_name_lc.is_empty()
-            && test_name.contains(&owner_name_lc)
-            && !owner_is_out_of_reach;
+            && !owner_is_out_of_reach
+            && if owner_name_lc.len() < 2 {
+                test_name.contains(&owner_name_lc)
+            } else if owner_name_lc.len() < 4 {
+                // `newest` does not name `new`.
+                test_name_has_word(&test_name, &owner_name_lc)
+            } else {
+                test_name_starts_word(&test_name, &owner_name_lc)
+            };
         let token_in_test_name = test_name_words
             .iter()
             .any(|word| test_name_has_word(&test_name, word));
@@ -2562,13 +2578,23 @@ fn collect_related_tests<'a>(
                 dispatches_to_fmt,
                 workspace_complete,
             );
-            // A name-only call (an unrelated same-named method) never hides
-            // the formatting reach of a helper-entry `fmt` (#8999).
             if by_name == RelationReason::WeakTokenSubstring
+                && owner_fn.is_some_and(requires_inherent_receiver_identity)
+                && owner_fn.is_some_and(|owner| {
+                    scip_reference_admits_owner_call(dependency_edges, owner, test, owner_name)
+                })
+                && !(dispatches_to_helper_fmt_entry
+                    || calls_helper_method_entry
+                    || reaches_owner_through_blanket_impl)
+            {
+                RelationReason::DirectOwnerCall
+            } else if by_name == RelationReason::WeakTokenSubstring
                 && (dispatches_to_helper_fmt_entry
                     || calls_helper_method_entry
                     || reaches_owner_through_blanket_impl)
             {
+                // A name-only call (an unrelated same-named method) never hides
+                // the formatting reach of a helper-entry `fmt` (#8999).
                 RelationReason::HelperOwnerCall
             } else {
                 by_name
@@ -5573,6 +5599,16 @@ fn test_name_has_word(test_name: &str, word: &str) -> bool {
     false
 }
 
+/// Whether some word of `test_name` starts with `word`: `snap_rounds_up` names
+/// `round` by an ordinary word ending, `upscaled` does not name `scale`.
+fn test_name_starts_word(test_name: &str, word: &str) -> bool {
+    test_name
+        .match_indices('_')
+        .map(|(at, _)| at + 1)
+        .chain([0])
+        .any(|start| test_name[start..].starts_with(word))
+}
+
 /// Tokens so widespread across a package's tests that sharing one ties no
 /// test to a probe: test-name words and assertion-observed tokens that more
 /// than `max(16, tests / 100)` of that package's tests use. Counted per
@@ -6218,17 +6254,22 @@ pub(in crate::analysis) fn ident_boundary(text: &str, start: usize, end: usize) 
     before_ok && after_ok
 }
 
+/// The name that ends at `end_exclusive`, past any blanks before it.
+///
+/// It stops at the first character no name can hold, `、` as much as `,`: a
+/// caller asks for every name of a file, so a walk through a long run of text
+/// outside ASCII would make the check quadratic (#22019).
 fn ident_ending_at(text: &str, end_exclusive: usize) -> Option<&str> {
-    let bytes = text.as_bytes();
-    let mut end = end_exclusive.min(bytes.len());
-    while end > 0 && bytes[end - 1].is_ascii_whitespace() {
-        end -= 1;
-    }
-    let mut start = end;
-    while start > 0 && is_ident_byte(bytes[start - 1]) {
-        start -= 1;
-    }
-    (start < end).then(|| &text[start..end])
+    let head = text
+        .get(..end_exclusive.min(text.len()))?
+        .trim_end_matches(|ch: char| ch.is_ascii_whitespace());
+    let name = head
+        .char_indices()
+        .rev()
+        .take_while(|(_, ch)| ident_continues(*ch))
+        .last()
+        .map(|(start, _)| &head[start..])?;
+    Some(name)
 }
 
 fn qualified_head_prefix(prefix: &str) -> bool {
@@ -6907,6 +6948,7 @@ fn initializer_type_head(expr: &str) -> Option<&str> {
         }
         ([last], Some(b'(') | Some(b'{')) => Some(last),
         ([ty, assoc], None) => is_variant_name(assoc).then_some(*ty),
+        ([ty], None) => is_variant_name(ty).then_some(*ty),
         _ => None,
     }
 }
@@ -8717,6 +8759,134 @@ pub(in crate::analysis) fn method_calls_name_a_rival_receiver(
         })
 }
 
+/// Whether some assertion in `test` resolves an executable inherent call of
+/// `owner` on the owner's type (#22216 function-item paths).
+pub(in crate::analysis) fn test_assertion_observes_inherent_owner(
+    index: &RustIndex,
+    owner: &FunctionSummary,
+    test: &TestSummary,
+) -> bool {
+    let Some(impl_type) = impl_self_type_name(&owner.id.0) else {
+        return false;
+    };
+    if test_body_asserts_owner_method_result_binding(index, owner, test, &impl_type) {
+        return true;
+    }
+    test.assertions.iter().any(|assertion| {
+        if super::call_identity::assertion_settles_on_rival_inherent_method(
+            index, owner, test, assertion,
+        ) {
+            return false;
+        }
+        inherent_receiver_call_resolves_with(
+            test,
+            &owner.name,
+            &impl_type,
+            Some(index),
+            Some(owner),
+            false,
+            Some(assertion),
+        ) || assertion_reads_owner_method_result_binding(index, owner, test, assertion, &impl_type)
+            || super::call_identity::assertion_observes_owner_type_path_call(
+                index, owner, test, assertion, &impl_type,
+            )
+    })
+}
+
+fn test_body_asserts_owner_method_result_binding(
+    _index: &RustIndex,
+    owner: &FunctionSummary,
+    test: &TestSummary,
+    impl_type: &str,
+) -> bool {
+    let masked_body = mask_comments_and_strings(&test.body);
+    for line in test.body.lines() {
+        let Some((binding_name, init)) = super::call_identity::simple_let_initializer_binding(line)
+        else {
+            continue;
+        };
+        let init_as_call = if init.ends_with(')') {
+            init
+        } else {
+            format!("{init}()")
+        };
+        if !text_resolves_method_to_type(
+            &init_as_call,
+            &owner.name,
+            impl_type,
+            None,
+            &masked_body,
+            &test.body,
+            false,
+        ) {
+            continue;
+        }
+        if test.body.lines().any(|assertion_line| {
+            assertion_line.contains("assert")
+                && assertion_text_reads_binding(assertion_line, assertion_line, &binding_name)
+        }) {
+            return true;
+        }
+    }
+    false
+}
+
+fn assertion_reads_owner_method_result_binding(
+    _index: &RustIndex,
+    owner: &FunctionSummary,
+    test: &TestSummary,
+    assertion: &OracleFact,
+    impl_type: &str,
+) -> bool {
+    let body_lines: Vec<&str> = test.body.lines().collect();
+    let Some(assertion_offset) = assertion.line.checked_sub(test.start_line + 1) else {
+        return false;
+    };
+    let read_as = body_lines
+        .get(assertion_offset)
+        .copied()
+        .unwrap_or(assertion.text.as_ref());
+    let masked_body = mask_comments_and_strings(&test.body);
+    for (offset, line) in body_lines.iter().enumerate() {
+        if offset >= assertion_offset {
+            break;
+        }
+        let Some((binding_name, init)) = super::call_identity::simple_let_initializer_binding(line)
+        else {
+            continue;
+        };
+        let init_as_call = if init.ends_with(')') {
+            init.clone()
+        } else {
+            format!("{init}()")
+        };
+        if !text_resolves_method_to_type(
+            &init_as_call,
+            &owner.name,
+            impl_type,
+            None,
+            &masked_body,
+            &test.body,
+            false,
+        ) {
+            continue;
+        }
+        if method_call_sites(read_as, &binding_name).next().is_some()
+            || assertion_text_reads_binding(read_as, assertion.text.as_ref(), &binding_name)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn assertion_text_reads_binding(read_as: &str, assertion_text: &str, binding_name: &str) -> bool {
+    [read_as, assertion_text].into_iter().any(|text| {
+        method_call_sites(text, binding_name).next().is_some()
+            || text.split_whitespace().any(|token| token == binding_name)
+    })
+}
+
 /// An indexed name is not the receiver authority for an inherent method:
 /// dependency methods are absent from the workspace's same-name count (#7415).
 pub(in crate::analysis) fn requires_inherent_receiver_identity(owner: &FunctionSummary) -> bool {
@@ -9932,6 +10102,9 @@ fn assertion_arguments_resolve_with(
                 return false;
             }
             for node in syntax.descendants() {
+                if !node_executes_in(&node, wrapper.syntax(), None) {
+                    continue;
+                }
                 let name = ast::MethodCallExpr::cast(node.clone())
                     .and_then(|call| call.name_ref())
                     .or_else(|| {
@@ -13113,6 +13286,13 @@ fn owner_call_relation_reason_gated(
         if super::call_identity::test_calls_only_through_local_rival_module(index, owner, test) {
             return RelationReason::WeakTokenSubstring;
         }
+        if indexed_same_name_count > 1
+            && super::call_identity::test_assertion_settles_only_on_rival_free_fn(
+                index, owner, test,
+            )
+        {
+            return RelationReason::WeakTokenSubstring;
+        }
         return RelationReason::DirectOwnerCall;
     };
     // #6951: when the test's own module scope declares the owner's impl
@@ -13148,6 +13328,12 @@ fn owner_call_relation_reason_gated(
         return RelationReason::WeakTokenSubstring;
     }
     if requires_inherent_receiver_identity(owner) {
+        if super::call_identity::assertions_settle_only_on_rival_impl(index, owner, test) {
+            return RelationReason::WeakTokenSubstring;
+        }
+        if test_assertion_observes_inherent_owner(index, owner, test) {
+            return RelationReason::DirectOwnerCall;
+        }
         return if inherent_receiver_call_resolves_with(
             test,
             owner_name,

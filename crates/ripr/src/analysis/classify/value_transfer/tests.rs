@@ -197,6 +197,17 @@ fn literals_and_identifiers_resolve_exactly() {
     );
 }
 
+/// An input given by its own name, alone or through another one, has no value.
+/// Reading it overflowed the stack.
+#[test]
+fn an_input_that_names_itself_is_refused() {
+    let itself = "identifier `n` is not one of the exact inputs";
+    assert_eq!(unsupported_edge("n", &[("n", "n")]), itself);
+    assert_eq!(unsupported_edge("n * 2", &[("n", "n + 1")]), itself);
+    assert_eq!(unsupported_edge("n", &[("n", "k"), ("k", "n")]), itself);
+    assert_eq!(exact("n", &[("n", "k"), ("k", "3")]), TypedValue::Index(3));
+}
+
 #[test]
 fn if_else_reads_the_arm_a_boolean_input_selects() {
     let arms = [("KIB", "1_024"), ("KB", "1_000")];

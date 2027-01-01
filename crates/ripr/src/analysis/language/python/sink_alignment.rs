@@ -1136,6 +1136,9 @@ pub(in crate::analysis::language::python) struct ChangedLineFacts {
     /// Every strong related call provably enters the guards around the line
     /// (#9833), so a guarded write is read as run.
     pub(in crate::analysis::language::python) guard_entered: bool,
+    /// The changed line returns the same elements in another order (#23231).
+    pub(in crate::analysis::language::python) order_only:
+        Option<super::coarse_projection::OrderOnly>,
     /// The owner's result cannot carry the changed effect (#17962,
     /// [`super::effect_alignment::result_cannot_read_effect`]).
     pub(in crate::analysis::language::python) result_unread_effect: bool,
@@ -1623,6 +1626,7 @@ pub(super) fn sink_alignment_and_rows(
     let ChangedLineFacts {
         equality_blind,
         guard_entered,
+        order_only,
         result_unread_effect,
         changed_local_unread,
         chosen_lists,
@@ -2330,6 +2334,7 @@ pub(super) fn sink_alignment_and_rows(
                     && !owner.term_facts.may_yield()))
     };
     let edit_shape = EditShape {
+        order_only,
         chosen_lists,
         ..EditShape::of(old_line_text, line_text)
     };
@@ -2365,8 +2370,10 @@ pub(super) fn sink_alignment_and_rows(
             && helper_owner_supported(unit)
             && fstring_credit_ok(unit)
             && !fields_apart.is_some_and(|apart| {
-                unit.test
-                    .is_some_and(|test| apart.is_all_read_by(&unit.text, &test.body_text))
+                unit.test.is_some_and(|test| {
+                    apart.is_all_read_by(&unit.text, &test.body_text)
+                        && apart.holds_for(test, owner)
+                })
             })
             && !expected_computed_through_owner(&unit.text, &owner_reference_tokens)
             && !owner_call_only_inside_opaque_wrapper(&unit.text, &owner_reference_tokens)

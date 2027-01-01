@@ -68,6 +68,9 @@ pub(super) fn gap_line_budget(total: usize) -> usize {
 }
 /// The terminal line for limits with no named cause (#13238).
 const UNTRACED_LIMIT_STOP: &str = "stop=ripr cannot tell from reading the code whether tests would notice; the documented route is a co-located test that reaches and observes the changed behavior; static advisory, not runtime proof\n";
+/// The terminal line for retained findings of an incomplete run.
+const INCOMPLETE_STOP: &str =
+    "stop=analysis incomplete; retained findings are advisory, not a complete result\n";
 /// #20302: the same limits before this diff adds a test that calls the
 /// changed function. Non-terminal, so the documented loop writes that one
 /// test instead of stopping with none.
@@ -171,7 +174,7 @@ fn render_report(
     let startable = repair_start
         .as_ref()
         .is_some_and(|start| start.command.is_some());
-    let unconfirmed = unconfirmed_gap_count(&triage, &gaps, incomplete, output);
+    let unconfirmed = unconfirmed_gap_count(&triage, &gaps, output);
     // #14338: one printed row per distinct row. `gaps` stays whole for every
     // membership decision (limits, stop, next), so a folded finding is never
     // re-listed as a non-gap and verification still counts every probe.
@@ -241,7 +244,7 @@ fn render_report(
         // finding with a concrete discriminator (#13594) — instead of a bare
         // terminal line that leaves navigation to the full JSON document.
         let mut limited = limited_record_findings(&triage);
-        if !limited.is_empty() && !incomplete {
+        if !limited.is_empty() {
             // #20302: the app-owned verdict says which limits still await a
             // first test from this diff; those rows print first, under a
             // non-terminal line.
@@ -249,7 +252,12 @@ fn render_report(
             limited.sort_by_key(|finding| !awaiting.iter().any(|row| row.id == finding.id));
             // A startable guided repair keeps its own line: `next=` below
             // is that start, and the line must say so.
-            let terminal = if awaiting.is_empty() || repair_start.is_some() {
+            let terminal = if incomplete {
+                // #21275: one test title ripr cannot index makes a run
+                // incomplete. The rows are still where to look, so they
+                // print under the line that says what they are worth.
+                INCOMPLETE_STOP.to_string()
+            } else if awaiting.is_empty() || repair_start.is_some() {
                 let terminal = terminal_line(&triage, output, drill_in);
                 if terminal == UNTRACED_LIMIT_STOP
                     && output.verification().closable_limits.is_some()
@@ -274,9 +282,7 @@ fn render_report(
             );
         }
         if incomplete {
-            out.push_str(
-                "stop=analysis incomplete; retained findings are advisory, not a complete result\n",
-            );
+            out.push_str(INCOMPLETE_STOP);
         } else {
             out.push_str(&guard_clean_claim(
                 terminal_line(&triage, output, drill_in),
@@ -1402,7 +1408,6 @@ fn is_unconfirmed_preview_gap(finding: &Finding) -> bool {
 fn unconfirmed_gap_count(
     triage: &HumanTriage<'_>,
     gaps: &[&Finding],
-    incomplete: bool,
     output: &CheckOutput,
 ) -> usize {
     if !should_emit_stop(gaps) {
@@ -1411,9 +1416,6 @@ fn unconfirmed_gap_count(
     let open = open_limited_findings(triage);
     if !open.is_empty() {
         return open.len();
-    }
-    if incomplete {
-        return 0;
     }
     let limited = limited_record_findings(triage);
     // #20302: a limit awaiting its first test is listed work too.

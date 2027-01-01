@@ -76,6 +76,10 @@ pub(crate) struct PackageDiscovery {
     /// resolved framework is that runner, and is withheld when the path
     /// cannot be printed (#17346).
     pub(crate) script_framework_config: Option<(TsFramework, String)>,
+    /// `scripts.test` as written in the manifest read at discovery time
+    /// (original casing). Used for per-file verify when a Vitest dependency
+    /// backs the framework hint but the script runs Node's test runner (#22346).
+    pub(crate) package_test_script_raw: Option<String>,
     /// How much manifest/lockfile evidence backed the resolution.
     pub(crate) confidence: TsPackageConfidence,
     /// Named limitations emitted when required evidence is absent.
@@ -324,6 +328,7 @@ pub(crate) fn resolve_package_discovery(
                 own_config_framework: None,
                 own_test_script_runs_file: false,
                 script_framework_config: None,
+                package_test_script_raw: None,
                 confidence: TsPackageConfidence::None,
                 limitations: vec![TsPackageLimitation::PackageRootNotFound],
             };
@@ -345,6 +350,7 @@ pub(crate) fn resolve_package_discovery(
             own_config_framework: None,
             own_test_script_runs_file: false,
             script_framework_config: None,
+            package_test_script_raw: None,
             confidence: TsPackageConfidence::None,
             limitations: vec![TsPackageLimitation::PackageRootNotFound],
         };
@@ -373,6 +379,7 @@ pub(crate) fn resolve_package_discovery(
                 own_config_framework: None,
                 own_test_script_runs_file: false,
                 script_framework_config: None,
+                package_test_script_raw: None,
                 confidence: TsPackageConfidence::None,
                 limitations: vec![limitation],
             };
@@ -426,9 +433,30 @@ pub(crate) fn resolve_package_discovery(
         own_config_framework: detect_config_file_framework(&pkg_root),
         own_test_script_runs_file: own_test_script_runs_file(manifest_facts.as_ref()),
         script_framework_config: script_config::script_framework_config(&pkg_json_text),
+        package_test_script_raw: package_json_test_script_raw(&pkg_json_text),
         confidence,
         limitations,
     }
+}
+
+/// `scripts.test` as written in the manifest (original casing), when the
+/// manifest parses as JSON. Framework and runner heuristics keep using the
+/// lowercased [`ManifestFacts::test_script`].
+fn package_json_test_script_raw(pkg_json: &str) -> Option<String> {
+    let value: serde_json::Value = serde_json::from_str(pkg_json).ok()?;
+    let object = value.as_object()?;
+    object
+        .get("scripts")
+        .and_then(serde_json::Value::as_object)
+        .and_then(|scripts| scripts.get("test"))
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_owned)
+}
+
+fn vitest_owned_test_script(discovery: &PackageDiscovery) -> Option<&str> {
+    (discovery.framework_hint == Some(TsFramework::Vitest) && discovery.own_test_script_runs_file)
+        .then_some(discovery.package_test_script_raw.as_deref())
+        .flatten()
 }
 
 /// The limitations of a manifest that matched `framework_signals` distinct
@@ -1509,6 +1537,13 @@ const NODE_VALUE_CONSUMING_OPTIONS: [&str; 5] = [
     "--experimental-loader",
 ];
 
+/// Shell command boundary inside one whitespace-delimited `scripts.test`
+/// token stream. Stops a single `node` invocation scan before a chained
+/// command reuses `--test` state (#22346).
+fn node_script_command_separator(token: &str) -> bool {
+    matches!(token, "&&" | "||" | "|" | ";")
+}
+
 /// Does the lowercased `scripts.test` value invoke the `node` binary directly
 /// on a test file?
 ///
@@ -1553,6 +1588,163 @@ fn node_script_targets_test_file(test_script: &str) -> bool {
         }
     }
     false
+}
+
+/// One file a `node` invocation in `scripts.test` names for its test runner.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct NodeScriptExplicitTestTarget {
+    path: String,
+    /// When false, a bare `node --test <path>` verify command would drop
+    /// required preload/loader flags from the script.
+    bare_runnable: bool,
+}
+
+/// Strip one matching pair of outer quotes from a whitespace token; leave
+/// opaque shell syntax untouched.
+fn node_script_unquote_literal_token(token: &str) -> Option<&str> {
+    if token.len() >= 2 {
+        if let Some(inner) = token
+            .strip_prefix('"')
+            .and_then(|stripped| stripped.strip_suffix('"'))
+            && !inner.is_empty()
+            && !inner.contains('"')
+        {
+            return Some(inner);
+        }
+        if let Some(inner) = token
+            .strip_prefix('\'')
+            .and_then(|stripped| stripped.strip_suffix('\''))
+            && !inner.is_empty()
+            && !inner.contains('\'')
+        {
+            return Some(inner);
+        }
+    }
+    (!token.contains(['\'', '"'])).then_some(token)
+}
+
+/// Whether a flag token names a Node preload/loader option, including
+/// `--import=tsx` / `-r=...` equals forms.
+fn node_script_loader_option_token(token: &str) -> bool {
+    let flag = token.split_once('=').map_or(token, |(name, _)| name);
+    NODE_VALUE_CONSUMING_OPTIONS.contains(&flag)
+}
+
+/// Paths to test files that an explicit `node --test <file>` or direct
+/// `node <test-file>` invocation in `scripts.test` names. Empty when the
+/// script only starts Node's runner without selecting a file (for example
+/// bare `node --test`).
+#[cfg(test)]
+fn node_script_explicit_test_file_paths(test_script: &str) -> Vec<String> {
+    node_script_explicit_test_targets(test_script)
+        .into_iter()
+        .map(|target| target.path)
+        .collect()
+}
+
+fn node_script_explicit_test_targets(test_script: &str) -> Vec<NodeScriptExplicitTestTarget> {
+    let tokens: Vec<&str> = test_script.split_whitespace().collect();
+    let mut targets = Vec::new();
+    let mut index = 0usize;
+    while index < tokens.len() {
+        if tokens[index] != "node" && tokens[index] != "node.exe" {
+            index += 1;
+            continue;
+        }
+        index += 1;
+        let mut pending_option_value = false;
+        let mut saw_test_flag = false;
+        let mut loader_options_seen = false;
+        while index < tokens.len() {
+            let arg = tokens[index];
+            if arg == "node" || arg == "node.exe" {
+                break;
+            }
+            if node_script_command_separator(arg) {
+                index += 1;
+                break;
+            }
+            let (raw_token, ends_command) = match arg.strip_suffix(';') {
+                Some("") => {
+                    index += 1;
+                    break;
+                }
+                Some(stripped) => (stripped, true),
+                None => (arg, false),
+            };
+            let Some(path_token) = node_script_unquote_literal_token(raw_token) else {
+                index += 1;
+                if ends_command {
+                    break;
+                }
+                continue;
+            };
+            if path_token.starts_with('-') {
+                if path_token == "--test" {
+                    saw_test_flag = true;
+                }
+                if node_script_loader_option_token(path_token) {
+                    loader_options_seen = true;
+                }
+                pending_option_value = path_token.split_once('=').is_none()
+                    && NODE_VALUE_CONSUMING_OPTIONS.contains(&path_token);
+                index += 1;
+                if ends_command {
+                    break;
+                }
+                continue;
+            }
+            if pending_option_value {
+                pending_option_value = false;
+                index += 1;
+                if ends_command {
+                    break;
+                }
+                continue;
+            }
+            if script_token_names_test_file(path_token)
+                || saw_test_flag && node_script_plain_js_ts_path(path_token)
+            {
+                targets.push(NodeScriptExplicitTestTarget {
+                    path: path_token.to_string(),
+                    bare_runnable: !loader_options_seen,
+                });
+                if !saw_test_flag {
+                    index += 1;
+                    break;
+                }
+            } else if !saw_test_flag {
+                index += 1;
+                break;
+            }
+            index += 1;
+            if ends_command {
+                break;
+            }
+        }
+    }
+    targets
+}
+
+/// Plain relative path to a JS/TS file (no shell metacharacters).
+fn node_script_plain_js_ts_path(token: &str) -> bool {
+    const JS_TS_EXTENSIONS: [&str; 8] =
+        [".js", ".mjs", ".cjs", ".ts", ".mts", ".cts", ".jsx", ".tsx"];
+    let is_plain_path = !token.is_empty()
+        && token
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '/' | '-' | '_'));
+    is_plain_path && JS_TS_EXTENSIONS.iter().any(|ext| token.ends_with(ext))
+}
+
+/// Package-relative normalized path for comparing a test file to script tokens.
+fn package_relative_normalized_path(
+    discovery: &PackageDiscovery,
+    test_file: &Path,
+) -> Option<String> {
+    let pkg_root = discovery.package_root.as_deref()?;
+    let rel = test_file.strip_prefix(pkg_root).unwrap_or(test_file);
+    Some(super::paths::normalized_path(rel))
 }
 
 /// Conservative shape check for a `scripts.test` token that may name a test
@@ -1894,7 +2086,7 @@ fn verify_command_for_discovery_on(
 pub(crate) fn verify_command_for_test_file(
     discovery: &PackageDiscovery,
     test_file: &Path,
-    registered_with_node: impl FnOnce() -> bool,
+    mut registered_with_node: impl FnMut() -> bool,
 ) -> Option<String> {
     if discovery.framework_hint.is_none()
         && discovery.test_script_rejects_file_arg
@@ -1905,6 +2097,53 @@ pub(crate) fn verify_command_for_test_file(
         }
         let file_str = package_relative_file_arg(discovery, test_file, cfg!(windows), true)?;
         return Some(format!("node --test {file_str}"));
+    }
+    if let Some(script) = vitest_owned_test_script(discovery) {
+        let explicit_targets = node_script_explicit_test_targets(script);
+        if !explicit_targets.is_empty() && registered_with_node() {
+            let target = package_relative_normalized_path(discovery, test_file)?;
+            let selected = explicit_targets
+                .iter()
+                .find(|entry| super::paths::normalized_path_eq(Path::new(&entry.path), &target));
+            if let Some(entry) = selected {
+                if !entry.bare_runnable || node_test_cannot_load(test_file) {
+                    return None;
+                }
+                let file_str =
+                    package_relative_file_arg(discovery, test_file, cfg!(windows), true)?;
+                return Some(format!("node --test {file_str}"));
+            }
+            if discovery
+                .framework_hint
+                .is_some_and(|fw| fw != TsFramework::NodeTest)
+            {
+                return None;
+            }
+        } else if registered_with_node()
+            && discovery
+                .framework_hint
+                .is_some_and(|fw| fw != TsFramework::NodeTest)
+        {
+            // #22346: bare `node --test` or glob positionals that select this
+            // file, while Vitest remains the dependency-backed framework hint.
+            if let Some(in_package) = package_relative_normalized_path(discovery, test_file) {
+                match super::node_test_selection::readable_node_test_script_selects(
+                    &in_package,
+                    script,
+                ) {
+                    Some(true) => {
+                        if node_test_cannot_load(test_file) {
+                            return None;
+                        }
+                        let file_str =
+                            package_relative_file_arg(discovery, test_file, cfg!(windows), true)?;
+                        return Some(format!("node --test {file_str}"));
+                    }
+                    Some(false) => return None,
+                    None => {}
+                }
+            }
+        }
     }
     verify_command_for_discovery(discovery, test_file)
 }

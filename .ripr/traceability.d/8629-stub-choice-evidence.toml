@@ -1,0 +1,7 @@
+# A small stage of seams shares its scans and reads its test files together (#8629).
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/src/analysis/test_grip_evidence/tests/small_stage.rs::a_one_function_stage_starts_on_the_calling_thread",
+  "crates/ripr/src/analysis/test_grip_evidence/tests/small_stage.rs::the_files_of_the_related_tests_are_read_on_the_pool",
+]

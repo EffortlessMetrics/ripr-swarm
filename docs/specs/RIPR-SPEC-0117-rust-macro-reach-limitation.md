@@ -1052,6 +1052,9 @@ or backslash literal, a raw string, a `cfg_attr` carrier, a `#[path]` inside a
 macro body, a file that does not parse, any `#[path]` outside `tests/`, or an
 owner that itself lives under `tests/` keeps it off, and the owner reads
 unresolved rather than credited.
+A `path = ".."` argument of another attribute (`#[utoipa::path(get, path =
+"/pets")]`, `#[template(path = "x.html")]`) is no `#[path]`, whether or not a
+`cfg_attr` introduces that attribute, and moves no module (#23145).
 
 ## Required Evidence
 

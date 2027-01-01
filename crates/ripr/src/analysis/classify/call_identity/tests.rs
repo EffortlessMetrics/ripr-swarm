@@ -391,6 +391,20 @@ fn settle(index: &RustIndex, owner_suffix: &str, test_name: &str) -> Option<Call
     Some(identity.resolve_test(test?, index))
 }
 
+/// [`settle`] for an owner that has no rival in its own crate (#9218): the
+/// identity that settles a `crate::` path by the crate the calling file is in.
+fn settle_solo(index: &RustIndex, owner_suffix: &str, test_name: &str) -> Option<CallTarget> {
+    let owner = index
+        .functions()
+        .iter()
+        .find(|function| function.id.0.ends_with(owner_suffix));
+    assert!(owner.is_some(), "owner `{owner_suffix}` must be indexed");
+    let test = index.tests().iter().find(|test| test.name == test_name);
+    assert!(test.is_some(), "test `{test_name}` must be indexed");
+    let identity = OwnerCallIdentity::new_with(owner?, index.functions().iter(), index, true)?;
+    Some(identity.resolve_test(test?, index))
+}
+
 const RENDER_LIB: &str = "\
 pub mod a {
     pub fn render(x: i32) -> i32 {
@@ -1116,6 +1130,40 @@ fn a_path_remapped_package_has_no_identity() {
     ));
     assert!(!has_path_attribute("fn f() { let path = 1; }"));
     assert!(!has_path_attribute("#[doc = \"x\"]\n#[cfg(test)]\nmod z;"));
+}
+
+/// #23145: `path` as an argument of another attribute names no module file.
+#[test]
+fn only_the_path_attribute_moves_a_module() {
+    for source in [
+        "#[path = \"x.rs\"] mod x;",
+        "# [ r#path = \"x.rs\" ] mod x;",
+        "#![path = \"x.rs\"]",
+        "#[path=$file] mod x;",
+        "#[cfg_attr(unix, path = \"x.rs\")] mod x;",
+        "#[cfg_attr(unix, allow(unused), path = \"x.rs\")] mod x;",
+        "#[cfg_attr(unix, cfg_attr(test, path = \"x.rs\"))] mod x;",
+        "#[path/* c */= \"x.rs\"] mod x;",
+        "#[path // c\n = \"x.rs\"] mod x;",
+        "#[cfg_attr(feature = \"a]\", path = \"x.rs\")] mod x;",
+        "#[r#cfg_attr(unix, path = \"x.rs\")] mod x;",
+        "#[cfg_attr(unix, r#cfg_attr(test, path = \"x.rs\"))] mod x;",
+        "#[unsafe(path = \"x.rs\")] mod x;",
+        "#[cfg_attr(unix, unsafe(path = \"x.rs\"))] mod x;",
+        "#[/* moved */ path = \"x.rs\"] mod x;",
+        "#[$name(path = \"x.rs\")] mod x;",
+    ] {
+        assert!(has_path_attribute(source), "{source}");
+    }
+    for source in [
+        "#[utoipa::path(get, path = \"/pets\")]\nfn pets() {}",
+        "#[path(get, path = \"/pets\")]\nfn pets() {}",
+        "#[template(path = \"x.html\")]\nstruct X;",
+        "#[cfg_attr(feature = \"docs\", utoipa::path(get, path = \"/pets\"))]\nfn pets() {}",
+        "#[oai(path = \"/pets\", method = \"get\")]\nfn pets() {}",
+    ] {
+        assert!(!has_path_attribute(source), "{source}");
+    }
 }
 
 const PAIR_ROOT: &str = "\
@@ -2277,6 +2325,133 @@ fn renamed_other_index() -> RustIndex {
         ("src/lib.rs", RENAMED_OTHER_LIB),
         ("tests/it.rs", RENAMED_OTHER_INTEGRATION),
     ])
+}
+
+/// #20729: a trait method or nested `fn` of a free function's name suffixes
+/// that function's id (`shout#1`). The suffix is not part of its name, so a
+/// bare call bound to it still rules out the wrapper that no test calls, and
+/// a call of the wrapper still rules out the suffixed function.
+#[test]
+fn a_suffixed_twin_keeps_its_module_path() {
+    let lib = "pub trait Shout {\n    fn shout(&self) -> u32;\n}\n\
+        pub fn shout() -> u32 { 1 }\n\
+        pub mod wrapper {\n    pub fn shout() -> u32 { crate::shout() }\n}\n\
+        #[cfg(test)]\nmod tests {\n    use super::*;\n    \
+        #[test]\n    fn calls_root() { assert_eq!(shout(), 1); }\n    \
+        #[test]\n    fn calls_wrapper() { assert_eq!(wrapper::shout(), 1); }\n}\n";
+    let index = index(&[("src/lib.rs", lib)]);
+    assert!(
+        index
+            .functions()
+            .iter()
+            .any(|function| function.id.0.ends_with("src/lib.rs::shout#2")),
+        "the trait method must suffix the free function"
+    );
+    assert_eq!(
+        settle(&index, "::wrapper::shout", "calls_root"),
+        Some(CallTarget::Other)
+    );
+    assert_eq!(
+        settle(&index, "::wrapper::shout", "calls_wrapper"),
+        Some(CallTarget::Owner)
+    );
+    assert_eq!(
+        settle(&index, "src/lib.rs::shout#2", "calls_root"),
+        Some(CallTarget::Owner)
+    );
+    assert_eq!(
+        settle(&index, "src/lib.rs::shout#2", "calls_wrapper"),
+        Some(CallTarget::Other)
+    );
+}
+
+/// #20729: an item macro inside an inline module expands there, so it adds no
+/// crate-root module and the two roots still settle which crate `wasm` is in.
+#[test]
+fn an_item_macro_in_an_inline_module_keeps_the_root_split() {
+    let lib = "mod wasm;\npub fn shout() -> u32 { 1 }\n\
+        #[cfg(test)]\nmod tests {\n    use super::shout;\n    cases!(one);\n    \
+        #[test]\n    fn calls_root() { assert_eq!(shout(), 1); }\n}\n";
+    let index = index(&[
+        ("src/lib.rs", lib),
+        ("src/main.rs", "fn main() {}\n"),
+        ("src/wasm.rs", "pub fn shout() -> u32 { crate::shout() }\n"),
+    ]);
+    assert_eq!(
+        settle(&index, "src/wasm.rs::shout", "calls_root"),
+        Some(CallTarget::Other)
+    );
+}
+
+/// #20729 review: an item macro inside the binary root's inline module may
+/// mount a file under that module's name, so the library's `mod shared;`
+/// does not make `src/shared/checks.rs` a library file and its
+/// `crate::limit` call does not settle on the library's `limit`.
+#[test]
+fn an_inline_module_item_macro_keeps_its_name_for_its_own_root() {
+    let checks = "#[test]\nfn pins() { assert!(crate::limit(10)); }\n";
+    let lib = "mod shared;\npub fn limit(n: u32) -> bool { n > 10 }\n";
+    let main = "#[macro_use]\nmod mac;\nmod shared { mount_checks!(); }\n\
+        fn limit(n: u32) -> bool { n > 9 }\nfn main() {}\n";
+    let mac = "macro_rules! mount_checks { () => { #[cfg(test)] mod checks; }; }\n";
+    let mounted = index(&[
+        ("src/lib.rs", lib),
+        ("src/main.rs", main),
+        ("src/mac.rs", mac),
+        ("src/shared.rs", ""),
+        ("src/shared/checks.rs", checks),
+    ]);
+    assert_ne!(
+        settle_solo(&mounted, "src/lib.rs::limit", "pins"),
+        Some(CallTarget::Owner),
+        "the binary root may own the file"
+    );
+    // Control: without the macro the library's declaration owns the file.
+    let plain_main = "fn limit(n: u32) -> bool { n > 9 }\nfn main() {}\n";
+    let lib_mounts = "mod shared;\npub fn limit(n: u32) -> bool { n > 10 }\n";
+    let plain = index(&[
+        ("src/lib.rs", lib_mounts),
+        ("src/main.rs", plain_main),
+        ("src/shared.rs", "#[cfg(test)]\nmod checks;\n"),
+        ("src/shared/checks.rs", checks),
+    ]);
+    assert_eq!(
+        settle_solo(&plain, "src/lib.rs::limit", "pins"),
+        Some(CallTarget::Owner)
+    );
+}
+
+/// `cfg` twins share a module path and no call spelling tells them apart.
+/// Unless the package's features provably compile the other arm out, a call
+/// may bind either one, so it never settles on the owner (#20729).
+#[test]
+fn cfg_twins_no_feature_rules_out_stay_unsettled_rivals() {
+    let twins = "#[cfg(not(test))]\npub fn shout() -> u32 { 1 }\n\
+        #[cfg(test)]\npub fn shout() -> u32 { 2 }\n";
+    let tests = "#[cfg(test)]\nmod tests {\n    use super::*;\n    \
+        #[test]\n    fn calls_root() { assert_eq!(shout(), 2); }\n}\n";
+    let alone = format!("{twins}{tests}");
+    let alone = index(&[("src/lib.rs", alone.as_str())]);
+    assert_eq!(
+        settle(&alone, "src/lib.rs::shout#1", "calls_root"),
+        Some(CallTarget::Unsettled),
+        "the arm the test build drops is not settled as the owner"
+    );
+    assert_eq!(
+        settle(&alone, "src/lib.rs::shout#2", "calls_root"),
+        Some(CallTarget::Unsettled)
+    );
+    let wrapped =
+        format!("{twins}pub mod wrapper {{\n    pub fn shout() -> u32 {{ 3 }}\n}}\n{tests}");
+    let wrapped = index(&[("src/lib.rs", wrapped.as_str())]);
+    assert_eq!(
+        settle(&wrapped, "src/lib.rs::shout#1", "calls_root"),
+        Some(CallTarget::Unsettled)
+    );
+    assert_eq!(
+        settle(&wrapped, "::wrapper::shout", "calls_root"),
+        Some(CallTarget::Other)
+    );
 }
 
 fn renamed_other_parts<'a>(

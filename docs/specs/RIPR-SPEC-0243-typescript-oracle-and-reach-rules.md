@@ -2982,6 +2982,24 @@ supply a related row with an unknown oracle. An unindexed template title
 supplies the file and line of its source. The check establishes neither
 runtime registration nor whether a callback assertion observes the edit.
 
+Amended 2026-12-30 (#22827): a direct call `api.run(..)` through a named import
+of such an object relates to `run` like a call through the default object
+(decision 15 below), under the same conditions on the module's functions, the
+siblings and the test file. The object is one literal in a `const` that the
+module exports under one name (`export const api = { run }`, or
+`export { api as tools }`) and uses nowhere else. Beside its functions it may
+hold plain constants, and functions written in the object: those count as
+siblings that could replace a member. A namespace import, a `require()` or a
+dynamic load of the module in the same test file withholds the relation, since
+each reaches the object under another name. An object that comes through a
+re-export, one that is the default export too, one wrapped in a call such as
+`Object.freeze(..)`, and a key that differs from the function's name
+(`{ go: run }`) keep the reading above.
+A file that the test file loads, directly or through others, may replace the
+member (rule 29). For a named object and for a default object the relation is
+withheld when such a file writes, deletes or spies on the member, or uses the
+imported object for anything but `api.member`.
+
 Amended 2026-10-19 (decision 15): a default import is also the receiver of
 `local.name(...)` when the owner module's one `export default { ... }`
 object holds the top-level function (or `const` arrow function; a `let` or
@@ -5710,8 +5728,8 @@ line. The finding reads `weakly_exposed` when all of these hold:
   stands above it, only the exits above that one count;
 - every oracle-eligible related test that carries an exact assertion shows each
   of its owner calls, on any receiver, with literal arguments that keep the
-  line from running. A test without an exact assertion earns no such credit and
-  is not asked, unless it calls the owner on an object that the tests share, which
+  line from running. A constructor is called as `new Cart(..)` (#23166). A test
+  without an exact assertion earns no such credit and is not asked, unless it calls the owner on an object that the tests share, which
   a later one may read: made outside the tests (`const menu = new Menu()`) or in
   `beforeAll`. An object that `beforeEach` makes anew is not shared;
 - its file names the owner only in calls inside tests, no string of the file
@@ -5731,8 +5749,9 @@ it. A name put together from parts (`"a" + "dd"`) is not seen. Nor is an earlier
 writes a variable of its module that a later test reads.
 Owner: `typescript/classifier/never_reached.rs`. The production-path
 positive and controls are
-`a_line_no_exact_test_reaches_earns_no_exact_credit` and
-`a_line_an_exact_test_may_reach_keeps_its_credit` in
+`a_line_no_exact_test_reaches_earns_no_exact_credit`,
+`a_line_an_exact_test_may_reach_keeps_its_credit` and
+`a_guard_that_no_new_expression_enters_earns_no_exact_credit` in
 `crates/ripr/tests/typescript_line_never_reached.rs`, with the fixtures
 `typescript_exact_test_never_reaches_line` and
 `typescript_exact_test_reaches_line_control`.
@@ -8495,6 +8514,12 @@ keys); do not take the next number.
   (`ts_added_guard_observer_index`), over both versions of the changed file;
   `added_guard_witness/exits.rs` reads what each exit can give and
   `added_guard_witness/test_run.rs` whether the assertion always runs.
+- #20858: `classifier.rs` also marks `input_not_shown` after any other
+  post-ladder rule lowers a finding, and for a ladder reading that asks for
+  another input, because a target shape copied from a tested call would pass
+  on both versions. A rule whose remedy is a stronger assertion on the same
+  call sets `observed_call_suffices` and keeps its shape, and a changed
+  predicate comparison keeps its boundary input (`n == 100`).
 - #17417: `crates/ripr/src/analysis/language/typescript/added_alternative_guard.rs`
   reads the added alternative (`ts_added_alternative`) and its witness
   (`ts_added_alternative_witnessed`); `ts_apply_post_ladder_rules` in

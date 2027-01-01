@@ -1049,6 +1049,10 @@ pub fn g(k: Kind) -> u32 { match &k { Kind::Beta => 7, .. } }    // `&p`, p: T
   not `&mut`); `<expr>` is then read like a plain argument. Any other
   argument (a variable, `&&x`, a call, `&mut x`) is unreadable: it selects
   nothing and does not count as selecting another arm.
+- `match p` with the same `p: &T` (#23228): an argument that is exactly
+  `&<expr>` is read as `<expr>`, because a `match` sees through the borrow
+  (`seats(&Plan::Pro)` runs the `Plan::Pro` arm). Any other argument is read
+  as written, so `rate("us")` against `code: &str` keeps its reading.
 - `match &p`: `p` is a by-value, non-`mut` parameter, and no arm pattern of
   the match contains `&` or `ref`, so the arms see `p`'s own variants.
   Arguments are read as for `match p`.
@@ -1072,6 +1076,22 @@ is credited when an input provably reaches it. A discriminating call whose
 argument is not exactly `&<expr>` (`f(&mut Kind::Beta)`, `f(&&Kind::Beta)`) or
 whose input is not readable under the plain rules (`Kind::Beta.clone()`) now
 reads `weakly_exposed`, the same as for a plain parameter.
+
+## A body that gives one number on both versions (#21959)
+
+Selecting the changed arm is not enough when its old and new body agree at the
+tested input. `Some(a) => a * 2` (from `a + 2`) under
+`assert_eq!(f(Some(2)), 4)` passes on both versions, so that call does not
+select the arm for credit. Both one-line bodies are evaluated when they are
+integer arithmetic (`+ - * / %` and parentheses) over literals, the names the
+arm's pattern binds and the owner's parameters, and the call spells each of
+those as a plain integer, with or without one `&`. A field, a call, a cast, a
+constant, a float or a local is not evaluated, and the arm keeps its reading.
+
+Two bodies that no input tells apart (`6` and `2 + 4`, `a * 2` and `a + a`) are
+not a change in this sense: a test that pins the arm cannot do more, and keeps
+its credit. They are compared at a few small and large numbers and around each
+number they spell.
 
 ## Tuple scrutinee component types (#19663)
 

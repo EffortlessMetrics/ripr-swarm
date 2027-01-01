@@ -49,6 +49,7 @@
 //! residual that reads unsettled or mismatched, never as a new grant.
 
 use super::super::rust_index::{FunctionSummary, RustIndex, TestSummary};
+use crate::analysis::executable_tests::without_duplicate_suffix;
 use crate::analysis::extract::mask_comments_and_strings;
 use crate::analysis::extract::stringify_ranges;
 use crate::analysis::facts::{FunctionContainer, FunctionImplContext};
@@ -118,6 +119,7 @@ mod dependency_name;
 mod free_fn_files;
 mod loaded_test_file;
 mod local_macro_items;
+mod moved_modules;
 mod rename_spellings;
 mod sibling_forward;
 mod spelled_inherent_owner;
@@ -127,6 +129,9 @@ pub(in crate::analysis) use dependency_name::test_calls_the_owner_in_its_depende
 pub(in crate::analysis) use loaded_test_file::loaded_test_helper_call_resolves;
 pub(super) use local_macro_items::local_macros_cannot_rebind_path_root;
 pub(in crate::analysis) use test_file_type::qualified_calls_bind_test_file_type;
+pub(in crate::analysis::classify) use test_file_type::{
+    test_names_type_beside, type_declared_beside,
+};
 
 /// File, first line, last line, name and call kind of a function whose
 /// unindexed rivals are asked for.
@@ -216,6 +221,10 @@ pub(crate) struct CallIdentityMemos {
     /// outside those roots and the workspace; then the names that
     /// `workspace_glob_roots` gives. One workspace pass per index.
     entry_prelude_macro_shape: std::sync::OnceLock<(bool, bool, BTreeSet<String>)>,
+    /// #23184: per library root file, the audited macro names a
+    /// `#[macro_use] extern crate` may take from it.
+    pub(super) macro_use_names:
+        crate::analysis::sync_memo::SyncMemo<BTreeMap<PathBuf, Option<Arc<BTreeSet<String>>>>>,
     /// #22068: what the reading of untouched parts asks of the workspace.
     pub(super) part_read_workspace:
         std::sync::OnceLock<super::untouched_part_read::PartReadWorkspace>,
@@ -991,6 +1000,9 @@ struct PackageCallIdentityShape {
     /// ([`path_attributes_stay_in_test_dir`]): that moves no module of an
     /// owner outside `tests/`, so only owners under `tests/` turn the rule off.
     remaps_test_modules: bool,
+    /// The module segments of every file a `#[path]` of the package moves,
+    /// when all of them settle ([`moved_modules`], #21838).
+    moved: Option<BTreeMap<String, Vec<String>>>,
     /// A file of the package invokes `include!`, which can compile another
     /// file's items (a `tests/` file into the library, a `src/` file into an
     /// integration test) into a crate its location does not show.
@@ -1011,6 +1023,8 @@ struct CallIdentityFileReading {
     /// A `#[path]` remap that may move a module: `Some(true)` when it only
     /// rearranges an integration-test crate.
     remap: Option<bool>,
+    /// The moves behind a remap outside `tests/`, when each is readable.
+    moves: Option<Vec<moved_modules::ModuleMove>>,
     root: Option<(CrateRootSource, std::sync::Arc<str>)>,
 }
 
@@ -1030,6 +1044,9 @@ fn read_call_identity_file(
     // A `tests/` file whose remaps stay in its own directory can only
     // rearrange that integration-test crate (#12771).
     .then(|| under_tests_dir(path) && path_attributes_stay_in_test_dir(source));
+    let moves = (remap == Some(false))
+        .then(|| moved_modules::module_moves(path, source))
+        .flatten();
     let root = if under_tests_dir(path) {
         None
     } else {
@@ -1044,6 +1061,7 @@ fn read_call_identity_file(
         includes_source: source_includes_a_file(source),
         mounts_outside_directory: has_path_attribute(source) && !path_literals_stay_below(source),
         remap,
+        moves,
         root,
     }
 }
@@ -1060,6 +1078,7 @@ fn scan_call_identity_shapes(
     // Per package: (a `#[path]` that may move any module, a `#[path]` that
     // only rearranges an integration-test crate).
     let mut remaps: BTreeMap<Option<String>, (bool, bool)> = BTreeMap::new();
+    let mut moves: BTreeMap<Option<String>, Vec<_>> = BTreeMap::new();
     let mut includes: BTreeSet<Option<String>> = BTreeSet::new();
     let mut mounts: BTreeSet<Option<String>> = BTreeSet::new();
     let mut libs: BTreeMap<Option<String>, Vec<std::sync::Arc<str>>> = BTreeMap::new();
@@ -1068,6 +1087,7 @@ fn scan_call_identity_shapes(
     // so they fan out where that is safe; the fold below stays in index order.
     let read_file = |(path, facts): (&PathBuf, _)| read_call_identity_file(index, path, facts);
     let files: Vec<_> = index.files().iter().collect();
+    let paths: Vec<&PathBuf> = files.iter().map(|(path, _)| *path).collect();
     let read: Vec<CallIdentityFileReading> = if super::owner_pin::scan_fans_out() {
         use rayon::prelude::*;
         // A reading asks the member-crate authority for the file's package,
@@ -1085,7 +1105,7 @@ fn scan_call_identity_shapes(
     } else {
         files.into_iter().map(read_file).collect()
     };
-    for file in read {
+    for (path, file) in paths.into_iter().zip(read) {
         let package = file.package;
         remaps.entry(package.clone()).or_insert((false, false));
         if file.includes_source {
@@ -1100,6 +1120,10 @@ fn scan_call_identity_shapes(
                 flags.1 = true;
             } else {
                 flags.0 = true;
+                moves
+                    .entry(package.clone())
+                    .or_default()
+                    .push((path.clone(), file.moves));
             }
         }
         match file.root {
@@ -1125,6 +1149,9 @@ fn scan_call_identity_shapes(
             let shape = PackageCallIdentityShape {
                 remaps_module_paths,
                 remaps_test_modules,
+                moved: moves.get(&package).and_then(|declared| {
+                    moved_modules::moved_module_segments(index, package.as_deref(), declared)
+                }),
                 includes_source: includes.contains(&package),
                 mounts_outside_directory: mounts.contains(&package),
                 layout: CrateLayout {
@@ -1239,6 +1266,7 @@ fn call_identity_shape(
             std::sync::Arc::new(PackageCallIdentityShape {
                 remaps_module_paths: false,
                 remaps_test_modules: false,
+                moved: None,
                 includes_source: false,
                 mounts_outside_directory: false,
                 layout: CrateLayout {
@@ -1699,6 +1727,21 @@ impl OwnerCallIdentity {
             {
                 continue;
             }
+            // A free function at the owner's own module path is its `cfg`
+            // twin. Only a twin the package's features provably compile out,
+            // beside an owner they provably compile in, is no rival. Any
+            // other twin may be the arm a test's build binds (`cfg(test)`, a
+            // target or an enabled feature), and a twin under a gate the
+            // owner shares proves nothing about the owner's own arm; no call
+            // spelling can tell the two apart, so the twin stays a rival and
+            // the call reads unsettled.
+            if function.item.container == FunctionContainer::Free
+                && without_duplicate_suffix(&function.id.0) == without_duplicate_suffix(&owner.id.0)
+                && super::owner_pin::compiled_out_by_features(index, function)
+                && super::owner_pin::compiled_in_by_features(index, owner)
+            {
+                continue;
+            }
             if function.item.container == FunctionContainer::Free
                 && super::related_tests::path_is_absolute_form(&function.file) != owner_absolute
             {
@@ -1709,7 +1752,7 @@ impl OwnerCallIdentity {
                 rivals.push(function);
             }
         }
-        if (rivals.is_empty() && !solo) || package_remaps_owner_module_paths(index, owner) {
+        if (rivals.is_empty() && !solo) || package_moves_are_unsettled(index, owner) {
             return None;
         }
         let layout = CrateLayout::new(index, owner_package.as_deref());
@@ -2387,6 +2430,27 @@ fn package_remaps_owner_module_paths(index: &RustIndex, owner: &FunctionSummary)
     shape.remaps_module_paths || (shape.remaps_test_modules && under_tests_dir(&owner.file))
 }
 
+/// [`package_remaps_owner_module_paths`] for a reader that takes module paths
+/// from [`definition_module_path_in`] and [`file_module_segments_in`], which
+/// give a moved file its real path once every move of the package settles
+/// (#21838).
+fn package_moves_are_unsettled(index: &RustIndex, owner: &FunctionSummary) -> bool {
+    package_remaps_owner_module_paths(index, owner)
+        && (under_tests_dir(&owner.file)
+            || call_identity_shape(index, package_key_in(index, &owner.file).as_deref())
+                .moved
+                .is_none())
+}
+
+/// The module segments a settled `#[path]` gives `file` (#21838).
+fn moved_module_segments_of(index: &RustIndex, file: &Path) -> Option<Vec<String>> {
+    call_identity_shape(index, package_key_in(index, file).as_deref())
+        .moved
+        .as_ref()?
+        .get(&super::related_tests::normalize_path(file))
+        .cloned()
+}
+
 /// Whether `source` invokes `include!` (not `include_str!` or
 /// `include_bytes!`, which yield a value and no item). A source that
 /// spells an invocation and does not parse cleanly counts.
@@ -2655,8 +2719,8 @@ fn path_attributes_only_select_cfg_alternatives(source: &str) -> bool {
 
 /// Whether every `#[path]` in a `tests/` file is a plain `#[path = ".."]` on
 /// a module declaration whose literal stays below the declaring directory: no
-/// `..` segment, no absolute or drive path, no backslash (#12771). Such a remap
-/// only mounts files below that directory into its integration-test crate, so
+/// `..` segment, no absolute or drive path, no backslash in its value
+/// (#12771). Such a remap only mounts files below that directory into its integration-test crate, so
 /// it cannot move the module path of an owner or rival read from `src/`
 /// (a file mounted from a nested `src/` under `tests/` is classified by its
 /// own package key, as it was before this rule). A `#[path]` inside a macro body, a `cfg_attr` carrier, a
@@ -2685,11 +2749,7 @@ fn path_attributes_stay_in_test_dir(source: &str) -> bool {
             if !attribute_sets_path(&text) {
                 continue;
             }
-            let compact: String = text.chars().filter(|ch| !ch.is_whitespace()).collect();
-            let Some(value) = compact
-                .strip_prefix("#[path=\"")
-                .and_then(|rest| rest.strip_suffix("\"]"))
-            else {
+            let Some(value) = path_attribute_literal(&attr) else {
                 return false;
             };
             if value.is_empty()
@@ -2711,8 +2771,30 @@ fn path_attributes_stay_in_test_dir(source: &str) -> bool {
     accepted > 0 && total == accepted
 }
 
+/// The file name a `#[path = "file.rs"]` holds, its escapes read as rustc
+/// reads them.
+fn path_attribute_literal(attr: &ra_ap_syntax::ast::Attr) -> Option<String> {
+    use ra_ap_syntax::{AstNode, AstToken, ast};
+    let compact: String = attr.to_string().split_whitespace().collect();
+    if !(compact.starts_with("#[path=\"") && compact.ends_with("\"]")) {
+        return None;
+    }
+    let mut literals = attr
+        .syntax()
+        .descendants_with_tokens()
+        .filter_map(|element| ast::String::cast(element.into_token()?));
+    let literal = literals.next()?;
+    literals.next().is_none().then_some(())?;
+    literal.value().ok().map(|value| value.into_owned())
+}
+
 pub(super) fn has_path_attribute(source: &str) -> bool {
-    let bytes = source.as_bytes();
+    if !source.contains("path") {
+        return false;
+    }
+    // A bracket in a string (`feature = "a]"`) closes no attribute.
+    let masked = crate::analysis::extract::mask_comments_and_strings(source);
+    let bytes = masked.as_bytes();
     let skip_space = |mut at: usize| {
         while bytes.get(at).is_some_and(u8::is_ascii_whitespace) {
             at += 1;
@@ -2774,11 +2856,52 @@ fn ident_char_at(text: &str, at: usize) -> bool {
         .is_some_and(is_ident_char)
 }
 
-/// Whether the attribute text holds `path =` as a whole word.
+/// Whether the attribute, with or without its `#[..]`, is `path = ..`, or a
+/// `cfg_attr` that introduces it. A `path` argument of another attribute
+/// (`utoipa::path(get, path = "/pets")`, `template(path = "x.html")`) moves
+/// no module (#23145). An attribute that does not start with its name, such as
+/// one with a comment there or a macro's `$name`, keeps the word reading.
 fn attribute_sets_path(attribute: &str) -> bool {
+    if !attribute_names_path(attribute) {
+        return false;
+    }
+    let inner = attribute.trim_start();
+    let inner = inner.strip_prefix('#').map_or(inner, str::trim_start);
+    let inner = inner.strip_prefix('!').map_or(inner, str::trim_start);
+    let inner = match inner.strip_prefix('[') {
+        Some(body) => body.trim_end().strip_suffix(']').unwrap_or(body),
+        None => inner,
+    }
+    .trim_start();
+    let name = inner.strip_prefix("r#").unwrap_or(inner);
+    let end = name
+        .find(|ch: char| !is_ident_char(ch))
+        .unwrap_or(name.len());
+    match &name[..end] {
+        "" => true,
+        "path" => crate::analysis::extract::mask_comments_and_strings(&name[end..])
+            .trim_start()
+            .starts_with('='),
+        // rustc refuses `unsafe(path = "x.rs")`, so it proves nothing.
+        "unsafe" => true,
+        "cfg_attr" => {
+            let plain = name.replace("r#cfg_attr", "cfg_attr");
+            plain.contains("unsafe")
+                || crate::analysis::facts::cfg_predicates::attributes_conditionally_introduce_path(
+                    [format!("#[{plain}]")],
+                )
+        }
+        _ => false,
+    }
+}
+
+/// Whether the attribute text holds `path =` as a whole word.
+fn attribute_names_path(attribute: &str) -> bool {
+    // A comment may stand before the `=`.
+    let attribute = crate::analysis::extract::mask_comments_and_strings(attribute);
     attribute.match_indices("path").any(|(start, _)| {
         let end = start + "path".len();
-        if ident_char_before(attribute, start) {
+        if ident_char_before(&attribute, start) {
             return false;
         }
         let tail = attribute[end..].trim_start();
@@ -2820,6 +2943,9 @@ pub(super) fn definition_module_path_in(
     if let Some(mounted) = mounted_flat_bin(index, &function.file) {
         return module_path_from(mounted.segments, function, false);
     }
+    if let Some(segments) = moved_module_segments_of(index, &function.file) {
+        return module_path_from(segments, function, false);
+    }
     match custom_lib_root_reading(index, &function.file) {
         CustomRootReading::Placed(segments) => module_path_from(segments, function, false),
         CustomRootReading::Unplaced => None,
@@ -2833,6 +2959,9 @@ pub(super) fn definition_module_path_in(
 fn file_module_segments_in(index: &RustIndex, file: &Path) -> Option<Vec<String>> {
     if let Some(mounted) = mounted_flat_bin(index, file) {
         return Some(mounted.segments);
+    }
+    if let Some(segments) = moved_module_segments_of(index, file) {
+        return Some(segments);
     }
     match custom_lib_root_reading(index, file) {
         CustomRootReading::Placed(segments) => Some(segments),
@@ -3057,7 +3186,11 @@ fn module_path_from(
     let prefix = format!("{}::", crate::analysis::stable_path_text(&function.file));
     let rest = function.id.0.strip_prefix(&prefix)?;
     let mut segments: Vec<&str> = rest.split("::").collect();
-    if segments.pop()? != function.name {
+    // A same-named item elsewhere in the file (a trait method, a nested `fn`,
+    // a foreign declaration) suffixes a free function's id (`shout#1`). Its
+    // module path is unchanged; reading it as unplaced let it match every
+    // spelled path, so a call of it could not rule out its twin (#20729).
+    if without_duplicate_suffix(segments.pop()?) != function.name {
         return None;
     }
     if let Some(at) = segments
@@ -5103,7 +5236,8 @@ impl CrateLayout {
         {
             return CrateClass::Crate(shape);
         }
-        let Some(first) = file_module_segments(file).and_then(|segments| segments.first().cloned())
+        let Some(first) =
+            file_module_segments_in(index, file).and_then(|segments| segments.first().cloned())
         else {
             return CrateClass::Ambiguous;
         };
@@ -5127,17 +5261,19 @@ impl CrateLayout {
 }
 
 /// The first module segment of every module a crate root declares: `mod a;`
-/// gives `a`, and so does `mod a { mod b; }`. `None` when the scan is
-/// incomplete outside function bodies (an item-position macro, a parse
-/// error) or the root `include!`s another file, which may declare more. A
-/// body macro (`log::info!` in `fn main`) can only declare a module local
-/// to its function, never a crate-level one, so it does not count.
+/// gives `a`, and so does `mod a { mod b; }`. `None` when the scan may miss
+/// a top-level one (a top-level item macro, a parse error) or the root
+/// `include!`s another file, which may declare more. A body macro
+/// (`log::info!` in `fn main`) can only declare a module local to its
+/// function, never a crate-level one, so it does not count.
 fn declared_first_segments(source: &str) -> Option<BTreeSet<String>> {
     let scan = rust_module_tree_scan(source);
-    if !scan.items_complete {
+    if !scan.root_modules_complete {
         return None;
     }
-    let mut names = BTreeSet::new();
+    // An item macro inside an inline module may declare file modules under
+    // that module's name, so the root owns the name (#20729).
+    let mut names: BTreeSet<String> = scan.macro_module_roots.into_iter().collect();
     for edge in scan.edges {
         match edge {
             RustModuleTreeEdge::Default { inline, name } => {
@@ -6216,13 +6352,366 @@ pub(in crate::analysis) fn every_type_path_call_names_a_rival_impl(
                     last == self_type
                         && !module.is_empty()
                         && anchored_rest(index, owner, test, module).is_some_and(|rest| {
-                            rival_paths.iter().any(|path| path[..] == *rest)
+                            rival_paths
+                                .iter()
+                                .any(|path| *path == *module || *path == *rest)
                                 && !sibling_forward::sibling_method_forwards_to_owner(
-                                    index, owner, rest, self_type,
+                                    index,
+                                    owner,
+                                    if rest.is_empty() { module } else { rest },
+                                    self_type,
                                 )
                         })
                 })
         })
+}
+
+fn ufcs_module_path_names_rival_impl(
+    index: &RustIndex,
+    owner: &FunctionSummary,
+    test: &TestSummary,
+    rival_paths: &[Vec<String>],
+    self_type: &str,
+    module: &[String],
+) -> bool {
+    if module.is_empty() {
+        return false;
+    }
+    let rest = anchored_rest(index, owner, test, module);
+    let matched_module = rival_paths.iter().any(|path| path.as_slice() == module);
+    let matched_rest = rest
+        .as_ref()
+        .is_some_and(|rest| rival_paths.iter().any(|path| path.as_slice() == *rest));
+    if !matched_module && !matched_rest {
+        return false;
+    }
+    let forward_path: &[String] = match &rest {
+        Some(rest) if matched_rest && !rest.is_empty() => &rest[..],
+        _ => module,
+    };
+    !sibling_forward::sibling_method_forwards_to_owner(index, owner, forward_path, self_type)
+}
+
+fn ufcs_call_sites_name_a_rival_impl(
+    index: &RustIndex,
+    owner: &FunctionSummary,
+    test: &TestSummary,
+    rival_paths: &[Vec<String>],
+    self_type: &str,
+    text: &str,
+    name: &str,
+) -> bool {
+    let sites = call_sites(text, name, true);
+    !sites.is_empty()
+        && sites.into_iter().all(|(qualifier, is_method)| {
+            !is_method
+                && qualifier.as_ref().is_some_and(|segments| {
+                    let Some((last, module)) = segments.split_last() else {
+                        return false;
+                    };
+                    last == self_type
+                        && ufcs_module_path_names_rival_impl(
+                            index,
+                            owner,
+                            test,
+                            rival_paths,
+                            self_type,
+                            module,
+                        )
+                })
+        })
+}
+
+fn assertion_ufcs_path_calls_a_rival_impl(
+    index: &RustIndex,
+    owner: &FunctionSummary,
+    test: &TestSummary,
+    assertion: &super::super::rust_index::OracleFact,
+    rival_paths: &[Vec<String>],
+    self_type: &str,
+) -> bool {
+    let body_lines: Vec<&str> = test.body.lines().collect();
+    let name = &owner.name;
+    let read_as = assertion
+        .line
+        .checked_sub(test.start_line + 1)
+        .and_then(|offset| body_lines.get(offset))
+        .copied()
+        .unwrap_or(assertion.text.as_ref());
+    let mut line_pins = ufcs_call_sites_name_a_rival_impl(
+        index,
+        owner,
+        test,
+        rival_paths,
+        self_type,
+        read_as,
+        name,
+    );
+    for call in test
+        .calls
+        .iter()
+        .filter(|call| call.line == assertion.line && call.name == *name)
+    {
+        let text = call.text.as_ref();
+        if call_sites(text, name, true).is_empty() {
+            continue;
+        }
+        if ufcs_call_sites_name_a_rival_impl(index, owner, test, rival_paths, self_type, text, name)
+        {
+            line_pins = true;
+        } else {
+            return false;
+        }
+    }
+    line_pins
+}
+
+/// Whether some UFCS call of `name` in `text` names the owner through its
+/// type-path qualifier (`demo::a::C::check`, `crate::r::C::check`, …).
+fn type_path_call_in_text_names_owner(
+    index: &RustIndex,
+    owner: &FunctionSummary,
+    test: &TestSummary,
+    text: &str,
+    name: &str,
+    self_type: &str,
+) -> bool {
+    call_sites(text, name, true)
+        .into_iter()
+        .any(|(qualifier, is_method)| {
+            !is_method
+                && qualifier.as_ref().is_some_and(|segments| {
+                    segments.split_last().is_some_and(|(last, module)| {
+                        last == self_type
+                            && type_path_qualifier_names_owner(index, owner, test, module)
+                    })
+                })
+        })
+}
+
+/// Whether `assertion` executes an inherent UFCS call that names the owner
+/// type path (#22216; `demo::a::C::check` behind the crate name).
+pub(in crate::analysis) fn assertion_observes_owner_type_path_call(
+    index: &RustIndex,
+    owner: &FunctionSummary,
+    test: &TestSummary,
+    assertion: &super::super::rust_index::OracleFact,
+    self_type: &str,
+) -> bool {
+    let body_lines: Vec<&str> = test.body.lines().collect();
+    let name = &owner.name;
+    let read_as = assertion
+        .line
+        .checked_sub(test.start_line + 1)
+        .and_then(|offset| body_lines.get(offset))
+        .copied()
+        .unwrap_or(assertion.text.as_ref());
+    if type_path_call_in_text_names_owner(index, owner, test, read_as, name, self_type) {
+        return true;
+    }
+    test.calls
+        .iter()
+        .filter(|call| call.line == assertion.line && call.name == *name)
+        .any(|call| {
+            type_path_call_in_text_names_owner(
+                index,
+                owner,
+                test,
+                call.text.as_ref(),
+                name,
+                self_type,
+            )
+        })
+}
+
+/// Whether `assertion` checks a rival inherent method spelling, not the owner
+/// (`let f = p::V::name; assert_eq!(f(..), ..)` or `assert_eq!(p::V::name(..), ..)`).
+pub(in crate::analysis) fn assertion_settles_on_rival_inherent_method(
+    index: &RustIndex,
+    owner: &FunctionSummary,
+    test: &TestSummary,
+    assertion: &super::super::rust_index::OracleFact,
+) -> bool {
+    if assertion_exercises_rival_function_item_binding(index, owner, test, assertion) {
+        return true;
+    }
+    let FunctionImplContext::Impl { self_type } = &owner.impl_context else {
+        return false;
+    };
+    let Some(rival_paths) = rival_impl_module_paths(index, owner, self_type) else {
+        return false;
+    };
+    assertion_ufcs_path_calls_a_rival_impl(index, owner, test, assertion, &rival_paths, self_type)
+}
+
+/// Whether no assertion observes the owner but at least one assertion settles
+/// on a rival UFCS path or rival function-item binding (#22216).
+pub(in crate::analysis) fn assertions_settle_only_on_rival_impl(
+    index: &RustIndex,
+    owner: &FunctionSummary,
+    test: &TestSummary,
+) -> bool {
+    if super::related_tests::test_assertion_observes_inherent_owner(index, owner, test) {
+        return false;
+    }
+    let FunctionImplContext::Impl { self_type } = &owner.impl_context else {
+        return false;
+    };
+    if rival_impl_module_paths(index, owner, self_type).is_none() {
+        let rival_binding = |assertion: &super::super::rust_index::OracleFact| {
+            assertion_exercises_rival_function_item_binding(index, owner, test, assertion)
+        };
+        return test.assertions.iter().any(rival_binding)
+            && test.assertions.iter().all(rival_binding);
+    }
+    test.assertions
+        .iter()
+        .any(|assertion| assertion_settles_on_rival_inherent_method(index, owner, test, assertion))
+        && test.assertions.iter().all(|assertion| {
+            assertion_settles_on_rival_inherent_method(index, owner, test, assertion)
+        })
+}
+
+pub(in crate::analysis) fn simple_let_initializer_binding(line: &str) -> Option<(String, String)> {
+    let rest = line.trim().strip_prefix("let ")?.trim();
+    let rest = rest.strip_prefix("mut ").unwrap_or(rest);
+    let (name_part, init) = rest.split_once('=')?;
+    let name = name_part
+        .split_whitespace()
+        .next()
+        .filter(|part| !part.is_empty())?
+        .to_string();
+    let init = init.trim().trim_end_matches(';').trim().to_string();
+    (!init.is_empty()).then_some((name, init))
+}
+
+fn rival_impl_module_paths(
+    index: &RustIndex,
+    owner: &FunctionSummary,
+    self_type: &str,
+) -> Option<Vec<Vec<String>>> {
+    let owner_path = module_path_of(owner, true)?;
+    if package_remaps_owner_module_paths(index, owner) {
+        return None;
+    }
+    let owner_package = package_key_in(index, &owner.file);
+    let layout = CrateLayout::new(index, owner_package.as_deref());
+    let CrateClass::Crate(owner_crate) = layout.classify(index, &owner.file) else {
+        return None;
+    };
+    let rival_paths: Vec<Vec<String>> = index
+        .functions()
+        .iter()
+        .filter(|other| {
+            other.name == owner.name
+                && other.id != owner.id
+                && matches!(&other.impl_context,
+                    FunctionImplContext::Impl { self_type: own } if own == self_type)
+                && package_key_in(index, &other.file) == owner_package
+                && matches!(layout.classify(index, &other.file),
+                    CrateClass::Crate(other_crate) if other_crate == owner_crate)
+        })
+        .filter_map(|other| module_path_of(other, true))
+        .filter(|path| *path != owner_path)
+        .collect();
+    (!rival_paths.is_empty()).then_some(rival_paths)
+}
+
+fn function_item_init_names_non_owner_method(
+    index: &RustIndex,
+    owner: &FunctionSummary,
+    test: &TestSummary,
+    init: &str,
+) -> bool {
+    let name = &owner.name;
+    let init = init
+        .trim()
+        .trim_end_matches(';')
+        .trim()
+        .trim_end_matches("()");
+    let Some((type_path, method)) = init.rsplit_once("::") else {
+        return false;
+    };
+    if method != name {
+        return false;
+    }
+    if !type_path.contains("::") {
+        return false;
+    }
+    let qualifier: Vec<String> = type_path
+        .split("::")
+        .filter(|segment| !segment.is_empty())
+        .map(|segment| segment.to_string())
+        .collect();
+    if qualifier.is_empty() {
+        return false;
+    }
+    let Some(ty) = super::related_tests::impl_self_type_name(&owner.id.0) else {
+        return false;
+    };
+    let Some((type_segment, prefix)) = qualifier.split_last() else {
+        return false;
+    };
+    if type_segment != &ty {
+        return false;
+    }
+    if prefix.is_empty() {
+        return false;
+    }
+    !type_path_qualifier_names_owner(index, owner, test, &qualifier)
+}
+
+fn assertion_text_invokes_binding(
+    test: &TestSummary,
+    assertion: &super::super::rust_index::OracleFact,
+    read_as: &str,
+    binding_name: &str,
+) -> bool {
+    let invokes = |text: &str| {
+        super::related_tests::method_call_sites(text, binding_name)
+            .next()
+            .is_some()
+            || text.contains(&format!("{binding_name}("))
+    };
+    invokes(read_as)
+        || invokes(assertion.text.as_ref())
+        || test
+            .calls
+            .iter()
+            .any(|call| call.line == assertion.line && call.name == binding_name)
+}
+
+/// Whether `assertion` compares through a `let` binding whose initializer
+/// names a rival UFCS path of the owner's inherent method (#22216).
+pub(in crate::analysis) fn assertion_exercises_rival_function_item_binding(
+    index: &RustIndex,
+    owner: &FunctionSummary,
+    test: &TestSummary,
+    assertion: &super::super::rust_index::OracleFact,
+) -> bool {
+    let FunctionImplContext::Impl { .. } = &owner.impl_context else {
+        return false;
+    };
+    let body_lines: Vec<&str> = test.body.lines().collect();
+    let read_as = assertion
+        .line
+        .checked_sub(test.start_line + 1)
+        .and_then(|offset| body_lines.get(offset))
+        .copied()
+        .unwrap_or(assertion.text.as_ref());
+    for line in body_lines.iter() {
+        let Some((binding_name, init)) = simple_let_initializer_binding(line) else {
+            continue;
+        };
+        let rival_init = function_item_init_names_non_owner_method(index, owner, test, &init);
+        if !rival_init {
+            continue;
+        }
+        if assertion_text_invokes_binding(test, assertion, read_as, &binding_name) {
+            return true;
+        }
+    }
+    false
 }
 
 fn production_call_context(caller: &FunctionSummary) -> TestSummary {
@@ -7762,6 +8251,157 @@ fn source_spells_rename_to(source: &str, name: &str) -> bool {
     })
 }
 
+fn previous_line_ends_statement_boundary(prev: Option<&str>) -> bool {
+    prev.is_none_or(|line| {
+        let trimmed = line.trim_end();
+        trimmed.ends_with(';') || trimmed.ends_with('{') || trimmed.ends_with('}')
+    })
+}
+
+/// Whether `line` is only a free call to `name`, from the name through `);`.
+fn line_is_only_owner_free_call_statement(line: &str, name: &str) -> bool {
+    let trimmed = line.trim();
+    let Some(body) = trimmed.strip_suffix(';') else {
+        return false;
+    };
+    let body = body.trim();
+    if body.contains(',') || body.contains("assert") {
+        return false;
+    }
+    if body.contains('.') && !body.contains("::") {
+        return false;
+    }
+    let sites = call_sites(body, name, true);
+    !sites.is_empty() && sites.iter().all(|(_, is_method)| !*is_method)
+}
+
+/// Whether a resolved owner call on this line is discarded (`let _ = tag(1);`,
+/// or a bare `tag(1);` whose previous line ends a statement or opens a block)
+/// (#22216).
+fn free_fn_owner_call_line_discards_value(line: &str, prev: Option<&str>, name: &str) -> bool {
+    let trimmed = line.trim();
+    if trimmed.starts_with("let ") {
+        let rest = trimmed.strip_prefix("let ").unwrap_or(trimmed).trim();
+        let rest = rest.strip_prefix("mut ").unwrap_or(rest);
+        let binding = rest
+            .split('=')
+            .next()
+            .unwrap_or("")
+            .split_whitespace()
+            .next()
+            .unwrap_or("");
+        return binding == "_" && line.contains(name);
+    }
+    if trimmed.contains('=') {
+        return false;
+    }
+    if line_is_only_owner_free_call_statement(line, name) {
+        return previous_line_ends_statement_boundary(prev);
+    }
+    false
+}
+
+/// Whether the test retains the value of any production owner free call (so a
+/// rival assertion must not demote the relation to token-only) (#22216).
+fn free_fn_test_retains_any_owner_call_value(
+    index: &RustIndex,
+    owner: &FunctionSummary,
+    test: &TestSummary,
+) -> bool {
+    let Some(identity) = shared_owner_call_identity(index, owner) else {
+        return false;
+    };
+    let name = &owner.name;
+    let lines: Vec<&str> = test.body.lines().collect();
+    lines.iter().enumerate().any(|(offset, line)| {
+        if !line.contains(name) {
+            return false;
+        }
+        let names_owner = call_sites(line, name, true)
+            .into_iter()
+            .any(|(qualifier, is_method)| {
+                !is_method
+                    && identity.resolve_call(test, index, qualifier.as_deref().unwrap_or_default())
+                        == CallTarget::Owner
+            });
+        if !names_owner {
+            return false;
+        }
+        let prev = offset.checked_sub(1).and_then(|i| lines.get(i)).copied();
+        !free_fn_owner_call_line_discards_value(line, prev, name)
+    })
+}
+
+/// Whether an assertion line's owner-name calls (including alias-expanded
+/// facts) settle on the production owner (#22216 free-function form).
+pub(in crate::analysis) fn test_assertion_observes_free_owner_call(
+    index: &RustIndex,
+    owner: &FunctionSummary,
+    test: &TestSummary,
+) -> bool {
+    let Some(identity) = shared_owner_call_identity(index, owner) else {
+        return false;
+    };
+    let name = &owner.name;
+    test.assertions.iter().any(|assertion| {
+        test.calls
+            .iter()
+            .filter(|call| call.line == assertion.line && call.name == *name)
+            .flat_map(|call| call_sites(&call.text, name, true))
+            .any(|(qualifier, is_method)| {
+                !is_method
+                    && identity.resolve_call(test, index, qualifier.as_deref().unwrap_or_default())
+                        == CallTarget::Owner
+            })
+    })
+}
+
+/// Rival assertion lines pin the test only when every production owner call
+/// discards its value (`tag(1);`, `let _ = tag(1);`) and no assertion settles
+/// on the owner (#22216).
+pub(in crate::analysis) fn test_assertion_settles_only_on_rival_free_fn(
+    index: &RustIndex,
+    owner: &FunctionSummary,
+    test: &TestSummary,
+) -> bool {
+    if free_fn_test_retains_any_owner_call_value(index, owner, test)
+        || test_assertion_observes_free_owner_call(index, owner, test)
+    {
+        return false;
+    }
+    let Some(identity) = shared_owner_call_identity(index, owner) else {
+        return false;
+    };
+    let name = &owner.name;
+    let mut pinned = false;
+    for assertion in &test.assertions {
+        let mut line_pins = false;
+        for call in test
+            .calls
+            .iter()
+            .filter(|call| call.line == assertion.line && call.name == *name)
+        {
+            let sites = call_sites(&call.text, name, true);
+            if sites.is_empty() {
+                continue;
+            }
+            if sites.iter().all(|(qualifier, is_method)| {
+                !is_method
+                    && identity.resolve_call(test, index, qualifier.as_deref().unwrap_or_default())
+                        == CallTarget::Other
+            }) {
+                line_pins = true;
+            } else {
+                return false;
+            }
+        }
+        if line_pins {
+            pinned = true;
+        }
+    }
+    pinned
+}
+
 /// Whether every free-call spelling of the owner's name in `test` is bare
 /// and that bare name is a renaming import of another function, or is bound
 /// only by standard-library globs (#14069): the test then calls the other
@@ -8065,7 +8705,7 @@ fn module_reexports_owner(
 /// rules are [`module_reexports_owner`]'s: a top-level `pub use` leaf, not
 /// renamed, resolving to `owner_path::C`. A package with a `#[path]` remap
 /// reads `false`.
-fn module_reexports_self_type(
+pub(in crate::analysis) fn module_reexports_self_type(
     index: &RustIndex,
     owner: &FunctionSummary,
     owner_path: &[String],
@@ -8291,6 +8931,17 @@ fn exports_binding(
     } else {
         explicit.iter().all(|owns| *owns)
     }
+}
+
+/// Whether a type-path qualifier (`a::C`, `crate::r::C`, `h::V`, …) names
+/// the owner's definition (#22216 UFCS disambiguation).
+pub(in crate::analysis) fn type_path_qualifier_names_owner(
+    index: &RustIndex,
+    owner: &FunctionSummary,
+    test: &TestSummary,
+    qualifier: &[String],
+) -> bool {
+    qualified_call_names_owner(index, owner, test, qualifier)
 }
 
 fn qualified_call_names_owner(

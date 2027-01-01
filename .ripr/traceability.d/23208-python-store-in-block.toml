@@ -1,0 +1,14 @@
+# A store in an `if`, `try` or `with` block that no result carries (#23208), RIPR-SPEC-0238.
+[[extend]]
+id = "RIPR-SPEC-0238"
+tests = [
+  "crates/ripr/src/analysis/language/python/result_unread_store/tests.rs::a_store_in_a_block_that_runs_once_is_read",
+]
+fixtures = [
+  "fixtures/python_finally_store_not_in_result",
+  "fixtures/python_guarded_store_read_after_call_control",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = ["fixtures/python_finally_store_not_in_result"]
