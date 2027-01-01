@@ -15,6 +15,26 @@ use crate::config::{CheckInputExplicit, apply_to_check_input, load_for_root};
 use std::path::PathBuf;
 
 pub(in crate::cli) fn explain(args: &[String]) -> Result<(), String> {
+    // #23746: a repeat of one of these with a different value is refused.
+    crate::cli::parse::refuse_conflicting_repeats(
+        args,
+        "explain",
+        &[
+            "--base",
+            "--diff",
+            "--from",
+            "--perl-facts",
+            "--suppression-policy",
+        ],
+        &[
+            "--format",
+            "--root",
+            "--mode",
+            "--path",
+            "--exclude",
+            "--at",
+        ],
+    )?;
     let mut input = CheckInput::default();
     let mut explicit = CheckInputExplicit::default();
     let mut selector: Option<String> = None;

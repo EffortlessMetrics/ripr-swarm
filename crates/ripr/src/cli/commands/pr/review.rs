@@ -170,6 +170,28 @@ fn front_panel(args: &[String]) -> Result<(), String> {
 fn parse_pr_review_front_panel_options(
     args: &[String],
 ) -> Result<PrReviewFrontPanelOptions, String> {
+    // #23746: a repeat of one of these with a different value is refused.
+    crate::cli::parse::refuse_conflicting_repeats(
+        args,
+        "pr-review front-panel",
+        &[
+            "--pr-guidance",
+            "--first-action",
+            "--assistant-proof",
+            "--assistant-health",
+            "--ledger",
+            "--baseline-delta",
+            "--zero-status",
+            "--gate-decision",
+            "--recommendation-calibration",
+            "--mutation-calibration",
+            "--coverage-frontier",
+            "--receipt",
+            "--out",
+            "--out-md",
+        ],
+        &["--root"],
+    )?;
     let mut root = ".".to_string();
     let mut root_explicit = false;
     let mut pr_guidance = None;

@@ -219,6 +219,8 @@ pub(super) enum StatusFacadeCommand {
 }
 
 pub(super) fn parse_repair_args(args: &[String]) -> Result<RepairFacadeCommand, String> {
+    // #23746: a repeat of one of these with a different value is refused.
+    crate::cli::parse::refuse_conflicting_repeats(args, "repair", &["--base"], &["--root"])?;
     if args.iter().any(|arg| arg == "--help" || arg == "-h") {
         return Ok(RepairFacadeCommand::Help);
     }
@@ -293,6 +295,8 @@ pub(super) fn parse_repair_args(args: &[String]) -> Result<RepairFacadeCommand, 
 }
 
 pub(super) fn parse_continue_args(args: &[String]) -> Result<ContinueFacadeCommand, String> {
+    // #23746: a repeat of one of these with a different value is refused.
+    crate::cli::parse::refuse_conflicting_repeats(args, "continue", &["--attempt"], &["--root"])?;
     if args.iter().any(|arg| arg == "--help" || arg == "-h") {
         return Ok(ContinueFacadeCommand::Help);
     }
@@ -342,6 +346,8 @@ pub(super) fn parse_continue_args(args: &[String]) -> Result<ContinueFacadeComma
 }
 
 pub(super) fn parse_status_args(args: &[String]) -> Result<StatusFacadeCommand, String> {
+    // #23746: a repeat of one of these with a different value is refused.
+    crate::cli::parse::refuse_conflicting_repeats(args, "status", &["--attempt"], &["--root"])?;
     if args.iter().any(|arg| arg == "--help" || arg == "-h") {
         return Ok(StatusFacadeCommand::Help);
     }

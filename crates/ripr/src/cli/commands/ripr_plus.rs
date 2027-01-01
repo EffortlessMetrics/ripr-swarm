@@ -35,6 +35,13 @@ pub(crate) fn ripr_plus(args: &[String]) -> Result<(), String> {
 }
 
 pub(crate) fn parse_options(args: &[String]) -> Result<RiprPlusOptions, String> {
+    // #23746: a repeat of one of these with a different value is refused.
+    crate::cli::parse::refuse_conflicting_repeats(
+        args,
+        "plus",
+        &["--gap-ledger", "--repo-exposure-summary"],
+        &["--root"],
+    )?;
     let mut options = RiprPlusOptions::default();
     let mut index = 0usize;
     while index < args.len() {
