@@ -206,7 +206,9 @@ can only hint that a caller "may lead here" without changing anything.
   through one of those roots when it may be the workspace's own; where a glob
   import of the owner's file starts at a name the owner's module binds, unless
   a `use` of the owner's module or of the top of its body, carrying no
-  attribute other than a lint level, names the macro;
+  attribute other than a lint level, binds that name (only the name is
+  compared, so an import of a type or value of the same name, such as
+  `use std::error;`, also hides the glob, and such a pin is still credited);
   where a listed name is written with any other path, or with `std::`,
   `core::`, `alloc::`, `log::` or `tracing::` while that first segment may be
   the workspace's own; or where a macro outside the standard list has space
