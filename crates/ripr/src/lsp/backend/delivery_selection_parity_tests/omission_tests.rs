@@ -415,6 +415,7 @@ fn omission_actual_push_document_and_workspace_payload_parity() -> Result<(), St
                 let expected_omitted = count - expected_selected;
                 let status = service
                     .inner()
+                    .commands()
                     .execute_command_inner(ExecuteCommandParams {
                         command: COLLECT_WORKSPACE_STATUS_COMMAND.to_string(),
                         arguments: Vec::new(),

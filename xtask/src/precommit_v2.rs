@@ -166,6 +166,8 @@ struct CargoTarget {
     kind: Vec<String>,
 }
 
+const TEST_SHARD_SELECTORS_DISCLOSURE: &str = "test-valued covered_by selectors left to the test shards; `verify-test-shards --check-covered-by` must check them against the tests that ran.";
+
 #[derive(Debug, Clone)]
 pub(crate) struct PackageRoot {
     pub(crate) name: String,
@@ -180,6 +182,11 @@ pub(super) fn run() -> Result<(), String> {
 
 pub(super) fn run_policy() -> Result<(), String> {
     run_composition(true, None)
+}
+
+/// `ci-policy` in a workflow whose test shards list and run the same tests.
+pub(super) fn run_policy_beside_test_shards() -> Result<(), String> {
+    run_composition(true, Some(CoverageEnumeration::LeaveToTestShards))
 }
 
 pub(super) fn run_native_gate(coverage: CoverageEnumeration) -> Result<(), String> {
@@ -252,7 +259,7 @@ fn run_composition_with(
 ) -> Result<(), String> {
     let mut report = PrecommitReport {
         schema_version: "0.2",
-        composition: if native_gate.is_some() {
+        composition: if matches!(native_gate, Some(CoverageEnumeration::HostedGate(_))) {
             "ci_policy_native_gate"
         } else if ci_policy {
             "ci_policy"
@@ -427,13 +434,20 @@ fn run_composition_with(
     if let Some(gate) = native_gate {
         if !ci_policy
             || coverage != CoverageEnumeration::Enumerate
-            || !matches!(gate, CoverageEnumeration::HostedGate(_))
+            || !matches!(
+                gate,
+                CoverageEnumeration::HostedGate(_) | CoverageEnumeration::LeaveToTestShards
+            )
         {
             return Err("packed policy requires full hosted qualification".to_string());
         }
         report.skipped.push(
-            "full_proof_pending; the packed producer must provide the remaining RIPR declarations."
-                .to_string(),
+            if gate == CoverageEnumeration::LeaveToTestShards {
+                TEST_SHARD_SELECTORS_DISCLOSURE
+            } else {
+                "full_proof_pending; the packed producer must provide the remaining RIPR declarations."
+            }
+            .to_string(),
         );
         coverage = gate;
     }

@@ -1,6 +1,7 @@
 #![cfg(not(ripr_lib_test_skip = "analysis::classify::owner_pin"))]
 mod json_construction;
 mod module_local_glob;
+mod namesake_field_getter;
 mod retention_parity;
 /// #16400: only a plain module path before `name(` is stripped for the
 /// closed "neither version returns this" reading.
@@ -7986,6 +7987,16 @@ fn a_for_loop_over_a_non_empty_array_runs_its_assertion() {
         format!("for (x, want) in [(4, weight(4))] {{ {pin} }}"),
         format!("for (x, want) in [(4, Wrap::of(12))] {{ {pin} }}"),
         format!("for (x, want) in [({{ 4 }}, 12), (FOUR + 1, 15), (ROWS[0], 12)] {{ {pin} }}"),
+        // #21476: the same rows written another way.
+        format!("for (x, want) in vec![(4, 12)] {{ {pin} }}"),
+        format!("let cases = vec![(1, 3), (4, 12)];\nfor (x, want) in cases {{ {pin} }}"),
+        format!("let cases: Vec<(u32, u32)> = vec![(4, 12)];\nfor (x, want) in &cases {{ {pin} }}"),
+        format!("let cases: &[(u32, u32)] = &[(4, 12)];\nfor &(x, want) in cases {{ {pin} }}"),
+        format!("let cases = [(4, 12)];\nfor &(x, want) in cases.iter() {{ {pin} }}"),
+        format!("let cases = vec![(4, 12)];\nfor (x, want) in cases.into_iter() {{ {pin} }}"),
+        format!("for &(x, want) in [(4, 12)].iter() {{ {pin} }}"),
+        format!("const CASES: [(u32, u32); 1] = [(4, 12)];\nfor (x, want) in CASES {{ {pin} }}"),
+        format!("static CASES: &[(u32, u32)] = &[(4, 12)];\nfor &(x, want) in CASES {{ {pin} }}"),
         // A range of integer literals holding at least one value runs its
         // body too (#17829); its names are never constant rows.
         format!("for x in 0..4 {{ let want = x * 3; {pin} }}"),
@@ -7994,6 +8005,7 @@ fn a_for_loop_over_a_non_empty_array_runs_its_assertion() {
         assert_eq!(refusal(&admitted), None, "{admitted}");
     }
     let zero = conditional("a `for` loop, which may run zero times");
+    let mut otherwise = Vec::new();
     for refused in [
         // May be empty, or its length is not visible.
         format!("let cases: [(u32, u32); 0] = [];\nfor (x, want) in cases {{ {pin} }}"),
@@ -8003,8 +8015,26 @@ fn a_for_loop_over_a_non_empty_array_runs_its_assertion() {
         format!("for x in 4..0 {{ let want = x * 3; {pin} }}"),
         format!("for x in 0..limit() {{ let want = x * 3; {pin} }}"),
         format!("for x in (0..4).rev() {{ let want = x * 3; {pin} }}"),
-        format!("for (x, want) in vec![(4, 12)] {{ {pin} }}"),
         format!("for (x, want) in [(4, 12)].iter().skip(1) {{ {pin} }}"),
+        // #21476: another way to write the table, with no row to run.
+        format!("for (x, want) in vec![] {{ {pin} }}"),
+        format!("for (x, want) in vec![(4, 12); 0] {{ {pin} }}"),
+        format!("for (x, want) in vec![#[cfg(any())] (4, 12)] {{ {pin} }}"),
+        format!("for (x, want) in vec![(4, exit(1))] {{ {pin} }}"),
+        format!("let cases = &[(4, 12)][1..];\nfor (x, want) in cases {{ {pin} }}"),
+        format!("let cases = [(4, 12)];\nfor (x, want) in &cases[1..] {{ {pin} }}"),
+        format!(
+            "let mut cases = vec![(4, 12)];\ncases.clear();\nfor (x, want) in cases {{ {pin} }}"
+        ),
+        format!("let mut cases = vec![(4, 12)];\nfor (x, want) in cases.drain(..) {{ {pin} }}"),
+        format!("let mut cases = [(4, 12)];\nfor (x, want) in cases.iter_mut() {{ {pin} }}"),
+        format!("for (x, want) in [(4, 12)].iter().filter(|row| row.0 > 9) {{ {pin} }}"),
+        format!(
+            "static mut CASES: [(u32, u32); 1] = [(4, 12)];\nfor (x, want) in CASES {{ {pin} }}"
+        ),
+        format!(
+            "#[cfg(any())]\nconst CASES: [(u32, u32); 1] = [(4, 12)];\nfor (x, want) in CASES {{ {pin} }}"
+        ),
         format!("for (x, want) in [] {{ {pin} }}"),
         // A row that exits the process ends the test before the loop starts.
         format!("for (x, want) in [(4, std::process::exit(0))] {{ {pin} }}"),
@@ -8031,8 +8061,14 @@ fn a_for_loop_over_a_non_empty_array_runs_its_assertion() {
         format!("for (x, want) in &mut [(4, 12)] {{ {pin} }}"),
         format!("'rows: for (x, want) in [(4, 12)] {{ {pin} }}"),
     ] {
-        assert_eq!(refusal(&refused), zero, "{refused}");
+        let found = refusal(&refused);
+        if found != zero {
+            otherwise.push((refused, found));
+        }
     }
+    assert!(otherwise.is_empty(), "{otherwise:#?}");
+    // A macro other than `vec!` may write any rows.
+    assert!(refusal(&format!("for (x, want) in rows![(4, 12)] {{ {pin} }}")).is_some());
     assert_eq!(
         refusal(&format!(
             "for (x, want) in [(4, 12), (0, 0)] {{ if x == 0 {{ continue; }} {pin} }}"

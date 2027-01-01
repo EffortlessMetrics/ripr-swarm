@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- MCP `ripr_get_gap`, `ripr_get_top_limitation` and `ripr_prepare_repair` now compare the files of the related tests a Rust item lists (at most 8) for every item, and refuse as `stale_snapshot` when one changed after `ripr_refresh`. Before, those files were compared only through a bound seam's evidence files, so a Rust item bound to no seam (for example a changed `println!` text) was served as `candidate_current` after its related test was edited. A listed related test file with nothing to compare with reads `not_checked`. (#21582)

@@ -176,6 +176,14 @@ is inside `cfg_attr`), still seeds; when it produces a finding, the run
 records one `language_scope_unsupported` limitation naming the file and
 that declaration, since ripr composes no module context for it.
 
+A diff keeps one kind of file the test-credit walk below cannot reach
+(#23047): a `tests/ui/` file that a trybuild runner of the same package
+selects with a literal `.pass(..)`. trybuild builds and runs that file's `main`, so the word `test`
+in it (`let latest = ..`, a comment) says nothing about tests Cargo skips. The
+file is dropped like any other when its runner is dropped, when only
+`.compile_fail(..)` selects it, and when it spells a test attribute or macro of
+its own (`#[test]`), because trybuild never runs those.
+
 The same walk withholds test credit (#6965). A file holding tests that no
 target reaches is never compiled, so diff analysis drops it before
 indexing: a changed file its own orphan check proved unreached, and an
@@ -235,6 +243,49 @@ file, since it still seeds probes. The production-like opt-in still wins. Eviden
 functions stay available for owner relations, activation input,
 sink/oracle evidence, and selectors. `TestFact` semantics are untouched
 — source role never registers a helper as an executable test selector.
+
+Repo scans apply the same walk (#6979), in the seam inventory and in repo
+findings. No file counts as changed there, and the walk runs on the built
+index: an unreached file loses its tests only, so its functions still seed
+repo seams as before. The `test = false`, `harness = false` and unmet
+`required-features` readings apply too: such a file is built, but a default
+`cargo test` does not run its tests. A targeted rerun that names a file this
+walk empties refuses with `changed_test_owner_unresolved`. A file whose tests
+index composition had already left out has none to select and stays
+`changed_test_unresolved` (RIPR-SPEC-0123).
+
+Two files that no ordinary Cargo target reading covers keep their tests. A
+pass file registered as trybuild evidence (#6646) is loaded by no target, but
+its `main` runs when a runner that selects it does: that registered test
+follows the runner, and is dropped in a repo scan when the walk leaves every
+such runner out. Any other test in the pass file is read as before. A
+runner function that is `#[ignore]`d, or compiled out of every test build by a
+`cfg` on it or on an enclosing inline module (`cfg(any())`), selects nothing,
+on a diff too. A
+`tests/<name>/main.rs` root that a `custom_harness` registration names, with
+Cargo metadata confirming `harness = false`, keeps its own tests as
+`tests/<name>.rs` does; the files it loads as modules do not. This second rule
+is part of the shared walk, so a diff check now reads a registered
+directory-root harness the way it reads the flat form: the registered trial is
+related, and the finding stays `static_unknown` when ripr cannot identify the
+test function uniquely. An unregistered one stays `no_static_path`.
+
+Known limits. Beyond the two forms above, ripr does not decide whether a
+trybuild runner's `pass` call runs: a receiver rebound to another value, an
+early return, a runtime condition, a feature-gated function, a file-level
+`#![cfg(...)]`, or an inner `#![cfg(...)]` in an inline module or in the runner
+function body still registers the pass file. ripr does not run build scripts,
+so it does not read module
+declarations that `build.rs` generates and a dynamic `include!`
+(`concat!(env!("OUT_DIR"), ...)`) pulls in; that include leaves the walk
+incomplete and the credit is kept. The target-key readings need `cargo
+metadata --offline` to accept the package; when it does not (for example a
+package inside a workspace that does not list it), the credit is kept. The repo
+seam cache does not key on a file the walk reads from outside its corpus hash: a
+non-`.rs` `include!` fragment, or a generated `.rs` file the corpus leaves out.
+After an edit to such a file that declares or drops a test module, a cached repo
+result keeps its earlier reading until the cache is cleared or another keyed
+input changes.
 
 A literal `#[path] mod` declared in a block (a function body, a `const` or
 `static` initializer, a closure) compiles its file, but libtest cannot name
@@ -659,6 +710,15 @@ fields between a `FunctionFact` and its paired executable `TestFact` via generat
   or added by the diff) and a `tests/` file that `autotests = false`
   leaves undeclared relate to nothing, while the declared file and the
   name-only `[[test]]` target keep their relation.
+- Repo scans (#6979): an undeclared file under `src/tests/` supplies no
+  related test to the repo seam inventory or to repo findings, while the
+  same file declared by `src/tests/mod.rs` keeps its relation.
+- Repo scan exceptions (#6979): a `tests/ui/` pass file a running trybuild
+  runner selects keeps its relation, while one that no runner selects, or whose
+  runner is `test = false`, `#[ignore]`d or compiled out, does not; a
+  registered directory-style `harness = false` root keeps its grip, and the
+  unregistered one does not. On a diff the registered root relates its trial
+  and reads `static_unknown` as the flat form does.
 - Shadowed integration tests (#19189): `tests/gate.rs` and
   `tests/gate/main.rs` beside an explicit `[[test]] name = "gate" path =
   "checks/gate.rs"` (also under an explicit `autotests = true`) are not

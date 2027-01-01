@@ -1,18 +1,19 @@
 //! Build recovery and static re-check commands for gap-ledger inputs.
 
-use super::options::FirstPrOptions;
+use super::options::{FirstPrOptions, PreviewChange};
 use super::{
     DEFAULT_AGENT_PACKET, DEFAULT_CHECK_OUTPUT, DEFAULT_FIRST_ACTION, DEFAULT_GATE_DECISION,
     DEFAULT_HEAD, DEFAULT_OUT_DIR, DEFAULT_RECEIPTS_DIR, DEFAULT_REPO_EXPOSURE,
-    DEFAULT_REVIEW_COMMENTS, PILOT_REPO_EXPOSURE, pilot_snapshot, preview_project, resolve_path,
-    string_path, with_extension,
+    DEFAULT_REVIEW_COMMENTS, PILOT_REPO_EXPOSURE, git_args, pilot_snapshot, preview_project,
+    resolve_path, run_git, string_path, with_extension,
 };
 use crate::agent::loop_commands::{check_repo_exposure_command, shell_arg};
+use crate::domain::LanguageId;
 use serde_json::Value;
 use std::path::Path;
 
 pub(super) fn regenerate_gap_ledger_command(root: &Path, options: &FirstPrOptions) -> String {
-    if uses_check_output_gap_ledger(root) {
+    if uses_check_output_gap_ledger(root, options) {
         return regenerate_check_output_gap_ledger_command(options);
     }
     regenerate_repo_exposure_gap_ledger_command(
@@ -179,7 +180,7 @@ pub(super) fn regenerate_blocked_gap_ledger_command(
     root: &Path,
     options: &FirstPrOptions,
 ) -> String {
-    if uses_check_output_gap_ledger(root) {
+    if uses_check_output_gap_ledger(root, options) {
         return regenerate_check_output_gap_ledger_command(options);
     }
     // Every path in the compound anchors at --root, like the redirect in its
@@ -192,8 +193,60 @@ pub(super) fn regenerate_blocked_gap_ledger_command(
     )
 }
 
-pub(super) fn uses_check_output_gap_ledger(root: &Path) -> bool {
-    preview_project(root).is_some()
+/// Whether the gap ledger comes from `ripr check --json`: at a root without a
+/// Cargo package, and at a Cargo root whose pull request changes only
+/// preview-language code. The repo-exposure report reads Rust alone, so there
+/// it ended in "no actionable gap" beside an open Python gap (#21573).
+pub(super) fn uses_check_output_gap_ledger(root: &Path, options: &FirstPrOptions) -> bool {
+    options.preview_change == PreviewChange::Only || preview_project(root).is_some()
+}
+
+/// The preview-language code `base...head` changes at a Cargo root. `None` when
+/// Git or the configuration cannot say; the Rust route then stays.
+pub(super) fn changed_preview_code(root: &Path, base: &str, head: &str) -> PreviewChange {
+    if !root.join("Cargo.toml").is_file() {
+        return PreviewChange::None;
+    }
+    let Ok(config) = crate::config::load_for_root(root) else {
+        return PreviewChange::None;
+    };
+    let rust_only = |language: &LanguageId| *language == LanguageId::Rust;
+    if config.languages.enabled.iter().all(rust_only) {
+        return PreviewChange::None;
+    }
+    let args = git_args(&[
+        "diff",
+        "--name-only",
+        "-z",
+        "--no-ext-diff",
+        "--no-renames",
+        "--relative",
+        "--end-of-options",
+        &format!("{base}...{head}"),
+        "--",
+    ]);
+    let Ok(output) = run_git(root, &args) else {
+        return PreviewChange::None;
+    };
+    let paths: Vec<&Path> = output
+        .stdout
+        .split('\0')
+        .filter(|path| !path.is_empty())
+        .map(Path::new)
+        .collect();
+    let is_rust_input = |path: &&Path| {
+        path.extension().is_some_and(|extension| extension == "rs")
+            || path.file_name().is_some_and(|name| name == "Cargo.toml")
+    };
+    let is_preview_code =
+        |path: &&Path| crate::analysis::is_enabled_preview_code(path, &config.languages);
+    if !output.success() || !paths.iter().any(is_preview_code) {
+        PreviewChange::None
+    } else if paths.iter().any(is_rust_input) {
+        PreviewChange::BesideRust
+    } else {
+        PreviewChange::Only
+    }
 }
 
 /// `ripr reports gap-ledger` resolves `--repo-exposure` against its working
@@ -243,7 +296,7 @@ pub(super) fn static_recheck_command(
     root: &Path,
     options: &FirstPrOptions,
 ) -> Option<String> {
-    if !uses_check_output_gap_ledger(root) {
+    if !uses_check_output_gap_ledger(root, options) {
         return None;
     }
     if string_path(gap_ledger, &["inputs", "source_kind"]).as_deref() != Some("check_output") {

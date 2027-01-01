@@ -99,6 +99,35 @@ fn a_syntax_error_is_memoized_with_the_same_refusal() -> Check {
 }
 
 #[test]
+fn an_oversized_decimal_integer_refusal_never_reaches_the_parser() -> Check {
+    use super::super::decimal_integer_budget::{
+        MAX_PYTHON_DECIMAL_INTEGER_DIGITS, decimal_integer_budget_reason,
+    };
+    let huge = format!(
+        "BIG = {}\n",
+        "9".repeat(MAX_PYTHON_DECIMAL_INTEGER_DIGITS + 1)
+    );
+    let expected = decimal_integer_budget_reason(&huge)
+        .ok_or_else(|| "fixture must exceed the decimal integer budget".to_string())?;
+    let parses = parses_during(|| {
+        for _ in 0..2 {
+            match parse_module_result(Path::new("huge.py"), &huge) {
+                Ok(_) => return Err("an oversized decimal literal parsed".to_string()),
+                Err(reason) if reason == expected => {}
+                Err(reason) => return Err(format!("unexpected refusal: {reason}")),
+            }
+        }
+        Ok(())
+    })?;
+    if parses != 0 {
+        return Err(format!(
+            "an oversized decimal literal ran {parses} parses, expected 0"
+        ));
+    }
+    Ok(())
+}
+
+#[test]
 fn a_nesting_budget_refusal_never_reaches_the_parser() -> Check {
     let deep = format!("x = {}1{}\n", "(".repeat(200), ")".repeat(200));
     let parses = parses_during(|| {

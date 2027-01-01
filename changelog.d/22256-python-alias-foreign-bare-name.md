@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Python: a test that imports the changed function under an alias and a same-named function from another module under the bare name no longer reads `exposed` for the foreign assertion at the boundary (#22256).

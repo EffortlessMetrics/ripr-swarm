@@ -1,3 +1,4 @@
+use crate::analysis::classify::written_imports_reach_owner;
 use crate::analysis::classify::{
     ASSERTION_CONTEXT_UNESTABLISHED, ASSERTION_CONTEXT_UNESTABLISHED_DISCRIMINATE_SUMMARY,
     ASSERTIONS_NOT_OBSERVING_DISCRIMINATE_SUMMARY, ArmSelector, AssertionRefusal,
@@ -24,9 +25,9 @@ use crate::analysis::classify::{
     propagation_evidence_with_witness, pushed_collection_compared_whole, pushed_literal_path,
     removed_exit_guard, returned_array_construction_plain, returned_comparison_view,
     returned_tuple_holding_predicate, reveal_outcome, same_test_pairing_missing_summary,
-    setter_plainly_writes, signature_parameters, threshold_move_oracle_pairs,
-    unconditional_owner_insert_field, unexercised_mask_bits, use_may_rebind_owner,
-    wrapper_return_boundary_pinned,
+    setter_plainly_writes, signature_parameters, test_calls_the_owner_in_its_dependency,
+    threshold_move_oracle_pairs, unconditional_owner_insert_field, unexercised_mask_bits,
+    use_may_rebind_owner, wrapper_return_boundary_pinned,
 };
 use crate::analysis::extract::{
     PlaceholderScope, assertion_reads_placeholder, mask_comments_and_strings,
@@ -39,6 +40,8 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+
+use crate::analysis::classify::{paired_panic_guard, panic_guard_summary};
 
 /// Evidence line for a finding kept out of `reachable_unrevealed` because its
 /// related tests are proximity guesses and a production caller chain leads to
@@ -481,7 +484,7 @@ impl ClassifiedProbeEvidence {
             &context.related_tests,
             context.owner_fn,
             context.diff_touched,
-            crate::analysis::classify::ProximityMacros(&rebound),
+            crate::analysis::classify::ProximityMacros(&rebound, Some(context.index)),
             || {
                 context
                     .owner_fn
@@ -962,7 +965,9 @@ impl ClassifiedProbeEvidence {
                                     == Some(test_package.as_str())
                         })
                 });
-                imports_foreign || package_defines
+                imports_foreign
+                    || (package_defines
+                        && !test_calls_the_owner_in_its_dependency(context.index, test, owner))
             })
         {
             activation
@@ -1232,9 +1237,20 @@ impl ClassifiedProbeEvidence {
                             crate::analysis::classify::OwnerBaseline::EquivalentRangeCount
                         )))
                     || (!assertion_rebinding.after_module_resolution
-                        && crate::analysis::classify::is_operator_edit_agreeing_at_equality(
+                        && (crate::analysis::classify::is_operator_edit_agreeing_at_equality(
                             &infect,
-                        )) =>
+                        ) || (infect.state == StageState::Unknown
+                            // #21839: the exact reading says more than that
+                            // the limit is no useful input. Tests at which the
+                            // two conditions agree say less: they leave an
+                            // input to look for.
+                            && !matches!(
+                                baseline,
+                                crate::analysis::classify::OwnerBaseline::AgreeingCondition(_)
+                            )
+                            && infect
+                                .summary
+                                .contains(crate::analysis::classify::SIDES_AGREE_AT_THE_LIMIT)))) =>
             {
                 // An identical range is independent of how a related test
                 // spells its assertion. Input-based agreement still reads it.
@@ -1647,6 +1663,23 @@ impl ClassifiedProbeEvidence {
                     Confidence::Low,
                     format!(
                         "Propagation unknown: the related tests reach `{}` only through a generic entry's trait dispatch, which is not shown to forward its result ({HELPER_RESULT_NOT_FORWARDED})",
+                        owner.name
+                    ),
+                )
+            }
+            _ => propagate,
+        };
+        // #5330: nor through a method named like the owner (fail closed).
+        let propagate = match context.owner_fn {
+            Some(owner)
+                if context.namesake_delegation_only_reach
+                    && matches!(propagate.state, StageState::Yes | StageState::Weak) =>
+            {
+                StageEvidence::new(
+                    StageState::Unknown,
+                    Confidence::Low,
+                    format!(
+                        "Propagation unknown: the related tests reach `{}` only through the method of its own name, which is not shown to forward its result ({HELPER_RESULT_NOT_FORWARDED})",
                         owner.name
                     ),
                 )
@@ -2154,6 +2187,12 @@ impl ClassifiedProbeEvidence {
         let import_defeats = |test: &TestSummary, callee: &str| {
             context.index.files().get(&test.file).is_some_and(|facts| {
                 context.test_file_imports_foreign_callee_name(&test.file, &facts.source, callee)
+                    // #22716: `use facade::owner;` names the owner when the
+                    // workspace crate `facade` re-exports it.
+                    && !context.owner_fn.is_some_and(|owner| {
+                        owner.name == callee
+                            && written_imports_reach_owner(test, owner, context.index, pin_syntax)
+                    })
             })
         };
         // #3731 review (G1): the test's OWN package defining a same-named
@@ -2187,6 +2226,15 @@ impl ClassifiedProbeEvidence {
         // is evaluated per test and never enters the file memo.
         let cross_package_defeats = |test: &TestSummary, callee: &str| {
             if !cross_package_name_defeats(test, callee) {
+                return false;
+            }
+            // #22638: the test's scopes may bind every such call to the
+            // owner's crate (`use dependency::owner;`), whatever its own
+            // package names the same.
+            if context.owner_fn.is_some_and(|owner| {
+                owner.name == callee
+                    && test_calls_the_owner_in_its_dependency(context.index, test, owner)
+            }) {
                 return false;
             }
             // #8116 (review 5783736897): the defeat lifts only when every
@@ -2305,6 +2353,28 @@ impl ClassifiedProbeEvidence {
                 assertion,
             )
         };
+        // #22209: a call that takes another exit cannot notice the changed
+        // `Err(..)`, even when both exits return the same variant.
+        let skipped_error_return = context
+            .owner_fn
+            .filter(|_| {
+                matches!(
+                    context.probe.family,
+                    ProbeFamily::ErrorPath | ProbeFamily::ReturnValue
+                )
+            })
+            .and_then(|owner| {
+                crate::analysis::classify::SkippedErrorReturn::read(
+                    owner,
+                    context.probe.location.line.checked_sub(owner.start_line)?,
+                    context.helper_chain.as_ref(),
+                )
+            });
+        let skips_changed_error = |assertion: &OracleFact| {
+            skipped_error_return
+                .as_ref()
+                .is_some_and(|skipped| skipped.skipped_by(assertion))
+        };
         let direct_field_literal_refused = |test: &TestSummary, assertion: &OracleFact| {
             matches!(context.probe.family, ProbeFamily::FieldConstruction)
                 && context.owner_fn.is_some_and(|owner| {
@@ -2329,6 +2399,9 @@ impl ClassifiedProbeEvidence {
                 })
         };
         let direct_owner_pin_admits = |test: &TestSummary, assertion: &OracleFact| {
+            if skips_changed_error(assertion) {
+                return false;
+            }
             if !range_input_may_pin(test, assertion) || direct_field_literal_refused(test, assertion)
             {
                 return false;
@@ -2682,21 +2755,25 @@ impl ClassifiedProbeEvidence {
                     })
         };
         let owner_return_pin_admits = |test: &TestSummary, assertion: &OracleFact| {
+            if skips_changed_error(assertion) {
+                return false;
+            }
             owner_pin_admits(test, assertion)
                 || range_input_may_pin(test, assertion) && inline_arm_reached_pin(test, assertion)
         };
         let agreeing_tuple_token_withhold = |test: &TestSummary, assertion: &OracleFact| {
-            [owner_return_pin.as_ref(), tuple_rule6_withhold_pin.as_ref()]
-                .into_iter()
-                .flatten()
-                .any(|pin| {
-                    pin.agreeing_tuple_rule6_withholds_token(
-                        test,
-                        assertion,
-                        context.index,
-                        pin_syntax,
-                    )
-                })
+            skips_changed_error(assertion)
+                || [owner_return_pin.as_ref(), tuple_rule6_withhold_pin.as_ref()]
+                    .into_iter()
+                    .flatten()
+                    .any(|pin| {
+                        pin.agreeing_tuple_rule6_withholds_token(
+                            test,
+                            assertion,
+                            context.index,
+                            pin_syntax,
+                        )
+                    })
         };
         // #18663: only a workspace the index read completely, and an owner
         // whose sole change is a plain `return Err(..)` line, can name the
@@ -3641,6 +3718,25 @@ impl ClassifiedProbeEvidence {
                 .as_ref()
                 .unwrap_or(context.boundary_probe()),
         };
+        // #20216: `if !thr(100) { panic!(..) }` is the boundary check itself.
+        // It is read only where the comparison is the owner's one exit and
+        // one changed line, for the `return_value` finding and the predicate
+        // finding on the same line alike.
+        let panic_guard = || {
+            let mut returned = context.probe.clone();
+            returned.family = ProbeFamily::ReturnValue;
+            context.owner_sole_change.as_ref()?;
+            owner_return_pin
+                .as_ref()
+                .filter(|pin| pin.is_unconditional_boolean_tail())?;
+            paired_panic_guard(
+                &returned_comparison_view(&returned)?,
+                context.owner_fn?,
+                &test_summaries,
+                context.index,
+                pin_syntax,
+            )
+        };
         let discriminate = if (matches!(context.probe.family, ProbeFamily::Predicate)
             || returned_comparison_pairing.is_some()
             || adaptor_return_pairing.is_some())
@@ -3887,11 +3983,18 @@ impl ClassifiedProbeEvidence {
                     }),
                 context.index,
             ) {
-            StageEvidence::new(
-                StageState::Weak,
-                Confidence::Medium,
-                same_test_pairing_missing_summary(),
-            )
+            match panic_guard() {
+                Some(guard) => StageEvidence::new(
+                    StageState::Yes,
+                    Confidence::Medium,
+                    panic_guard_summary(&guard),
+                ),
+                None => StageEvidence::new(
+                    StageState::Weak,
+                    Confidence::Medium,
+                    same_test_pairing_missing_summary(),
+                ),
+            }
         } else {
             discriminate
         };
@@ -5927,7 +6030,9 @@ fn names_stay_in_their_readers(
 ) -> bool {
     let occurrences = |text: &str| {
         mask_comments_and_strings(text)
-            .split(|character: char| !character.is_ascii_alphanumeric() && character != '_')
+            .split(|character: char| {
+                !crate::analysis::is_name_letter(character) && character != '_'
+            })
             .filter(|token| names.contains(token))
             .count()
     };

@@ -73,6 +73,7 @@ impl Fixture {
                 false,
                 &DiffCoverage::default(),
                 &|| Some(changed.clone()),
+                &[],
                 &[LanguageId::Rust],
                 &RustLanguageConfig::default(),
                 &LanguagesConfig::default(),

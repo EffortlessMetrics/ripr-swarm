@@ -101,7 +101,7 @@
                 "command": null,
                 "status": "not_applicable_static_limit"
               },
-              "why_not_actionable": "Static limit `decorator_indirection`: owner `Account.balance` is decorated with `property`; syntax-first preview evidence does not resolve decorator-modified call behavior."
+              "why_not_actionable": "Static limit `decorator_indirection`: owner `Account.balance` is decorated with `property`; syntax-first preview evidence does not resolve decorator-modified call behavior. Reading the property runs the decorated getter; calling the undecorated function directly would not exercise the property read the test performs."
             },
             "related_tests": [],
             "related_tests_total": 0,

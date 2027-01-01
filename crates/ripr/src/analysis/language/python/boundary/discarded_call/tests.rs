@@ -267,3 +267,21 @@ fn branches_that_only_choose_a_value_stay_unread() -> Result<(), String> {
     }
     Ok(())
 }
+
+/// Each call is read against the test that makes it, not another test of the
+/// file (#21963 places all of them at once).
+#[test]
+fn a_call_is_read_against_its_own_test() -> Result<(), String> {
+    let (discarded, asserted) = ("f(5)\n", "assert f(5) == \"big\"\n");
+    for (first, second, class) in [
+        (discarded, discarded, ExposureClass::WeaklyExposed),
+        (discarded, asserted, ExposureClass::Exposed),
+        (asserted, discarded, ExposureClass::Exposed),
+    ] {
+        let body = format!(
+            "        {first}        assert f(8) == \"big\"\n\n    def test_g(self):\n        {second}"
+        );
+        assert_eq!(classify_f(LABEL, &body)?, class, "{body}");
+    }
+    Ok(())
+}

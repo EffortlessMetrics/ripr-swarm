@@ -1,0 +1,12 @@
+# A function may reach the crate root through several re-exports (#22700).
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/tests/rust_two_reexports.rs::a_test_through_two_reexports_is_credited",
+  "crates/ripr/tests/rust_two_reexports.rs::a_unit_test_through_two_reexports_is_credited",
+  "crates/ripr/tests/rust_two_reexports.rs::a_second_reexport_that_may_name_another_function_is_not_credited",
+]
+code = [
+  "crates/ripr/src/analysis/classify/owner_pin.rs",
+  "crates/ripr/src/analysis/classify/owner_pin/free_module_path.rs",
+]

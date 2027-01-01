@@ -6,8 +6,10 @@
 //! function belongs to that function and is never reached here.
 
 use super::super::oracle::{constant_condition_value, statement_completes_abruptly};
-use super::{if_reads_environment, is_empty_array_literal};
-use oxc_ast::ast::{Expression, IfStatement, Statement};
+use super::outside::decides_from_outside;
+use super::{if_reads_environment, is_empty_array_literal, switch_reads_environment};
+use oxc_ast::ast::{Expression, Statement};
+use oxc_span::GetSpan;
 
 /// The statements nested directly in `stmt`, in source order.
 fn child_statements<'b, 'a>(stmt: &'b Statement<'a>) -> Vec<&'b Statement<'a>> {
@@ -86,7 +88,24 @@ fn can_escape(stmt: &Statement<'_>, in_loop: bool, in_breakable: bool) -> bool {
         .any(|child| can_escape(child, in_loop, in_breakable))
 }
 
-/// The environment `if` under which `stmt` can return from the test body:
+/// Where a test body can return early on a condition from outside the test.
+pub(crate) struct Exit<'b, 'a> {
+    /// Where the `if` or `switch` starts.
+    pub(crate) start: u32,
+    pub(crate) condition: &'b Expression<'a>,
+}
+
+impl<'b, 'a> Exit<'b, 'a> {
+    fn of(stmt: &'b Statement<'a>, condition: &'b Expression<'a>) -> Option<Self> {
+        Some(Self {
+            start: stmt.span().start,
+            condition,
+        })
+    }
+}
+
+/// The `if` or `switch` on the environment, or on nothing the test file made
+/// (#23010), under which `stmt` can return from the test body:
 /// `if (process.env.CI) return;` itself, or one nested in a block, an `if`
 /// arm, a loop body, a `switch` arm or a `try`/`catch`/`finally`. The
 /// statements after `stmt` then run only when the environment allows it.
@@ -94,7 +113,7 @@ fn can_escape(stmt: &Statement<'_>, in_loop: bool, in_breakable: bool) -> bool {
 pub(crate) fn environment_exit<'b, 'a>(
     stmt: &'b Statement<'a>,
     source: &str,
-) -> Option<&'b IfStatement<'a>> {
+) -> Option<Exit<'b, 'a>> {
     match stmt {
         Statement::IfStatement(if_stmt) => match constant_condition_value(&if_stmt.test) {
             Some(true) => environment_exit(&if_stmt.consequent, source),
@@ -102,9 +121,20 @@ pub(crate) fn environment_exit<'b, 'a>(
                 .alternate
                 .as_ref()
                 .and_then(|alternate| environment_exit(alternate, source)),
-            None if if_reads_environment(if_stmt, source) && can_return(stmt) => Some(if_stmt),
+            None if if_reads_environment(if_stmt, source) && can_return(stmt) => {
+                Exit::of(stmt, &if_stmt.test)
+            }
+            None if decides_from_outside(&if_stmt.test, source, || can_return(stmt)) => {
+                Exit::of(stmt, &if_stmt.test)
+            }
             None => first_environment_exit(child_statements(stmt), source),
         },
+        Statement::SwitchStatement(switch)
+            if switch_reads_environment(switch, source) && can_return(stmt)
+                || decides_from_outside(&switch.discriminant, source, || can_return(stmt)) =>
+        {
+            Exit::of(stmt, &switch.discriminant)
+        }
         Statement::WhileStatement(loop_stmt)
             if constant_condition_value(&loop_stmt.test) == Some(false) =>
         {
@@ -125,7 +155,7 @@ pub(crate) fn environment_exit<'b, 'a>(
 fn first_environment_exit<'b, 'a>(
     statements: Vec<&'b Statement<'a>>,
     source: &str,
-) -> Option<&'b IfStatement<'a>> {
+) -> Option<Exit<'b, 'a>> {
     for stmt in statements {
         if let Some(exit) = environment_exit(stmt, source) {
             return Some(exit);

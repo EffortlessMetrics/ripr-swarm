@@ -25,6 +25,7 @@ mod publish_plan;
 mod render;
 mod scope;
 mod suppression;
+pub(crate) mod test_weakening;
 
 pub(crate) use config_scope::{
     CONFIG_CHANGED_FILES, CONFIG_EXCLUDED_FILES, GITATTRIBUTES_EXCLUDED_FILES, ReviewConfigScope,
@@ -41,7 +42,7 @@ pub(crate) use placement::{
     displaced_seam_location, displaced_seam_prefix, is_test_like_path, normalize_path_text,
     placement_for, placement_json,
 };
-pub(crate) use render::display_paths;
+pub(crate) use render::{diff_read_verify_command, display_paths};
 
 use markdown::render_review_comments_markdown_value;
 pub(crate) use publish_plan::{CheckOutputOpenFinding, check_output_open_findings};
@@ -183,6 +184,10 @@ pub(crate) fn render_review_comments_json_for_subject(
     if test_changes.is_some_and(|changes| changes.unresolved) {
         warnings.push("Test-edit attribution is unresolved for part of the diff; unchanged tests are not established.".to_string());
     }
+    // #21179: with only tests changed there is no changed behavior to judge, so
+    // the lost assertions are the one thing the reader has to look at.
+    warnings
+        .extend(test_changes.and_then(|changes| test_weakening::warning(&changes.weakened_tests)));
     if suppressed_repo_fallback {
         warnings.push(
             "repo-actionable fallback seams were suppressed because PR guidance requires a changed working-set match"

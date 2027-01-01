@@ -17,6 +17,7 @@ use crate::domain::{
     RelatedTest, RevealEvidence, RiprEvidence, SourceLocation, StageEvidence, StageState,
     StaticLimitKind, StopReason, Summary, SymbolId, ValueContext,
 };
+use crate::output::next_step::reconcile_next_step;
 use crate::output::suppressions::SuppressionKind;
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -3381,6 +3382,54 @@ fn sarif_lowers_infection_unknown_without_established_reach_to_note() -> Result<
         let result = first_result(&sarif)?;
         assert_eq!(result["level"], level, "{level}");
     }
+    Ok(())
+}
+
+/// #21856: SARIF message text and suggested_next_action must name the refusal
+/// reason; code-scanning readers never see the human `Not credited:` field.
+#[test]
+fn sarif_inlines_not_credited_reason_in_message_and_action() -> Result<(), String> {
+    use crate::domain::{
+        ASSERTION_CONTEXT_UNESTABLISHED, ASSERTION_NOT_CREDITED_PREFIX, ExposureClass,
+    };
+    use crate::output::next_step::self_contained_next_step;
+    const GUARDED_SKIP_REASON: &str = "the assertion is inside a block that an earlier `if std::env::var(\"SKIP_FEES\").is_ok() { return; }` can skip";
+    const NOT_CREDITED_REFERRER_STEP: &str = "ripr did not credit the `assert_eq!` in fees at src/lib.rs:10; the \"not credited\" note says why. That shape can keep the assertion from checking the change: move the check before the conditional return or onto a path that always runs.";
+    let mut output = sample_output();
+    {
+        let finding = output
+            .findings
+            .first_mut()
+            .ok_or("fixture finding missing")?;
+        finding.class = ExposureClass::ReachableUnrevealed;
+        finding.ripr.reveal.observe = stage(StageState::No, ASSERTION_CONTEXT_UNESTABLISHED);
+        finding.recommended_next_step = Some(NOT_CREDITED_REFERRER_STEP.to_string());
+        finding.evidence = vec![format!(
+            "{}{}",
+            ASSERTION_NOT_CREDITED_PREFIX,
+            format!("`assert_eq!` in fees at src/lib.rs:10: {GUARDED_SKIP_REASON}")
+        )];
+    }
+    let finding = output.findings.first().ok_or("fixture finding missing")?;
+    let expected_action = self_contained_next_step(finding);
+    let expected_human = reconcile_next_step(finding);
+    let rendered = render_findings_sarif(&output, &RiprConfig::default(), &[]);
+    assert!(
+        !rendered.contains("\"not credited\" note says why"),
+        "{rendered}"
+    );
+    assert!(rendered.contains("SKIP_FEES"), "{rendered}");
+    let sarif = parse_json(&rendered)?;
+    let result = first_result(&sarif)?;
+    let message = result["message"]["text"]
+        .as_str()
+        .ok_or("SARIF message missing")?;
+    assert!(message.contains("SKIP_FEES"), "{message}");
+    let action = result["properties"]["suggested_next_action"]
+        .as_str()
+        .ok_or("suggested_next_action missing")?;
+    assert_eq!(action, expected_action);
+    assert_ne!(action, expected_human);
     Ok(())
 }
 

@@ -1,6 +1,6 @@
 //! Other-clause check for the boundary witness (#19510).
 
-use super::clause_witness::other_clauses_permit;
+use super::clause_witness::{HeldValue, held_value, other_clauses_permit};
 
 fn strings(items: &[&str]) -> Vec<String> {
     items.iter().map(|item| (*item).to_string()).collect()
@@ -865,5 +865,32 @@ fn a_keyword_before_a_tag_slash_withholds() {
         "  const ok = (() => { return />'/.test('a'); })(); enabled = false; // it's",
     ] {
         assert!(!permits_after(before, &["5", "true"]), "{before}");
+    }
+}
+
+#[test]
+fn a_spread_reads_the_name_and_a_rest_element_binds_it() {
+    let held = |line: &str| held_value(&format!("function f(s) {{\n  {line}\n"), "s", None);
+    for read in [
+        "const l = [...s];",
+        "const l = [1, ...s];",
+        "const o = { ...s, a: 1 };",
+        "log(...s);",
+        "if (every(...s)) {",
+        "for (const c of [...s]) {",
+    ] {
+        assert_eq!(held(read), HeldValue::Kept, "{read}");
+    }
+    for bound in [
+        "[...s] = xs;",
+        "const [a, ...s] = xs;",
+        "({ a, ...s } = o);",
+        "for (const [a, ...s] of rows) {",
+        "const g = (...s) => s.length;",
+        "function g(...s) {",
+        "function g(a, ...s: string[]) {",
+        "function g({ a, ...s }) {",
+    ] {
+        assert_eq!(held(bound), HeldValue::Written, "{bound}");
     }
 }

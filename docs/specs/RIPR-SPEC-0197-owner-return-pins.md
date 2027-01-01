@@ -589,7 +589,8 @@ wrong credits.
    unlabeled `for` loop is on the path when the loop's iterable is a
    non-empty array, so its first iteration runs. The array is written inline
    (`for r in [..]`, `&[..]`) or bound once by a plain immutable,
-   unattributed `let` in the statement list that holds the loop, whose name
+   unattributed `let`, `const` or `static` in the statement list that holds
+   the loop, whose name
    (raw `r#` spelling included) has no other token in the test (no
    shadowing, mutation, alias or second use). No attribute may appear
    anywhere in the rows, since a `#[cfg]` can remove every element. A row
@@ -598,11 +599,22 @@ wrong credits.
    before the loop starts and refuses. Other calls in a row run before the
    loop as a call in a statement before the assertion does, and a panic
    there fails the test. An alias of a process exit in a row is not
-   recognised, as in a `let` initializer. Repeat arrays (`[r; n]`, whose
-   count may be zero), `vec![..]`, method chains and any other
-   iterable may be empty or hide their length and stay
-   refused. A `break` or `continue` anywhere in the loop before the
-   assertion refuses it, as for `loop`.
+   recognised, as in a `let` initializer. The rows may also be written
+   `vec![..]`, and the array, slice or `vec!` may be read with a plain
+   `.iter()` or `.into_iter()`, which yield every row (#21476). Repeat
+   arrays (`[r; n]` and `vec![r; n]`, whose count may be zero), any other
+   method (`.skip(1)`, `.filter(..)`), a part of a table (`rows[1..]`), a
+   table in an item outside the test function and any other iterable may be
+   empty or hide their length and stay refused. Rows written or read in one
+   of the #21476 forms (a `vec!`, a borrowed `let`, an item, `.iter()`,
+   `.into_iter()`) are accepted only where every check sees each row as it is
+   written: the loop is in no other loop or closure, its pattern binds the row
+   or its fields (`&` in front allowed), its body holds no `break`,
+   `continue`, `return`, `?`, branch, inner loop, closure, `&&` or `||`, and a
+   row name is only passed whole to a check or to one call in it (`f(a)`,
+   `f(*a)`), not projected (`row.0`) or converted (`f(g(a))`). A `break` or
+   `continue` anywhere in the loop before the assertion refuses any table, as
+   for `loop`.
    Non-empty literal ranges (#17829): the loop's iterable may also be a
    range written as two integer literals that holds at least one value,
    `a..b` with `a < b` or `a..=b` with `a <= b` (`for base in 1..36`).
@@ -926,8 +938,8 @@ wrong credits.
      declaration in the declaring parent, so `use super::name` and
      `use super::*` there resolve past it; include edges never climb.
      Anything unplaced — a
-     foreign crate, an unresolved path, a re-export chain past one hop —
-     refuses
+     foreign crate, an unresolved path, a re-export chain past one hop (the
+     followed names below read a longer one) — refuses
      (`a_bare_call_to_an_imported_same_named_twin_is_not_a_pin`,
      `a_bare_call_beside_a_competing_import_is_not_a_pin`,
      `a_same_named_item_in_the_test_file_is_not_the_owner`,
@@ -941,6 +953,30 @@ wrong credits.
      `an_out_of_line_super_glob_pins_past_the_declaring_parent`,
      `an_out_of_line_super_use_pins_past_the_declaring_parent`,
      `an_out_of_line_super_glob_refuses_past_a_parent_twin`).
+     A same-package integration test can call a public function at the
+     library root through `use ::fx::scale;` even beside a local `mod fx`
+     or an import of that module (#22022). In Rust 2018 and later, the
+     leading `::` selects the extern prelude. This reading needs a single
+     unconditional import in the test's module or outer block, a known
+     library name and edition, and no closer binding of `scale`. A root
+     `extern crate` alias can redirect the name. An uncertain root, an
+     edition override or a diff that might redirect the import leaves
+     the ordinary checks in force. In Rust 2015 the path starts at the
+     crate root. Changing the edition can therefore change the binding
+     of an unchanged import, even by adding `edition.workspace = true`.
+     The additional reading accepts unchanged manifests and simple
+     one-line version bumps.
+     For this additional diff reading, a direct `assert_eq!` comparison
+     must pin an integer literal that exactly one version returns at that
+     call. Both versions must evaluate there. A body import, a discarded
+     path, a dead assertion or a call in another function cannot supply
+     the input. A test that checks only `scale(0)` misses the change from
+     `n * 2` to `n * 3`. A live check of `scale(2)` can distinguish them
+     (`absolute_imports_beside_a_local_module`,
+     `an_absolute_import_needs_a_live_library_binding`,
+     `an_absolute_import_is_not_a_second_call`,
+     `an_absolute_import_needs_a_distinguishing_assertion`,
+     `owner_pin_absolute_import`, `owner_pin_absolute_import_equal`).
      The library's name at the head of a `use` may be bound to
      something the scope table does not show (#21514). The reading
      withholds only on what this workspace's source spells, and leaves
@@ -1067,7 +1103,7 @@ wrong credits.
      including one that re-exports the owner, does not pin under this rule.
    - Followed names (#21350). When the rules above give no answer, a second
      reading follows what the files write:
-     - a re-export in a crate root that starts at a child module without
+     - a re-export that starts at a child module of its own module without
        `self::` (`mod rates; pub use rates::scale;`). A path that starts
        with `::` is not read this way, since from the 2018 edition on it
        names a dependency;
@@ -1086,6 +1122,18 @@ wrong credits.
        test body may spell the module's name only as the start of a path
        and may hold no glob import, the import carries no alias and no
        `cfg`, and the test's crate may not bind the crate's name.
+     - a chain of at most four re-exports, by name or by glob (#22700).
+       Each module on the way must meet the rules for one re-export: it holds
+       no twin of the name, and its one import of the name, or its only glob,
+       leads on to the owner. An import that comes back to a module already
+       passed uses up the steps and gives no answer.
+     - a path that starts at another library of the workspace (#22716):
+       `use facade::scale;` or `facade::scale(2)`, where `facade` holds
+       `pub use rates::scale;`. The manifest of the test's package must give
+       that name to one library only, and neither the test's crate nor the
+       root of `facade` may bind the name. The re-exports in `facade` count as
+       steps of the chain above. A crate renamed on the way
+       (`pub use rates as core;`) is not followed.
      Every out-of-line `mod name;` on the way must be declared in the module
      the path has reached, not in a function body and not at another depth
      of the same file. In the 2015 edition, or in a package that sets an
@@ -4763,6 +4811,19 @@ reading too, because a snapshot or third-party assertion is the oracle the
 grip reads. A macro name a workspace file may rebind stays a fail-closed limit
 of `check` that the repo grip does not yet read.
 
+The view also drops an assertion that never runs, or whose panic the test
+throws away (#21834): the body of `if false` or `while false`, the `else` of
+`if true`, a loop over `[]` or `0..0`, code after a `return`, `break` or
+`continue` in the same block or after a root statement that always ends the
+test, a closure nothing in the test calls, and a closure handed to
+the standard library's `catch_unwind` or `thread::spawn` whose result is
+dropped with `let _ =` or as a statement. A test that holds one supplies no
+activation values either. A condition ripr cannot evaluate, and a closure
+handed to any other call, keep their reading. So does code after a statement
+with an attribute (`#[cfg(windows)] return;`), a function written inside the
+test, and a caught or spawned closure that shares a name with the code after
+the call: a channel, a flag or a value it writes can fail the test.
+
 ### Same-named method on a number receiver (#20159)
 
 An assertion that spells the changed inherent method's name does not observe
@@ -4844,6 +4905,36 @@ implementation, so its input pairs. A closure or collection that holds the
 owner's call counts, and so does the owner's result passed to the other type's
 method. `let got = 100;` in its place reads nothing of the owner and stays
 refused.
+
+### A type of the same name in another file (#22947)
+
+Two files may each declare a `State` with a method `step`. An assertion that
+calls `step` on the other file's `State` does not observe the changed one,
+although both names match. It is set aside like an assertion on another type
+(#17875) when all of these are read:
+
+- each `State` is a `struct`, `enum` or `union` declared in the same module as
+  its own inherent `impl`, with no `cfg` around either, and the two files differ;
+- the name in the test means the other one: its own file declares it, or one
+  plain `use` names its module path in the same crate or through the library's
+  name. `use super::*` and `use super::State` are followed; any other glob, a
+  rename and an alias are not;
+- every mention of the method name in the assertion is a call on a variant, a
+  record, a constructor that returns the type, or a chain of its methods that
+  return it. A local counts as its one immutable `let`;
+- none of those methods may run the owner, and no trait of the workspace has a
+  method of the name.
+
+A changed `match` arm that no related test enters reads as weak also when
+another function has the method's name (#22961), a method of any other type or a
+free function, provided no trait method has it. Each related test must then be
+read: it holds only plain `let`s and standard assertions, and its calls of the
+name are all on values of the changed method's own type, or all on values of
+another type. A test of the second kind is left out of the question; the inputs
+of the first kind must each select another arm.
+
+Left as before: a `mut` local, a value from a helper or a field, and two types
+of one name in two modules of one file.
 
 ### Owner-body standard macros the owner's crate rebinds (#6900)
 
@@ -4944,14 +5035,17 @@ Only that edge is settled. Whether a test tells the value apart stays with the
 existing readers of its assertion, so a dropped result, `assert_ne!` and a
 comparison of the call with itself keep the reading they had.
 
-The pin does not read every spelling, so a correct test can still leave the
-method a gap. Among those it does not read are a receiver written in the
-assertion whose fields hold a method call
-(`Item { name: "ab".to_string() }.name()`), a receiver a test helper returns,
-a dereferenced result (`*item.name()`), a call by path (`Item::name(&item)`) or
-through a local (`let f = Item::name;`), a result wrapped in `Some(..)` or a
-tuple, and, for a method named after its field, a local of that name
-(`let size = item.size();`) or the field as the expected value.
+#22217 extends the owner pin for these added getters: a same-named local
+binding of the call result or of the expected literal; a comparison with the
+receiver's field; UFCS; `Some(..)` or tuple wrappers; a receiver a test-local
+`fn` returns; and a dereferenced string result (`*item.name()` beside `*"ab"`).
+Still not read: a receiver literal whose fields hold a method call
+(`Item { name: "ab".to_string() }.name()`, #22029), a function item
+(`let f = Item::name;`), partial checks such as `.len()` on the result, a
+comparison of the call with itself, UFCS compared with a method call, a
+homonym method on another type, a `mut` or reassigned namesake local, an
+expected local that is not a plain literal, a shadowed crate helper, and
+deref peeling on owners that do not declare `-> &str`.
 
 A name that something else answered before the diff is not always seen: a trait
 of a dependency, or in draft mode of another workspace package; a function a
@@ -6847,6 +6941,8 @@ equal-value summary, when all of the following hold:
 3. Every mention of the owner in the code of every related test that names it
    is a call whose arguments are literals, `vec!` or array expressions,
    listed conversions, or names one immutable `let` binds to such a value.
+   A name that is a column of a constant-row `for` table is read once for each
+   row (#21476).
    An attribute on any part of an argument or of the owner's body stops the
    reading, since `#[cfg]` can take that part out.
 4. Both versions return the same value at each of those calls.

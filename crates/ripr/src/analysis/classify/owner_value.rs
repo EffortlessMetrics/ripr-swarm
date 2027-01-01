@@ -1723,6 +1723,13 @@ impl ClosedOwner {
         self.run_with_exit(arguments).map(|(_, outcome)| outcome)
     }
 
+    /// Whether `arguments` end in a result other than `None`, which the caller
+    /// wrote over one return as a marker (#22209). `false` is "no evidence".
+    pub(super) fn returns_without_marker(&self, arguments: &[i128]) -> bool {
+        self.run(arguments)
+            .is_some_and(|outcome| outcome != Outcome::None)
+    }
+
     /// Guard positions identify the returned arm; the tail follows all guards.
     fn run_with_exit(&self, arguments: &[i128]) -> Option<(usize, Outcome)> {
         if arguments.len() != self.parameters.len()
@@ -3085,6 +3092,11 @@ fn field_initializer(line: &str, field: &str, may_end_unterminated: bool) -> Opt
     }
     .trim();
     (!text.is_empty()).then(|| text.to_string())
+}
+
+/// [`call_arguments`] for a reader outside this module.
+pub(super) fn integer_call_arguments(call: &str, name: &str) -> Option<Vec<i128>> {
+    call_arguments(call, name)
 }
 
 /// `name(17, 5)` (optionally with a trailing comma and line breaks) as

@@ -1,0 +1,10 @@
+[[extend]]
+id = "RIPR-SPEC-0027"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/local_boundary_operand/inner_parameter/tests.rs::a_parameter_of_a_function_inside_the_owner_is_found",
+  "crates/ripr/src/analysis/language/typescript/local_boundary_operand/inner_parameter/tests.rs::any_other_name_keeps_its_reading",
+  "crates/ripr/src/analysis/language/typescript/tests/local_boundary_check_tests.rs::a_boundary_on_an_inner_parameter_names_it",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/local_boundary_operand/inner_parameter.rs",
+]

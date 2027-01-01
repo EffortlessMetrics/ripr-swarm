@@ -3,10 +3,10 @@
   "tool": "ripr",
   "mode": "fast",
   "root": "fixtures/rust_nested_use_dependency_glob/input",
-  "summary": {"changed_rust_files":1,"probes":3,"findings":3,"exposed":0,"weakly_exposed":0,"reachable_unrevealed":0,"no_static_path":0,"infection_unknown":3,"propagation_unknown":0,"static_unknown":0,"changed_files_by_language":[{"language":"rust","files":1}]},
+  "summary": {"changed_rust_files":1,"probes":2,"findings":2,"exposed":0,"weakly_exposed":0,"reachable_unrevealed":0,"no_static_path":0,"infection_unknown":2,"propagation_unknown":0,"static_unknown":0,"changed_files_by_language":[{"language":"rust","files":1}]},
   "analysis_outcome": {
     "analysis_complete": true,
-    "outcome": {"schema_version":"0.1","kind":"complete_with_findings","identity":{"repository_identity":null,"root_identity":null,"config_identity":null,"base_revision":null,"input_identity":"sha256:7b3edc8ab9d51020253e36739e5b6043e0e59607009510acc5630c67979e6f05","snapshot_identity":null,"git_candidate_subject":null},"counts":{"changed_file_count":1,"changed_line_count":2,"candidate_line_count":1,"probe_count":3,"finding_count":3},"limitations":[],"claim_boundary":"Static analysis outcome only; no correctness, test-adequacy, runtime-execution, or merge-readiness claim."}
+    "outcome": {"schema_version":"0.1","kind":"complete_with_findings","identity":{"repository_identity":null,"root_identity":null,"config_identity":null,"base_revision":null,"input_identity":"sha256:7b3edc8ab9d51020253e36739e5b6043e0e59607009510acc5630c67979e6f05","snapshot_identity":null,"git_candidate_subject":null},"counts":{"changed_file_count":1,"changed_line_count":2,"candidate_line_count":1,"probe_count":2,"finding_count":2},"limitations":[],"claim_boundary":"Static analysis outcome only; no correctness, test-adequacy, runtime-execution, or merge-readiness claim."}
   },
   "findings": [
     {
@@ -139,137 +139,6 @@
       "suggested_next_action": "Open the related test, check whether it reaches the changed code, and inspect other existing tests. Trace their inputs through the local or computed operand (including default and empty cases) to see which side of the changed condition they exercise, then name an input that would exercise the other side. ripr.toml does not support fixture/builder value mappings. Add or tighten a test only if this finds a gap; compare old and new code with the project's configured test runner (`cargo test` for ordinary Cargo tests). The static class may remain unknown.",
       "language": "rust",
       "source_currentness": "candidate_current"
-    },
-    {
-      "id": "probe:src_internal.rs:predicate:fa3cd745",
-      "canonical_gap_id": "gap:rust:src/internal.rs:thr:predicate_boundary:predicate:x==100",
-      "canonical_gap_group_size": 1,
-      "canonical_gap": {
-        "id": "gap:rust:src/internal.rs:thr:predicate_boundary:predicate:x==100",
-        "language": "rust",
-        "file": "src/internal.rs",
-        "owner": "thr",
-        "behavior_kind": "predicate_boundary",
-        "probe_kind": "predicate",
-        "normalized_discriminator": "x==100"
-
-      },
-      "classification": "infection_unknown",
-      "severity": "warning",
-      "confidence": 0.66,
-      "probe": {
-        "id": "probe:src_internal.rs:predicate:fa3cd745",
-        "family": "predicate",
-        "delta": "control",
-        "file": "./src/internal.rs",
-        "line": 2,
-        "expression": "x > 100"
-       },
-      "ripr": {
-        "reach": {"state":"yes","confidence":"medium","summary":"Related tests appear to reach thr: at, high, low"},
-        "infect": {"state":"unknown","confidence":"low","summary":"Changed boundary input is unresolved: call identity does not resolve to the owner, so ripr cannot establish the boundary inputs; activation/infection is unknown"},
-        "propagate": {"state":"unknown","confidence":"low","summary":"Propagation is not statically obvious from syntax-first analysis"},
-        "observe": {"state":"yes","confidence":"medium","summary":"A related test observes a value or effect near the changed behavior"},
-        "discriminate": {"state":"weak","confidence":"high","summary":"Only relational oracle found; it may not discriminate the changed value exactly"}
-       },
-      "evidence_stages": [
-        {"stage":"reach","state":"yes","confidence":"medium"},
-        {"stage":"infect","state":"unknown","confidence":"low"},
-        {"stage":"propagate","state":"unknown","confidence":"low"},
-        {"stage":"observe","state":"yes","confidence":"medium"},
-        {"stage":"discriminate","state":"weak","confidence":"high"}
-      ],
-      "evidence_path": ["reach yes: Related tests appear to reach thr: at, high, low", "infection unknown: Changed boundary input is unresolved: call identity does not resolve to the owner, so ripr cannot establish the boundary inputs; activation/infection is unknown", "propagation unknown: Propagation is not statically obvious from syntax-first analysis", "observation yes: A related test observes a value or effect near the changed behavior", "discriminator weak: Only relational oracle found; it may not discriminate the changed value exactly", "related test tests/api.rs:12 at uses weak relational check oracle: assert!(!thr::thr(101));", "related test tests/api.rs:7 high uses weak relational check oracle: assert!(thr::internal::thr(500));", "related test tests/api.rs:2 low uses weak relational check oracle: assert!(!thr::internal::thr(50));", "source function argument value x = 50 at line 3", "source function argument value x = 500 at line 8", "source function argument value x = 101 at line 13"],
-      "flow_sinks": [
-      ],
-      "evidence": ["A related test observes a value or effect near the changed behavior", "Changed boundary input is unresolved: call identity does not resolve to the owner, so ripr cannot establish the boundary inputs; activation/infection is unknown", "Only relational oracle found; it may not discriminate the changed value exactly", "Propagation is not statically obvious from syntax-first analysis", "Related tests appear to reach thr: at, high, low"],
-      "missing": ["Changed boundary input is unresolved: call identity does not resolve to the owner, so ripr cannot establish the boundary inputs; activation/infection is unknown", "No detected boundary input for the changed predicate", "No strong discriminator was detected"],
-      "assertion_texts": {
-        "3": "assert!(!thr::internal::thr(50));",
-        "8": "assert!(thr::internal::thr(500));",
-        "13": "assert!(!thr::thr(101));"
-      },
-      "activation": {
-        "observed_values": [
-          {
-            "line": 3,
-            "value": "x = 50",
-            "context": "function_argument"
-          },
-          {
-            "line": 8,
-            "value": "x = 500",
-            "context": "function_argument"
-          },
-          {
-            "line": 13,
-            "value": "x = 101",
-            "context": "function_argument"
-          }
-        ],
-        "missing_discriminators": [
-        ]
-      },
-      "observed_values": [
-        {
-          "line": 3,
-          "value": "x = 50",
-          "context": "function_argument"
-        },
-        {
-          "line": 8,
-          "value": "x = 500",
-          "context": "function_argument"
-        },
-        {
-          "line": 13,
-          "value": "x = 101",
-          "context": "function_argument"
-        }
-      ],
-      "missing_discriminators": [
-      ],
-      "related_tests_total": 3,
-      "related_tests": [
-        {
-          "name": "at",
-          "file": "tests/api.rs",
-          "line": 12,
-          "oracle_strength": "weak",
-          "oracle_kind": "relational_check",
-          "oracle": "assert!(!thr::thr(101));",
-          "relation_reason": "direct_owner_call",
-          "relation_confidence": "high"
-        },
-        {
-          "name": "high",
-          "file": "tests/api.rs",
-          "line": 7,
-          "oracle_strength": "weak",
-          "oracle_kind": "relational_check",
-          "oracle": "assert!(thr::internal::thr(500));",
-          "relation_reason": "direct_owner_call",
-          "relation_confidence": "high"
-        },
-        {
-          "name": "low",
-          "file": "tests/api.rs",
-          "line": 2,
-          "oracle_strength": "weak",
-          "oracle_kind": "relational_check",
-          "oracle": "assert!(!thr::internal::thr(50));",
-          "relation_reason": "direct_owner_call",
-          "relation_confidence": "high"
-        }
-      ],
-      "stop_reasons": ["infection_evidence_unknown"],
-      "oracle_kind": "relational_check",
-      "oracle_strength": "weak",
-      "recommended_next_step": "Not a candidate edit target (base_deleted): the changed source is not current on the candidate side, so this finding recommends no test change.",
-      "suggested_next_action": "Not a candidate edit target (base_deleted): the changed source is not current on the candidate side, so this finding recommends no test change.",
-      "language": "rust",
-      "base_line": 2,
-      "source_currentness": "base_deleted"
     },
     {
       "id": "probe:src_internal.rs:return_value:42dc8ea8",
