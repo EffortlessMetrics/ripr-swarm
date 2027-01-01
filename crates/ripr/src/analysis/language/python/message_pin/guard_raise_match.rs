@@ -356,8 +356,7 @@ fn classify_pattern(arms: &GuardArms, pattern: &str) -> PatternVerdict {
 }
 
 fn classify_one_raise_arm_pattern(arms: &GuardArms, pattern: &str) -> PatternVerdict {
-    let Some((raise_message, unresolved_helper_on_non_raise_arm)) =
-        one_raise_arm_messages(arms)
+    let Some((raise_message, unresolved_helper_on_non_raise_arm)) = one_raise_arm_messages(arms)
     else {
         return PatternVerdict::FailClosed;
     };
@@ -454,16 +453,10 @@ fn read_guard_arm_messages(owner: &PythonOwner, source: &str, line: usize) -> Op
                 } else {
                     block.get(index + 1..)?
                 };
-                let body_effective = effective_arm_raise(
-                    &guard.body,
-                    &module.body,
-                    arm_terminal_raise(&guard.body),
-                );
-                let other_effective = effective_arm_raise(
-                    false_block,
-                    &module.body,
-                    arm_terminal_raise(false_block),
-                );
+                let body_effective =
+                    effective_arm_raise(&guard.body, &module.body, arm_terminal_raise(&guard.body));
+                let other_effective =
+                    effective_arm_raise(false_block, &module.body, arm_terminal_raise(false_block));
                 let (exception, true_message, false_message) =
                     match (&body_effective, &other_effective) {
                         (Some((exc1, msg1)), Some((exc2, msg2))) if exc1 == exc2 => {

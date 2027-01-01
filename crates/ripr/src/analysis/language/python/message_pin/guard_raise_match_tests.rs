@@ -192,7 +192,8 @@ fn boundary_raises_match_stays_exposed_when_other_arm_does_not_raise() -> Result
 }
 
 #[test]
-fn distinguishing_helper_match_stays_exposed_while_shared_helper_prefix_stays_weak() -> Result<(), String> {
+fn distinguishing_helper_match_stays_exposed_while_shared_helper_prefix_stays_weak()
+-> Result<(), String> {
     let source = "def check(n):\n    raise ValueError('bad big')\n\n\ndef fee(n):\n    if n <= 10:\n        raise ValueError('bad small')\n    return check(n)\n";
     let owners = extract_owners(Path::new("fee.py"), source);
     let distinct_tests = extract_tests(
@@ -250,7 +251,8 @@ fn mirrored_helper_shared_prefix_fails_closed_on_boundary() -> Result<(), String
 }
 
 #[test]
-fn mirrored_helper_distinct_match_stays_exposed_when_baseline_passes_and_edit_fails() -> Result<(), String> {
+fn mirrored_helper_distinct_match_stays_exposed_when_baseline_passes_and_edit_fails()
+-> Result<(), String> {
     let new_source = "def check():\n    raise ValueError('value too big')\n\n\ndef fee(n):\n    if n < 10:\n        return check()\n    raise ValueError('value too small')\n";
     let tests = "import pytest\nfrom fee import fee\n\ndef test_ten():\n    with pytest.raises(ValueError, match='value too big'):\n        fee(10)\n";
     let owners = extract_owners(Path::new("fee.py"), new_source);
@@ -330,7 +332,8 @@ fn helper_small_reverse_panel_application_regression_stays_exposed() -> Result<(
 }
 
 #[test]
-fn helper_small_else_arm_widen_edit_stays_exposed_with_resolved_helper_raise() -> Result<(), String> {
+fn helper_small_else_arm_widen_edit_stays_exposed_with_resolved_helper_raise() -> Result<(), String>
+{
     let new_source = "def helper_small():\n    raise ValueError('bad small')\n\n\ndef fee(n):\n    if n <= 10:\n        raise ValueError('bad big')\n    return helper_small()\n";
     let tests = "import pytest\nfrom fee import fee\n\ndef test_ten():\n    with pytest.raises(ValueError, match='bad small'):\n        fee(10)\n";
     let owners = extract_owners(Path::new("fee.py"), new_source);
