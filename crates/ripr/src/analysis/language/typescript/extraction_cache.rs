@@ -426,7 +426,7 @@ fn shared_bytes(tests: &[super::types::TypeScriptTest]) -> usize {
         total = total.saturating_add(elements(
             &test.expression_helpers_in_file,
             &mut seen,
-            3 * std::mem::size_of::<String>(),
+            2 * std::mem::size_of::<String>(),
         ));
         total = total.saturating_add(elements(
             &test.imports_in_file,

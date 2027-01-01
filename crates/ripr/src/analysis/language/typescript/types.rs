@@ -395,10 +395,11 @@ pub(crate) struct TypeScriptTest {
     pub(crate) default_member_only_locals_in_file: Shared<(String, String)>,
     /// Top-level `const h = (params) => expression;` helpers of the test file
     /// whose name the whole file uses only as that declaration and as direct
-    /// calls `h(` (#23750): `(name, parameters, expression)`, the last two as
-    /// masked source text. Populated once per file by `extract_tests`.
+    /// calls `h(` (#23750): the name, and the names its expression calls as
+    /// bare identifiers that nothing inside the helper binds. Populated once
+    /// per file by `extract_tests`.
     #[serde(default)]
-    pub(crate) expression_helpers_in_file: Shared<(String, String, String)>,
+    pub(crate) expression_helpers_in_file: Shared<(String, Vec<String>)>,
     /// What each member the file calls on an ES namespace import of a BARREL
     /// (`import * as lib from '../src'; lib.f()`) resolves to through the
     /// bounded re-export chain (#15923). Derived from the workspace's

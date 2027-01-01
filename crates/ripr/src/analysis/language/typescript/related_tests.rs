@@ -8960,9 +8960,10 @@ fn heuristic_relation(
 }
 
 /// Whether the test body calls a one-expression helper of its own file
-/// (`expression_helpers_in_file`) whose expression calls the owner through
-/// an import of the owner's module. A helper whose parameter has that name,
-/// a namespace import and a file that mocks the owner's module link nothing.
+/// (`expression_helpers_in_file`) whose expression calls the owner by the
+/// local name of an import of the owner's module. A namespace import, a file
+/// that mocks the owner's module and a file that spies on anything link
+/// nothing.
 fn test_helper_references_owner(
     test: &TypeScriptTest,
     owner: &TypeScriptOwner,
@@ -8991,38 +8992,37 @@ fn test_helper_references_owner(
         })
         .map(|import| import.local.as_str())
         .collect();
+    if locals.is_empty() {
+        return false;
+    }
     let helpers: Vec<&str> = test
         .expression_helpers_in_file
         .iter()
-        .filter(|(_, parameters, expression)| {
-            locals.iter().any(|local| {
-                contains_bare_call(expression, local)
-                    && !contains_identifier_reference(parameters, local)
-            })
-        })
-        .map(|(name, _, _)| name.as_str())
+        .filter(|(_, called)| called.iter().any(|name| locals.contains(&name.as_str())))
+        .map(|(name, _)| name.as_str())
         .collect();
-    if helpers.is_empty() || test_mocks_owner_module(test, owner, alias_map, workspace_root) {
+    // A spy may stand in for the owner; which member it replaces is not read.
+    let spies = || {
+        test.masked_file_text
+            .first()
+            .is_some_and(|code| code.contains("spyOn"))
+    };
+    if helpers.is_empty()
+        || test_mocks_owner_module(test, owner, alias_map, workspace_root)
+        || spies()
+    {
         return false;
     }
     // A name in a string or a comment is no call.
     let body = super::classifier::ts_mask_literals_and_comments(&test.body_text);
-    helpers.iter().any(|name| contains_bare_call(&body, name))
-}
-
-/// `name(` or `name<T>(` as a bare call: no identifier character, `.` or `#`
-/// before it.
-fn contains_bare_call(text: &str, name: &str) -> bool {
-    text.match_indices(name).any(|(at, _)| {
-        !text[..at]
-            .chars()
-            .next_back()
-            .is_some_and(|c| is_javascript_identifier_char(c) || matches!(c, '.' | '#'))
-            && text.get(at + name.len()..).is_some_and(|rest| {
-                rest.starts_with('(')
-                    || super::tests_extract::after_type_arguments(rest)
-                        .is_some_and(|rest| rest.starts_with('('))
-            })
+    helpers.iter().any(|name| {
+        body.match_indices(name).any(|(at, _)| {
+            !body[..at]
+                .chars()
+                .next_back()
+                .is_some_and(is_javascript_identifier_char)
+                && super::tests_extract::is_helper_call(&body, at, name)
+        })
     })
 }
 

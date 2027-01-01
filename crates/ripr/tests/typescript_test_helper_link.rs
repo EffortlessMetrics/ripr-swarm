@@ -137,7 +137,7 @@ fn a_test_that_calls_a_one_expression_helper_is_named_and_earns_no_credit() -> R
         let missing = finding["missing"][0].as_str().unwrap_or_default();
         assert!(
             missing.contains(
-                "1 test(s) in `test/count.test.ts` run it through a helper of their own file"
+                "1 test(s) in `test/count.test.ts` call a helper of their own file that leads to it"
             ) && missing.contains("`counts` (test/count.test.ts:"),
             "{helper}: {missing}"
         );
@@ -270,6 +270,50 @@ fn a_helper_that_is_not_one_expression_over_the_owner_links_nothing() -> Result<
             "jest.mock('../src/count');\nconst setUp = (n: number) => renderHook(() => useCount(n));",
             THROUGH_SET_UP,
         ),
+        // A method of an object is defined with the helper's name and the
+        // helper is never called.
+        (
+            SET_UP,
+            "test('counts', () => {\n  const kit = { setUp() { return 1; } };\n  expect(kit).toBeDefined();\n});",
+        ),
+        // The helper spells the hook's call in a string, a template, a
+        // pattern.
+        (
+            "const setUp = (n: number) => 'useCount(1)' + n;",
+            "test('counts', () => {\n  expect(setUp(1)).toBe('useCount(1)1');\n});",
+        ),
+        (
+            "const setUp = (n: number) => `useCount(${n})`;",
+            "test('counts', () => {\n  expect(setUp(1)).toBe('useCount(1)');\n});",
+        ),
+        (
+            "const setUp = (text: string) => /useCount(1)/.test(text);",
+            "test('counts', () => {\n  expect(setUp('a')).toBe(false);\n});",
+        ),
+        // Something inside the helper binds the hook's name.
+        (
+            "const setUp = (n: number) => ((useCount: typeof useOther) => useCount(n))(useOther);",
+            "test('counts', () => {\n  expect(setUp(1).count).toBe(1);\n});",
+        ),
+        (
+            "const setUp = (n: number) => [useOther].map((useCount) => useCount(n));",
+            "test('counts', () => {\n  expect(setUp(1).length).toBe(1);\n});",
+        ),
+        // A method or a member with the hook's name is not the hook.
+        (
+            "const setUp = (n: number) => ({ useCount() { return n; } }).useCount();",
+            "test('counts', () => {\n  expect(setUp(1)).toBe(1);\n});",
+        ),
+        // An `async` helper is not read.
+        (
+            "const setUp = async (n: number) => renderHook(() => useCount(n));",
+            "test('counts', async () => {\n  const { result } = await setUp(1);\n  expect(result.current.count).toBe(2);\n});",
+        ),
+        // The file spies: a spy may stand in for the hook.
+        (
+            "import * as other from '../src/other';\nconst setUp = (n: number) => renderHook(() => useCount(n));",
+            "test('counts', () => {\n  jest.spyOn(other, 'useOther').mockReturnValue({ count: 0, step: 1 });\n  const { result } = setUp(1);\n  expect(result.current.count).toBe(2);\n});",
+        ),
         // The name only appears in a string.
         (
             SET_UP,
@@ -315,5 +359,22 @@ fn a_helper_test_beside_another_heuristic_link_earns_no_credit() -> Result<(), S
         "{beside}"
     );
     assert!(related(&beside).contains(&"counts".to_string()), "{beside}");
+    Ok(())
+}
+
+/// A default import and a renamed import are the hook under another name; a
+/// namespace import is not read.
+#[test]
+fn the_helper_names_the_hook_by_its_import() -> Result<(), String> {
+    let renamed = finding(
+        "import { useCount as useIt } from '../src/count';\nconst setUp = (n: number) => renderHook(() => useIt(n));",
+        THROUGH_SET_UP,
+    )?;
+    assert_eq!(related(&renamed), ["counts"], "{renamed}");
+    let namespace = finding(
+        "import * as hooks from '../src/count';\nconst setUp = (n: number) => renderHook(() => hooks.useCount(n));",
+        THROUGH_SET_UP,
+    )?;
+    assert!(related(&namespace).is_empty(), "{namespace}");
     Ok(())
 }

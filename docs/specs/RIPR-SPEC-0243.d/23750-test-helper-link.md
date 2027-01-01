@@ -8,16 +8,19 @@ does not name the changed function is related to it as `test_helper_call` when
   which is not `async`;
 - the whole file uses the name `h` only as that declaration and as direct calls
   `h(..)` or `h<T>(..)`, so nothing rebinds, shadows, compares, passes on or replaces it;
-- the expression calls the changed function by the local name of an import of
-  its module (`useCounter(..)`), that import is not a namespace import, and no
-  parameter of the helper has that name;
-- the file does not mock the changed function's module; and
+- the expression holds a call whose callee is the bare local name of an import
+  of the changed function's module (`useCounter(..)`, read from the parsed
+  code, so a name in a string, a pattern, a type or a method definition is no
+  call), that import is not a namespace import, and nothing inside the helper
+  binds that name (a parameter, an inner parameter, a local);
+- the file does not mock the changed function's module and spells `spyOn`
+  nowhere; and
 - the test body calls `h(..)` outside strings and comments.
 
 `const setUp = (n) => renderHook(() => useCounter(n))` is the shape this reads.
 The helper is read from the parsed file, once per file, so a missing semicolon
 does not join it to the next statement. A helper with a block body, a `let`, a
-`function` declaration, a helper inside `describe`, one imported from another
+`function` declaration, an `async` helper, a helper inside `describe`, one imported from another
 file, a helper that names the function in a type or passes it on without
 calling it, and a helper that calls another function link nothing. A changed
 method of a class is not linked.
@@ -29,5 +32,6 @@ this way, the finding reads `static_unknown` with `transitive_reach_unresolved`,
 as the caller-reach rule (#21293) reads it, and its first missing line gives the
 number of such tests, their files (three at most, then a count) and the first
 test with its line. Beside a test that calls the function itself, the helper
-tests are not listed and that test keeps its reading. A call of the helper in an
-inner function the test never calls still links the test.
+tests are not listed and that test keeps its reading. The link says that the helper leads to the function, not that it
+runs: a call of the helper in an inner function the test never calls, and a
+call of the function in a callback the helper never runs, still link the test.

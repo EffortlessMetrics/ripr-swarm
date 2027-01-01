@@ -23276,7 +23276,7 @@ fn helper_link_missing(
         more => format!(" and {more} more file(s)"),
     };
     format!(
-        "No test calls `{}` directly, but {} test(s) in {}{more} run it through a helper of their own file{first}. ripr cannot tell whether those tests would notice this change.",
+        "No test calls `{}` directly, but {} test(s) in {}{more} call a helper of their own file that leads to it{first}. ripr cannot tell whether those tests would notice this change.",
         owner.name,
         candidates.len(),
         listed.join(", ")

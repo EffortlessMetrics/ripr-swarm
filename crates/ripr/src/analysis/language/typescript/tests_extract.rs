@@ -3242,10 +3242,33 @@ pub(super) fn after_type_arguments(rest: &str) -> Option<&str> {
 }
 
 /// Top-level `const h = (params) => expression;` helpers (#23750), each with
-/// the masked text of its parameters and of its expression. A helper counts
-/// only when the whole file uses its name as that declaration and as direct
-/// calls `h(`, so nothing rebinds, shadows, passes on or replaces it.
-fn expression_helpers(statements: &[Statement<'_>], code: &str) -> Vec<(String, String, String)> {
+/// the names its expression calls as bare identifiers. A name that the helper
+/// binds itself (a parameter, an inner parameter or local, a named function
+/// expression) is left out. A helper counts only when the whole file uses its
+/// name as that declaration and as direct calls `h(` or `h<T>(`, so nothing
+/// rebinds, shadows, passes on or replaces it.
+fn expression_helpers(statements: &[Statement<'_>], code: &str) -> Vec<(String, Vec<String>)> {
+    use oxc_ast_visit::{Visit, walk};
+
+    #[derive(Default)]
+    struct Names {
+        called: Vec<String>,
+        bound: Vec<String>,
+    }
+    impl<'a> Visit<'a> for Names {
+        fn visit_call_expression(&mut self, it: &oxc_ast::ast::CallExpression<'a>) {
+            if let Expression::Identifier(callee) = &it.callee
+                && !it.optional
+            {
+                self.called.push(callee.name.to_string());
+            }
+            walk::walk_call_expression(self, it);
+        }
+        fn visit_binding_identifier(&mut self, it: &oxc_ast::ast::BindingIdentifier<'a>) {
+            self.bound.push(it.name.to_string());
+        }
+    }
+
     if file_is_opaque(code) {
         return Vec::new();
     }
@@ -3271,31 +3294,62 @@ fn expression_helpers(statements: &[Statement<'_>], code: &str) -> Vec<(String, 
             if !arrow.expression || arrow.r#async || !arrow.body.directives.is_empty() {
                 return None;
             }
-            let [Statement::ExpressionStatement(body)] = arrow.body.statements.as_slice() else {
-                return None;
-            };
-            let text = |span: oxc_span::Span| {
-                code.get(span.start as usize..span.end as usize)
-                    .map(str::to_string)
-            };
             let name = id.name.to_string();
             let declared_at = id.span.start as usize;
             word_occurrences(code, &name)
-                .all(|at| {
-                    at == declared_at
-                        || is_direct_call(code, at, &name)
-                        || code
-                            .get(at + name.len()..)
-                            .and_then(after_type_arguments)
-                            .is_some_and(|rest| {
-                                rest.starts_with('(')
-                                    && !code[..at].trim_end().ends_with(['.', '#'])
-                            })
-                })
+                .all(|at| at == declared_at || is_helper_call(code, at, &name))
                 .then_some(())?;
-            Some((name, text(arrow.params.span)?, text(body.span)?))
+            let mut names = Names::default();
+            names.visit_arrow_function_expression(arrow);
+            let Names { mut called, bound } = names;
+            called.retain(|name| !bound.contains(name));
+            called.sort();
+            called.dedup();
+            (!called.is_empty()).then_some((name, called))
         })
         .collect()
+}
+
+/// Whether the occurrence of `name` at `at` is a call `name(..)` or
+/// `name<T>(..)`: no member, and no definition of a method or function of
+/// that name (`{ name() { .. } }`).
+pub(super) fn is_helper_call(code: &str, at: usize, name: &str) -> bool {
+    let Some(rest) = code.get(at + name.len()..) else {
+        return false;
+    };
+    let arguments = if rest.starts_with('(') {
+        rest
+    } else {
+        match after_type_arguments(rest) {
+            Some(rest) if rest.starts_with('(') => rest,
+            _ => return false,
+        }
+    };
+    if !is_direct_call(code, at, name) && rest.starts_with('(') {
+        return false;
+    }
+    let before = code[..at].trim_end();
+    if before.ends_with(['.', '#', '*']) || before.ends_with("function") {
+        return false;
+    }
+    // What follows the closing parenthesis: `{` opens a definition's body.
+    let mut depth = 0usize;
+    for (end, ch) in arguments.char_indices() {
+        match ch {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => {
+                depth = match depth.checked_sub(1) {
+                    Some(depth) => depth,
+                    None => return false,
+                };
+                if depth == 0 {
+                    return !arguments[end + 1..].trim_start().starts_with('{');
+                }
+            }
+            _ => {}
+        }
+    }
+    false
 }
 
 /// Literal specifiers of dynamic `import(`, `require(`, `requireActual(` and
