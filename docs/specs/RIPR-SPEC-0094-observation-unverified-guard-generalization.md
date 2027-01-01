@@ -1322,6 +1322,49 @@ Proof: `crates/ripr/tests/return_value_discarded_owner_value.rs` through
 `weakly_exposed`) and `fixtures/return_value_bound_shared_field_name_control`
 (must stay `exposed`).
 
+### A shared name on a call that may leave (#23808)
+
+The shared name can also be all that a call which never ran the changed line
+has in common with it. With `let Some(x) = a.checked_mul(3) else { return
+u64::MAX; };` above `x.saturating_add(u64::MAX)`, editing the early `return`
+left `assert_eq!(f(2), u64::MAX)` reading `exposed`, though it passes on both
+versions.
+
+Rule, for `ProbeFamily::ReturnValue` and `ProbeFamily::ErrorPath`: a token
+match confirms observation of a changed line only when one of these is shown.
+
+- Every call of the owner that returns has run the line: it sits in no `if`,
+  `else`, `match` arm, loop, closure, `async` block, nested `fn`, `let ...
+  else` block or right side of `&&` or `||`, under no attribute other than a
+  lint level, no `return`, `?`, `break`, `continue`, `let ... else` or macro
+  not known to fall through ends before it (no `?` on the line itself either),
+  and no listed macro name may be rebound (RIPR-SPEC-0159, line reach).
+- Otherwise the assertion's call of the owner, or of a wrapper on the helper
+  chain, is shown to run the line by the line-reach readings of RIPR-SPEC-0159
+  (#23587): literal arguments that decide every condition on the way, a pinned
+  literal no other exit returns, or a filled result past empty exits.
+
+The rule does not judge a method of a trait impl, whose calls are not read
+(`"5".parse::<Size>()`, `Size::from_str("5")`, `a + b`), nor a test that
+names no call of the owner or of a wrapper on the helper chain (one that calls
+it only through a renaming import or its own helper). Those keep the token
+reading, even when the call leaves before the line.
+
+A `super::`, `crate::` or `self::` spelling of a free owner is read like the
+bare call. A match that is not shown leaves the assertion's strength alone but
+no longer clears `observation_unverified`, so the finding reads
+`weakly_exposed` or `static_unknown` unless another confirmation applies. The
+owner pin and the other confirmations are unchanged.
+
+A test that names the call and does run the line is not credited when its arguments or the guard
+are not read, for example `a.count_ones() > 1` with an input that takes the
+guard, or a computed argument such as `f(u64::MAX)` into a `let ... else`.
+Arguments of a method owner's guard are not read either.
+
+Proof: `crates/ripr/tests/shared_name_exit_reach.rs` through `check_workspace`
+and the honesty-corpus fixture `fixtures/rust_shared_name_exit_reach` (must not
+read `exposed`).
+
 ### A setter's parameter named like its field (#21911)
 
 A changed line that writes a field of `self`

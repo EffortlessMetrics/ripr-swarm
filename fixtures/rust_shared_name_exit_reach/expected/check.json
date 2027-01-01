@@ -1,0 +1,277 @@
+{
+  "schema_version": "0.2",
+  "tool": "ripr",
+  "mode": "fast",
+  "root": "fixtures/rust_shared_name_exit_reach/input",
+  "summary": {"changed_rust_files":1,"probes":2,"findings":2,"exposed":0,"weakly_exposed":1,"reachable_unrevealed":0,"no_static_path":0,"infection_unknown":0,"propagation_unknown":0,"static_unknown":1,"changed_files_by_language":[{"language":"rust","files":1}]},
+  "analysis_outcome": {
+    "analysis_complete": true,
+    "outcome": {"schema_version":"0.1","kind":"complete_with_findings","identity":{"repository_identity":null,"root_identity":null,"config_identity":null,"base_revision":null,"input_identity":"sha256:7c0bdd05df940fe30813e2c9151da4002e1d758aa2e16dcd064df0813add6ba5","snapshot_identity":null,"git_candidate_subject":null},"counts":{"changed_file_count":1,"changed_line_count":4,"candidate_line_count":2,"probe_count":2,"finding_count":2},"limitations":[],"claim_boundary":"Static analysis outcome only; no correctness, test-adequacy, runtime-execution, or merge-readiness claim."}
+  },
+  "findings": [
+    {
+      "id": "probe:src_lib.rs:return_value:6f15a50a",
+      "classification": "static_unknown",
+      "severity": "note",
+      "confidence": 0.92,
+      "probe": {
+        "id": "probe:src_lib.rs:return_value:6f15a50a",
+        "family": "return_value",
+        "delta": "value",
+        "file": "./src/lib.rs",
+        "line": 3,
+        "expression": "return u64::MAX - 1"
+       },
+      "ripr": {
+        "reach": {"state":"yes","confidence":"medium","summary":"Related tests appear to reach scaled: scaled_saturates"},
+        "infect": {"state":"yes","confidence":"medium","summary":"Reachable tests can plausibly activate this changed behavior"},
+        "propagate": {"state":"yes","confidence":"high","summary":"Complete propagation witness reaches returned value: u64::MAX - 1"},
+        "observe": {"state":"yes","confidence":"medium","summary":"A related test observes a value or effect near the changed behavior"},
+        "discriminate": {"state":"weak","confidence":"medium","summary":"Discriminator unconfirmed: no assertion text references this probe's changed expression (observation_unverified)"}
+       },
+      "evidence_stages": [
+        {"stage":"reach","state":"yes","confidence":"medium"},
+        {"stage":"infect","state":"yes","confidence":"medium"},
+        {"stage":"propagate","state":"yes","confidence":"high"},
+        {"stage":"observe","state":"yes","confidence":"medium"},
+        {"stage":"discriminate","state":"weak","confidence":"medium"}
+      ],
+      "evidence_path": ["reach yes: Related tests appear to reach scaled: scaled_saturates", "infection yes: Reachable tests can plausibly activate this changed behavior", "propagation yes: Complete propagation witness reaches returned value: u64::MAX - 1", "observation yes: A related test observes a value or effect near the changed behavior", "discriminator weak: Discriminator unconfirmed: no assertion text references this probe's changed expression (observation_unverified)", "local flow reaches returned value: u64::MAX - 1 (line 3)", "related test src/lib.rs:24 scaled_saturates uses strong exact value oracle: assert_eq!(scaled(2), u64::MAX);", "related test src/lib.rs:29 clip_at_two uses strong exact value oracle: assert_eq!(clip(2), u64::MAX);", "source constant value u64::MAX at line 25", "source function argument value a = 2 at line 25", "source assertion argument value 2 at line 30", "source constant value u64::MAX at line 30"],
+      "flow_sinks": [
+        {"kind":"return_value","text":"u64::MAX - 1","line":3}
+      ],
+      "evidence": ["A related test observes a value or effect near the changed behavior", "Complete propagation witness reaches returned value: u64::MAX - 1", "Discriminator unconfirmed: no assertion text references this probe's changed expression (observation_unverified)", "Reachable tests can plausibly activate this changed behavior", "Related tests appear to reach scaled: scaled_saturates", "gap_withheld: weakly_exposed is not claimed; whether the exact value the related test pins passes through the changed code (rust_pinned_shape_unresolved)", "limitation_last_established_edge: related tests `scaled_saturates` (src/lib.rs:24)", "limitation_first_unresolved_edge: whether the exact value the related test pins passes through the changed code", "limitation_analyzer_route: analysis/classify/gap-admission", "limitation_non_claim: no missing test, no weak oracle, and no test adequacy is established"],
+      "missing": ["A related Rust test calls this code and pins its whole result with an exact `assert_eq!`, but the change sits in a closure the call runs, a statement acting on the returned value, or the `else` exit of a `let ... else`, and ripr does not follow the pinned value through that shape. ripr does not claim a gap; this is a named limitation, not a coverage claim."],
+      "assertion_texts": {
+        "25": "assert_eq!(scaled(2), u64::MAX);",
+        "30": "assert_eq!(clip(2), u64::MAX);"
+      },
+      "activation": {
+        "observed_values": [
+          {
+            "line": 25,
+            "value": "u64::MAX",
+            "context": "constant"
+          },
+          {
+            "line": 25,
+            "value": "a = 2",
+            "context": "function_argument"
+          },
+          {
+            "line": 30,
+            "value": "2",
+            "context": "assertion_argument"
+          },
+          {
+            "line": 30,
+            "value": "u64::MAX",
+            "context": "constant"
+          }
+        ],
+        "missing_discriminators": [
+        ]
+      },
+      "observed_values": [
+        {
+          "line": 25,
+          "value": "u64::MAX",
+          "context": "constant"
+        },
+        {
+          "line": 25,
+          "value": "a = 2",
+          "context": "function_argument"
+        },
+        {
+          "line": 30,
+          "value": "2",
+          "context": "assertion_argument"
+        },
+        {
+          "line": 30,
+          "value": "u64::MAX",
+          "context": "constant"
+        }
+      ],
+      "missing_discriminators": [
+      ],
+      "related_tests_total": 2,
+      "related_tests": [
+        {
+          "name": "scaled_saturates",
+          "file": "src/lib.rs",
+          "line": 24,
+          "oracle_strength": "strong",
+          "oracle_kind": "exact_value",
+          "oracle": "assert_eq!(scaled(2), u64::MAX);",
+          "relation_reason": "direct_owner_call",
+          "relation_confidence": "high",
+          "miss": "observation_unconfirmed",
+          "why": "ripr could not confirm that this assertion observes the changed behavior"
+        },
+        {
+          "name": "clip_at_two",
+          "file": "src/lib.rs",
+          "line": 29,
+          "oracle_strength": "strong",
+          "oracle_kind": "exact_value",
+          "oracle": "assert_eq!(clip(2), u64::MAX);",
+          "relation_reason": "same_test_file",
+          "relation_confidence": "medium",
+          "miss": "no_call_path",
+          "why": "no established call path to the changed code; linked by file location only"
+        }
+      ],
+      "stop_reasons": ["gap_evidence_unresolved"],
+      "oracle_kind": "unknown",
+      "oracle_strength": "none",
+      "recommended_next_step": "`scaled_saturates` (src/lib.rs:24) pins this code's whole result with an exact `assert_eq!`, but the changed code is the `else` exit of a `let ... else`, and ripr does not decide whether the pinned input takes it, so ripr does not report a gap. Check that the pinned input runs the changed code and that its expected value differs between the old and the new behavior; add a test only if either fails.",
+      "suggested_next_action": "`scaled_saturates` (src/lib.rs:24) pins this code's whole result with an exact `assert_eq!`, but the changed code is the `else` exit of a `let ... else`, and ripr does not decide whether the pinned input takes it, so ripr does not report a gap. Check that the pinned input runs the changed code and that its expected value differs between the old and the new behavior; add a test only if either fails.",
+      "language": "rust",
+      "static_limit_kind": "rust_pinned_shape_unresolved",
+      "static_limitation": {
+        "analyzer_route": "analysis/classify/gap-admission",
+        "first_unresolved_edge": "whether the exact value the related test pins passes through the changed code",
+        "kind": "rust_pinned_shape_unresolved",
+        "last_established_edge": "related tests `scaled_saturates` (src/lib.rs:24)",
+        "non_claim": "no missing test, no weak oracle, and no test adequacy is established"
+      },
+      "source_currentness": "candidate_current"
+    },
+    {
+      "id": "probe:src_lib.rs:return_value:f4dafacc",
+      "canonical_gap_id": "gap:rust:src/lib.rs:clipped:return_value:return_value:u64_max-1",
+      "canonical_gap_group_size": 1,
+      "canonical_gap": {
+        "id": "gap:rust:src/lib.rs:clipped:return_value:return_value:u64_max-1",
+        "language": "rust",
+        "file": "src/lib.rs",
+        "owner": "clipped",
+        "behavior_kind": "return_value",
+        "probe_kind": "return_value",
+        "normalized_discriminator": "u64_max-1"
+
+      },
+      "classification": "weakly_exposed",
+      "severity": "warning",
+      "confidence": 0.92,
+      "probe": {
+        "id": "probe:src_lib.rs:return_value:f4dafacc",
+        "family": "return_value",
+        "delta": "value",
+        "file": "./src/lib.rs",
+        "line": 10,
+        "expression": "return u64::MAX - 1"
+       },
+      "ripr": {
+        "reach": {"state":"yes","confidence":"medium","summary":"Related tests appear to reach clipped: clip_at_two"},
+        "infect": {"state":"yes","confidence":"medium","summary":"Reachable tests can plausibly activate this changed behavior"},
+        "propagate": {"state":"yes","confidence":"high","summary":"Complete propagation witness reaches returned value: u64::MAX - 1"},
+        "observe": {"state":"yes","confidence":"medium","summary":"A related test observes a value or effect near the changed behavior"},
+        "discriminate": {"state":"weak","confidence":"medium","summary":"Discriminator unconfirmed: no assertion text references this probe's changed expression (observation_unverified)"}
+       },
+      "evidence_stages": [
+        {"stage":"reach","state":"yes","confidence":"medium"},
+        {"stage":"infect","state":"yes","confidence":"medium"},
+        {"stage":"propagate","state":"yes","confidence":"high"},
+        {"stage":"observe","state":"yes","confidence":"medium"},
+        {"stage":"discriminate","state":"weak","confidence":"medium"}
+      ],
+      "evidence_path": ["reach yes: Related tests appear to reach clipped: clip_at_two", "infection yes: Reachable tests can plausibly activate this changed behavior", "propagation yes: Complete propagation witness reaches returned value: u64::MAX - 1", "observation yes: A related test observes a value or effect near the changed behavior", "discriminator weak: Discriminator unconfirmed: no assertion text references this probe's changed expression (observation_unverified)", "local flow reaches returned value: u64::MAX - 1 (line 10)", "related test src/lib.rs:29 clip_at_two uses strong exact value oracle: assert_eq!(clip(2), u64::MAX);", "related test src/lib.rs:24 scaled_saturates uses strong exact value oracle: assert_eq!(scaled(2), u64::MAX);", "source assertion argument value 2 at line 25", "source constant value u64::MAX at line 25", "source assertion argument value 2 at line 30", "source constant value u64::MAX at line 30"],
+      "flow_sinks": [
+        {"kind":"return_value","text":"u64::MAX - 1","line":10}
+      ],
+      "evidence": ["A related test observes a value or effect near the changed behavior", "Complete propagation witness reaches returned value: u64::MAX - 1", "Discriminator unconfirmed: no assertion text references this probe's changed expression (observation_unverified)", "Reachable tests can plausibly activate this changed behavior", "Related tests appear to reach clipped: clip_at_two"],
+      "missing": ["No strong discriminator was detected"],
+      "assertion_texts": {
+        "25": "assert_eq!(scaled(2), u64::MAX);",
+        "30": "assert_eq!(clip(2), u64::MAX);"
+      },
+      "activation": {
+        "observed_values": [
+          {
+            "line": 25,
+            "value": "2",
+            "context": "assertion_argument"
+          },
+          {
+            "line": 25,
+            "value": "u64::MAX",
+            "context": "constant"
+          },
+          {
+            "line": 30,
+            "value": "2",
+            "context": "assertion_argument"
+          },
+          {
+            "line": 30,
+            "value": "u64::MAX",
+            "context": "constant"
+          }
+        ],
+        "missing_discriminators": [
+        ]
+      },
+      "observed_values": [
+        {
+          "line": 25,
+          "value": "2",
+          "context": "assertion_argument"
+        },
+        {
+          "line": 25,
+          "value": "u64::MAX",
+          "context": "constant"
+        },
+        {
+          "line": 30,
+          "value": "2",
+          "context": "assertion_argument"
+        },
+        {
+          "line": 30,
+          "value": "u64::MAX",
+          "context": "constant"
+        }
+      ],
+      "missing_discriminators": [
+      ],
+      "related_tests_total": 2,
+      "related_tests": [
+        {
+          "name": "clip_at_two",
+          "file": "src/lib.rs",
+          "line": 29,
+          "oracle_strength": "strong",
+          "oracle_kind": "exact_value",
+          "oracle": "assert_eq!(clip(2), u64::MAX);",
+          "relation_reason": "helper_owner_call",
+          "relation_confidence": "high",
+          "miss": "observation_unconfirmed",
+          "why": "ripr could not confirm that this assertion observes the changed behavior"
+        },
+        {
+          "name": "scaled_saturates",
+          "file": "src/lib.rs",
+          "line": 24,
+          "oracle_strength": "strong",
+          "oracle_kind": "exact_value",
+          "oracle": "assert_eq!(scaled(2), u64::MAX);",
+          "relation_reason": "same_test_file",
+          "relation_confidence": "medium",
+          "miss": "no_call_path",
+          "why": "no established call path to the changed code; linked by file location only"
+        }
+      ],
+      "stop_reasons": [],
+      "oracle_kind": "unknown",
+      "oracle_strength": "none",
+      "recommended_next_step": "The related test `clip_at_two` already has an exact assertion; this does not establish observation of the returned value. Check whether the change can affect the returned value. If it can, add a separating input and assert the exact returned value. If it cannot, test the changed effect separately; another input cannot distinguish unchanged returns.",
+      "suggested_next_action": "The related test `clip_at_two` already has an exact assertion; this does not establish observation of the returned value. Check whether the change can affect the returned value. If it can, add a separating input and assert the exact returned value. If it cannot, test the changed effect separately; another input cannot distinguish unchanged returns.",
+      "language": "rust",
+      "source_currentness": "candidate_current"
+    }
+  ]
+}

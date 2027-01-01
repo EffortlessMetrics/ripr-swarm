@@ -1,0 +1,20 @@
+diff --git a/src/lib.rs b/src/lib.rs
+index 0000000..1111111 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -1,13 +1,13 @@
+ pub fn scaled(a: u64) -> u64 {
+     let Some(x) = a.checked_mul(3) else {
+-        return u64::MAX;
++        return u64::MAX - 1;
+     };
+     x.saturating_add(u64::MAX)
+ }
+ 
+ fn clipped(a: u64) -> u64 {
+     if a > 10 {
+-        return u64::MAX;
++        return u64::MAX - 1;
+     }
+     u64::MAX
+ }

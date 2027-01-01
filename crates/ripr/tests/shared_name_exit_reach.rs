@@ -279,6 +279,21 @@ pub fn f(a: u64) -> Option<u64> {
     Some(y + LIMIT)
 }
 ";
+    let parsed = "#[derive(Debug, PartialEq)]
+pub struct Size(pub u64);
+
+impl std::str::FromStr for Size {
+    type Err = String;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        if text.is_empty() {
+            return Err(String::new());
+        }
+        let n = text.parse::<u64>().map_err(|_| String::new())?;
+        Ok(Size(n))
+    }
+}
+";
     let edit = ("    return LIMIT;", "    return LIMIT - 1;");
     assert_cases(
         &[
@@ -289,6 +304,20 @@ pub fn f(a: u64) -> Option<u64> {
                 edit,
                 Form::Unit,
                 "assert_eq!(w(2), LIMIT);",
+            ),
+            (
+                "reached through a trait method",
+                parsed,
+                ("        Ok(Size(n))", "        Ok(Size(n + 1))"),
+                Form::Unit,
+                "assert_eq!(\"5\".parse::<Size>(), Ok(Size(5)));",
+            ),
+            (
+                "a trait method called by its type path",
+                parsed,
+                ("        Ok(Size(n))", "        Ok(Size(n + 1))"),
+                Form::Unit,
+                "use std::str::FromStr as _;\n        assert_eq!(Size::from_str(\"5\").unwrap(), Size(5));",
             ),
             (
                 "filled result",

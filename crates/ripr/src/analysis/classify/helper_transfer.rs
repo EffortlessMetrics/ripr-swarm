@@ -3998,7 +3998,8 @@ fn chain_entry_call_runs_line(
 /// #23808: whether a name `assertion_text` shares with the changed line may
 /// confirm that the assertion observes the line: every returning call of the
 /// owner runs it, or the assertion's call of the owner, or of a wrapper on the
-/// chain, is shown to run it ([`chain_entry_call_runs_line`]).
+/// chain, is shown to run it ([`chain_entry_call_runs_line`]). Trait methods,
+/// and a test that names neither the owner nor a wrapper, are not judged.
 pub(in crate::analysis) fn token_match_shows_line(
     owner: &FunctionSummary,
     line: usize,
@@ -4011,6 +4012,16 @@ pub(in crate::analysis) fn token_match_shows_line(
         return true;
     }
     let hops = chain.map_or(&[][..], |chain| chain.hops.as_slice());
+    // A trait method's calls are not read (`"5".parse::<Size>()`, `a + b`,
+    // `Size::from_str("5")`), and neither is a test that names no call of the
+    // owner or a wrapper: the match reads as before for both.
+    let called = super::reveal::called_names(&test.body);
+    let named = std::iter::once(&owner.name)
+        .chain(hops.iter().map(|hop| &hop.caller.name))
+        .any(|name| called.contains(name));
+    if !named || super::reach::is_trait_impl_method(owner) {
+        return true;
+    }
     (0..=hops.len()).any(|length| {
         let chain = HelperChain {
             hops: hops[..length].to_vec(),
