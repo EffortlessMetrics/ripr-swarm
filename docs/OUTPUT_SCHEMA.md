@@ -2108,8 +2108,10 @@ The same kind also carries the detail prefix `attribute_change_not_judged`
 `serde`, `error`, `arg`, `cfg` or a `derive` list entry) can change behavior,
 and ripr does not expand attributes. There is one limitation per changed file,
 with recovery `verify_separately`; the detail names the file and each attribute
-with its line (`removed, old line` for a removed one), and `affected_items`
-counts the attributes.
+with its line (`removed, old line` for a removed one). The detail lists as many
+attributes as fit and ends `and N more` for the rest; `affected_items` counts
+all. The check is not exhaustive: RIPR-SPEC-0147 lists the moves it does not
+see and the extra notices it gives.
 
 When an *unchanged* Rust test file is indexed by lexical fallback after the
 reference parser refuses it, and a classified owner consults that file for

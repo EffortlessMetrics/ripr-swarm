@@ -5947,8 +5947,7 @@ fn attribute_edit_limitation(
             };
             format!("`{}`{side} {}", attribute.name, attribute.line)
         })
-        .collect::<Vec<_>>()
-        .join(", ");
+        .collect::<Vec<_>>();
     let limitation = AnalysisLimitation::new(
         AnalysisLimitationKind::LanguageScopeUnsupported,
         AnalysisStage::ProbeGeneration,
@@ -5966,16 +5965,38 @@ fn attribute_edit_limitation(
             .with_path(&display)
             .unwrap_or(limitation)
             .with_affected_items(found.len() as u64)?
-            .with_detail(
-                format!(
+            .with_detail(bounded_entry_listing(
+                &format!(
                     "attribute_change_not_judged: changed attribute(s) in {display} can change \
-                     behavior and were not judged: {listed}"
-                )
-                .chars()
-                .take(crate::analysis_outcome::MAX_ANALYSIS_LIMITATION_DETAIL_CHARS)
-                .collect::<String>(),
-            )?,
+                     behavior and were not judged: "
+                ),
+                &listed,
+            ))?,
     ))
+}
+
+/// `head` and as many whole `entries` as a limitation detail holds, with the
+/// rest counted.
+fn bounded_entry_listing(head: &str, entries: &[String]) -> String {
+    let limit = crate::analysis_outcome::MAX_ANALYSIS_LIMITATION_DETAIL_CHARS;
+    let mut detail = head.to_string();
+    for (at, entry) in entries.iter().enumerate() {
+        let separator = if at == 0 { "" } else { ", " };
+        let after = entries.len() - at - 1;
+        let tail = if after == 0 {
+            0
+        } else {
+            format!(" and {after} more").len()
+        };
+        if detail.chars().count() + separator.len() + entry.chars().count() + tail > limit {
+            detail.push_str(&format!(" and {} more", entries.len() - at));
+            break;
+        }
+        detail.push_str(separator);
+        detail.push_str(entry);
+    }
+    // A very long path can leave no room at all.
+    detail.chars().take(limit).collect()
 }
 
 /// Why a changed Rust file seeded no probe and reads as test evidence

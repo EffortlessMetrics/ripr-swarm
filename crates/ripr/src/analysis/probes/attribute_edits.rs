@@ -175,7 +175,9 @@ pub(crate) fn unjudged_attribute_edits(
 /// Touched attributes of `side` that `other` has no counterpart for, each with
 /// its item path. Equal holders pair first. A holder the other side no longer
 /// has was itself edited, so its attribute then pairs by path alone with one
-/// from an edited holder there.
+/// from an edited holder there. An attribute whose own lines did not change
+/// counts when it moved: the other side has its holder, or has the attribute
+/// unpaired on a holder this side still has.
 fn surplus(
     side: &Side,
     other: &Side,
@@ -199,19 +201,47 @@ fn surplus(
             .collect::<BTreeMap<_, _>>()
     };
     let mut left = spare_of(&mine, &theirs);
+    let their_spare = spare_of(&theirs, &mine);
     // Unpaired attributes of edited holders on the other side, by path.
     let mut edited_holders = BTreeMap::<(&str, &str), usize>::new();
-    for (key, spare) in spare_of(&theirs, &mine) {
-        if spare > 0
+    for (key, spare) in &their_spare {
+        if *spare > 0
             && !side.holders.contains(&key.0)
             && let Some(occurrence) = other
                 .occurrences
                 .iter()
-                .find(|occurrence| occurrence.key == key && !occurrence.in_macro)
+                .find(|occurrence| occurrence.key == *key && !occurrence.in_macro)
         {
             *edited_holders
                 .entry((occurrence.key.0.0.as_str(), occurrence.key.1.as_str()))
                 .or_default() += spare;
+        }
+    }
+    // Test code on both sides, by the item an occurrence is in.
+    let stays_test = |occurrence: &Occurrence| {
+        occurrence.item.as_ref().is_some_and(|item| {
+            [side, other]
+                .iter()
+                .all(|of| of.items.get(&item.holder.0).is_none_or(|(_, gated)| *gated))
+        })
+    };
+    // By spelling, where the other side still has an attribute that left a
+    // holder: unpaired, on a holder both sides have. One outside test code
+    // is preferred.
+    let mut kept_elsewhere = BTreeMap::<&str, &Occurrence>::new();
+    for occurrence in &other.occurrences {
+        if !occurrence.in_macro
+            && their_spare
+                .get(&occurrence.key)
+                .is_some_and(|spare| *spare > 0)
+            && side.holders.contains(&occurrence.key.0)
+        {
+            let kept = kept_elsewhere
+                .entry(occurrence.key.1.as_str())
+                .or_insert(occurrence);
+            if stays_test(kept) {
+                *kept = occurrence;
+            }
         }
     }
     // Untouched attributes take their counterparts first: they are never
@@ -233,18 +263,34 @@ fn surplus(
             *spare -= 1;
             continue;
         }
-        let line = match occurrence.touch {
-            Some(Touch::Attribute(line)) => line,
-            // It moved only if the other side has this holder.
-            Some(Touch::Holder(line)) if other.holders.contains(&occurrence.key.0) => line,
-            _ => continue,
-        };
         let path = &occurrence.key.0.0;
-        if occurrence.test_gated && other.items.get(path).is_none_or(|(_, gated)| *gated) {
-            continue;
-        }
-        if wholly_changed_item(side, other, changed, occurrence) {
-            continue;
+        // It moved only if the other side has this holder, or kept the
+        // attribute on one this side still has.
+        let (line, moved_to) = match occurrence.touch {
+            Some(Touch::Attribute(line)) => (line, None),
+            Some(Touch::Holder(line)) if other.holders.contains(&occurrence.key.0) => (line, None),
+            Some(Touch::Holder(line)) => match kept_elsewhere.get(occurrence.key.1.as_str()) {
+                Some(kept) => (line, Some(*kept)),
+                None => continue,
+            },
+            None => continue,
+        };
+        match moved_to {
+            // The holder it is on may be new or gone, so what matters is
+            // whether the surviving one is test code on both sides.
+            Some(kept) => {
+                if occurrence.test_gated && stays_test(kept) {
+                    continue;
+                }
+            }
+            None => {
+                if occurrence.test_gated && other.items.get(path).is_none_or(|(_, gated)| *gated) {
+                    continue;
+                }
+                if wholly_changed_item(side, other, changed, occurrence) {
+                    continue;
+                }
+            }
         }
         *spare -= 1;
         out.push((
@@ -882,11 +928,6 @@ mod tests {
             .map(|at| format!("pub fn f{at}() -> u32 {{ {at} }}\n"))
             .collect::<String>();
         let old = format!("#[repr(C)]\npub struct S;\n{functions}");
-        let nodes = SourceFile::parse(&old, Edition::CURRENT)
-            .tree()
-            .syntax()
-            .descendants()
-            .count();
         let run = |new: &str, line: usize| {
             GATE_CHECKS.with(|checks| checks.set(0));
             let lines = BTreeSet::from([line]);
@@ -897,7 +938,8 @@ mod tests {
         assert_eq!(run(&body, 10), (0, 0));
         let (found, checks) = run(&old.replace("repr(C)", "repr(u8)"), 1);
         assert_eq!(found, 1);
-        // Both sides are read.
-        assert!(checks > 0 && checks <= 2 * nodes, "{checks} of {nodes}");
+        // On each side the walk reads the file and its 501 items, once each.
+        // Without the memo every item walks up to the file again.
+        assert_eq!(checks, 2 * 502);
     }
 }

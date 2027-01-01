@@ -381,6 +381,82 @@ fn an_attribute_moved_between_holders_with_one_path_is_not_judged() -> Result<()
 }
 
 #[test]
+fn an_unchanged_attribute_that_lands_on_another_holder_is_not_judged() -> Result<(), String> {
+    let helper = "pub fn p() {}\n#[cfg(test)]\nfn helper() -> u32 { 1 }\n";
+    let gated_use = "#[cfg(test)]\nuse std::fmt;\npub fn b() -> u32 { 1 }\n";
+    let modules = "#[cfg(feature = \"a\")]\nmod a;\nmod b;\n";
+    let unix = "#[cfg(unix)]\nmod a;\nmod b;\n";
+    let uses = "#[cfg(unix)]\nuse std::fmt;\npub use std::io;\n";
+    let cases = [
+        (
+            helper,
+            helper.replace("#[cfg(test)]\n", "#[cfg(test)]\nuse std::fmt;\n"),
+            "`cfg` line 2",
+        ),
+        (
+            gated_use,
+            gated_use.replace("use std::fmt;\n", ""),
+            "`cfg` removed, old line 1",
+        ),
+        (
+            modules,
+            modules.replace("mod a;\n", ""),
+            "`cfg` removed, old line 1",
+        ),
+        (
+            unix,
+            unix.replace("#[cfg(unix)]\n", "#[cfg(unix)]\nmod c;\n"),
+            "`cfg` line 1",
+        ),
+        (
+            uses,
+            uses.replace("#[cfg(unix)]\n", "#[cfg(unix)]\nuse std::env;\n"),
+            "`cfg` line 1",
+        ),
+    ];
+    for (before, after, expected) in cases {
+        assert_ne!(before, after);
+        let details = details_between(before, &after)?;
+        assert!(
+            details.len() == 1 && details[0].contains(expected),
+            "{after}: expected {expected}, got {details:?}"
+        );
+    }
+    // The same shapes inside a test module stay test-only edits.
+    let tests = "pub fn p() {}\n#[cfg(test)]\nmod tests {\n    #[ignore]\n    #[test]\n    \
+                 fn a() {}\n    #[test]\n    fn b() {}\n}\n";
+    let after = tests.replace("fn a() {}\n    #[test]\n    ", "");
+    assert_ne!(tests, after);
+    let details = details_between(tests, &after)?;
+    assert!(details.is_empty(), "{after}: {details:?}");
+    Ok(())
+}
+
+#[test]
+fn a_long_attribute_list_ends_on_an_entry_and_counts_the_rest() -> Result<(), String> {
+    let fields = (0..30)
+        .map(|at| format!("    #[serde(rename = \"a{at}\")]\n    pub f{at}: u32,\n"))
+        .collect::<String>();
+    let before = format!("pub struct S {{\n{fields}}}\n");
+    let details = details_between(&before, &before.replace("rename = \"a", "rename = \"b"))?;
+    let [detail] = details.as_slice() else {
+        return Err(format!("one limitation expected: {details:?}"));
+    };
+    assert!(detail.chars().count() <= 512, "{detail}");
+    let (listed, rest) = detail.rsplit_once(" and ").ok_or("no rest count")?;
+    let rest = rest
+        .strip_suffix(" more")
+        .and_then(|count| count.parse::<usize>().ok())
+        .ok_or_else(|| format!("no rest count: {detail}"))?;
+    assert_eq!(
+        listed.matches("`serde` line ").count() + rest,
+        30,
+        "{detail}"
+    );
+    Ok(())
+}
+
+#[test]
 fn editing_only_what_an_attribute_is_on_records_nothing() -> Result<(), String> {
     let one_line = "#[cfg(feature = \"a\")]\npub fn f() -> u32 { 1 }\n\
                     #[cfg(not(feature = \"a\"))]\npub fn f() -> u32 { 2 }\n";
@@ -397,6 +473,9 @@ fn editing_only_what_an_attribute_is_on_records_nothing() -> Result<(), String> 
         ),
         (ARMS, ARMS.replace("=> 2,", "=> 5,")),
         (FIELDS, FIELDS.replacen("pub a: u32", "pub a: u64", 1)),
+        // A renamed holder leaves its attribute nowhere else.
+        (ARMS, ARMS.replace("pub fn f(", "pub fn g(")),
+        (FIELDS, FIELDS.replacen("pub a: u32", "pub renamed: u32", 1)),
     ];
     for (before, after) in cases {
         assert_ne!(before, after);

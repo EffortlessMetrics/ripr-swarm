@@ -285,7 +285,8 @@ file in scope is test code" in place of the Rust-only wording.
 A changed Rust attribute that can change behavior seeds no probe and is not
 judged: the Rust adapter records one `language_scope_unsupported` limitation
 per file, with recovery `verify_separately` and detail
-`attribute_change_not_judged` naming each attribute and line, and the outcome
+`attribute_change_not_judged` naming each attribute and line (as many as fit;
+`affected_items` counts all), and the outcome
 is incomplete (#21700). No finding or credit is added. Only a closed set is
 read as no behavior: `doc`, the lint levels, `must_use`, `deprecated`,
 `inline`, `cold`, `non_exhaustive`, `automatically_derived`, the `rustfmt`,
@@ -294,9 +295,16 @@ crate-level `no_std`, `no_main`, `feature` and `recursion_limit`, and a
 `cfg_attr` that introduces only these, whatever its condition. Attributes are
 compared per holder: the item path, and for a statement, expression, match arm
 or items that share a path (`cfg` twins) also the holder's tokens, so a `cfg`
-moved between two such holders is recorded. A reordered `derive` list, a
-reformatted attribute, an item moved within its file or an edit of only what
-the attribute is on records nothing. An item the diff adds or removes whole, code that is
+moved between two such holders is recorded, and so is an unchanged attribute
+that falls onto another holder when the code around it is inserted or deleted.
+A reordered `derive` list, a reformatted attribute, an item moved within its
+file or an edit of only what the attribute is on records nothing. Known holes,
+which record nothing: a move between token-identical statements; an attributed
+holder deleted while a different one carrying the same attribute is added; and,
+inside a macro call's tokens, an unchanged attribute that falls onto another
+entry. Known extra notices: a body edit on the line of an attributed entry
+inside a macro call, and an edit of an attributed statement that an identical
+unattributed statement in the same item still matches. An item the diff adds or removes whole, code that is
 test code on both sides, `macro_rules!` bodies and verification-only lines
 keep their existing handling. Adding or removing the std `Clone` or `Copy`
 derive records nothing, unless the file imports either name from outside
