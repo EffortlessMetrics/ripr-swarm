@@ -2380,6 +2380,9 @@ impl PythonAdapter {
             unreadable_conftest,
             |file| workspace_read.sources.get(file).map(String::as_str),
         );
+        fixtures::withhold_on_request_under_usefixtures(&mut all_tests, |dir| {
+            collection_config::config_names_usefixtures(&options.root, dir)
+        });
         param_fixtures::apply_literal_param_fixtures(&mut all_tests);
         fixtures::taint_admission_by_conftest(
             &mut all_tests,

@@ -1423,6 +1423,33 @@ fn imported_modules_may_touch_fixture(
     false
 }
 
+/// Withdraws the on-request reading (#23798) from tests under a pytest
+/// inifile that spells `usefixtures`: the option runs a fixture for a test
+/// that never names it.
+pub(super) fn withhold_on_request_under_usefixtures(
+    tests: &mut [PythonTest],
+    mut names_usefixtures: impl FnMut(&Path) -> bool,
+) {
+    let mut by_dir: BTreeMap<PathBuf, bool> = BTreeMap::new();
+    for test in tests {
+        if !test.fixture_defs.iter().any(|def| def.isolated_on_request) {
+            continue;
+        }
+        let dir = test.file.parent().unwrap_or(Path::new("")).to_path_buf();
+        let named = *by_dir
+            .entry(dir.clone())
+            .or_insert_with(|| names_usefixtures(&dir));
+        if named {
+            for def in &mut test.fixture_defs {
+                if def.isolated_on_request {
+                    def.isolated_on_request = false;
+                    def.isolated = false;
+                }
+            }
+        }
+    }
+}
+
 /// Fixtures pytest itself provides. A workspace fixture of one of these
 /// names replaces it for every fixture that asks for it, pytest's own
 /// included (`tmp_path` asks for `tmp_path_factory`).

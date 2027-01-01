@@ -39,41 +39,41 @@ pub(in crate::analysis::language::python) fn python_fixture_message_text_gap(
         return None;
     }
     let edit = message_text_only_edit(line_text, old_line_text?, owner, owner_source?, line)?;
-    // A test that spells some of the old text, or a pattern that can match
-    // it, may be the one that checks it.
-    let fragments: Vec<&str> = edit
-        .old_texts
-        .iter()
-        .flat_map(|text| text.split(['{', '}', '%']))
-        .map(str::trim)
-        .filter(|fragment| fragment.chars().count() >= 4)
-        .collect();
-    // Text too short to look for is left to the other readings.
-    if fragments.is_empty() {
-        return None;
-    }
-    let old_message = edit.old_texts.concat();
+    // A test may be the one that checks the text when it spells a literal
+    // that holds the old text, or that one version contains and the other
+    // does not, or a pattern that reads the two versions differently.
+    let whole = |texts: &[(String, String)], old: bool| -> String {
+        texts
+            .iter()
+            .map(|(before, after)| if old { before.as_str() } else { after.as_str() })
+            .collect()
+    };
+    let (old_message, new_message) = (whole(&edit.texts, true), whole(&edit.texts, false));
+    let tells_apart = |literal: &str| {
+        !literal.is_empty()
+            && edit.texts.iter().any(|(before, after)| {
+                before.contains(literal) != after.contains(literal)
+                    || (before.trim().chars().count() >= 4 && literal.contains(before.trim()))
+            })
+    };
     let read = candidates().any(|candidate| {
         let test = candidate.test;
         test.assertions.iter().any(|assertion| {
             literal_message_pattern(&assertion.text).is_some_and(|pattern| {
-                pattern_reading(&pattern, &old_message) != PatternReading::MissesText
+                let (before, after) = (
+                    pattern_reading(&pattern, &old_message),
+                    pattern_reading(&pattern, &new_message),
+                );
+                before != after || before == PatternReading::Unknown
             })
-        }) || test.body_text.lines().any(|line| {
-            code_and_literals(line).is_none_or(|(_, literals)| {
-                literals.iter().any(|literal| {
-                    let literal = literal.trim();
-                    literal.chars().count() >= 4
-                        && fragments.iter().any(|fragment| {
-                            fragment.contains(literal) || literal.contains(fragment)
-                        })
-                })
-            }) && fragments.iter().any(|fragment| {
-                // A line the scanner does not read counts when it can hold
-                // the text at all.
-                code_and_literals(line).is_some() || line.contains(fragment)
+        }) || test
+            .body_text
+            .lines()
+            .any(|line| match code_and_literals(line) {
+                Some((_, literals)) => literals.iter().any(|literal| tells_apart(literal)),
+                // A line the scanner does not read may hold anything.
+                None => true,
             })
-        })
     });
     if read {
         return None;
@@ -89,11 +89,11 @@ pub(in crate::analysis::language::python) fn python_fixture_message_text_gap(
     })
 }
 
-/// A message-text edit: the statement kind and the old content of each
-/// string literal that changed.
+/// A message-text edit: the statement kind and the old and the new content of
+/// each string literal that changed.
 struct TextEdit {
     statement: &'static str,
-    old_texts: Vec<String>,
+    texts: Vec<(String, String)>,
 }
 
 /// An edit where the old and the new line differ only in the content of
@@ -218,9 +218,9 @@ fn message_text_only_edit(
     };
     Some(TextEdit {
         statement,
-        old_texts: changed
+        texts: changed
             .into_iter()
-            .map(|index| old_literals[index].clone())
+            .map(|index| (old_literals[index].clone(), new_literals[index].clone()))
             .collect(),
     })
 }

@@ -1217,6 +1217,25 @@ pub(super) fn config_file_names() -> Vec<&'static str> {
     CONFIG_FILES.iter().map(|(name, _)| *name).collect()
 }
 
+/// Whether a pytest inifile at or above `test_dir` spells `usefixtures`,
+/// the option that runs the named fixtures for every test (#23798). Every
+/// candidate file is read, whichever pytest would pick; an unreadable one
+/// names nothing.
+pub(super) fn config_names_usefixtures(root: &Path, test_dir: &Path) -> bool {
+    let mut dir = Some(test_dir);
+    while let Some(current) = dir {
+        for (name, _) in CONFIG_FILES {
+            if std::fs::read_to_string(root.join(current).join(name))
+                .is_ok_and(|text| text.contains("usefixtures"))
+            {
+                return true;
+            }
+        }
+        dir = current.parent();
+    }
+    false
+}
+
 /// `pytest.toml` / `.pytest.toml` / `pytest.ini` / `.pytest.ini` match by
 /// presence, including when empty.
 fn inifile_matches_by_presence(name: &str) -> bool {
