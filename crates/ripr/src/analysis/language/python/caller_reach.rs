@@ -116,6 +116,9 @@ struct Uses {
     reads: BTreeSet<(String, String)>,
     /// Attributes read on `self` or `cls`.
     own: BTreeSet<String>,
+    /// `getattr(self, name)` with a name worked out at run time: any
+    /// attribute of the object may be the one read (#23809).
+    own_by_text: bool,
     /// Of `attributes`, those called on something other than `self` or `cls`.
     others: BTreeSet<String>,
     /// Of `reads`, those that are called.
@@ -864,7 +867,8 @@ impl<'a> CallerReachIndex<'a> {
             };
             let mut runs = inherits && is_run_by_name(member) && !self.is_idle(file, defined);
             for (key, uses) in &defined.members {
-                if key != member && uses.own.contains(member) {
+                let by_text = uses.own_by_text && !is_dunder(member);
+                if key != member && (uses.own.contains(member) || by_text) {
                     runs |= is_run_by_name(key) && !self.never_runs(file, defined, key);
                     users.push(place_in(file, &defined.name, Some(key), true));
                 }
@@ -1861,6 +1865,19 @@ impl Uses {
                 Expr::Attribute(called) => {
                     loads.called.insert(called.range().end());
                 }
+                Expr::Name(lookup) if lookup.id.as_str() == "getattr" => {
+                    let on_own = matches!(call.args.first(), Some(Expr::Name(base))
+                        if matches!(base.id.as_str(), "self" | "cls"));
+                    match call.args.get(1) {
+                        Some(name) if on_own => match string_literal(name) {
+                            Some(name) => {
+                                self.own.insert(name);
+                            }
+                            None => self.own_by_text = true,
+                        },
+                        _ => {}
+                    }
+                }
                 Expr::Name(check) if matches!(check.id.as_str(), "isinstance" | "issubclass") => {
                     if let Some(types) = call.args.get(1) {
                         note_names(types, &mut loads.typed);
@@ -1947,6 +1964,7 @@ impl Uses {
         self.attributes.extend(other.attributes.iter().cloned());
         self.reads.extend(other.reads.iter().cloned());
         self.own.extend(other.own.iter().cloned());
+        self.own_by_text |= other.own_by_text;
         self.others.extend(other.others.iter().cloned());
         self.called.extend(other.called.iter().cloned());
         self.valued.extend(other.valued.iter().cloned());

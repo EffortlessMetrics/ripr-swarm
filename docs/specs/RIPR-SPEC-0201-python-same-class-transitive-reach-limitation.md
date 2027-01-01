@@ -321,6 +321,22 @@ Every changed function behind the same method gets the same answer, up to
 the bounds of one run: past them the finding stays as it was. A dunder
 method follows its class as before.
 
+### A method run through `getattr(self, name)` (#23809)
+
+`func = getattr(self, "_process_" + kind)` in a method names none of the
+methods it may run. The walk above reads such a lookup, on `self` or `cls`
+with a name that is not a string literal, as a possible use of every method of
+the class that is not a dunder, and of the methods those call. A string
+literal names the one method it spells. So a method run that way, and what it
+calls, reads as the method holding the lookup does: `static_unknown` with
+`python_transitive_reach_unresolved` where tested code leads to that method,
+and `no_static_path` where none does. The lookup counts where it stands in
+the method's own class or in a class that extends it; a lookup in a base class
+does not reach the methods a subclass adds, and one on another object
+(`getattr(other, name)`) reaches none. As above, no test is related and no
+credit follows.
+
+
 ### When not found
 
 Leave the finding exactly as the direct-call classifier produced it.
