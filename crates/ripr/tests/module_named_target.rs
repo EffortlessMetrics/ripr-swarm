@@ -451,3 +451,67 @@ fn a_target_directory_beside_a_source_tree_needs_no_manifest() -> Result<(), Str
     assert!(!listed.contains("target/debug"), "{listed}");
     Ok(())
 }
+
+/// Each marker Cargo writes names a manifest-less `target` as build output by
+/// itself; the same directory without one is read.
+#[test]
+fn each_cargo_marker_alone_names_a_build_directory() -> Result<(), String> {
+    let files = [("Cargo.toml", MANIFEST), ("src/lib.rs", RATE)];
+    let generated = "pub fn gen_only(n: u32) -> u32 { if n > 3 { 1 } else { 0 } }\n";
+    let copy = ("ci/target/package/x/src/lib.rs", generated);
+    for marker in [
+        "ci/target/CACHEDIR.TAG",
+        "ci/target/.rustc_info.json",
+        "ci/target/debug/.cargo-lock",
+        "ci/target/release/.cargo-lock",
+    ] {
+        let listed = repo_seams(&files, &[copy, (marker, "")])?;
+        assert!(listed.contains("src/lib.rs"), "{marker}: {listed}");
+        assert!(!listed.contains("gen_only"), "{marker}: {listed}");
+    }
+    let unmarked = repo_seams(&files, &[copy])?;
+    assert!(unmarked.contains("gen_only"), "{unmarked}");
+    Ok(())
+}
+
+/// The analyzed-file list of a whole-workspace run names a walked file below
+/// a directory named `target`; it is not withheld for the whole workspace
+/// because a path has that component.
+#[test]
+fn the_analyzed_file_list_names_files_below_a_source_target() -> Result<(), String> {
+    let custom_lib = format!("{MANIFEST}[lib]\npath = \"my_src/lib.rs\"\n");
+    for (files, walked) in [
+        (
+            vec![
+                ("Cargo.toml", custom_lib.as_str()),
+                ("my_src/lib.rs", "pub mod target;\n"),
+                ("my_src/target/mod.rs", RATE),
+            ],
+            "my_src/target/mod.rs",
+        ),
+        (
+            vec![
+                (
+                    "Cargo.toml",
+                    "[workspace]\nmembers = [\"crates/target/foo\"]\n",
+                ),
+                ("crates/target/foo/Cargo.toml", MANIFEST),
+                ("crates/target/foo/src/lib.rs", RATE),
+            ],
+            "crates/target/foo/src/lib.rs",
+        ),
+    ] {
+        let listed = repo_seams(&files, &[])?;
+        let report: serde_json::Value =
+            serde_json::from_str(&listed).map_err(|error| error.to_string())?;
+        let analyzed = &report["source_subject"]["corpus"]["analyzed_production_files"];
+        let names = analyzed
+            .as_array()
+            .ok_or_else(|| format!("{walked}: no analyzed-file list in {listed}"))?;
+        assert!(
+            names.iter().any(|name| name.as_str() == Some(walked)),
+            "{walked}: {analyzed}"
+        );
+    }
+    Ok(())
+}

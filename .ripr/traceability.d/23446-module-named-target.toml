@@ -14,6 +14,8 @@ tests = [
   "crates/ripr/tests/module_named_target.rs::a_target_directory_outside_the_usual_source_trees_is_analyzed",
   "crates/ripr/tests/module_named_target.rs::a_committed_packaged_copy_seeds_nothing",
   "crates/ripr/tests/module_named_target.rs::the_build_output_of_a_member_named_target_stays_unread",
+  "crates/ripr/tests/module_named_target.rs::each_cargo_marker_alone_names_a_build_directory",
+  "crates/ripr/tests/module_named_target.rs::the_analyzed_file_list_names_files_below_a_source_target",
 ]
 code = [
   "crates/ripr/src/analysis/workspace/discover.rs",

@@ -127,16 +127,18 @@ pub(crate) fn walk_enters(root: &Path, relative: &Path) -> bool {
 /// Whether any directory component of a repo-relative `/`-separated path is
 /// one the workspace walk never enters. The single owner of that rule, so a
 /// consumer deciding "would the producer have analyzed this file" cannot drift
-/// from `visit` (#9599). A `.rs` path follows [`is_source_target_dir`].
+/// from `visit` (#9599). A `target` component never decides a `.rs` path:
+/// the walk judges that name by position ([`walk_enters`]), which a path
+/// cannot show (a workspace member `crates/target/foo/src/lib.rs` and a
+/// packaged copy `target/package/foo/src/lib.rs` have the same shape). A
+/// consumer holding only the path joins it against the files the producer's
+/// walk listed (#23446).
 pub(crate) fn path_enters_ignored_dir(path: &str) -> bool {
     let mut components = path.split('/').collect::<Vec<_>>();
     components.pop();
     let rust = path.ends_with(".rs");
-    components.iter().enumerate().any(|(index, component)| {
-        DEFAULT_IGNORED_DIRS.contains(component)
-            && !(rust
-                && *component == "target"
-                && is_source_target_dir(&components[..index], components.get(index + 1).copied()))
+    components.iter().any(|component| {
+        DEFAULT_IGNORED_DIRS.contains(component) && !(rust && *component == "target")
     })
 }
 

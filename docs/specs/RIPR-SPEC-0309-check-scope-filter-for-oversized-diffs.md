@@ -126,7 +126,10 @@ still refused (#14307).
    package's tests are not read as build output and a packaged copy in a build
    directory is not read as production. An `editors/` or `xtask/` directory
    below a `src` is production source; `editors/` or a root `xtask/` elsewhere
-   keeps its role.
+   keeps its role. A whole-workspace run's analyzed-file list names the walked
+   files below a source `target` like any other; a reader of that list does
+   not judge the name from the path, and a path the list does not name is not
+   covered.
 
    Still skipped, as before: a module directory named `target` directly beside
    a `Cargo.toml` (`[lib] path = "lib.rs"` with `mod target;`), and one that
