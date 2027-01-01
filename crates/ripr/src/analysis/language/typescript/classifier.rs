@@ -23266,7 +23266,11 @@ fn helper_link_missing(
             candidate.test.line
         )
     });
-    let listed: Vec<String> = files.iter().take(3).map(|file| format!("`{file}`")).collect();
+    let listed: Vec<String> = files
+        .iter()
+        .take(3)
+        .map(|file| format!("`{file}`"))
+        .collect();
     let more = match files.len().saturating_sub(3) {
         0 => String::new(),
         more => format!(" and {more} more file(s)"),

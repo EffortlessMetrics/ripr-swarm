@@ -1,0 +1,219 @@
+//! #23750: a test that calls a one-expression helper of its own file
+//! (`const setUp = (n) => renderHook(() => useCount(n))`) is related to the
+//! owner the helper runs. The link names the test and lends no oracle credit:
+//! the finding stays unknown. Every helper shape that is not read keeps the
+//! reading it had.
+
+#![cfg(feature = "lang-typescript")]
+
+use serde_json::Value;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+struct Workspace(PathBuf);
+
+impl Drop for Workspace {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn write_file(root: &Path, relative: &str, contents: &str) -> Result<(), String> {
+    let path = root.join(relative);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|error| format!("mkdir {}: {error}", parent.display()))?;
+    }
+    fs::write(&path, contents).map_err(|error| format!("write {}: {error}", path.display()))
+}
+
+const IMPORTS: &str = "import { renderHook } from '@testing-library/react';\nimport { useCount } from '../src/count';\nimport { useOther } from '../src/other';\n";
+
+/// The one finding for `useCount`'s changed return under a test file holding
+/// `helpers` at the top level and `tests` below them.
+fn finding(helpers: &str, tests: &str) -> Result<Value, String> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let root = std::env::temp_dir().join(format!(
+        "ripr-ts-test-helper-link-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    fs::create_dir_all(&root).map_err(|error| format!("mkdir {}: {error}", root.display()))?;
+    let workspace = Workspace(root);
+    let root = &workspace.0;
+    write_file(root, "ripr.toml", "[languages]\nenabled = ['typescript']\n")?;
+    write_file(
+        root,
+        "package.json",
+        r#"{"devDependencies":{"jest":"*","@testing-library/react":"*"}}"#,
+    )?;
+    write_file(
+        root,
+        "src/count.ts",
+        "export function useCount(n: number) {\n  return { count: n + 2, step: 1 };\n}\n",
+    )?;
+    write_file(
+        root,
+        "src/other.ts",
+        "export function useOther(n: number) {\n  return { count: n, step: 1 };\n}\n",
+    )?;
+    write_file(
+        root,
+        "test/count.test.ts",
+        &format!("{IMPORTS}\n{helpers}\n\n{tests}\n"),
+    )?;
+    write_file(
+        root,
+        "change.diff",
+        "diff --git a/src/count.ts b/src/count.ts\n--- a/src/count.ts\n+++ b/src/count.ts\n@@ -1,3 +1,3 @@\n export function useCount(n: number) {\n-  return { count: n + 1, step: 1 };\n+  return { count: n + 2, step: 1 };\n }\n",
+    )?;
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_ripr"))
+        .current_dir(root)
+        .args(["check", "--quiet", "--format", "json", "--root"])
+        .arg(root)
+        .arg("--diff")
+        .arg(root.join("change.diff"))
+        .output()
+        .map_err(|error| format!("spawn ripr check: {error}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "ripr check exited {}:\nstdout:\n{}\nstderr:\n{}",
+            output.status,
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        ));
+    }
+    let report: Value =
+        serde_json::from_slice(&output.stdout).map_err(|error| error.to_string())?;
+    let findings = report["findings"]
+        .as_array()
+        .ok_or_else(|| format!("missing findings: {report}"))?;
+    assert_eq!(findings.len(), 1, "one changed owner: {report}");
+    let finding = findings.first().ok_or("missing finding")?.clone();
+    // Fixture construction: the changed line is the hook's return on line 2.
+    assert_eq!(finding["probe"]["file"], "src/count.ts", "{finding}");
+    assert_eq!(finding["probe"]["line"], 2, "{finding}");
+    Ok(finding)
+}
+
+/// Names of the related tests, in the order the finding lists them.
+fn related(finding: &Value) -> Vec<String> {
+    finding["related_tests"]
+        .as_array()
+        .map(|tests| {
+            tests
+                .iter()
+                .filter_map(|test| test["name"].as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+const SET_UP: &str = "const setUp = (n: number) => renderHook(() => useCount(n));";
+const THROUGH_SET_UP: &str = "test('counts', () => {\n  const { result } = setUp(1);\n  expect(result.current.count).toBe(2);\n});";
+
+#[test]
+fn a_test_that_calls_a_one_expression_helper_is_named_and_earns_no_credit() -> Result<(), String> {
+    for helper in [
+        SET_UP,
+        // Split over two lines, as a formatter leaves a long one.
+        "const setUp = (n: number) =>\n  renderHook(() => useCount(n));",
+        "const setUp = <T extends number>(n: T) => renderHook(() => useCount(n));",
+        // The helper calls the hook itself.
+        "const setUp = (n: number) => useCount(n);",
+    ] {
+        let finding = finding(helper, THROUGH_SET_UP)?;
+        assert_eq!(related(&finding), ["counts"], "{helper}: {finding}");
+        // The exact assertion sits behind the helper: no credit, no gap.
+        assert_eq!(finding["classification"], "static_unknown", "{helper}");
+        assert_eq!(
+            finding["stop_reasons"],
+            serde_json::json!(["transitive_reach_unresolved"]),
+            "{helper}: {finding}"
+        );
+        let missing = finding["missing"][0].as_str().unwrap_or_default();
+        assert!(
+            missing.contains(
+                "1 test(s) in `test/count.test.ts` run it through a helper of their own file"
+            ) && missing.contains("`counts` (test/count.test.ts:"),
+            "{helper}: {missing}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn every_test_that_calls_the_helper_is_linked_and_no_other() -> Result<(), String> {
+    let tests = format!(
+        "{THROUGH_SET_UP}\n\ntest('again', () => {{\n  expect(setUp(2).result.current.count).toBe(3);\n}});\n\ntest('elsewhere', () => {{\n  expect(useOther(1).count).toBe(1);\n}});"
+    );
+    let finding = finding(SET_UP, &tests)?;
+    let mut names = related(&finding);
+    names.sort();
+    assert_eq!(names, ["again", "counts"], "{finding}");
+    assert_eq!(finding["classification"], "static_unknown", "{finding}");
+    Ok(())
+}
+
+/// The reading without the link: no related test.
+#[test]
+fn a_helper_that_is_not_one_expression_over_the_owner_links_nothing() -> Result<(), String> {
+    for (helper, tests) in [
+        // A block body can do anything before it returns.
+        (
+            "const setUp = (n: number) => {\n  return renderHook(() => useCount(n));\n};",
+            THROUGH_SET_UP,
+        ),
+        // Declared twice: which one the test calls is not read.
+        (
+            "const setUp = (n: number) => renderHook(() => useCount(n));\nconst setUp = (n: number) => renderHook(() => useOther(n));",
+            THROUGH_SET_UP,
+        ),
+        // The helper runs another hook.
+        (
+            "const setUp = (n: number) => renderHook(() => useOther(n));",
+            THROUGH_SET_UP,
+        ),
+        // The test does not call the helper.
+        (
+            SET_UP,
+            "test('counts', () => {\n  const { result } = renderHook(() => useOther(1));\n  expect(result.current.count).toBe(1);\n});",
+        ),
+        // The test binds the name itself.
+        (
+            SET_UP,
+            "test('counts', () => {\n  const setUp = (n: number) => renderHook(() => useOther(n));\n  const { result } = setUp(1);\n  expect(result.current.count).toBe(1);\n});",
+        ),
+        // A member of another object has the helper's name.
+        (
+            SET_UP,
+            "test('counts', () => {\n  const kit = { setUp: (n: number) => renderHook(() => useOther(n)) };\n  const { result } = kit.setUp(1);\n  expect(result.current.count).toBe(1);\n});",
+        ),
+        // The name only appears in a string.
+        (
+            SET_UP,
+            "test('counts', () => {\n  const label = 'setUp(1)';\n  expect(useOther(1).count).toBe(1);\n});",
+        ),
+    ] {
+        let finding = finding(helper, tests)?;
+        assert!(related(&finding).is_empty(), "{helper}\n{tests}\n{finding}");
+        assert_ne!(finding["classification"], "exposed", "{helper}\n{tests}");
+    }
+    Ok(())
+}
+
+/// A test that calls the hook itself keeps its reading beside helper tests.
+#[test]
+fn a_direct_test_keeps_its_reading_beside_a_helper_test() -> Result<(), String> {
+    let direct = "test('direct', () => {\n  expect(useCount(1).count).toBe(2);\n});";
+    let alone = finding("", direct)?;
+    let beside = finding(SET_UP, &format!("{direct}\n\n{THROUGH_SET_UP}"))?;
+    assert_eq!(alone["classification"], "exposed", "{alone}");
+    assert_eq!(
+        beside["classification"], alone["classification"],
+        "{beside}"
+    );
+    assert_eq!(related(&beside), ["direct"], "{beside}");
+    Ok(())
+}

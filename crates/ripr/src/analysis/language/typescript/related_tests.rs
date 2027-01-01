@@ -8993,11 +8993,13 @@ fn test_helper_references_owner(
     alias_map: Option<&TsAliasMap>,
     workspace_root: Option<&Path>,
 ) -> bool {
+    // A name in a string or a comment is no call.
+    let body = super::classifier::ts_mask_literals_and_comments(&test.body_text);
     one_expression_helpers(test.masked_file_text.first().map_or("", String::as_str))
         .into_iter()
         .any(|(name, expression)| {
             !local_identifier_declared_in_test_body(&test.body_text, name)
-                && contains_bare_call(&test.body_text, name)
+                && contains_bare_call(&body, name)
                 && text_references_owner(test, expression, owner, alias_map, workspace_root)
         })
 }
