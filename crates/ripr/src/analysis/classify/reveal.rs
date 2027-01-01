@@ -320,6 +320,9 @@ pub(in crate::analysis) struct ReturnOracleAdmission<'a> {
     /// authority admits this copy self-comparison for the current probe.
     pub(in crate::analysis) self_copy_comparison_admitted:
         &'a dyn Fn(&TestSummary, &OracleFact) -> bool,
+    /// #21938: the error a changed `map_err` / `ok_or_else` closure builds,
+    /// when an assertion on another value can be told from it.
+    pub(in crate::analysis) closure_built_error: Option<&'a closure_built_error::ClosureBuiltError>,
 }
 
 #[cfg(test)]
@@ -399,6 +402,7 @@ fn reveal_evidence_closed_constant(
             captured_log_exact_membership_confirms: &|_, _| false,
             removed_exit_entered: &|_| false,
             self_copy_comparison_admitted: &|_, _| false,
+            closure_built_error: None,
         },
         None,
     );
@@ -474,6 +478,7 @@ fn reveal_evidence_with_exit(
             captured_log_exact_membership_confirms: &|_, _| false,
             removed_exit_entered: &|_| false,
             self_copy_comparison_admitted: &|_, _| false,
+            closure_built_error: None,
         },
         None,
     );
@@ -568,6 +573,7 @@ fn reveal_evidence_proximity_reach_pinning(
             captured_log_exact_membership_confirms: &|_, _| false,
             removed_exit_entered: &|_| false,
             self_copy_comparison_admitted: &|_, _| false,
+            closure_built_error: None,
             out_parameter_read: &|_, _| None,
         },
         None,
@@ -5180,6 +5186,7 @@ fn analyze_related_assertions(
         owner_shadowed: false,
         proximity_token_withheld: false,
         sibling_excluded: false,
+        pins_another_value: false,
         owner_pin_required,
         removed_variant_arm: removed_variant
             .as_deref()
@@ -5908,6 +5915,13 @@ fn analyze_related_assertions(
                             && standard_equality(test, assertion)
                     },
                 ),
+                pins_another_value: return_admission.closure_built_error.is_some_and(|built| {
+                    built.pins_another_value(
+                        test,
+                        &assertion.text,
+                        return_admission.callee_bodies,
+                    )
+                }),
                 resolve_expected_operand: Some(&|operand| {
                     (return_admission.expected_operand_value)(test, operand)
                 }),
@@ -7537,6 +7551,9 @@ struct RevealMatchContext<'a> {
     /// sibling exclusion on the owner call (`excludes_only_sibling_variant`
     /// under standard macro bindings), decided once per assertion.
     sibling_excluded: bool,
+    /// #21938: this assertion passes only on a value the changed closure
+    /// does not build.
+    pins_another_value: bool,
     /// Returned closures require an admitted application pin before any
     /// lexical fallback, even when numeric/type establishment refuses.
     /// #7063: the changed error construction carries a payload
@@ -7745,6 +7762,7 @@ fn called_paths(text: &str) -> Vec<(Option<String>, String)> {
     names
 }
 
+pub(in crate::analysis) mod closure_built_error;
 mod owner_call_inputs;
 pub(in crate::analysis) use owner_call_inputs::{LineReach, callee_for_function, line_reach};
 
@@ -8864,6 +8882,7 @@ fn assertion_matches_probe_detail_with_literals(
         owner_shadowed,
         proximity_token_withheld,
         sibling_excluded,
+        pins_another_value,
         owner_pin_required,
         removed_variant_arm: _,
         removed_variant_exit: _,
@@ -9122,6 +9141,11 @@ fn assertion_matches_probe_detail_with_literals(
             || producer_owned_result
             || owner_return_pinned
     };
+    // #21938: a pin of another value shares only the enum's name, or its
+    // type argument, with the error the changed closure builds.
+    if pins_another_value {
+        return (false, false);
+    }
     // PR #6786 review: an assertion of any other kind (an `exact_value`
     // `assert!(matches!(e, PayError::Limit))` inside a match arm) that names
     // the changed error's enum only through sibling variants shares just
@@ -9237,6 +9261,7 @@ fn owner_return_pin_holds(
     cross_package_defeats_owner: bool,
 ) -> bool {
     owner_pinned
+        && !context.pins_another_value
         && !import_defeats_owner
         && !cross_package_defeats_owner
         && context
@@ -9289,6 +9314,7 @@ fn assertion_matches_probe_detail(
             owner_shadowed: false,
             proximity_token_withheld: false,
             sibling_excluded: false,
+            pins_another_value: false,
             owner_pin_required: false,
             removed_variant_arm: None,
             removed_variant_exit: None,

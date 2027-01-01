@@ -433,6 +433,7 @@ pub(crate) use reveal::compares_value_with_its_own_copy;
 pub(in crate::analysis) use reveal::is_inline_expect_snapshot;
 pub(in crate::analysis) use reveal::unconditional_owner_insert_field;
 pub(in crate::analysis) use reveal::wrapper_error_seam_expression;
+pub(in crate::analysis) use reveal::closure_built_error::ClosureBuiltError;
 pub(in crate::analysis) use reveal::{
     ASSERTION_CONTEXT_UNESTABLISHED, ASSERTION_CONTEXT_UNESTABLISHED_DISCRIMINATE_SUMMARY,
     ASSERTIONS_NOT_OBSERVING_DISCRIMINATE_SUMMARY, FileUseStatements,

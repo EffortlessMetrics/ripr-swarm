@@ -3030,6 +3030,17 @@ impl ClassifiedProbeEvidence {
                     .collect()
             })
             .unwrap_or_default();
+        let closure_built_error = context
+            .owner_fn
+            .zip(context.owner_sole_change.as_deref())
+            .and_then(|(owner, old_line)| {
+                crate::analysis::classify::ClosureBuiltError::read(
+                    context.probe,
+                    owner,
+                    old_line,
+                    context.index,
+                )
+            });
         let reveal = reveal_outcome(
             context.probe,
             reveal_expression,
@@ -3662,6 +3673,7 @@ impl ClassifiedProbeEvidence {
                         context.index,
                     )
                 },
+                closure_built_error: closure_built_error.as_ref(),
                 self_copy_comparison_admitted: &|test, assertion| {
                     let Some(owner) = context.owner_fn else {
                         return false;
