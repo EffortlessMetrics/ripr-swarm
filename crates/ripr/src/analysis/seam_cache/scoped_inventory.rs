@@ -45,7 +45,8 @@ const RETAINED_ENTRIES: usize = 4;
 /// a miss on load and a skipped store.
 pub(crate) const MAX_ENTRY_BYTES: u64 = 256 * 1024 * 1024;
 
-/// The repo-wide seam-limit fact as the scoped inventory carries it.
+/// The seam-limit fact, judged on the scoped seams (#23758), as the scoped
+/// inventory carries it.
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub(crate) enum PersistedSeamLimit {
     /// The run was not asked for the fact (`repo_seam_limit == None`).

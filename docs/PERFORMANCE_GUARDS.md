@@ -14,7 +14,7 @@ one says nothing about workloads it does not measure (#12906).
 | Run time, large test file | `cli_smoke::large_test_file_work` | one changed line beside 300 and 600 Rust tests in one module, one worker | bytes of Rust text parsed, masked or walked for name scopes, from the `ripr_work_counts` trace line (#21393) | with the `ripr` test suite |
 | Run time, changed Python lines | `cli_smoke::python_changed_lines_work` | one Python file of 200 functions with 10 and with 40 changed lines, one worker | bytes of Python text parsed, lexed for strings or scanned whole, from the `ripr_work_counts` trace line (#20592) | with the `ripr` test suite |
 | Run time, agent loop | `cli_smoke::agent_loop_work_budget` | the five-gap Rust diff through check, warm check, `explain` and `context`; the repair-route fixture through `agent card`, `agent repair --phase before` and `ripr continue`; one worker | real Rust parses per step; classifier calls and indexed reads of each single-gap step against the whole check (#17612) | with the `ripr` test suite |
-| Run time, MCP refresh work | `mcp_refresh_work_budget` | one `ripr_refresh` after one edit, in a repository of 10,406 seams (inside the default-cut widen band), one worker | seams handed to evidence passes and to the compact path (`evidence_seams_evaluated`, `compact_evidence_seams_evaluated`) from the `ripr_work_counts` trace line (#18584) | with the `ripr` test suite |
+| Run time, MCP refresh work | `mcp_refresh_work_budget` | one `ripr_refresh` after one edit, in a repository of 10,406 seams (past the default seam limit), one worker | seams handed to evidence passes and to the compact path (`evidence_seams_evaluated`, `compact_evidence_seams_evaluated`) from the `ripr_work_counts` trace line (#18584) | with the `ripr` test suite |
 | Run time, Git processes and file reads | `cli_smoke::repo_growth_work` | one project per language (Rust, TypeScript, Python) at 4 and 24 source files, with 1 and 8 of them changed | Git processes started (`GIT_TRACE`), and on Linux the most times one source or test file is opened (inotify) (#21212) | with the `ripr` test suite |
 | Run time, growth | [Size scaling gate](SIZE_SCALING.md) | generated Rust, Python and TypeScript files at 1x, 2x, 4x | cost ratio per doubling | nightly `size-scaling.yml` |
 | Run time, this repository | [warm-ab](SIZE_SCALING.md#warm-check-ab-on-riprs-own-diffs-10639) | pinned diffs, baseline build against candidate build on one runner | candidate over baseline ratio | nightly `size-scaling.yml` |
@@ -273,12 +273,14 @@ It fails when `evidence_seams_evaluated` is under its floor (the counter
 stopped counting or the refresh stopped analyzing the edit), when the two
 counts together are over the ceiling (a repo-wide pass through either
 path), or when the line is
-missing, repeated or malformed. It also fails unless the same line shows the
-subject inside the band, from the producer: `repo_seam_cuts_lifted`, set where
-the seam-limit fact lifts the built-in default cut, must be at least 1 and
-`repo_seam_total_max` must be over the default limit. A change to seam
-counting, the default limit or the repair ceiling that moves the subject out
-of the band therefore fails instead of passing without exercising the path.
+missing, repeated or malformed. It also fails unless the same line shows, from
+the producer, that the seam limit was judged on the edit's own seams (#23758):
+`repo_seam_cuts_lifted` must be 0 and `repo_seam_total_max` must be at least 1
+and within the ceiling. The subject repository holds 10,406 seams, so a
+refresh whose seam-limit fact was judged on the repository again reports a
+total over the ceiling and fails. A separate walk that counted the
+repository's seams without recording a limit fact is not detected here; it
+adds no evidence work, and this guard does not measure time.
 
 | Subject | Count | Measured | Floor | Ceiling |
 | --- | --- | ---: | ---: | ---: |
@@ -286,19 +288,15 @@ of the band therefore fails instead of passing without exercising the path.
 | One edit, 10,406 seams | `compact_evidence_seams_evaluated` | 0 | none | 100 (both counts) |
 
 Measured on 2026-12-08 (Linux x86_64, dev profile, cold cache): 6 in every
-run, in about 2 s. Negative experiment, red: with the lifted-cut widening in
-`repo_seam_limit_from_index` disabled, so `repair_card::gather_seam_inventory`
-takes the `inventory_for_repair` rerun again, the count was 10,412 and the run
-took about 150 s (and the band premise also fails, since no cut is lifted).
+run, in about 2 s. Negative experiment at that time, red: with the refresh
+made to take the whole-repository `inventory_for_repair` rerun, the count was
+10,412 and the run took about 150 s. Since #23758 the refresh has no
+whole-repository seam walk at all; the guard stays to catch one coming back.
 
 Limits:
 
-- A rerun added only inside the `widen` arm of `repair_card.rs` (reached when
-  the cut is NOT lifted upstream) is not exercised by this subject: upstream
-  lifting returns no limit fact for it. An unconditional rerun, or one on the
-  no-index fallback, is caught.
 - Only the evidence passes and the compact path are counted. Time in indexing, parsing or any other
-  work is not, and repositories outside the widen band are not covered.
+  work is not.
 
 `cargo test -p ripr --test mcp_refresh_work_budget -- --nocapture` prints one
 `mcp-refresh-work-budget` line.

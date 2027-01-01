@@ -622,6 +622,15 @@ fn run_facade_repair_uncached(mut options: RepairFacadeOptions) -> Result<(), Co
             }
         }
     };
+    // #23777: the attempt phases still read the capped whole-repository
+    // inventory, so a start the scoped selection (#23758) admits in a
+    // repository the cap cuts would fail at the before phase or, after the
+    // caller's edit, at verify. Refuse before anything is written.
+    if let Some(refusal) = crate::app::task_first::capped_attempt_refusal(&options.root, &seam_id)
+        .map_err(CommandError::from)?
+    {
+        return Err(CommandError::from(refusal));
+    }
     // A repeated start (a retried or context-lost agent re-running the
     // printed command) resumes the attempt already awaiting its edit at
     // this HEAD instead of preparing a duplicate that would make

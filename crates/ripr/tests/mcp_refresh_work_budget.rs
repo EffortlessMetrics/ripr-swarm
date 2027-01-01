@@ -19,8 +19,8 @@
 //! path would evaluate about the repository's whole seam total. A counter that stopped
 //! counting falls under the floor. The same line's `repo_seam_cuts_lifted` and
 //! `repo_seam_total_max`, set by the producer's seam-limit fact, must show the
-//! default cut lifted for a total over the default limit, so the subject is
-//! shown to be in the band rather than assumed.
+//! limit judged on the edit's own seams (#23758): no lifted cut and a total
+//! within the ceiling, where a count of the repository would be 10,406.
 //!
 //! Measured 2026-12-08 on Linux x86_64 (dev profile, cold cache, one rayon
 //! thread), identical in every run: `evidence_seams_evaluated` is 6 (the
@@ -28,15 +28,14 @@
 //! `compact_evidence_seams_evaluated` is 0, for a repository of 10,406 seams;
 //! the process makes 82 Rust file parses. Floor 3, ceiling 100.
 //!
-//! With the lifted-cut widening in `repo_seam_limit_from_index` disabled, so
-//! the rerun fires again, the same test fails with evaluated equal to
-//! 10,412 (the whole
-//! repository, 150 s instead of 2 s). A deliberate cost raises the ceiling in the same
+//! With the pre-#17051 rerun restored, the same test failed with evaluated
+//! equal to 10,412 (the whole repository, 150 s instead of 2 s). Since #23758
+//! the refresh no longer counts the repository's seams at all. A deliberate cost raises the ceiling in the same
 //! change and says why. Run with `--nocapture` to print the
 //! `mcp-refresh-work-budget` line.
 //!
 //! Not covered: time inside one pass, other MCP tools, and repositories
-//! outside the widen band.
+//! whose change is itself past the seam limit.
 
 use serde_json::{Value, json};
 use std::io::{BufRead, Write};
@@ -67,9 +66,8 @@ const EXIT_TIMEOUT: Duration = Duration::from_secs(30);
 /// Generated one-comparison functions in `src/unrelated.rs` (two seams each,
 /// measured 10,406 seams in all).
 const BULK_FUNCTIONS: usize = 5_200;
-/// The built-in default seam limit. The band check reads the producer's own
-/// verdict (`repo_seam_cuts_lifted`); this only confirms the cut it lifted was
-/// the default one, so a raised default is noticed here.
+
+/// The built-in default seam limit, which the repository's seam total is over.
 const DEFAULT_SEAM_LIMIT: u64 = 10_000;
 
 /// Bounds on evaluated seams: `(floor, ceiling)`.
@@ -168,7 +166,7 @@ fn serve_refresh(root: &Path) -> TestResult<Served> {
         // A cold cache inside the fresh repository: an inherited, warm
         // RIPR_CACHE_DIR would skip the work being counted.
         .env(CACHE_ENV, &cache_dir)
-        // The default cut is what the widen band is defined against.
+        // The built-in default limit is the one the subject is measured under.
         .env_remove(SEAM_LIMIT_ENV)
         // An inherited receipt token would change the line's prefix.
         .env_remove(TOKEN_ENV)
@@ -318,13 +316,17 @@ fn counts_from_stderr(stderr: &str) -> Result<Counts, String> {
     })
 }
 
-/// The subject's premise, from the producer: the default cut was lifted for a
-/// total over the default limit, which is the band the old rerun fired in.
+/// The subject's premise, from the producer (#23758): the seam limit was
+/// judged on the seams the edit can bind, not on the repository. The
+/// repository holds more seams than the default limit (`BULK_FUNCTIONS`), so a
+/// limit fact judged on the repository again would report a total over that
+/// limit, and one that lifted a cut would report it. A walk that counts the
+/// repository without recording a limit fact is outside this check.
 fn subject_in_band(counts: &Counts) -> Result<(), String> {
-    if counts.cuts_lifted == 0 || counts.seam_total <= DEFAULT_SEAM_LIMIT {
+    if counts.cuts_lifted != 0 || counts.seam_total == 0 || counts.seam_total > BOUNDS.1 {
         return Err(format!(
-            "the subject is outside the lifted-cut band ({} lifted cuts, {} seams); the guard \
-             would pass without exercising the path the old rerun took",
+            "the seam limit was not judged on the edit's own seams ({} lifted cuts, a total of \
+             {} seams); the refresh counted the repository or judged no limit at all",
             counts.cuts_lifted, counts.seam_total
         ));
     }
@@ -374,15 +376,16 @@ fn refresh_after_one_edit_stays_inside_its_evidence_budget() -> TestResult {
 }
 
 #[test]
-fn band_premise_refuses_an_unlifted_or_small_subject() {
+fn band_premise_refuses_a_repository_count_or_a_lifted_cut() {
     let counts = |cuts_lifted, seam_total| Counts {
         evaluated: 6,
         compact_evaluated: 0,
         cuts_lifted,
         seam_total,
     };
-    assert_eq!(subject_in_band(&counts(1, 10_406)), Ok(()));
-    for (lifted, total) in [(0, 10_406), (1, DEFAULT_SEAM_LIMIT), (0, 0)] {
+    assert_eq!(subject_in_band(&counts(0, 6)), Ok(()));
+    assert_eq!(subject_in_band(&counts(0, BOUNDS.1)), Ok(()));
+    for (lifted, total) in [(0, 10_406), (1, 6), (0, BOUNDS.1 + 1), (0, 0)] {
         assert!(
             subject_in_band(&counts(lifted, total)).is_err(),
             "{lifted} lifted, {total} seams read as in band"
@@ -441,8 +444,8 @@ fn work_judge_fails_below_the_floor_and_over_the_ceiling() -> TestResult {
     let counts = |evaluated, compact_evaluated| Counts {
         evaluated,
         compact_evaluated,
-        cuts_lifted: 1,
-        seam_total: 10_406,
+        cuts_lifted: 0,
+        seam_total: 6,
     };
     assert_eq!(judge(&counts(floor, 0), BOUNDS), Ok(()));
     assert_eq!(judge(&counts(ceiling, 0), BOUNDS), Ok(()));

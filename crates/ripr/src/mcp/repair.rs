@@ -1131,7 +1131,7 @@ fn refusal_next(
         ),
         "seam_inventory_truncated" => (
             "change_policy",
-            "the seam inventory is truncated by the seam limit, so the shared gate refuses every item; widen the seam budget (`ripr repair` names the setting) and re-run ripr_refresh",
+            "the shared gate refuses every item because the seam inventory of the change is not complete; `ineligibility.detail` says why. When the change holds more seams than the seam limit, retry ripr_refresh with a nearer `base` so the change is smaller, or restart the MCP server with a larger RIPR_REPO_EXPOSURE_SEAM_LIMIT (0 removes the cap). When the limit value itself is invalid, restart the MCP server with a valid RIPR_REPO_EXPOSURE_SEAM_LIMIT. Otherwise run ripr_refresh again",
             Value::Null,
             Value::Null,
         ),
@@ -1397,6 +1397,24 @@ fn ready_cli_start(
             return Err(format!(
                 "(Cargo's build directory `{output}/` does not exist yet, so its ignore rule cannot be checked); add `/{output}/` to .gitignore if it is missing there, build the project once or create the directory, then call ripr_prepare_repair again"
             ));
+        }
+    }
+    // #23777: the repair attempt still builds its packet and snapshots from
+    // the capped whole-repository inventory, which the seam limit judged on
+    // the change (#23758) no longer stands for. A seam past the cap cannot
+    // start there, and the after phase refuses a cut snapshot, so the start
+    // is withheld for any seam of a repository the cap cuts. With no limit
+    // nothing is cut and the locator is not asked. An unreadable answer
+    // withholds the command too.
+    if !matches!(crate::analysis::repo_exposure_seam_limit(), Ok(None)) {
+        match crate::analysis::locate_seam_file_at_with_config(root, &producers.config, seam_id) {
+            Ok(Some(location)) if !location.inventory_truncated => {}
+            Ok(Some(_)) => {
+                return Err("(the CLI repair attempt reads a seam inventory capped at the seam limit, and this repository holds more seams than that, so it cannot start or verify this item); use the repair packet in this result, which needs no CLI start".to_string());
+            }
+            Ok(None) | Err(_) => {
+                return Err("(the seam could not be located in the repository now, so no CLI start is offered); run ripr_refresh, then ripr_prepare_repair again".to_string());
+            }
         }
     }
     let portable_root =

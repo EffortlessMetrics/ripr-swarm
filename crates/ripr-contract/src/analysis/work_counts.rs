@@ -137,10 +137,12 @@ pub fn record_compact_evidence_seam_evaluated() {
     bump(&COMPACT_EVIDENCE_SEAMS_EVALUATED);
 }
 
-/// A repository seam-limit fact counted `total` unique seams; `lifted` when
-/// the built-in default cut was lifted because the total sits within the
-/// repair ceiling (#17051). Lets a test prove its subject is in that band
-/// from the producer instead of from its own arithmetic.
+/// A seam-limit fact was judged on `total` seams; `lifted` when a built-in
+/// default cut was lifted by a rerun at the exact total (#17051; no producer
+/// does since #23758, which judges the limit on the seams that can bind a
+/// changed item, so `total` is that scope's count and the module note above
+/// describes the earlier repository-wide fact). Lets a test read what the
+/// limit was judged on from the producer instead of from its own arithmetic.
 pub fn record_repo_seam_limit_fact(total: usize, lifted: bool) {
     REPO_SEAM_TOTAL_MAX.fetch_max(u64::try_from(total).unwrap_or(u64::MAX), Ordering::Relaxed);
     if lifted {

@@ -68,7 +68,7 @@ pub(crate) const CODE_POLICY_OMITTED: &str = "policy_omitted";
 pub(crate) const CODE_WITNESS_UNAVAILABLE: &str = "witness_unavailable";
 pub(crate) const CODE_IDENTITY_UNNAMEABLE: &str = "identity_unnameable";
 pub(crate) const CODE_BUDGET_OVERFLOW: &str = "budget_overflow";
-/// Raised when the repo-wide seam inventory is truncated by the seam limit or
+/// Raised when the change's seam inventory (#23758) is truncated by the seam limit or
 /// its completeness cannot be established (#9231), mirroring `ripr agent
 /// card`'s own incomplete-inventory refusal.
 pub(crate) const CODE_INCOMPLETE_INVENTORY: &str = "incomplete_inventory";
@@ -90,7 +90,7 @@ pub(crate) struct SnapshotCardProducers {
     /// The candidate seams discovered during commit, used for most-specific
     /// span selection (#7179).
     pub(crate) candidate_seams: Vec<ClassifiedSeam>,
-    /// Whether the repo-wide seam inventory `ripr agent card` consults was
+    /// Whether the change's seam inventory (#23758) was
     /// complete when this snapshot committed (#9231). A card read refuses
     /// with `incomplete_inventory` unless it is `Complete`, exactly like the
     /// CLI, so a truncated or unverified inventory never reports a ready card.
@@ -162,8 +162,8 @@ fn inventory_changed_files(root: &Path, findings: &[Finding]) -> Vec<PathBuf> {
 pub(crate) struct SeamInventory {
     pub(crate) repository_head: String,
     pub(crate) candidate_seams: Vec<ClassifiedSeam>,
-    /// Whether the repo-wide inventory `ripr repair` consults is complete
-    /// (#9108); the diff-scoped `candidate_seams` carry no seam-limit fact.
+    /// Whether the diff-scoped inventory `candidate_seams` came from is
+    /// complete (#9108), judged on its own seams (#23758).
     pub(crate) completeness: super::repair_admission::InventoryCompleteness,
     /// The configuration the inventory ran under, carried to the card read.
     pub(crate) config: RiprConfig,
@@ -234,12 +234,10 @@ pub(crate) fn gather_seam_inventory(
     let mut consumed_sources = crate::analysis::consumed_source::ConsumedRustSources::default();
     let mut completeness = super::repair_admission::InventoryCompleteness::Complete;
     if !findings.is_empty() {
-        // The CLI resolves a repair item against the repo-wide inventory and
-        // errors when the seam limit truncated it. The diff-scoped inventory
-        // carries no such fact on its own, so it also derives the limit fact
-        // from the index it already built (a count-only seam walk, no
-        // repo-wide evidence or classification), keeping a small-diff refresh
-        // off a full-repo classification (#9108).
+        // The CLI refuses a repair when the seam limit cut the seams it
+        // selects from (#9108). Both judge that on the change's own seams
+        // (#23758), so the diff-scoped inventory reports the fact for the
+        // seams it would give evidence to and no repo-wide walk runs.
         let changed_files = inventory_changed_files(root, findings);
         let changed_owner_names = findings
             .iter()
@@ -253,33 +251,16 @@ pub(crate) fn gather_seam_inventory(
         )
         .map_err(|error| inventory_authority_attempt_failure(&error))?;
         completeness = match scoped.repo_seam_limit {
+            // #23758: the limit is judged on the seams that can bind a
+            // changed item, with the repair ceiling already applied, so the
+            // fact is final as the scoped run reports it.
             Some(limit) => {
-                // The scoped walk already lifts a default-cap cut within the
-                // repair ceiling when every Rust file was admitted
-                // (`repair_widens_cut`), so a cut that reaches here is the
-                // operator's explicit limit, past the ceiling, has declined
-                // Rust files, or comes from a scoped result stored before the
-                // walk lifted it. The last two still take one rerun at the
-                // exact total, judged the way `ripr repair` judges it (#1887);
-                // with declined files that rerun keeps the cut too.
-                let widen = matches!(
-                    &limit,
-                    Ok(Some(info)) if crate::app::task_first::repair_widened_cap(info).is_some()
-                );
-                if widen {
-                    super::repair_admission::InventoryCompleteness::from_inventory_limit(
-                        crate::app::task_first::inventory_for_repair(root, config)
-                            .map(|(_, limit_info)| limit_info),
-                    )
-                } else {
-                    super::repair_admission::InventoryCompleteness::from_inventory_limit(limit)
-                }
+                super::repair_admission::InventoryCompleteness::from_inventory_limit(limit)
             }
-            // No index was built (the no-impact fast path), so the limit fact
-            // is unknown: fall back to the repo-wide authority, fail closed.
+            // No index was built (the no-impact fast path), so no seam can
+            // bind: only an invalid limit leaves completeness unestablished.
             None => super::repair_admission::InventoryCompleteness::from_inventory_limit(
-                crate::app::task_first::inventory_for_repair(root, config)
-                    .map(|(_, limit_info)| limit_info),
+                crate::analysis::repo_exposure_seam_limit().map(|_| None),
             ),
         }
         .with_evidence_limitations(&scoped.evidence_limitations);

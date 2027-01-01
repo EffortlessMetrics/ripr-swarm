@@ -155,15 +155,17 @@ read-only and without execution authority (ADR 0022):
   test target), `seam_ambiguous`
   (several seams name the finding; the resolver never picks) or
   `seam_not_found` (no classified seam names it). Before any item is
-  resolved, the refresh also reads the truncation fact from the same repo-wide
-  seam inventory the CLI consults (`limit_info.analyzed < total`): when that
-  inventory is truncated by the seam limit, or cannot be established, the CLI
-  errors for every item, so the adapter refuses every item with
-  `seam_inventory_truncated` (#9108), ahead of every finding-level gate, and
-  the validator's per-seam verdicts are not consulted. The fact comes from a
-  count-only seam walk over the index the diff-scoped inventory already built
-  (no repo-wide evidence or classification); only the no-impact fast path,
-  which builds no index, falls back to the repo-wide authority. The verdict is projected
+  resolved, the refresh also reads the truncation fact
+  (`limit_info.analyzed < total`): when the seams the change can bind are
+  truncated by the seam limit, or the limit is invalid, the adapter refuses
+  every item
+  with `seam_inventory_truncated` (#9108), ahead of every finding-level gate,
+  and the validator's per-seam verdicts are not consulted. The limit is
+  judged on those seams alone (#23758): the diff-scoped inventory counts the
+  seams it would give evidence to, with the built-in default widened to the
+  repair ceiling when every Rust file was admitted, and the repository's
+  other seams do not count. The no-impact fast path builds no index and binds
+  no seam, so only an invalid limit leaves it unestablished. The verdict is projected
   before the snapshot identity is computed, so the list summary, the
   `ripr_get_gap` readiness block, `ripr_prepare_repair` and the snapshot
   identity carry one decision, and a finding-level refusal remains the first
@@ -210,8 +212,12 @@ read-only and without execution authority (ADR 0022):
   before-phase preconditions holds the start: the root is the Git top-level;
   check does not read the changed seam as having no test path; the seam's
   packet names a test file the edit can be confined to; no uncommitted tracked
-  file, including a staged change to the inline target, refuses it; and
-  Cargo's build directory exists and is Git-ignored. Otherwise the route is
+  file, including a staged change to the inline target, refuses it;
+  Cargo's build directory exists and is Git-ignored; and, when a seam limit
+  applies, the uncapped seam locator finds the seam in a repository that holds
+  no more seams than the limit (#23777: the CLI attempt still reads the
+  whole-repository inventory capped at the limit, so it could not start or
+  verify there, and `ripr repair` refuses that start itself). Otherwise the route is
   omitted and `command_route_limitation` names why and the next step (a long
   list of held files is named by its first five and a count). The
   projection cannot answer for the CLI's workflow locks, writability and

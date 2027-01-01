@@ -38,34 +38,39 @@ pub(crate) const SEAM_AMBIGUOUS: &str = "seam_ambiguous";
 /// Typed reason: no classified seam names the finding.
 pub(crate) const SEAM_NOT_FOUND: &str = "seam_not_found";
 
-/// Typed reason: the repo-wide seam inventory the CLI consults
-/// (`ripr repair <item>`) is truncated by the seam limit, or its completeness
-/// could not be established. The CLI errors before resolving any item in
-/// that state, so no item may be repair-ready (#9108).
+/// Typed reason: the seam inventory of the change (the seams that could
+/// bind a changed item, #23758) is truncated by the seam limit, or its
+/// completeness could not be established. No item may be repair-ready in
+/// that state (#9108). The CLI judges its own scope (the changed files for a
+/// bare start, the item's file for a named item), so the two can differ.
 pub(crate) const SEAM_INVENTORY_TRUNCATED: &str = "seam_inventory_truncated";
+
+/// What an MCP client can do about a truncated change (#23758). The cap is an
+/// environment variable of the server process, which no tool argument sets,
+/// so the first step is the one the client controls.
+pub(crate) const NARROW_THE_REFRESH: &str = "retry ripr_refresh with a nearer `base` so the change holds fewer seams; the cap is RIPR_REPO_EXPOSURE_SEAM_LIMIT in the environment the MCP server was started with (a larger count, or 0 to remove it)";
 /// #7357: a saved tracked-worktree snapshot carries no consumed-source
 /// commitment spanning its findings and the live seam inventory, so repair
 /// readiness is refused rather than claimed current.
 pub(crate) const SEAM_WORKTREE_SOURCE: &str = "worktree_source_not_committed";
 
-/// Whether the repo-wide seam inventory that `ripr repair` resolves against
-/// is complete. The MCP admission resolves over a diff-scoped inventory that
-/// carries no seam-limit fact, so the refresh gathers this separately from the
-/// same repo-wide inventory authority the CLI uses.
+/// Whether the change's seam inventory, which the MCP admission resolves
+/// over, is complete. The diff-scoped inventory carries the seam-limit fact
+/// judged on its own seams (#23758).
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub(crate) enum InventoryCompleteness {
-    /// Not truncated: the CLI would proceed to resolve the item.
+    /// Not truncated: admission proceeds to resolve the item.
     #[default]
     Complete,
     /// The seam limit truncated the inventory (`analyzed < total`).
     Truncated { analyzed: usize, total: usize },
-    /// The repo-wide inventory could not be consulted; the CLI would error,
-    /// so completeness is not established and admission fails closed.
+    /// The limit fact could not be established (an invalid limit, or no
+    /// fact); admission fails closed.
     Unverified(String),
 }
 
 impl InventoryCompleteness {
-    /// Interpret the repo-wide inventory authority's result exactly as
+    /// Interpret the scoped inventory's limit fact exactly as
     /// `resolve_repair_subject_outcome` does: an error or a `limit_info`
     /// with `analyzed < total` is a refusal condition.
     pub(crate) fn from_inventory_limit(
@@ -110,11 +115,10 @@ impl InventoryCompleteness {
         match self {
             Self::Complete => None,
             Self::Truncated { analyzed, total } => Some(format!(
-                "the shared repair gate (`ripr repair`) refuses every item while the seam inventory is truncated ({analyzed} of {total} seams); {}",
-                crate::app::task_first::WIDEN_SEAM_BUDGET
+                "the shared repair gate (`ripr repair`) refuses every item while the change's seam inventory is truncated ({analyzed} of {total} seams that could bind a changed item); {NARROW_THE_REFRESH}"
             )),
             Self::Unverified(error) => Some(format!(
-                "the shared repair gate (`ripr repair`) needs the complete repo-wide seam inventory and it could not be established: {error}"
+                "the shared repair gate (`ripr repair`) needs the complete seam inventory of the change and it could not be established: {error}; next step: if that names RIPR_REPO_EXPOSURE_SEAM_LIMIT, restart the MCP server with a valid value in its environment (no tool argument sets it), otherwise run ripr_refresh again"
             )),
         }
     }

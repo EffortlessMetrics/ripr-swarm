@@ -1021,8 +1021,11 @@ carries no route. The route is omitted, and `command_route_limitation` says why,
 when the gap id does not resolve to the packet's one repair seam, `HEAD` or the
 base no longer names the analyzed commit, the root is below the Git top-level,
 the changed seam has no test path or no test file to confine the edit to, an
-uncommitted tracked file would make the before phase refuse the start, or
-Cargo's `target/` directory is missing or not Git-ignored. The CLI still
+uncommitted tracked file would make the before phase refuse the start,
+Cargo's `target/` directory is missing or not Git-ignored, the repository
+holds more seams than the seam limit (the CLI attempt still reads an inventory
+capped at that limit and cannot verify there, #23777; the packet itself stays
+usable), or the seam can no longer be located in the repository. The CLI still
 rechecks the live workspace when it starts and can refuse for reasons the
 server does not read, such as another repair phase holding its lock or an
 unwritable `target/ripr`. A
@@ -1074,10 +1077,12 @@ the shared seam-level repair gate behind `ripr repair` contributes are
 `seam_already_gripped` (the seam's existing tests already check it),
 `seam_gate_refused` (route not ready, cross-language limits, policy
 omission or an uncommitted inline test target), `seam_ambiguous` (several seams name the item), `seam_not_found`
-(no classified seam names it) and `seam_inventory_truncated` (the repo-wide
-seam inventory is truncated by the seam limit, or its completeness could not
-be established, so `ripr repair` refuses every item; widen the budget with
-`RIPR_REPO_EXPOSURE_SEAM_LIMIT`).
+(no classified seam names it) and `seam_inventory_truncated` (the change's
+own seams, the ones that can bind a changed item, are past the seam limit, or
+the limit is invalid, so `ripr repair` refuses every item; retry
+`ripr_refresh` with a nearer `base`, or restart the server with a larger
+`RIPR_REPO_EXPOSURE_SEAM_LIMIT`). The size of the rest of the repository does
+not count: a small change in a repository of any size is complete (#23758).
 `worktree_source_not_committed` covers a snapshot of either source whose
 findings and seam inventory were not shown to read the same Rust bytes, such as
 a committed refresh over an untracked Rust file: `ineligibility.detail` names
@@ -1309,7 +1314,7 @@ durable manifest that fails canonical validation; `seam_not_found`,
 `identity_unnameable`, `budget_overflow`, and `incomplete_inventory` are
 reachable on the repair-card read (an item no seam owner-discriminated binds,
 an unnameable portable workspace identity, a card over its detail budget, a
-truncated or unverified repo-wide seam inventory). The card uses the CLI-pinned
+truncated or unverified seam inventory of the change). The card uses the CLI-pinned
 `incomplete_inventory` code, while the list/get/prepare readiness fields keep
 `seam_inventory_truncated`. `policy_omitted` is reachable on the same read
 (#10718): the card applies the repository's agent policy to the seam's class
@@ -1439,7 +1444,7 @@ only it is the mapping, not an observed `resources/read` response.
 | `superseded` | `-32603` | retryable after refresh | the transaction's snapshot is no longer current; after a test edit read the gap (`ripr_get_gap`), re-prepare only to start another repair |
 | `result_too_large` | `-32603` | bound; narrow the request where a narrower read exists | pageable lists: page or filter. Single-item resources and status/repair documents can have no narrower MCP read; follow `error.data.recovery`, which is authoritative. Retrying unchanged cannot succeed |
 | `budget_overflow` | `-32603` | bound; narrow the request | the card exceeds its detail budget; use `ripr agent card` |
-| `incomplete_inventory` | `-32603` | state; not retryable as-is | the repo-wide seam inventory is truncated or unverified |
+| `incomplete_inventory` | `-32603` | state; not retryable as-is | the change's seam inventory is truncated or unverified |
 | `seam_not_found` | `-32603` | state; not an id miss | no owner-discriminated seam binds the item |
 | `id_ambiguous` | `-32603` | state; change the id form | the raw id resolves two ways; use the canonical id |
 | `identity_unnameable` | `-32603` | state; not retryable as-is | no portable workspace identity can be named |
