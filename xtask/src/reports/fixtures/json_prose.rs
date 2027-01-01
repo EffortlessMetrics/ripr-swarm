@@ -1,7 +1,7 @@
 //! `check.json` prose migrations (#20800).
 //!
 //! `check.json` is a contract, so no wording migration touches it as text.
-//! Four of its fields hold sentences written for a reader, and a rewording of
+//! Six of its fields hold sentences written for a reader, and a rewording of
 //! those sentences used to hold every queued fixture PR behind a cut-off. This
 //! module accepts an old golden only when it differs from the output in
 //!
@@ -38,6 +38,12 @@ const GUARD_FIELDS: &[&str] = &[
     "findings[].ripr.discriminate.summary",
 ];
 
+/// The two fields that print a finding's next step.
+const NEXT_STEP_FIELDS: &[&str] = &[
+    "findings[].recommended_next_step",
+    "findings[].suggested_next_action",
+];
+
 pub(super) const JSON_PROSE: &[JsonProseMigration] = &[
     JsonProseMigration {
         issue: 19729,
@@ -72,6 +78,13 @@ pub(super) const JSON_PROSE: &[JsonProseMigration] = &[
         fields: GUARD_FIELDS,
         old: super::wording_migrations::GUARD_THROW_OLD,
         new: super::wording_migrations::GUARD_THROW_NEW,
+        whole: false,
+    },
+    JsonProseMigration {
+        issue: 20835,
+        fields: NEXT_STEP_FIELDS,
+        old: super::wording_migrations::PACKET_START_OLD,
+        new: super::wording_migrations::PACKET_START_NEW,
         whole: false,
     },
 ];

@@ -27,7 +27,6 @@ Change type
   family: predicate
   delta:  control (changes which code path runs)
   owner:  typescript:src/load.ts::load
-  gap id (for scripts): gap:typescript:typescript_preview:313dfff9
 
 Language
   language: typescript
@@ -76,7 +75,7 @@ TypeScript preview card (advisory)
   repair action: add a focused assertion for the missing check `n == 50` in the related test, shaped like `expect(await load(50)).toBe(expected)`
   limits:
     - Syntax-first TypeScript/JavaScript preview evidence only.
-    - No tsc, tsserver, package graph, test runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.
+    - No tsc, tsserver, package graph, Jest/Vitest runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.
     - This card is an advisory summary; the complete repair packet is projected separately and is also advisory.
 
 TypeScript repair packet (advisory)
@@ -97,7 +96,7 @@ TypeScript repair packet (advisory)
   authority: preview_advisory_only
 
 Next step
-  TypeScript preview advisory: add or strengthen a focused assertion for the missing check `n == 50`; the repair packet is complete (advisory: `ripr context --at <finding-id>` prints it; when `ripr check` prints a `ripr agent repair` start, that start runs it; `ripr repair` covers Rust files only)
+  TypeScript preview advisory: add or strengthen a focused assertion for the missing check `n == 50`; the repair packet is complete (advisory: `ripr context --at <finding-id>` prints it; `ripr repair` covers Rust files only)
 Drill in:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/typescript_vitest_unawaited_async_owner/input --diff <cwd>/fixtures/typescript_vitest_unawaited_async_owner/diff.patch --mode fast probe:src_load.ts:typescript_preview:313dfff9

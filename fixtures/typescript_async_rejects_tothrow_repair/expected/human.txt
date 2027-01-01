@@ -3,12 +3,12 @@ mode: fast
 root: fixtures/typescript_async_rejects_tothrow_repair/input
 config: <cwd>/fixtures/typescript_async_rejects_tothrow_repair/input/ripr.toml
 
-Summary: 2 changed behaviors checked: 2 partly noticed
+Summary: 2 changed behaviors checked: 0 appear noticed by tests, 2 partly noticed, 0 reached but not noticed, 0 no test path. 2 found, 0 suppressed by your settings
 
 Changed file(s) by language: typescript = 1
 
 Analysis outcome: findings below (analysis complete)
-  Counts: 1 changed file, 4 changed lines
+  Counts: 1 changed file(s), 4 changed line(s), 2 candidate line(s), 2 changed behavior(s) checked, 2 finding(s)
   Evidence terms:
     Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
       propagation = changed effect reaches output; observation = related test/assertion evidence;
@@ -31,7 +31,6 @@ Start here:
   Static exposure: weak (severity: warning, confidence 0.40)
   Why capped: preview adapter: infection/propagation not modeled (TypeScript); syntax-first, no type or import resolution; related tests hold no exact-value oracle (weak or smoke assertion). Preview score, not on the same scale as Rust confidence.
   Why weak: a related test reaches this change but does not observe the exact changed value
-  Gap ID (for scripts): gap:typescript:typescript_preview:f8f19af6
   Changed behavior: throw new TypeError("negative input");
   Missing check (1 of 2): Related test reaches `parseAsync` with broad error evidence; keep it weak
     until TypeScript preview can establish the thrown or rejected payload and emit a bounded
@@ -41,8 +40,7 @@ Start here:
     `throws TypeError matching "negative input"`; add an exact payload to `toThrow` (string, object,
     or class reference) and no actionable repair packet is emitted until verify, receipt, and
     edit-boundary fields are available; the repair packet is complete (advisory: `ripr context --at
-    <finding-id>` prints it; when `ripr check` prints a `ripr agent repair` start, that start runs
-    it; `ripr repair` covers Rust files only)
+    <finding-id>` prints it; `ripr repair` covers Rust files only)
   Evidence: reach yes · infection unknown · propagation unknown · observation weak · assertion weak
     - reach yes: 1 related test(s) found for owner `parseAsync`
     - infection unknown: TypeScript preview adapter does not yet model infection
@@ -56,10 +54,10 @@ Next: drill into the top finding:
 
 Hidden:
   1 lower-priority finding(s) omitted from default human output (TypeScript preview: 1).
-    - src/parser.ts:10 (weak)
-  For the reason behind a row: run the `explain` command above with FILE:LINE in place of the finding id
+    - src/parser.ts:10 (weak); kind: error_path; reason: Related test reaches `parseSync` with broad error evidence; keep it weak until TypeScript preview can establish the thrown or rejected payload and emit a bounded error-path repair…
   Hidden classes:
     weak = linked to a test, with only weak evidence of a check
-  More: rerun with --format human-full (full evidence) or --format json (machine data)
+  Full evidence: rerun with --format human-full
+  Machine data: rerun with --format json
 
 Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.

@@ -144,10 +144,35 @@ fn a_key_with_a_listed_text_or_a_broken_document_never_matches() {
     assert!(!matches_with(unnamed, list, &list.replace("OLD", "NEW")));
 }
 
+/// #20835: an old complete-packet note is accepted in the two next-step
+/// fields only, and only when the rest of the sentence is unchanged.
+#[test]
+fn the_packet_start_note_migrates_in_the_next_step_fields_only() {
+    use super::super::wording_migrations::{PACKET_START_NEW, PACKET_START_OLD};
+    let finding = |field: &str, note: &str| {
+        format!(
+            r#"{{"findings":[{{"id":"a","{field}":"Add a check; the repair packet is complete (advisory: `ripr context --at <finding-id>` {note}."}}]}}"#
+        )
+    };
+    for field in ["recommended_next_step", "suggested_next_action"] {
+        let old = finding(field, PACKET_START_OLD);
+        assert!(matches(&old, &finding(field, PACKET_START_NEW)));
+        // Output that keeps the old note (a Perl finding) matches as written.
+        assert!(matches(&old, &old));
+        // A reworded head beside the listed note is still drift.
+        let other_head = finding(field, PACKET_START_NEW).replace("Add a check", "Add a test");
+        assert!(!matches(&old, &other_head));
+    }
+    let elsewhere = finding("summary", PACKET_START_OLD);
+    assert!(!matches(&elsewhere, &finding("summary", PACKET_START_NEW)));
+}
+
 /// The list names prose fields only, and no entry could rewrite a token.
 #[test]
 fn the_active_list_is_narrow() {
-    const ALLOWED: [&str; 4] = [
+    const ALLOWED: [&str; 6] = [
+        "findings[].recommended_next_step",
+        "findings[].suggested_next_action",
         "findings[].typescript_preview_card.limits[]",
         "findings[].missing[]",
         "findings[].evidence_path[]",

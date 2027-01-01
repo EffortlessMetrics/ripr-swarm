@@ -27,7 +27,6 @@ Change type
   family: predicate
   delta:  control (changes which code path runs)
   owner:  typescript:src/f.ts::f
-  gap id (for scripts): gap:typescript:typescript_preview:b5f631cc
 
 Language
   language: typescript
@@ -75,7 +74,7 @@ TypeScript preview card (advisory)
   repair action: add a focused assertion for the missing check `v == 11` in the related test, shaped like `expect(f(11)).toBe(expected)`
   limits:
     - Syntax-first TypeScript/JavaScript preview evidence only.
-    - No tsc, tsserver, package graph, test runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.
+    - No tsc, tsserver, package graph, Jest/Vitest runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.
     - This card is an advisory summary; the complete repair packet is projected separately and is also advisory.
 
 TypeScript repair packet (advisory)
@@ -96,7 +95,7 @@ TypeScript repair packet (advisory)
   authority: preview_advisory_only
 
 Next step
-  TypeScript preview advisory: add or strengthen a focused assertion for the missing check `v == 11`; the repair packet is complete (advisory: `ripr context --at <finding-id>` prints it; when `ripr check` prints a `ripr agent repair` start, that start runs it; `ripr repair` covers Rust files only)
+  TypeScript preview advisory: add or strengthen a focused assertion for the missing check `v == 11`; the repair packet is complete (advisory: `ripr context --at <finding-id>` prints it; `ripr repair` covers Rust files only)
 Drill in:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/typescript_reflowed_guard/input --diff <cwd>/fixtures/typescript_reflowed_guard/diff.patch --mode fast probe:src_f.ts:typescript_preview:b5f631cc

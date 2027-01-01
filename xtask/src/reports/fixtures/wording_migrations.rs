@@ -70,6 +70,10 @@ pub(super) const GUARD_EXIT_OLD: &str = "The changed line never runs under the t
 pub(super) const GUARD_EXIT_NEW: &str = "No related test input is statically seen to get past the early exit, so no assertion is seen to observe the changed line. Add a test input that gets past the early exit";
 pub(super) const GUARD_CATCH_OLD: &str = "so the catch arm is never exercised by the related tests. The changed line never runs under the tests, so no assertion can observe it.";
 pub(super) const GUARD_CATCH_NEW: &str = "so no related test is seen to make the catch arm run. No assertion is seen to observe the changed line.";
+/// #20835: the complete-packet note of a TypeScript or JavaScript finding names
+/// the `ripr agent repair` start. Shared with `json_prose.rs`.
+pub(super) const PACKET_START_OLD: &str = "prints it; `ripr repair` covers Rust files only)";
+pub(super) const PACKET_START_NEW: &str = "prints it; when `ripr check` prints a `ripr agent repair` start, that start runs it; `ripr repair` covers Rust files only)";
 pub(super) const GUARD_THROW_OLD: &str =
     "The changed throw never runs. Add a test input that enters the guard";
 pub(super) const GUARD_THROW_NEW: &str = "No related test input is statically seen to reach the changed throw. Add a test input that enters the guard";
@@ -219,6 +223,17 @@ pub(super) const WORDING_MIGRATIONS: &[WordingMigration] = &[
         issue: 11619,
         old: "No exact error variant discriminator was detected",
         new: "No assertion of the exact error variant was detected",
+    },
+    // #20835 (PR #21111, carried in #22737): the complete-packet note of a
+    // TypeScript or JavaScript finding names the `ripr agent repair` start.
+    // A Perl finding keeps the old sentence and matches as written. Without
+    // this entry every fixture with a complete TypeScript packet needed a
+    // re-bless, and each one a queued PR added or changed threw one of the
+    // two out of the queue.
+    WordingMigration {
+        issue: 20835,
+        old: PACKET_START_OLD,
+        new: PACKET_START_NEW,
     },
 ];
 
