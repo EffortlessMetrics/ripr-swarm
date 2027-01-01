@@ -51,6 +51,9 @@ const MAX_REEXPORT_HOPS: usize = 3;
 /// followed (#23643).
 const MAX_CONSTANT_EXPORTER_IMPORTS: usize = 2_000;
 
+/// The most modules importing one constant that are read for it (#23643).
+const MAX_CONSTANT_IMPORTERS: usize = 200;
+
 /// One module that may re-export names, and the imports it declares.
 struct PackageExporter<'a> {
     file: &'a Path,
@@ -535,6 +538,11 @@ fn apply_constant_reexports<'s, F: Fn(&Path) -> Option<&'s str>>(
                 }
                 frontier = next;
             }
+            // A name that very many modules import is not followed: each
+            // importer is read for its other bindings of the name.
+            if chain.len() > MAX_CONSTANT_IMPORTERS {
+                continue;
+            }
             chain.sort_unstable();
             let candidates: Vec<&PackageExporter<'_>> = chain
                 .into_iter()
@@ -560,23 +568,40 @@ fn apply_constant_reexports<'s, F: Fn(&Path) -> Option<&'s str>>(
             // holds for a module or package anywhere in the workspace that
             // has the first name of a followed path and is not on the
             // followed chain itself (`tests/pkg.py` beside the test).
-            let chain_files = || {
-                std::iter::once(owner.file.as_path())
-                    .chain(candidates.iter().map(|exporter| exporter.file))
-            };
-            let mut roots = modules
+            // Only an exporter the walk accepted is on the chain: one it
+            // refused (a second `pkg` that imports the name and then binds
+            // it again) names none of the resulting modules.
+            let on_chain: Vec<&Path> = std::iter::once(owner.file.as_path())
+                .chain(
+                    candidates
+                        .iter()
+                        .filter(|exporter| {
+                            exporter
+                                .module_paths
+                                .iter()
+                                .any(|path| modules.contains(path))
+                        })
+                        .map(|exporter| exporter.file),
+                )
+                .collect();
+            let mut roots: Vec<&str> = modules
                 .iter()
                 .map(String::as_str)
                 .chain(followed.iter().copied())
-                .filter_map(|module| module.split('.').next());
+                .filter_map(|module| module.split('.').next())
+                .collect();
+            roots.sort_unstable();
+            roots.dedup();
             if !modules.is_empty()
                 && modules
                     .iter()
                     .all(|module| definitions.module_files(module).len() <= 1)
-                && roots.all(|root| {
+                && roots.iter().all(|root| {
                     top_level.get(root).is_none_or(|files| {
                         files.iter().all(|file| {
-                            chain_files().any(|on_chain| is_module_above(file, on_chain))
+                            on_chain
+                                .iter()
+                                .any(|chained| is_module_above(file, chained))
                         })
                     })
                 })
