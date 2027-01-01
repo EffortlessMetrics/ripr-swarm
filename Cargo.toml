@@ -271,6 +271,9 @@ opt-level = 3
 # the value for this one crate makes both graphs resolve it the same way. It
 # is stated for the crate, not under `build-override`, because that table adds
 # second copies of about 16 crates to test builds and to builds that set
-# `CARGO_PROFILE_DEV_DEBUG=0`.
+# `CARGO_PROFILE_DEV_DEBUG=0`. A package setting wins over
+# `CARGO_PROFILE_DEV_DEBUG` and is inherited by the test profile, so the three
+# `proc-macro2` units keep line tables even where debuginfo is otherwise off
+# or full.
 [profile.dev.package.proc-macro2]
 debug = "line-tables-only"
