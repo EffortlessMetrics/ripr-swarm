@@ -13844,6 +13844,11 @@ fn classify_resolved_owner_once(
         && related_candidates.iter().all(|candidate| {
             candidate.relation == TypeScriptRelationKind::UnresolvedDefaultObjectCall
         });
+    // #23750: every link runs the owner through a helper of the test's file.
+    let helper_link_only = !related_candidates.is_empty()
+        && related_candidates
+            .iter()
+            .all(|candidate| candidate.relation == TypeScriptRelationKind::TestHelperCall);
     // Reach only through a same-module entry (an exported wrapper or factory
     // product that calls the owner) is indirect: the entry's assertions see
     // the owner's effect only after the entry's own code. Such reach is never
@@ -15181,6 +15186,17 @@ fn classify_resolved_owner_once(
                 owner.name
             )],
         )
+    } else if helper_link_only {
+        // #23750: the tests run the owner through a helper of their own file.
+        // Their assertions are not read through it, so this is unknown, with
+        // the tests named, and no gap is claimed.
+        (
+            ExposureClass::StaticUnknown,
+            StageState::Unknown,
+            StageState::Unknown,
+            StageState::Unknown,
+            vec![helper_link_missing(owner, related_candidates)],
+        )
     } else if !has_oracle_eligible_relation {
         (
             ExposureClass::WeaklyExposed,
@@ -15583,11 +15599,14 @@ fn classify_resolved_owner_once(
         && untraced_reach.is_none()
         && related.is_empty()
         && alias_gap.is_none()
-        && context.caller_reach.is_some();
-    let called_as_setup = context
-        .caller_reach
-        .as_ref()
-        .is_some_and(|reach| reach.setup);
+        && context.caller_reach.is_some()
+        // #23750: the same unknown with its tests linked through a helper.
+        || ladder_unresolved_unknown && helper_link_only;
+    let called_as_setup = !helper_link_only
+        && context
+            .caller_reach
+            .as_ref()
+            .is_some_and(|reach| reach.setup);
     // #16962: the unrecognised-runner arm, the last empty-relation unknown.
     let unrecognized_runner_unknown = ladder_unresolved_unknown
         && !private_member_unknown
@@ -23223,6 +23242,40 @@ pub(crate) fn computed_module_load_missing(
         test_file.display().to_string().replace('\\', "/"),
         module.display().to_string().replace('\\', "/"),
         owner.class_name.as_deref().unwrap_or(&owner.name)
+    )
+}
+
+/// The sentence for tests that run the owner through a helper of their own
+/// file (#23750): how many, in which file, and the first of them.
+fn helper_link_missing(
+    owner: &TypeScriptOwner,
+    candidates: &[TypeScriptRelatedCandidate<'_>],
+) -> String {
+    let mut files: Vec<String> = Vec::new();
+    for candidate in candidates {
+        let file = normalized_path(&candidate.test.file);
+        if !files.contains(&file) {
+            files.push(file);
+        }
+    }
+    let first = candidates.first().map_or_else(String::new, |candidate| {
+        format!(
+            ", the first being `{}` ({}:{})",
+            candidate.test.name,
+            normalized_path(&candidate.test.file),
+            candidate.test.line
+        )
+    });
+    let listed: Vec<String> = files.iter().take(3).map(|file| format!("`{file}`")).collect();
+    let more = match files.len().saturating_sub(3) {
+        0 => String::new(),
+        more => format!(" and {more} more file(s)"),
+    };
+    format!(
+        "No test calls `{}` directly, but {} test(s) in {}{more} run it through a helper of their own file{first}. ripr cannot tell whether those tests would notice this change.",
+        owner.name,
+        candidates.len(),
+        listed.join(", ")
     )
 }
 

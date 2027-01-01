@@ -1089,6 +1089,11 @@ pub(crate) enum TypeScriptRelationKind {
     /// The test calls a known exported key, but other uses of the object leave
     /// the runtime member unverified. Its assertions supply no oracle evidence.
     UnresolvedDefaultObjectCall,
+    /// The test calls a helper that its own file declares as one arrow
+    /// expression that references the owner (`const setUp = (n) =>
+    /// renderHook(() => useCounter(n))`, #23750). The test runs the owner; its
+    /// assertions lend no oracle credit through this link.
+    TestHelperCall,
     SameFileProximity,
     DescribeName,
     TestName,
@@ -1107,7 +1112,7 @@ impl TypeScriptRelationKind {
             Self::ReExportChainFollowed => 4,
             // Below every relation that calls the owner itself.
             Self::ModuleEntryCall | Self::DecoratedMethodCall => 3,
-            Self::SameFileProximity => 3,
+            Self::TestHelperCall | Self::SameFileProximity => 3,
             Self::ModuleValueUse | Self::PackageBuildSource | Self::UnresolvedDefaultObjectCall => {
                 2
             }
@@ -1149,6 +1154,7 @@ impl TypeScriptRelationKind {
             Self::ModuleValueUse => "module_value_use",
             Self::PackageBuildSource => "package_build_source",
             Self::UnresolvedDefaultObjectCall => "unresolved_default_object_call",
+            Self::TestHelperCall => "test_helper_call",
             Self::SameFileProximity => "same_file_proximity",
             Self::DescribeName => "describe_name",
             Self::TestName => "test_name",

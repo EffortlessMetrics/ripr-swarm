@@ -8941,7 +8941,11 @@ fn heuristic_relation(
     // in the same module (F5-9: `loyaltyPrice` was linked to tests that only
     // call `discountedTotal`).
     if !test_references_owner(test, owner, alias_map, workspace_root) {
-        return None;
+        // #23750: a test that calls a one-expression helper of its own file
+        // (`const setUp = (n) => renderHook(() => useCounter(n))`) runs the
+        // owner. The link names the test and lends no oracle credit.
+        return test_helper_references_owner(test, owner, alias_map, workspace_root)
+            .then_some(TypeScriptRelationKind::TestHelperCall);
     }
     if same_file_proximity_related(test, owner) {
         return Some(TypeScriptRelationKind::SameFileProximity);
@@ -8976,7 +8980,99 @@ fn test_references_owner(
     alias_map: Option<&TsAliasMap>,
     workspace_root: Option<&Path>,
 ) -> bool {
-    let body = &test.body_text;
+    text_references_owner(test, &test.body_text, owner, alias_map, workspace_root)
+}
+
+/// Whether the test body calls a helper that its file declares at the top
+/// level as one arrow expression, and that expression references the owner.
+/// A helper with a block body, a second declaration of the name, or a name the
+/// test body declares itself is not read.
+fn test_helper_references_owner(
+    test: &TypeScriptTest,
+    owner: &TypeScriptOwner,
+    alias_map: Option<&TsAliasMap>,
+    workspace_root: Option<&Path>,
+) -> bool {
+    one_expression_helpers(test.masked_file_text.first().map_or("", String::as_str))
+        .into_iter()
+        .any(|(name, expression)| {
+            !local_identifier_declared_in_test_body(&test.body_text, name)
+                && contains_bare_call(&test.body_text, name)
+                && text_references_owner(test, expression, owner, alias_map, workspace_root)
+        })
+}
+
+/// Top-level `const name = (..) => expression;` declarations of a masked
+/// file, each with its expression. A name declared twice is left out.
+fn one_expression_helpers(masked: &str) -> Vec<(&str, &str)> {
+    let mut helpers: Vec<(&str, &str)> = Vec::new();
+    let mut twice: Vec<&str> = Vec::new();
+    let mut offset = 0;
+    for line in masked.split_inclusive('\n') {
+        let start = offset;
+        offset += line.len();
+        let Some(rest) = line.strip_prefix("const ") else {
+            continue;
+        };
+        let name_len = rest
+            .find(|c: char| !is_javascript_identifier_char(c))
+            .unwrap_or(rest.len());
+        let name = &rest[..name_len];
+        if name.is_empty() || !rest[name_len..].trim_start().starts_with('=') {
+            continue;
+        }
+        if helpers.iter().any(|(known, _)| *known == name) {
+            twice.push(name);
+            continue;
+        }
+        let Some(statement) = top_level_statement(&masked[start..]) else {
+            continue;
+        };
+        let Some((_, expression)) = statement.split_once("=>") else {
+            continue;
+        };
+        let expression = expression.trim();
+        if expression.is_empty() || expression.starts_with('{') {
+            continue;
+        }
+        helpers.push((name, expression));
+    }
+    helpers.retain(|(name, _)| !twice.contains(name));
+    helpers
+}
+
+/// The statement `text` starts with, up to its `;` outside every bracket.
+fn top_level_statement(text: &str) -> Option<&str> {
+    let mut depth = 0usize;
+    for (at, c) in text.char_indices() {
+        match c {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth = depth.checked_sub(1)?,
+            ';' if depth == 0 => return text.get(..at),
+            _ => {}
+        }
+    }
+    None
+}
+
+/// `name(` as a bare call: no identifier character or `.` before the name.
+fn contains_bare_call(text: &str, name: &str) -> bool {
+    text.match_indices(name).any(|(at, _)| {
+        !text[..at]
+            .chars()
+            .next_back()
+            .is_some_and(|c| is_javascript_identifier_char(c) || c == '.')
+            && text[at + name.len()..].trim_start().starts_with(['(', '<'])
+    })
+}
+
+fn text_references_owner(
+    test: &TypeScriptTest,
+    body: &str,
+    owner: &TypeScriptOwner,
+    alias_map: Option<&TsAliasMap>,
+    workspace_root: Option<&Path>,
+) -> bool {
     if !local_identifier_declared_in_test_body(body, &owner.name)
         && contains_identifier_reference(body, &owner.name)
     {
@@ -9392,6 +9488,7 @@ fn ts_relation_to_domain(
         // Heuristic relations: no strong domain mapping — emit None to preserve
         // the existing behaviour for these lower-confidence relation kinds.
         TypeScriptRelationKind::ModuleValueUse
+        | TypeScriptRelationKind::TestHelperCall
         | TypeScriptRelationKind::SameFileProximity
         | TypeScriptRelationKind::DescribeName
         | TypeScriptRelationKind::TestName => return (None, None),
@@ -9407,6 +9504,7 @@ fn ts_relation_to_domain(
         | TypeScriptRelationKind::ModuleEntryCall
         | TypeScriptRelationKind::DecoratedMethodCall => RelationConfidence::Medium,
         TypeScriptRelationKind::ModuleValueUse
+        | TypeScriptRelationKind::TestHelperCall
         | TypeScriptRelationKind::SameFileProximity
         | TypeScriptRelationKind::DescribeName
         | TypeScriptRelationKind::TestName
