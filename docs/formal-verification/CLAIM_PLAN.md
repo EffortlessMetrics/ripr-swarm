@@ -103,6 +103,11 @@ The plan falls back to **all registered critical claims** when:
 - a global formal authority path changes; or
 - a formal-relevant change maps to no registered claim.
 
+Each critical claim carries the `all_critical_fallback` marker, plus any reason
+that matched that claim directly. The global causes and their paths are listed
+once, in the plan-level `fallback_reasons`, so output does not grow with claims
+multiplied by changed paths.
+
 Fallback never becomes zero work. A named completeness test must fail if a
 critical claim is omitted from fallback.
 
@@ -153,6 +158,9 @@ The plan binds:
 - explicit zero-selection basis when applicable;
 - fixed non-authority and non-assurance fields.
 
+The Markdown rendering carries the same fields as the JSON, including each
+claim's phase, subjects and limitations and the expected Kani subjects.
+
 Input ordering does not change claim ordering or semantic selection. Ordered
 stack membership is intentionally not normalized because it is part of the
 subject identity.
@@ -175,6 +183,7 @@ The focused Rust tests cover:
 - no-critical-claim refusal;
 - unregistered lookalike paths;
 - deterministic claim ordering;
+- global fallback details listed once for many claims and many paths;
 - JSON/Markdown projection parity;
 - duplicate keys, unknown fields, and missing required values;
 - exact ordered stack identity retention.

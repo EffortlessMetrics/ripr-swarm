@@ -35,8 +35,7 @@
       "route": "native",
       "disposition": "selected",
       "reasons": [
-        "all_critical_fallback",
-        "change_classification_incomplete"
+        "all_critical_fallback"
       ],
       "subjects": [
         "ripr::kani_smoke::evidence_state_actionable_only_for_actionable"
@@ -70,8 +69,7 @@
       "route": "unsupported",
       "disposition": "selected",
       "reasons": [
-        "all_critical_fallback",
-        "change_classification_incomplete"
+        "all_critical_fallback"
       ],
       "subjects": [],
       "limitations": [

@@ -99,6 +99,7 @@
       "type": "boolean"
     },
     "fallback_reasons": {
+      "description": "Global all-critical fallback causes, listed once for the whole plan.",
       "type": "array",
       "uniqueItems": true,
       "items": {
@@ -180,6 +181,7 @@
             ]
           },
           "reasons": {
+            "description": "Reasons specific to this claim. Global fallback causes are marked all_critical_fallback and detailed in the plan-level fallback_reasons.",
             "type": "array",
             "minItems": 1,
             "uniqueItems": true,

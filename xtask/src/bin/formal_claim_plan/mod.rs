@@ -28,6 +28,18 @@ enum Criticality {
     Manual,
 }
 
+impl Criticality {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Critical => "critical",
+            Self::Important => "important",
+            Self::Advisory => "advisory",
+            Self::Scheduled => "scheduled",
+            Self::Manual => "manual",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, Ord, PartialOrd)]
 #[serde(rename_all = "snake_case")]
 enum Phase {
@@ -37,6 +49,19 @@ enum Phase {
     Scheduled,
     Release,
     Manual,
+}
+
+impl Phase {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::AdmittedMergeGroup => "admitted_merge_group",
+            Self::OrdinaryPrCritical => "ordinary_pr_critical",
+            Self::MergeReady => "merge_ready",
+            Self::Scheduled => "scheduled",
+            Self::Release => "release",
+            Self::Manual => "manual",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, Ord, PartialOrd)]
@@ -489,8 +514,9 @@ fn plan(input: &SelectionInput, input_digest: String) -> PlanResult<Plan> {
             critical_count += 1;
         }
         if fallback_all_critical && is_critical {
+            // Global details stay once in `Plan::fallback_reasons`; copying them
+            // into every claim would make output claims x changed paths.
             reasons.insert("all_critical_fallback".to_string());
-            reasons.extend(fallback_reasons.iter().cloned());
         }
         let selected = is_critical && (fallback_all_critical || !reasons.is_empty());
         if selected {
@@ -587,6 +613,17 @@ fn escape_markdown(value: &str) -> String {
     value.replace('|', "\\|").replace(['\r', '\n'], " ")
 }
 
+fn markdown_list(values: &[String]) -> String {
+    if values.is_empty() {
+        return "none".to_string();
+    }
+    values
+        .iter()
+        .map(|value| escape_markdown(value))
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
 fn render_markdown(plan: &Plan) -> String {
     let members = plan
         .members
@@ -600,6 +637,7 @@ fn render_markdown(plan: &Plan) -> String {
         "- Repository: `{}`\n",
         escape_markdown(&plan.repository)
     ));
+    output.push_str(&format!("- Schema: `{}`\n", plan.schema));
     output.push_str(&format!("- Base: `{}`\n", plan.base));
     output.push_str(&format!("- Group: `{}`\n", plan.group));
     output.push_str(&format!("- Ordered members: {}\n", members));
@@ -608,6 +646,11 @@ fn render_markdown(plan: &Plan) -> String {
         escape_markdown(&plan.registry_generation),
         escape_markdown(&plan.controller_generation),
         escape_markdown(&plan.producer_generation)
+    ));
+    output.push_str(&format!(
+        "- Proof profile: `{}`\n- Selection input digest: `{}`\n",
+        escape_markdown(&plan.proof_profile),
+        escape_markdown(&plan.selection_input_digest)
     ));
     output.push_str(&format!(
         concat!(
@@ -621,22 +664,32 @@ fn render_markdown(plan: &Plan) -> String {
         plan.critical_claim_count
     ));
     output.push_str("- Execution authority: `not_granted`\n- Native assurance: `not_assessed`\n\n");
-    output.push_str("| Claim | Generation | Disposition | Route | Reasons |\n");
-    output.push_str("| --- | ---: | --- | --- | --- |\n");
+    output.push_str(concat!(
+        "| Claim | Generation | Criticality | Phase | Provider | Route | ",
+        "Disposition | Reasons | Subjects | Limitations |\n",
+        "| --- | ---: | --- | --- | --- | --- | --- | --- | --- | --- |\n"
+    ));
     for claim in &plan.claims {
         output.push_str(&format!(
-            "| `{}` | {} | `{}` | `{}` | {} |\n",
+            "| `{}` | {} | `{}` | `{}` | `{}` | `{}` | `{}` | {} | {} | {} |\n",
             escape_markdown(&claim.claim_id),
             claim.claim_generation,
-            claim.disposition.as_str(),
+            claim.criticality.as_str(),
+            claim.phase.as_str(),
+            escape_markdown(&claim.provider),
             claim.route.as_str(),
-            claim
-                .reasons
-                .iter()
-                .map(|reason| escape_markdown(reason))
-                .collect::<Vec<_>>()
-                .join("; ")
+            claim.disposition.as_str(),
+            markdown_list(&claim.reasons),
+            markdown_list(&claim.subjects),
+            markdown_list(&claim.limitations)
         ));
+    }
+    output.push_str("\n## Expected native subjects\n\n");
+    if plan.expected_native_subjects.is_empty() {
+        output.push_str("none\n");
+    }
+    for subject in &plan.expected_native_subjects {
+        output.push_str(&format!("- {}\n", escape_markdown(subject)));
     }
     if !plan.fallback_reasons.is_empty() {
         output.push_str("\n## Fallback reasons\n\n");

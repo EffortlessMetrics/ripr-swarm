@@ -362,13 +362,74 @@ fn input_order_does_not_change_semantic_plan() -> PlanResult<()> {
 fn json_and_markdown_project_the_same_plan() -> PlanResult<()> {
     let mut input = fixture();
     input.change_set.classification_complete = false;
+    input
+        .claim_index
+        .claims
+        .first_mut()
+        .ok_or("missing actionability claim")?
+        .limitations = vec!["bounded to one | two\nvariants".to_string()];
     let result = plan(&input, "sha256:test".to_string())?;
     let json = serde_json::to_string(&result).map_err(|error| error.to_string())?;
     let markdown = render_markdown(&result);
     assert!(json.contains("\"fallback_all_critical\":true"));
     assert!(markdown.contains("All-critical fallback: `true`"));
+    assert!(markdown.contains("- Schema: `ripr.formal-claim-plan.v1`"));
+    assert!(markdown.contains("- Proof profile: `kani-critical-v1`"));
+    assert!(markdown.contains("- Selection input digest: `sha256:test`"));
     for claim in &result.claims {
         assert!(markdown.contains(&claim.claim_id));
+    }
+    let harness = "ripr::kani_smoke::evidence_state_actionable_only_for_actionable";
+    assert!(markdown.contains(&format!(
+        concat!(
+            "| `ripr.actionability` | 1 | `critical` | `admitted_merge_group` | `kani` | ",
+            "`native` | `selected` | all_critical_fallback | {} | ",
+            "bounded to one \\| two variants |\n"
+        ),
+        harness
+    )));
+    assert!(markdown.contains(&format!("## Expected native subjects\n\n- {harness}\n")));
+    Ok(())
+}
+
+#[test]
+fn fallback_details_appear_once_for_many_claims_and_many_paths() -> PlanResult<()> {
+    const COUNT: usize = 1_000;
+    let mut input = fixture();
+    input.claim_index.claims = (0..COUNT)
+        .map(|index| {
+            claim(
+                &format!("ripr.claim-{index:04}"),
+                Criticality::Critical,
+                ProviderRoute::Manual,
+                "src/claimed.rs",
+                "docs/claimed.md",
+                "ripr::claimed",
+                "unused",
+            )
+        })
+        .collect();
+    input.change_set.changes = (0..COUNT)
+        .map(|index| ChangedPath {
+            path: format!("src/unknown_{index:04}.rs"),
+            impact: ImpactClass::Unknown,
+            semantic_subjects: Vec::new(),
+        })
+        .collect();
+    let result = plan(&input, "sha256:test".to_string())?;
+    assert_eq!(result.selected_claim_count, COUNT);
+    assert_eq!(result.fallback_reasons.len(), COUNT);
+    assert!(
+        result
+            .claims
+            .iter()
+            .all(|claim| claim.reasons == ["all_critical_fallback"])
+    );
+    let json = serde_json::to_string(&result).map_err(|error| error.to_string())?;
+    let markdown = render_markdown(&result);
+    for output in [json, markdown] {
+        assert_eq!(output.matches("unknown_change_impact:").count(), COUNT);
+        assert_eq!(output.matches("all_critical_fallback").count(), COUNT);
     }
     Ok(())
 }
