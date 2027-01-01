@@ -2672,7 +2672,8 @@ table is named by a variable or whose rows name values), that call is
 not established to reach the changed boundary: the finding fails closed to
 `weakly_exposed`, says why no call reaches the boundary, and names no missing
 discriminator, because the unread input may already sit on the boundary
-(#15287). When the calls the reader recognizes pass only expressions it does
+(#15287). A comment after an `if`, `elif` or `while` header is no part of the
+condition read here (#23458). When the calls the reader recognizes pass only expressions it does
 not evaluate (a constructor call such as `td(seconds=0.12)`, a function call,
 a dict display), no input is placed at the boundary either: the finding fails
 closed the same way, and its reason quotes one such call (#18095; a related
@@ -4386,6 +4387,9 @@ existing reading, since a test may hand its object to code of another module.
 Where only
 truth matters and an operand is not a bool, the advice asks for inputs where
 exactly one of the two operands is true.
+When both operands compare the same plain name with a whole number, the advice
+names a number at which they differ instead: `total > 100` to `total >= 100`
+asks for a `total` of 100 (#23265).
 The rule only withholds: a mixed chain, a conditional expression, an operand
 it cannot read on the way, or no resolved call at all, leaves the reading to
 the other rules.
@@ -5229,6 +5233,8 @@ unchanged. Rationale: hosted mutation runs on real Python repositories killed
 132 of 143 (cosmic-ray) and 1043 of 1219 (mutmut) mutants that ripr read as
 having no discriminating test, so an instruction to add a test the user
 usually already has was the wrong default.
+For a dunder method the line names its class (`Box`) in place of
+`__init__(`, which no test spells (#23374).
 
 When the workspace holds no Python test at all, there is nothing to check
 first (#20297). The Missing line then reads "ripr found no Python tests in the

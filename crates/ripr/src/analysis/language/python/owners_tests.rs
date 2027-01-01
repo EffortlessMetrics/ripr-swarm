@@ -926,13 +926,19 @@ fn owner_from_function(
         );
     // #18358: a parameter or local named `getattr` is not the builtin. A module
     // binding of the name is refused for the whole file after extraction.
+    // A walrus that rebinds `getattr` or the receiver is refused from the
+    // syntax tree as well (#21643).
+    let dispatch_receiver =
+        super::same_class_callees::method_receiver_name(&parameters, &decorators);
     if !same_class_dispatch.is_empty()
-        && super::module_constants::closure_owner_scope_names(
+        && (super::module_constants::closure_owner_may_bind(
             args,
             body,
             &text_for_range(context.source, range),
-        )
-        .is_none_or(|names| names.iter().any(|name| name == "getattr"))
+            "getattr",
+        ) || super::same_class_callees::walrus_binds(body, "getattr")
+            || dispatch_receiver
+                .is_some_and(|receiver| super::same_class_callees::walrus_binds(body, receiver)))
     {
         same_class_dispatch.clear();
     }
@@ -1695,16 +1701,18 @@ pub(super) fn collect_tests_from_statements(
                 let pytest_cases = (framework == PythonFramework::Pytest)
                     .then(|| parametrize_cases(source, &function.decorator_list, parametrize_scope))
                     .flatten();
+                let takes_parametrize_value = |name: &str| {
+                    direct_parametrized.iter().any(|direct| direct == name)
+                        && !unsettled_indirect.iter().any(|unsettled| unsettled == name)
+                        && !generated_inputs.iter().any(|generated| generated == name)
+                };
+                let function_text = text_for_range(source, function.range);
                 super::bool_oracle::settle_parametrized_names(
                     &mut assertions,
                     &function.body,
-                    &text_for_range(source, function.range),
+                    &function_text,
                     pytest_cases.as_ref(),
-                    |name| {
-                        direct_parametrized.iter().any(|direct| direct == name)
-                            && !unsettled_indirect.iter().any(|unsettled| unsettled == name)
-                            && !generated_inputs.iter().any(|generated| generated == name)
-                    },
+                    takes_parametrize_value,
                 );
                 // The function text is only read to settle a method receiver.
                 if assertions.iter().any(|assertion| {
@@ -1718,7 +1726,7 @@ pub(super) fn collect_tests_from_statements(
                         &function.body,
                         &function.args,
                         function.range,
-                        &text_for_range(source, function.range),
+                        &function_text,
                     );
                 }
                 let parametrize = pytest_cases.or_else(|| {
@@ -1905,16 +1913,18 @@ pub(super) fn collect_tests_from_statements(
                 let pytest_cases = (framework == PythonFramework::Pytest)
                     .then(|| parametrize_cases(source, &function.decorator_list, parametrize_scope))
                     .flatten();
+                let takes_parametrize_value = |name: &str| {
+                    direct_parametrized.iter().any(|direct| direct == name)
+                        && !unsettled_indirect.iter().any(|unsettled| unsettled == name)
+                        && !generated_inputs.iter().any(|generated| generated == name)
+                };
+                let function_text = text_for_range(source, function.range);
                 super::bool_oracle::settle_parametrized_names(
                     &mut assertions,
                     &function.body,
-                    &text_for_range(source, function.range),
+                    &function_text,
                     pytest_cases.as_ref(),
-                    |name| {
-                        direct_parametrized.iter().any(|direct| direct == name)
-                            && !unsettled_indirect.iter().any(|unsettled| unsettled == name)
-                            && !generated_inputs.iter().any(|generated| generated == name)
-                    },
+                    takes_parametrize_value,
                 );
                 // The function text is only read to settle a method receiver.
                 if assertions.iter().any(|assertion| {
@@ -1928,7 +1938,7 @@ pub(super) fn collect_tests_from_statements(
                         &function.body,
                         &function.args,
                         function.range,
-                        &text_for_range(source, function.range),
+                        &function_text,
                     );
                 }
                 let parametrize = pytest_cases.or_else(|| {

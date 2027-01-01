@@ -1768,7 +1768,13 @@ call. The store may also stand in an `if`, `try` or `with` block of the owner
 `if d is None: d = {}`) still counts as the parameter, and a local that only
 `print(...)` statements read reaches no result, provided each name in two
 different values holds a number, because printing any other object runs its
-`__str__`. A changed `print(...)` under a
+`__str__`. The owner may read another attribute or string key of the
+parameter it stores into (`p.n = 2`, then `return p.x`) when it calls nothing
+but `len` and `print` and the object is plain (#23264): a dict,
+`SimpleNamespace` or `Mock` the test builds from literals, or a class of the
+owner's module in which that attribute is no method or property and whose
+methods never hand the object on (`Part(self)`), so that no value it holds
+leads back to it. A changed `print(...)` under a
 loop, a branch or a `with open(...)` block reaches none either when both
 versions evaluate the same values and differ only in literal text, the owner's
 module replaces no stream, and every call the owner makes, through the module's
@@ -3086,7 +3092,8 @@ mutant calibrates the rule; ripr reports only the static shape.
     as a computed, destructured, `match`-arm or conditional one, withholds
     credit because collection is uncertain), a `conftest.py` `collect_ignore` or
     `collect_ignore_glob` entry that covers the file (the list may carry an
-    annotation, #21505), and the pytest options
+    annotation, #21505), a plain `pytest_ignore_collect` hook (#20476), and
+    the pytest options
     `python_files`, `python_classes` (pytest-style classes),
     `python_functions` (pytest-style tests), `testpaths`, `norecursedirs`
     and `--ignore` / `--ignore-glob` in `addopts`, read from `pytest.ini`,
@@ -3116,7 +3123,7 @@ mutant calibrates the rule; ripr reports only the static shape.
     credit intact. Other mutations and dynamic hook registration are
     outside this read (#15635). The read is
     parse-everything-or-refuse: a collection form the adapter cannot
-    evaluate (a computed `collect_ignore`, a collection hook, a character
+    evaluate (a computed `collect_ignore`, another collection hook, a character
     class, an unparsable or unreadable file, `-o`, `-c` or `--rootdir` in
     `addopts`) withholds credit for its scope. One hook is read: a plain
     undecorated `def pytest_collect_file(...)` whose body names no other
@@ -3149,7 +3156,17 @@ mutant calibrates the rule; ripr reports only the static shape.
     looks a mark up by a literal name (an `or` of those, or an `and` with
     one), or after an `if` on the opposite whose body is `continue`. A
     condition on the run (`config.getoption`, `os.environ.get`), around the
-    loop or inside it, can only leave actions out and changes nothing here.
+    loop or inside it, can only leave actions out and changes nothing here,
+    except one on a switch of the project's own (#23303): an option the same
+    conftest declares by one long name with `action="store_true"` and no
+    default other than `False` is off, and what the hook does only under it
+    is left out, while `addopts` does not pass it, load a plugin (`-p`) or
+    read an `@file`, and no chain conftest may set options: `config.option`,
+    `setattr`, `pytest_cmdline_*`, `pytest_plugins`, a `pytest_*` hook or `*`
+    from another module, or `config` handed on. A row that
+    calls a project class holds an object of it and no mark, and the
+    `monkeypatch` fixture sets no attribute before the tests are chosen. A
+    `setattr` with a literal name counts for that name only.
     The collected list may be replaced by a comprehension or a local list
     that keeps every other item (the keep and drop split of the pytest
     documentation). An action on the opposite items, an item method such as
@@ -3162,6 +3179,26 @@ mutant calibrates the rule; ripr reports only the static shape.
     conftest that names the hook only in a comment has no hook (#17966). The
     detailed report directs the reader to check collection with
     `python -m pytest --collect-only -q`.
+    A path in `addopts` is where collection starts, in place of `testpaths`
+    (#20399): a test file under one of the paths is collected and any other is
+    not. A word counts as a path when it comes first, or follows a flag, an
+    inline value or a value that a listed option takes (`--maxfail 1 tests/`).
+    A path-like word after an option the adapter does not know, a bare word
+    there that names a file or directory (`--reuse-db other`), a node id
+    (`test_a.py::test_b`), a path that does not exist, `--pyargs` and an option
+    that runs no test (`--collect-only`, `--setup-only`, `--setup-plan`)
+    withhold credit.
+    An undecorated `def pytest_ignore_collect` in a conftest is run on the
+    names of the test file and of each directory between it and the conftest
+    (#20476). The evaluation knows the path's name, stem, suffix and text
+    end, string tests against literals, a compiled pattern that starts with
+    literal text the name lacks, names the conftest binds once to a literal,
+    and `if`, assignment and `return`. An option, environment, platform or
+    version check is read both ways. When every answer is `False` or `None`,
+    the hook does not withhold credit; a true answer, or any form outside
+    this list, takes `pytest.collection(pytest_ignore_collect hook)`. In a
+    conftest that names `pytest_plugins` the hook is not read, because a named
+    plugin may hold another one.
     With no `python_files` option, the module's own name decides (#20122):
     pytest selects `test_*.py` and `*_test.py`, and unittest also selects a
     class in `test*.py` or a package's `__init__.py`, unless every base of
@@ -3172,7 +3209,9 @@ mutant calibrates the rule; ripr reports only the static shape.
     names the module together with the test's class or function, star-imports
     it, or names it beside a unittest loader call, or a `Makefile`, `tox.ini`,
     `noxfile.py`, `setup.cfg` or `pyproject.toml` above it names the module. Those keep the
-    prior reading; they do not establish that the test runs. An
+    prior reading; they do not establish that the test runs. A test with this
+    control is neither listed nor a limit when a collected test also reaches
+    the owner (#20646); alone, it keeps the named limit. An
     `if __name__ == "__main__"` guard is not a runner. Known limits: a module
     that only a pattern selects (`discover -p "*_cases.py"` in a `Makefile`,
     `tox.ini` or `load_tests`) or only a CI workflow file names reads this
@@ -3198,6 +3237,11 @@ mutant calibrates the rule; ripr reports only the static shape.
     patches the changed function around `super().run(result)` keep the prior
     reading. So does a test whose assertions all read as smoke checks, which
     hold no credit to withhold (a replaced `assertTrue`, #17331).
+    `setup.cfg` and `tox.ini` are read as pytest reads them (#23420): a
+    section header starts in the first column and may carry a comment, and an
+    indented line belongs to the value above it, also when it starts with
+    `[` (a bumpversion changelog entry). With no value above it pytest
+    refuses the file, and the config is unevaluated.
     A `norecursedirs` entry with
     exactly one trailing `/` and no other `/` (`env/`) is read as the
     basename pattern without the slash. A plain relative path with an
@@ -3411,6 +3455,15 @@ mutant calibrates the rule; ripr reports only the static shape.
     `py-trap-wrapped-swallow`, `py-trap-wrapped-partial`,
     `py-trap-wrapped-conditional` and `py-trap-wrapped-finally` stay
     non-credited, #9619).
+
+    Amended (2026-12-25, #20477): `from common import assert_equal` with an
+    undotted module name resolves to `common.py` or `common/__init__.py` in
+    the workspace root or in a directory pytest puts on `sys.path`: the
+    nearest one without an `__init__.py` above the test file, and above each
+    `conftest.py` in the test's parent directories. The name
+    must be the only top-level module of its spelling in the workspace, and
+    a standard-library name beside the test does not resolve, because the
+    module that `sys.modules` already holds wins.
 
     Amended (2026-11-16, #13723): a wrapper that provably swallows the
     helper's failure makes that call hold no assertion. Wherever admission

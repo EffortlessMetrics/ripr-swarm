@@ -344,6 +344,11 @@ wrong credits.
    `serial`, `parallel`, `file_serial` and `file_parallel`, which run the
    body unchanged, and only with no arguments or bare lock keys;
    `inner_attrs`, `crate`, `path` or any other argument shape refuses it.
+   No assertion is credited when every crate that compiles the test is a
+   library or binary with `harness = false` in its manifest (#23344): Cargo
+   builds it without libtest, so a plain `#[test]` runs only if the crate
+   brings a runner, which the manifest does not show. The reason names the
+   setting.
    A bare `#[test]` is libtest's only while nothing rebinds `test` (#6749): a
    `use` in the test's module (or, through `use super::*`, an enclosing
    module of the file, however many `super` levels up) that binds the name
@@ -393,6 +398,11 @@ wrong credits.
    runs the unchanged body after installing a logger: it is admitted bare on a
    sync `fn`, or as exactly `#[test_log::test(tokio::test)]` on an `async fn`,
    with neither `test_log` nor `tokio` rebound in the test's module.
+   Since #23339, and in place of "never a bare `test`" above, a bare `#[test]`
+   is the attribute of one of these crates, on the same terms, when the test's
+   module imports exactly that `test`: `use test_log::test;`,
+   `use tokio::test;`. The import must be the only item of the module
+   that binds `test`, carry no attribute and rename nothing.
    `#[tracing_test::traced_test]` (#14213) installs a subscriber and enters a
    span before the unchanged body: it is admitted by its crate-qualified path,
    or by the bare name bound by one unrenamed `use tracing_test::traced_test`,
@@ -1393,8 +1403,25 @@ wrong credits.
      crate; and a crate bound to itself (`extern crate alloc;`,
      `use std::{self};`) is not shown foreign and keeps the last-segment
      reading.
+     A name that only another crate can supply is not the workspace type
+     either (#21579): the test's module declares no item of the name, imports
+     it nowhere, calls no macro at item level, and its globs all name crates
+     whose library is not indexed (`use dep::prelude::*;`). A glob of `crate`,
+     `self`, `super` or a module written in the file, an indexed workspace
+     library, or an import inside the test's body keeps the reading; one plain
+     `use super::*;` in an inline module is followed to the module around it.
+     A module of that name in the test's module refuses, and so does
+     `T::new(..)` in an integration test when the inherent `new` is not `pub`:
+     the call can only be a trait's. A file under `tests/` that one target
+     compiles together with the type's file (through `#[path]`) is no such
+     test. Known limit: a facade outside the workspace that re-exports the
+     workspace type is not indexed, so a glob of it withholds the credit.
      The test's file must not import it from outside the workspace,
-     rename another item to it, or declare a `type` alias of it. A rename
+     rename another item to it, or declare a `type` alias of it. The names
+     under which the test's package imports the library of the changed
+     method, read from the manifests, are inside the workspace (#23399):
+     `use gauge::Cap;` in a member's `tests/`, or `use meter::Cap;` for a
+     renamed dependency. Another crate under such a name is outside. A rename
      refuses in either spelling: `r#Window` denotes `Window`, so a
      raw-identifier alias rebinds the same name (#7067). Related-test
      reach shares the single-file rename refusal: a rebound receiver keeps
@@ -2711,16 +2738,47 @@ both versions, so neither earns `exposed`; `bump(2)` separates the versions
 and keeps it.
 
 1. Every statement above the tail must be `if <condition> { return <value>; }`
-   with no `else`, and the guards must be the same text in both versions. At
-   any call either a guard returns, and both versions return that one value,
-   or none does and both reach the tail. Equal payloads at a call therefore
-   mean equal owner values there, whatever the guards decide.
+   with no `else`, and the guards must be the same text in both versions.
+   The reading excludes recognized self calls (#22612). At a pin, both versions
+   therefore take the same early exit or both reach the tail. Equal payloads
+   at that call suffice for agreement whichever path they take.
 2. The reading only withholds credit. Different payloads say nothing, because
    a guard may return first; a pin on the guard's own value keeps the reading
    it had.
 3. A `mut` in the parameter list, or a condition holding a block, macro,
    closure, assignment, `let` or `.await`, refuses: the condition could
    change what the tail reads. The owner then keeps its earlier reading.
+
+#### A difference below a guard needs a reachable input (#22612)
+
+For a direct pin or a forwarding wrapper (#20135), the bounded search for
+a difference must find an input at which every shared guard folds to false
+and the two payloads differ. The search includes literals from the guard
+conditions and tries the negative neighbour of zero for sign checks within
+the existing limits. An early return or an unreadable condition rules out
+that input as a witness. Direct comparisons of integer parameters and
+signed or unsigned literals use each parameter's declared width.
+Arithmetic in guards needs the existing shared-width checks for boolean
+payloads.
+
+With `if n != 0 { return None; }`, only zero reaches the products above.
+Both return `Some(0)`, so the same-value rule leaves the earlier reading
+alone. With `if n != 0 && n != 47 { return None; }`, the products differ at
+47 and a pin at zero reads `weakly_exposed`. Failure to find a witness on
+the grid never establishes equivalence for all inputs.
+
+The guarded peel refuses a call of the owner by name in either version,
+even when a forwarding wrapper supplies the arguments. This includes
+qualified and raw names. A possible self call through a renamed import
+in the owner's scope or a same-file constant initialized with a path
+ending in the owner's name also rules out the guarded peel. General
+indirect call resolution is outside this reading. With
+`if n <= 1 { return Some(n); }` followed by `bump(n - 2)` changed to
+`bump(n / 2)`, both versions call `bump(2)` at four. That inner call
+returns `Some(0)` before and `Some(1)` after, so a pin on `Some(1)` keeps
+its credit. A guard that returns a self call can likewise return different
+values despite identical text. The separate integer recursion fold (#20229)
+can still compare whole return values where supported.
 
 ### Claims payload pins (#9619)
 
@@ -4253,6 +4311,37 @@ tail on both versions, stays `weakly_exposed`
 reads a bare owner call only; a crate-qualified call (`pkg::capped(4)`)
 keeps its earlier reading.
 
+A parameter may also be `bool` when at least one parameter is an integer
+(#23190). It is read only as a condition, `flag` or `!flag`, also joined by
+`&&` and `||`, and its argument is `true` or `false`. A comparison of it, or a
+branch that returns it, is outside the subset. An `Err(..)` whose payload is a
+plain string literal turned into owned text (`"no".to_string()`,
+`"no".to_owned()`, `"no".into()`, `String::from("no")`, `String::new()`) is
+read as an `Err` without its payload; another call or a macro in the payload
+of a `Result<_, String>` refuses, because it can stop the call. So in
+
+```rust
+pub fn discount(total: i64, member: bool) -> Result<i64, String> {
+    if total < 0 {
+        return Err("negative".to_string());
+    }
+    if member && total > 100 {
+        return Ok(total - total / 5); // was total / 10
+    }
+    Ok(total)
+}
+```
+
+`assert_eq!(discount(200, true), Ok(180))` is `exposed`, and a call with
+`false`, or at a total of 100, stays `weakly_exposed`.
+
+The same reading also withholds (#23192). When every related test calls such an
+owner with arguments it reads, both versions return one value at each of those
+calls, and some other input separates them, a changed branch value stays
+`weakly_exposed` with the same-value reason. `total / 5` changed to `total / 6`
+under `assert_eq!(f(12, true), 10)` is an example. A change that touches an
+`Err(..)` is left alone, because its payload is not evaluated.
+
 A literal that takes an earlier guard or the tail, a pinned value that
 neither version returns, a non-literal argument, an `Err(..)` result whose
 payload the subset leaves unevaluated, and two versions that agree at the
@@ -4964,6 +5053,10 @@ the change `x > 5` to `x >= 5` reads `weakly_exposed`, as without the second
 assertion, where it read `exposed`. Both tests pass on both versions. An
 owner call at the boundary (`real.wrapping_add(5)`) still pairs, whatever
 other assertions stand beside it.
+
+A receiver in brackets or borrowed there (`(&f).discount(100)`) is read as `f`
+(#21739). A borrow kept in a local (`let g = &f;`) is not followed and keeps the
+reading it had.
 
 The refusal does not apply when a value the owner returned may reach the
 assertion through the test's locals: `let got = m.discount(100);
@@ -6153,7 +6246,7 @@ assertions. This repair shares the existing callback without that larger migrati
   expected value, `unwrap_or`, `unwrap_err`, `assert_ne!`, other owner,
   discarded unwrap and wrapper- or opposite-exit-binding negatives).
 - One-exit owners (#20377): `crates/ripr/tests/single_exit_unwrap_pin.rs`
-- A constructor tail below early-return guards (#20528):
+- A constructor tail below early-return guards (#20528, #22612):
   `crates/ripr/tests/guarded_tail_same_value_pin.rs`
   (`Option`, `Result` and `expect` positives; parity with the wrapped twin for
   an input the change cannot affect, a value neither version returns, a
@@ -7147,6 +7240,11 @@ test cannot fail. Four readings close it:
   input of `w`, so no input of `w` separates the versions. The small grid that
   tells a real change from an equivalent rewrite is therefore read on the owner
   itself as well. `count * 3` changed to `3 * count` still keeps today's reading.
+- **A chain whose text explodes.** A wrapper that passes one parameter twice
+  (`h1(n + n)`) doubles the composed body, so 24 such wrappers would write
+  millions of copies. When the wrappers add more than 16 KiB to the owner's
+  body (about 11 doublings), the inputs are not evaluated and infection reads
+  `unknown`, also for a test whose input would separate the versions (#22021).
 
 Each of these also folds an owner that calls a local helper (#18353, next
 section) or spells a byte literal (#19705).
@@ -7661,6 +7759,10 @@ macro-hiding and root-rebinding scans, and the library export summary of
 `library_may_export_other`) now skip such a file, so a stray or empty file
 no longer withholds a cross-crate type-path pin's credit.
 
+An entry of a `members = ["crates/*"]` glob that is no directory, such as
+`crates/README.md`, is no member, as in Cargo, and keeps no file unplaced
+(#23284).
+
 The skip fails closed. Every case below keeps the file a possible owner:
 placement disabled for the workspace (an unresolved or dynamic `include!`,
 a `#[path]` the index cannot resolve, a lexical-fallback file, an unindexed
@@ -8040,7 +8142,8 @@ a branch that ends it, and it is the only line of the owner the diff changes.
 
 There is no credit when:
 
-- an argument or the pinned value is not a literal;
+- an argument is not a literal, or the pinned value is neither a literal nor a
+  name for one, as described below;
 - the call runs a `let`, a loop, a macro other than `format!`, a format
   specification such as `{x:>4}`, or any other form not listed above, in
   either version. Such a form in a branch the call does not take is not read;
@@ -8068,6 +8171,14 @@ stays uncredited (#21370 withholds the same case on the lines other readings
 credit). Where this witness is the only one, no other reading of an assertion
 stands in for the pin.
 
+The pinned value may be a name (#23398): a local the test binds once with a
+plain `let` to a literal, or the one constant of that name in scope, a number
+also through a second such name. This holds here and for the closed reading of
+#14387. A `mut` local, a name bound twice, a path (`limits::MAX`) and a computed
+value are not followed. A constant is not followed either when a removed line of
+the diff may have held its old value, because a function and a constant that
+move together pass the test on both versions.
+
 The refusal for a call that never lets the changed comparison decide (#19523)
 also reads `(x >= 100) && flag` and `!(x >= 100) || flag` (#21403), in any
 number of parentheses and with comments inside, and there it only takes back
@@ -8076,3 +8187,26 @@ parentheses, only a call that is a whole operand of the assertion, or a local
 bound to it, with a literal `flag` settles it: `own(100, true) as u8` and
 `own(100, on)` read `propagation_unknown`. A chain of three operands, `&`, and
 a call or a compound group as the other operand are not read.
+
+### A call that hands back the old value (#23280)
+
+The atomic `fetch_*` methods and `swap`, `mem::replace`, and `replace` on an
+`Option`, a `Cell` or a `RefCell` return the value from before the call. When the
+returned expression of the function changed only in the argument of such a call,
+or from one `fetch_*` method to another, its first result is the same on both
+versions. A test that sees nothing but that result observes no change, and its
+assertions are set aside. All of these must be read:
+
+- the call is the function's last expression, alone or inside literals,
+  operators, casts and a type's constructor, and its place is a field or a
+  parameter;
+- the old and the new argument hold only names, fields, literals, `Some(..)`,
+  sums and products. With a sum or a product the test passes literals, and no
+  result can overflow the smallest number type;
+- the test consists of plain `let`s, standard assertions and expressions without
+  a loop, a branch, a closure or a block, and calls the function once;
+- after that call it names no earlier local or static, and calls nothing but
+  constructors and methods on the result.
+
+A workspace function of the method's name, and a `Drop` that does something,
+leave the credit as it was.

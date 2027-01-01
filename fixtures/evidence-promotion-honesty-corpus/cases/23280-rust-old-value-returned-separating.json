@@ -1,0 +1,19 @@
+{
+  "id": "23280-rust-old-value-returned-separating",
+  "language": "rust",
+  "tier": "pure",
+  "source_fixture": "fixtures/old_value_returned_separating",
+  "vector": "a_test_of_the_second_value_a_counter_hands_back",
+  "control": "must_stay_exposed",
+  "probe_family": "return_value",
+  "assertions": [
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "expected_class",
+      "class": "exposed"
+    }
+  ]
+}

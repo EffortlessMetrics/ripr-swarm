@@ -622,7 +622,8 @@ pub(super) fn receiver_call(
     if call.name_ref()?.syntax().text() != name || call.generic_arg_list().is_some() {
         return None;
     }
-    let record = match strip_parens(call.receiver()?)? {
+    let receiver = peel_result_accessor(strip_parens(call.receiver()?)?)?;
+    let record = match receiver {
         ast::Expr::RecordExpr(record) => record,
         ast::Expr::CallExpr(constructor) => {
             let fields = tuple_literal_fields(&constructor, self_type).or_else(|| {
@@ -637,6 +638,62 @@ pub(super) fn receiver_call(
     // does not spell leaves the call unread.
     let fields = record_literal_fields(&record, self_type)?;
     Some((fields, call_argument_texts(&call)?))
+}
+
+/// Whether `.name()` written after `expression` is called on all of it: true
+/// for `f(1)`, false for `a + f(1)` (#22396).
+pub(super) fn takes_a_suffix(expression: &str) -> bool {
+    let wrapped = format!("fn ripr_operand() {{ let _ = {expression}\n; }}");
+    parse_clean_source_file_memoized(&wrapped)
+        .and_then(|parse| {
+            let mut binding = parse.tree().syntax().descendants();
+            binding.find_map(ast::LetStmt::cast)?.initializer()
+        })
+        .is_some_and(|expression| {
+            matches!(
+                expression,
+                ast::Expr::CallExpr(_)
+                    | ast::Expr::MethodCallExpr(_)
+                    | ast::Expr::PathExpr(_)
+                    | ast::Expr::RecordExpr(_)
+                    | ast::Expr::Literal(_)
+                    | ast::Expr::ParenExpr(_)
+                    | ast::Expr::FieldExpr(_)
+                    | ast::Expr::TryExpr(_)
+                    | ast::Expr::AwaitExpr(_)
+            )
+        })
+}
+
+/// #22396: a method call on `ctor(..).unwrap()` or `ctor(..).expect("..")`
+/// reads the same receiver fields as the inner constructor call.
+fn peel_result_accessor(mut expr: ast::Expr) -> Option<ast::Expr> {
+    loop {
+        let ast::Expr::MethodCallExpr(call) = &expr else {
+            return Some(expr);
+        };
+        let Some(method) = call.name_ref() else {
+            return Some(expr);
+        };
+        let method = method.text();
+        let args: Vec<_> = call
+            .arg_list()
+            .map(|list| list.args().collect())
+            .unwrap_or_default();
+        if method == "unwrap" && args.is_empty() {
+            expr = call.receiver()?;
+            continue;
+        }
+        if method == "expect" && args.len() == 1 {
+            let argument = args[0].syntax().text().to_string();
+            let argument = argument.trim();
+            if argument.len() >= 2 && argument.starts_with('"') && argument.ends_with('"') {
+                expr = call.receiver()?;
+                continue;
+            }
+        }
+        return Some(expr);
+    }
 }
 
 fn call_argument_texts(call: &ast::MethodCallExpr) -> Option<Vec<String>> {

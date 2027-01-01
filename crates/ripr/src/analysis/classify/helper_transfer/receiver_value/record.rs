@@ -1,9 +1,11 @@
-//! Receiver values of a named-field struct (#20375, RIPR-SPEC-0158).
+//! Receiver values of a struct (#20375, RIPR-SPEC-0158).
 //!
 //! `n > self.limit` in `fn over(&self, n: u64)` takes one side of its boundary
 //! from the receiver the test built: `Quota { limit: 10 }`, or `Quota::new(10)`
 //! when that constructor's whole body is the struct literal. [`RecordType`]
-//! reads the integer such a receiver stores in one field.
+//! reads the integer such a receiver stores in one field. A tuple struct,
+//! `struct Quota(u64)` with `Self(limit)` in its constructor, reads the same
+//! way (#23426).
 //!
 //! Every other shape answers `None`, so the boundary stays unread:
 //!
@@ -28,7 +30,7 @@ use ra_ap_syntax::{
 use std::collections::BTreeMap;
 use std::path::Path;
 
-/// One named-field struct whose stored integers can be read.
+/// One struct whose stored integers can be read.
 pub(in crate::analysis::classify) struct RecordType {
     name: String,
     field: String,
@@ -45,7 +47,10 @@ impl RecordType {
         name: &str,
         field: &str,
     ) -> Option<Self> {
-        if !is_identifier(name) || !is_identifier(field) || !declared_once(index, name) {
+        if !is_identifier(name)
+            || !(is_identifier(field) || position(field).is_some())
+            || !declared_once(index, name)
+        {
             return None;
         }
         let source = &index.files().get(file)?.source;
@@ -57,16 +62,20 @@ impl RecordType {
         if declaration.generic_param_list().is_some() || !attributes_keep_fields(&declaration) {
             return None;
         }
-        let ast::FieldList::RecordFieldList(fields) = declaration.field_list()? else {
-            return None;
+        let (stored, keeps_fields) = match declaration.field_list()? {
+            ast::FieldList::RecordFieldList(fields) => (
+                fields
+                    .fields()
+                    .find(|item| item.name().is_some_and(|found| found.text() == field))?
+                    .ty()?,
+                fields.fields().all(|item| attributes_keep_fields(&item)),
+            ),
+            ast::FieldList::TupleFieldList(fields) => (
+                fields.fields().nth(position(field)?)?.ty()?,
+                fields.fields().all(|item| attributes_keep_fields(&item)),
+            ),
         };
-        if !fields.fields().all(|item| attributes_keep_fields(&item)) {
-            return None;
-        }
-        let stored = fields
-            .fields()
-            .find(|item| item.name().is_some_and(|found| found.text() == field))?;
-        if !is_integer_type(&stored.ty()?.syntax().text().to_string()) {
+        if !keeps_fields || !is_integer_type(&stored.syntax().text().to_string()) {
             return None;
         }
         let mut constructors = BTreeMap::new();
@@ -100,7 +109,9 @@ impl RecordType {
             ast::Expr::RecordExpr(literal) => {
                 self.literal_value(&literal, &BTreeMap::new(), false, binding)
             }
-            ast::Expr::CallExpr(call) => self.constructed_value(&call, binding),
+            ast::Expr::CallExpr(call) => self
+                .tuple_value(&call, &BTreeMap::new(), false, binding)
+                .or_else(|| self.constructed_value(&call, binding)),
             _ => None,
         }
     }
@@ -142,6 +153,38 @@ impl RecordType {
                 _ => written,
             };
             if name == self.field {
+                stored = Some(integer_value(&value, binding)?);
+            } else if !runs_no_code(&value, binding) {
+                return None;
+            }
+        }
+        stored
+    }
+
+    /// [`Self::literal_value`] of a tuple struct, `Type(5)`.
+    fn tuple_value(
+        &self,
+        call: &ast::CallExpr,
+        parameters: &BTreeMap<String, ast::Expr>,
+        in_constructor: bool,
+        binding: &dyn Fn(&str) -> Option<String>,
+    ) -> Option<String> {
+        let compared = position(&self.field)?;
+        let callee = call.expr()?.syntax().text().to_string();
+        if callee != self.name && !(in_constructor && callee == "Self") {
+            return None;
+        }
+        let mut stored = None;
+        for (at, written) in call.arg_list()?.args().enumerate() {
+            let value = match plain_name(&written) {
+                Some(parameter) if in_constructor => match parameters.get(&parameter) {
+                    Some(argument) => argument.clone(),
+                    None if at != compared && parameter == "None" => continue,
+                    None => return None,
+                },
+                _ => written,
+            };
+            if at == compared {
                 stored = Some(integer_value(&value, binding)?);
             } else if !runs_no_code(&value, binding) {
                 return None;
@@ -216,13 +259,16 @@ impl RecordType {
             return None;
         }
         let body = function.body()?.stmt_list()?;
-        let Some(ast::Expr::RecordExpr(literal)) = body.tail_expr() else {
-            return None;
-        };
         if body.statements().next().is_some() || body.attrs().next().is_some() {
             return None;
         }
-        self.literal_value(&literal, &parameters, true, binding)
+        match body.tail_expr()? {
+            ast::Expr::RecordExpr(literal) => {
+                self.literal_value(&literal, &parameters, true, binding)
+            }
+            ast::Expr::CallExpr(literal) => self.tuple_value(&literal, &parameters, true, binding),
+            _ => None,
+        }
     }
 }
 
@@ -247,6 +293,14 @@ fn declared_once(index: &RustIndex, name: &str) -> bool {
         }
     }
     declarations == 1
+}
+
+/// The index of the tuple field `field`, spelled as Rust spells it.
+fn position(field: &str) -> Option<usize> {
+    field
+        .parse::<usize>()
+        .ok()
+        .filter(|at| at.to_string() == field)
 }
 
 /// Attributes that change neither the fields a struct has nor what a function

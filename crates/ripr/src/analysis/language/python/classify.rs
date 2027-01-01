@@ -23,6 +23,7 @@ use super::boundary::{BoundaryActivation, python_boundary_evidence};
 use super::call_chain::call_chain_credits;
 use super::caplog_text::{PythonLogVerdict, python_log_evidence};
 use super::class_attr_pin;
+use super::collection_config::named_for_no_runner;
 use super::conditional_defs::ConditionalDefinition;
 use super::conditional_expression;
 use super::dataclass_default::dataclass_default_credits;
@@ -261,6 +262,9 @@ pub(super) struct PythonNoBehaviorContext<'a> {
     /// module that can replace the imported pytest framework. Only the bounded
     /// class-only exception reading consumes this positive admission fact.
     pub(super) pytest_import_unshadowed: bool,
+    /// Workspace sources for unread reach checks on package `__all__` star exports
+    /// (#22149).
+    pub(super) workspace_sources: Option<&'a std::collections::HashMap<std::path::PathBuf, String>>,
     /// The changed line edits one literal of a `raise HTTPException(...)` in a
     /// route handler, and the workspace scan found a value only that raise can
     /// answer (`raised_response::raised_literal_edit`, #20407).
@@ -413,8 +417,11 @@ fn classify_change_full<'a>(
     no_behavior: PythonNoBehaviorContext<'_>,
     owner_source: Option<&str>,
     value_origins: Option<&mut crate::value_origins::ValueOrigins>,
-    related: Option<&mut RelatedCandidateMemo<'a>>,
+    mut related: Option<&mut RelatedCandidateMemo<'a>>,
 ) -> Option<Finding> {
+    let _relation_scope = super::related_tests::install_classify_relation_scope_if_needed(
+        no_behavior.workspace_sources,
+    );
     // No-op / no-behavior-delta guard (#1279): a docstring-only, comment-only, or
     // blank-line change has no runtime behavior, so there is nothing for a test to
     // discriminate. Emit no probe — crediting `exposed` here would falsely imply the
@@ -531,7 +538,11 @@ fn classify_change_full<'a>(
     {
         return None;
     }
-    let owner = owner_for_changed_line(file, line, owners)?;
+    let file_owners = match related.as_deref_mut() {
+        Some(memo) => memo.owners_around(file, owners),
+        None => owners,
+    };
+    let owner = owner_for_changed_line(file, line, file_owners)?;
     // A comprehension with a literal false filter or empty iterable
     // never evaluates its element, regardless of which callable it binds.
     if no_behavior.sole_line_replacement
@@ -853,7 +864,10 @@ fn classify_change_for_owner_inner<'a>(
     // An owner that calls itself, or that a function of its file calls back,
     // runs the changed line with arguments no test spells. The rules that read test calls as every
     // input see that on the owner's facts (#19548).
-    let run_again = super::owner_reentry::marked_if_run_again(owner, owners, owner_source);
+    let run_again = match related.as_deref_mut() {
+        Some(memo) => memo.marked_if_run_again(owner, owners, owner_source),
+        None => super::owner_reentry::marked_if_run_again(owner, owners, owner_source),
+    };
     let owner = run_again.as_ref().unwrap_or(owner);
     // Bare-variable annotation-only suppression at MODULE SCOPE only (#1289):
     // Python does not enforce type annotations at runtime at module scope, so a
@@ -951,6 +965,13 @@ fn classify_change_for_owner_inner<'a>(
             }
         }
     }
+    // A test in a file no runner collects is no evidence beside a collected
+    // one, and neither is its limit (#20646). Its row returns below when no
+    // collected test reaches the owner.
+    let (uncollected, collected): (Vec<_>, Vec<_>) = related_candidates
+        .into_iter()
+        .partition(|candidate| named_for_no_runner(candidate.test));
+    let mut related_candidates = collected;
     // Only when no test relates to the owner itself: a test that calls a
     // same-module caller of the owner earns a weak `helper_owner_call` row
     // (#4568), never an oracle. A related candidate whose relation is already
@@ -972,6 +993,25 @@ fn classify_change_for_owner_inner<'a>(
             .iter()
             .any(|candidate| std::ptr::eq(candidate.test, helper.candidate.test))
     });
+    if helper_callers
+        .iter()
+        .any(|helper| !named_for_no_runner(helper.candidate.test))
+    {
+        helper_callers.retain(|helper| !named_for_no_runner(helper.candidate.test));
+    } else if related_candidates.is_empty() && !uncollected.is_empty() {
+        if uncollected
+            .iter()
+            .any(|candidate| candidate.relation != PythonRelationKind::HelperOwnerCall)
+        {
+            helper_callers.clear();
+        }
+        helper_callers.retain(|helper| {
+            !uncollected
+                .iter()
+                .any(|candidate| std::ptr::eq(candidate.test, helper.candidate.test))
+        });
+        related_candidates = uncollected;
+    }
     // #18345: reach-only rows list first the tests that name an attribute the
     // changed line reads through `self.` (`max_table_width` for a change to
     // `table_width > self._max_table_width`), so the rows a reader sees first
@@ -1065,6 +1105,12 @@ fn classify_change_for_owner_inner<'a>(
                 }
             }
         }
+    }
+    if related_candidates
+        .iter()
+        .any(|candidate| !named_for_no_runner(candidate.test))
+    {
+        related_candidates.retain(|candidate| !named_for_no_runner(candidate.test));
     }
     for candidate in &mut related_candidates {
         if failed

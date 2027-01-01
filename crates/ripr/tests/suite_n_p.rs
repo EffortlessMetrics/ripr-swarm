@@ -50,6 +50,8 @@ mod npm_consumer;
 mod observation_wording_python_literals;
 #[path = "observation_wording_source_literals.rs"]
 mod observation_wording_source_literals;
+#[path = "old_value_returned.rs"]
+mod old_value_returned;
 #[path = "one_hop_field_projection.rs"]
 mod one_hop_field_projection;
 #[path = "operand_callee_identity.rs"]
@@ -76,6 +78,8 @@ mod outside_target_haystack;
 mod overwritten_local_boundary_pairing;
 #[path = "own_crate_test_helper_hop.rs"]
 mod own_crate_test_helper_hop;
+#[path = "own_test_harness.rs"]
+mod own_test_harness;
 #[path = "owner_call_input_separation.rs"]
 mod owner_call_input_separation;
 #[path = "owner_module_constant.rs"]
@@ -84,6 +88,8 @@ mod owner_module_constant;
 mod owner_pin_execution;
 #[path = "owner_pin_helper_wrapped_call.rs"]
 mod owner_pin_helper_wrapped_call;
+#[path = "owner_pin_named_expected.rs"]
+mod owner_pin_named_expected;
 #[path = "owner_result_binding_rebinding.rs"]
 mod owner_result_binding_rebinding;
 #[path = "owner_result_field_unicode_receiver.rs"]
