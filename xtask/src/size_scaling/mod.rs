@@ -6,6 +6,7 @@
 //! failure even when the output is correct (#10017), and a quadratic term is
 //! invisible at the sizes real repositories use.
 
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -178,10 +179,17 @@ fn number<T: std::str::FromStr>(text: &str, name: &str) -> Result<T, String> {
         .map_err(|_error| format!("{name} must be a whole number"))
 }
 
+/// The file extension the measured copy keeps, so the copy can still start on
+/// a host that resolves a program by its extension. A binary without an
+/// extension keeps none.
+fn extension_of(binary: &Path) -> String {
+    binary
+        .extension()
+        .map(|extension| format!(".{}", extension.to_string_lossy()))
+        .unwrap_or_default()
+}
+
 pub(crate) fn build_packet(options: &Options) -> Result<Packet, String> {
-    if !cfg!(unix) {
-        return Err("size-scaling runs on a Unix host only".to_string());
-    }
     let binary = fs::canonicalize(&options.binary)
         .map_err(|error| format!("failed to resolve {}: {error}", options.binary.display()))?;
     fs::create_dir_all(&options.work)
@@ -198,8 +206,10 @@ pub(crate) fn build_packet(options: &Options) -> Result<Packet, String> {
     fs::create_dir_all(&run_root)
         .map_err(|error| format!("failed to create {}: {error}", run_root.display()))?;
     // Measure a private copy so a rebuild during the run cannot change the
-    // binary under test, and record exactly which bytes were measured.
-    let snapshot = run_root.join("ripr-under-test");
+    // binary under test, and record exactly which bytes were measured. The
+    // copy keeps the executable's own file extension, because a host that
+    // resolves a program by its extension cannot start an extensionless copy.
+    let snapshot = run_root.join(format!("ripr-under-test{}", extension_of(&binary)));
     fs::copy(&binary, &snapshot)
         .map_err(|error| format!("failed to copy {}: {error}", binary.display()))?;
     let bytes = fs::read(&snapshot)
@@ -286,7 +296,14 @@ fn run_step(
     step: usize,
 ) -> Result<Sample, String> {
     let root = run_root.join(format!("{}-{step}", cell.id()));
+    let mut callers = 0;
     for (relative, content) in cell.files(bytes) {
+        if cell.shape == cells::CALLS && relative == cell.big_path() {
+            callers = content
+                .split(|byte| *byte == b'\n')
+                .filter(|line| line.starts_with(b"def test_"))
+                .count();
+        }
         let path = root.join(relative);
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)
@@ -338,7 +355,7 @@ fn run_step(
         Outcome::Deadline
     } else {
         match timed.status.and_then(|status| status.code()) {
-            Some(0 | 1) => match analyzed(&timed.stdout, cell) {
+            Some(0 | 1) => match analyzed(&timed.stdout, cell, callers) {
                 Ok(()) => Outcome::Completed,
                 Err(reason) => {
                     eprintln!("size-scaling: {} at {bytes} bytes: {reason}", cell.id());
@@ -359,9 +376,12 @@ fn run_step(
 /// A fast exit proves nothing if the analyzer never read the file. The report
 /// must carry a finding for the changed file and must not name the large file
 /// in a limitation (a skipped or refused file is cheap, not scaled).
-fn analyzed(stdout: &[u8], cell: &Cell) -> Result<(), String> {
+fn analyzed(stdout: &[u8], cell: &Cell, callers: usize) -> Result<(), String> {
     let report: serde_json::Value = serde_json::from_slice(stdout)
         .map_err(|error| format!("stdout is not a JSON report: {error}"))?;
+    if cell.shape == cells::CALLS && report["analysis_outcome"]["analysis_complete"] != true {
+        return Err("analysis of the Python callers did not complete".to_string());
+    }
     let changed = cell.changed_path();
     let has_finding = report
         .get("findings")
@@ -376,9 +396,16 @@ fn analyzed(stdout: &[u8], cell: &Cell) -> Result<(), String> {
                             .and_then(serde_json::Value::as_str)
                             .is_some_and(|file| file.trim_start_matches("./") == changed)
                     })
+                    && (cell.shape != cells::CALLS
+                        || analyzed_callers(finding, cell.big_path(), callers))
             })
         });
     if !has_finding {
+        if cell.shape == cells::CALLS {
+            return Err(format!(
+                "no exact-value finding for {changed} matching all {callers} callers"
+            ));
+        }
         return Err(format!("no finding for {changed}; nothing was analyzed"));
     }
     let big = cell.big_path();
@@ -392,6 +419,40 @@ fn analyzed(stdout: &[u8], cell: &Cell) -> Result<(), String> {
         ));
     }
     Ok(())
+}
+
+/// The displayed table is capped. Outside the timed interval, check its
+/// retained assertions and require one call relation per generated name,
+/// including callers beyond that window.
+fn analyzed_callers(finding: &serde_json::Value, file: &str, callers: usize) -> bool {
+    let (Some(rows), Some(evidence)) = (
+        finding["related_tests"].as_array(),
+        finding["evidence"].as_array(),
+    ) else {
+        return false;
+    };
+    let mut expected: HashSet<_> = (0..callers).map(|i| format!("test_small_{i}")).collect();
+    finding["classification"] == "exposed"
+        && finding["related_tests_total"] == callers
+        && !rows.is_empty()
+        && rows.iter().all(|row| {
+            row["file"] == file
+                && row["oracle_kind"] == "exact_value"
+                && row["oracle_strength"] == "strong"
+                && row["name"]
+                    .as_str()
+                    .is_some_and(|name| expected.contains(name))
+        })
+        && evidence
+            .iter()
+            .filter_map(|line| line.as_str()?.strip_prefix("related_test_relation: "))
+            .all(|relation| {
+                relation
+                    .strip_prefix("syntactic_call (")
+                    .and_then(|name| name.strip_suffix(')'))
+                    .is_some_and(|name| expected.remove(name))
+            })
+        && expected.is_empty()
 }
 
 /// Ambient `RIPR_*` configuration (including the file-read cap) must not

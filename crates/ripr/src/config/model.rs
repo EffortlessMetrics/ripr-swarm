@@ -3,6 +3,7 @@
 use crate::analysis::seams::SeamGripClass;
 use crate::app::Mode;
 use crate::domain::{ExposureClass, LanguageId, OracleStrength};
+use crate::output::path::path_identity_key_on;
 use std::path::{Path, PathBuf};
 
 use super::overrides::{ConfigOverride, WorkspaceCrate};
@@ -10,17 +11,33 @@ use super::{
     DEFAULT_CONTEXT_RELATED_TESTS, DEFAULT_LSP_SEAM_DIAGNOSTICS, DEFAULT_SUPPRESSIONS_PATH,
 };
 
+/// A parsed `ripr.toml`, or the built-in defaults when no file was loaded.
+///
+/// Each public field holds one top-level table of the file. The keys, valid
+/// values, and defaults are listed in `docs/CONFIGURATION.md`, and
+/// `ripr.toml.example` (written by `ripr init`) shows the defaults.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RiprConfig {
+    /// `[analysis]`: default mode, unchanged-test inclusion, and test
+    /// harness registrations.
     pub analysis: AnalysisConfig,
+    /// `[oracles]`: assumed strength of policy-sensitive assertion shapes.
     pub oracles: OraclePolicy,
+    /// `[severity.findings]` and `[severity.seams]`.
     pub severity: SeverityConfig,
+    /// `[lsp]`: editor diagnostic defaults.
     pub lsp: LspConfig,
+    /// `[reports]`: context packet limits.
     pub reports: ReportsConfig,
+    /// `[suppressions]`: where the suppression file lives.
     pub suppressions: SuppressionsConfig,
+    /// `[languages]`: which language adapters are enabled.
     pub languages: LanguagesConfig,
+    /// `[profiles]`: optional advisory profiles, currently `[profiles.bun_ub]`.
     pub profiles: ProfilesConfig,
+    /// `[typescript]`: TypeScript preview adapter settings.
     pub typescript: TypescriptConfig,
+    /// `[perl]`: Perl producer settings.
     pub perl: PerlConfig,
     /// Optional `[[overrides]]` rows (#2671). Empty when omitted, so existing
     /// configs keep repo-wide severity and oracle policy.
@@ -28,8 +45,19 @@ pub struct RiprConfig {
     /// Cargo packages discovered for the selected root. Loader metadata, not
     /// a `ripr.toml` field; used to resolve `crate = "..."` selectors.
     pub(crate) workspace_crates: Vec<WorkspaceCrate>,
+    /// Path of the `ripr.toml` that was loaded; `None` when the defaults
+    /// apply because no file was found.
     pub source_path: Option<PathBuf>,
+    /// Text of the loaded `ripr.toml`; `None` when no file was loaded.
     pub source_text: Option<String>,
+    /// Presence of the typed language selection, even if its value equals the default.
+    pub(crate) languages_enabled_explicit: bool,
+    /// Presence of an authored `suppressions.path` (or empty `[suppressions]` with
+    /// no path does not set this).
+    pub(crate) suppressions_path_explicit: bool,
+    /// Advice about an accepted file, separate from effective policy: migration
+    /// for legacy spellings, and settings that have no effect (#17526).
+    pub(crate) load_warnings: Vec<String>,
     /// Passive VP29A compile output when configuration is loaded from disk (#6428).
     pub(crate) verification_contract_decision:
         Option<super::verification_contract::RepositoryVerificationContractDecisionV1>,
@@ -77,6 +105,22 @@ impl RiprConfig {
         &self.perl
     }
 
+    /// The `[perl] producer` that a run may invoke (#20507). An explicit
+    /// `languages.enabled` list that leaves `perl` out switches the managed
+    /// exporter off, as it does every other language section (#17526); the
+    /// loader warns that the key has no effect. Without an explicit list the
+    /// key itself is the opt-in, as before.
+    pub(crate) fn active_perl_producer(&self) -> Option<&str> {
+        let languages = &self.languages;
+        if self.languages_enabled_explicit
+            && !languages.enabled.contains(&LanguageId::Perl)
+            && !languages.uncompiled_configured.contains(&LanguageId::Perl)
+        {
+            return None;
+        }
+        self.perl.producer()
+    }
+
     pub(crate) fn source_text(&self) -> Option<&str> {
         self.source_text.as_deref()
     }
@@ -84,12 +128,21 @@ impl RiprConfig {
     pub(crate) fn source_path(&self) -> Option<&Path> {
         self.source_path.as_deref()
     }
+
+    pub(crate) fn suppressions_path_explicit(&self) -> bool {
+        self.suppressions_path_explicit
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct AnalysisConfig {
     pub mode: Option<Mode>,
     pub include_unchanged_tests: Option<bool>,
+    /// Persistent default comparison base (#17771): a Git ref that
+    /// `ripr check`, `pilot`, `diff` and the editor/agent surfaces compare
+    /// against when no `--base`/`--diff` names one. `None` keeps automatic
+    /// default-base resolution.
+    pub base_ref: Option<String>,
     /// Workspace-relative targets opted in as production-like
     /// test infrastructure (#3283). Empty by default.
     pub production_like_targets: std::collections::BTreeSet<std::path::PathBuf>,
@@ -113,6 +166,10 @@ impl AnalysisConfig {
 
     pub(crate) fn include_unchanged_tests(&self) -> Option<bool> {
         self.include_unchanged_tests
+    }
+
+    pub(crate) fn base_ref(&self) -> Option<&str> {
+        self.base_ref.as_deref()
     }
 
     /// Repository-governed test-harness registrations (#3532): exact
@@ -227,10 +284,15 @@ impl TestHarnessAdapter {
 /// process, network, edit, GitHub, or publication capability.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TestHarnessRegistration {
+    /// The `registration_id` that names this row.
     pub registration_id: String,
+    /// Repository-relative path of the target this registration covers.
     pub target: std::path::PathBuf,
+    /// Whether this is a custom harness target or a registered attribute.
     pub kind: TestHarnessKind,
+    /// The versioned adapter that reads the target. It must match `kind`.
     pub adapter: TestHarnessAdapter,
+    /// Exact identifier path (no wildcards) the adapter looks for.
     pub marker: String,
 }
 
@@ -251,10 +313,16 @@ impl TestHarnessRegistration {
     }
 }
 
+/// The `[oracles]` table: how strong `ripr` assumes assertion shapes are
+/// whose strength depends on repository practice.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OraclePolicy {
+    /// Assumed strength of snapshot assertions. Default `medium`.
     pub snapshot_strength: OracleStrength,
+    /// Assumed strength of mock expectations. Default `medium`.
     pub mock_expectation_strength: OracleStrength,
+    /// Assumed strength of broad error assertions such as `is_err()`.
+    /// Default `weak`.
     pub broad_error_strength: OracleStrength,
     /// Compiled `[[overrides]]` rows that set oracle fields. Empty means the
     /// repo-wide strengths apply everywhere.
@@ -302,16 +370,27 @@ impl OraclePolicy {
     }
 }
 
+/// The `[lsp]` table. Editor initialization options win over these values
+/// when the editor sets them.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LspConfig {
+    /// Whether to publish saved-workspace seam diagnostics in addition to
+    /// diff findings. `None` means the file did not set it, and seam
+    /// diagnostics are on.
     pub seam_diagnostics: Option<bool>,
+    /// Which diagnostics the editor shows. `None` means the file did not set
+    /// it, and [`LspDiagnosticProfile::Actionable`] applies.
     pub diagnostic_profile: Option<LspDiagnosticProfile>,
 }
 
+/// The `lsp.diagnostic_profile` value.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum LspDiagnosticProfile {
+    /// `"actionable"`: only findings with a bounded repair route. The
+    /// default.
     #[default]
     Actionable,
+    /// `"full"`: every finding and seam, for audit and debugging.
     Full,
 }
 
@@ -328,7 +407,7 @@ impl LspDiagnosticProfile {
             "actionable" => Ok(Self::Actionable),
             "full" => Ok(Self::Full),
             other => Err(format!(
-                "invalid lsp.diagnostic_profile {other:?}; expected \"actionable\" or \"full\""
+                "invalid lsp.diagnostic_profile {other:?}; set it to \"actionable\" or \"full\""
             )),
         }
     }
@@ -411,6 +490,11 @@ impl SuppressionsConfig {
     pub(crate) fn display_path(&self) -> String {
         self.path.to_string_lossy().replace('\\', "/")
     }
+
+    /// Whether the path is the built-in default (an absent file is normal).
+    pub(crate) fn is_default(&self) -> bool {
+        self.path == Path::new(DEFAULT_SUPPRESSIONS_PATH)
+    }
 }
 
 /// `[typescript]` opt-in configuration for the TypeScript preview adapter.
@@ -456,6 +540,15 @@ pub struct LanguagesConfig {
     pub rust: RustLanguageConfig,
     pub python: PythonLanguageConfig,
     pub typescript: TypescriptLanguageConfig,
+    /// Languages this binary was built without that the configuration would
+    /// otherwise analyze. Two cases fill it: an inherited ancestor
+    /// `ripr.toml` that lists such a language (#16130), and a `ripr.toml`
+    /// without a `[languages] enabled` list in a detected Python project, run
+    /// on a binary without `lang-python` (#17502). They are not in
+    /// `enabled`; the diff pipeline names their changed files in a
+    /// `language_adapter_unavailable` limitation so the run does not read as
+    /// complete over them.
+    pub(crate) uncompiled_configured: Vec<LanguageId>,
 }
 
 impl Default for LanguagesConfig {
@@ -465,6 +558,7 @@ impl Default for LanguagesConfig {
             rust: RustLanguageConfig::default(),
             python: PythonLanguageConfig::default(),
             typescript: TypescriptLanguageConfig::default(),
+            uncompiled_configured: Vec::new(),
         }
     }
 }
@@ -588,6 +682,7 @@ pub(crate) fn perl_executable_opt_in() -> bool {
     std::env::var_os(PERL_EXECUTABLE_OPT_IN_ENV).is_some_and(|value| value == "1")
 }
 
+/// The `[perl]` table: settings for the Perl facts producer.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PerlConfig {
     /// When `"perllsp"`, enables managed producer mode.
@@ -678,11 +773,16 @@ impl BunUbProfileConfig {
     }
 }
 
+/// A severity value from `[severity.findings]` or `[severity.seams]`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ConfigSeverity {
+    /// `"off"`: not reported. Valid for seams and for `exposed` findings (#17602).
     Off,
+    /// `"info"`: reported as information; a GitHub `notice` annotation.
     Info,
+    /// `"warning"`: reported as a warning; a GitHub `warning` annotation.
     Warning,
+    /// `"note"`: reported as a note; a GitHub `notice` annotation.
     Note,
 }
 
@@ -705,9 +805,13 @@ impl ConfigSeverity {
     }
 }
 
+/// The `[severity]` tables: how each finding class and seam grip class is
+/// reported.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SeverityConfig {
+    /// `[severity.findings]`, keyed by exposure class.
     pub findings: FindingSeverityConfig,
+    /// `[severity.seams]`, keyed by seam grip class.
     pub seams: SeamSeverityConfig,
     /// Compiled `[[overrides]]` rows that set severity fields. Empty means
     /// the repo-wide map applies everywhere.
@@ -814,6 +918,9 @@ impl SeamSeverityConfig {
     }
 }
 
+/// Which check settings the caller set explicitly, so `ripr.toml` defaults
+/// for `analysis.mode` and `analysis.include_unchanged_tests` do not replace
+/// them. The default marks nothing as explicit.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct CheckInputExplicit {
     pub(crate) mode: bool,
@@ -882,11 +989,15 @@ impl RiprConfig {
             workspace_crates: _,
             source_path: _,
             source_text: _,
+            languages_enabled_explicit: _,
+            suppressions_path_explicit: _,
+            load_warnings: _,
             verification_contract_decision: _,
         } = self;
         let AnalysisConfig {
             mode: _,
             include_unchanged_tests: _,
+            base_ref: _,
             production_like_targets,
             test_harnesses,
         } = analysis;
@@ -934,6 +1045,10 @@ impl RiprConfig {
         let SuppressionsConfig { path: _ } = suppressions;
         let LanguagesConfig {
             enabled,
+            // Recorded as the artifact identity
+            // `uncompiled_configured_languages` (#16130), beside the resolved
+            // `enabled_languages`.
+            uncompiled_configured: _,
             rust:
                 RustLanguageConfig {
                     generated_file_patterns,
@@ -1003,6 +1118,12 @@ impl RiprConfig {
                 role: ConfigIdentityRole::CapturedElsewhere,
                 value: None,
                 note: "resolved into the artifact identity analysis input options via CheckInput",
+            },
+            ConfigIdentityField {
+                name: "analysis.base_ref",
+                role: ConfigIdentityRole::CapturedElsewhere,
+                value: None,
+                note: "resolved into the artifact identity `diff_source.base` and base commit",
             },
             ConfigIdentityField {
                 name: "analysis.production_like_targets",
@@ -1196,7 +1317,7 @@ impl RiprConfig {
                 value: Some(
                     executable
                         .as_ref()
-                        .map(|path| path.to_string_lossy().replace('\\', "/"))
+                        .map(|path| path_identity_key_on(path, cfg!(windows), false))
                         .unwrap_or_else(|| "none".to_string()),
                 ),
                 note: "which producer binary generates the Perl fact packet",
@@ -1245,6 +1366,24 @@ impl RiprConfig {
                 role: ConfigIdentityRole::Excluded,
                 value: None,
                 note: "loader container metadata, not a ripr.toml field",
+            },
+            ConfigIdentityField {
+                name: "languages_enabled_explicit",
+                role: ConfigIdentityRole::Excluded,
+                value: None,
+                note: "selects language edit advice; effective languages are captured separately",
+            },
+            ConfigIdentityField {
+                name: "suppressions_path_explicit",
+                role: ConfigIdentityRole::Excluded,
+                value: None,
+                note: "whether suppressions.path was authored in ripr.toml",
+            },
+            ConfigIdentityField {
+                name: "load_warnings",
+                role: ConfigIdentityRole::Excluded,
+                value: None,
+                note: "loader advice, not effective policy",
             },
             ConfigIdentityField {
                 name: "verification_contract_decision",

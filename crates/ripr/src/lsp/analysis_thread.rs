@@ -14,29 +14,62 @@
 //! to the jobs queued behind it. If the thread is ever gone, the next job
 //! starts a fresh one.
 
-use std::sync::Mutex;
 use std::sync::mpsc;
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
 
 type Job = Box<dyn FnOnce() + Send + 'static>;
 
 #[cfg(test)]
 pub(super) type RecordedThread = (std::thread::ThreadId, Option<String>);
 
+/// How long a server that is about to exit waits for a cancelled analysis to
+/// stop. Cancellation reaches a running Git child within one poll interval, so
+/// this is only spent when the analysis is between checkpoints.
+const EXIT_WAIT: Duration = Duration::from_secs(1);
+
+/// Jobs that were accepted and have neither finished nor been dropped.
+#[derive(Default)]
+struct UnfinishedJobs {
+    count: Mutex<usize>,
+    changed: Condvar,
+}
+
+/// Counts one job until it is dropped, which also covers a job that panics or
+/// never runs.
+struct UnfinishedJob(Arc<UnfinishedJobs>);
+
+impl UnfinishedJob {
+    fn start(jobs: &Arc<UnfinishedJobs>) -> Self {
+        *lock_ignoring_poison(&jobs.count) += 1;
+        Self(Arc::clone(jobs))
+    }
+}
+
+impl Drop for UnfinishedJob {
+    fn drop(&mut self) {
+        *lock_ignoring_poison(&self.0.count) -= 1;
+        self.0.changed.notify_all();
+    }
+}
+
 pub(super) struct AnalysisThread {
     sender: Mutex<Option<mpsc::Sender<Job>>>,
+    unfinished: Arc<UnfinishedJobs>,
     /// Identity and name of the thread that ran each job, so backend tests
     /// can prove refreshes reach this one thread rather than the blocking
     /// pool (#6632).
     #[cfg(test)]
-    job_threads: std::sync::Arc<Mutex<Vec<RecordedThread>>>,
+    job_threads: Arc<Mutex<Vec<RecordedThread>>>,
 }
 
 impl Default for AnalysisThread {
     fn default() -> Self {
         Self {
             sender: Mutex::new(None),
+            unfinished: Arc::default(),
             #[cfg(test)]
-            job_threads: std::sync::Arc::default(),
+            job_threads: Arc::default(),
         }
     }
 }
@@ -51,8 +84,10 @@ impl AnalysisThread {
     {
         let (result_sender, result) = tokio::sync::oneshot::channel();
         #[cfg(test)]
-        let job_threads = std::sync::Arc::clone(&self.job_threads);
+        let job_threads = Arc::clone(&self.job_threads);
+        let unfinished = UnfinishedJob::start(&self.unfinished);
         self.submit(Box::new(move || {
+            let _unfinished = unfinished;
             #[cfg(test)]
             {
                 let current = std::thread::current();
@@ -69,6 +104,33 @@ impl AnalysisThread {
                  dropped before running); save again to retry, and report it if it repeats"
             )
         })
+    }
+
+    /// Waits, for at most [`EXIT_WAIT`], until no job is queued or running.
+    ///
+    /// The process must not end while a cancelled job still owns a Git child:
+    /// the job is what stops the child, and nothing else would (#20780). Call
+    /// this after the session end has cancelled the refreshes. It blocks the
+    /// calling thread only until the last job is gone.
+    pub(super) fn finish_cancelled_jobs(&self) {
+        self.wait_until_idle(EXIT_WAIT);
+    }
+
+    /// True when every accepted job is gone before `limit` runs out.
+    fn wait_until_idle(&self, limit: Duration) -> bool {
+        let deadline = Instant::now() + limit;
+        let mut count = lock_ignoring_poison(&self.unfinished.count);
+        while *count > 0 {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return false;
+            }
+            count = match self.unfinished.changed.wait_timeout(count, left) {
+                Ok((count, _)) => count,
+                Err(poisoned) => poisoned.into_inner().0,
+            };
+        }
+        true
     }
 
     /// Threads recorded for every job that has started, in order.
@@ -123,107 +185,4 @@ fn lock_ignoring_poison<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{AnalysisThread, Job};
-    use std::sync::{Mutex, mpsc};
-
-    const ANALYSIS_THREAD_NAME: &str = "ripr-lsp-analysis";
-
-    fn runtime() -> Result<tokio::runtime::Runtime, String> {
-        tokio::runtime::Builder::new_current_thread()
-            .build()
-            .map_err(|err| err.to_string())
-    }
-
-    #[test]
-    fn every_job_runs_on_the_same_thread() -> Result<(), String> {
-        let worker = AnalysisThread::default();
-        runtime()?.block_on(async {
-            let first = worker.run(|| std::thread::current().id()).await?;
-            let second = worker.run(|| std::thread::current().id()).await?;
-            assert_eq!(first, second);
-            assert_ne!(first, std::thread::current().id());
-            Ok(())
-        })
-    }
-
-    #[test]
-    fn a_panicking_job_fails_only_its_caller_and_the_thread_keeps_running() -> Result<(), String> {
-        let worker = AnalysisThread::default();
-        runtime()?.block_on(async {
-            let before = worker.run(|| std::thread::current().id()).await?;
-            // A runtime index failure stands in for an analysis bug; the index
-            // is derived at runtime so the compiler cannot const-prove it.
-            let out_of_bounds = std::env::args_os().count() + 1;
-            let Err(err) = worker
-                .run(move || {
-                    let slots = [0u8];
-                    slots[out_of_bounds]
-                })
-                .await
-            else {
-                return Err("a panicking job must report a failure".to_owned());
-            };
-            // Only the result channel closing produces this message; a failed
-            // spawn or a thread that exits before taking the job reads
-            // differently. The job also started, so it was not dropped
-            // unrun: the panic is what closed the channel.
-            assert!(
-                err.starts_with("the analysis job ended without a result"),
-                "{err}"
-            );
-            assert_eq!(worker.job_threads_for_test().len(), 2);
-            let after = worker.run(|| std::thread::current().id()).await?;
-            assert_eq!(before, after, "the thread survives the panic");
-            Ok(())
-        })
-    }
-
-    #[test]
-    fn a_job_queued_behind_a_panicking_job_still_runs() -> Result<(), String> {
-        let worker = AnalysisThread::default();
-        let out_of_bounds = std::env::args_os().count() + 1;
-        runtime()?.block_on(async {
-            // `join!` submits both jobs before either finishes: the second
-            // waits in the channel while the first sleeps and then panics.
-            let (failed, queued) = tokio::join!(
-                worker.run(move || {
-                    std::thread::sleep(std::time::Duration::from_millis(100));
-                    let slots = [0u8];
-                    slots[out_of_bounds]
-                }),
-                worker.run(|| 7u8),
-            );
-            assert!(failed.is_err(), "the panicking job reports a failure");
-            assert_eq!(queued?, 7);
-            Ok(())
-        })
-    }
-
-    #[test]
-    fn a_job_sent_after_the_thread_is_gone_starts_a_fresh_one() -> Result<(), String> {
-        // A sender whose receiver is dropped fails every send, exactly as it
-        // would after the analysis thread exited.
-        let (dead, gone) = mpsc::channel::<Job>();
-        drop(gone);
-        let worker = AnalysisThread {
-            sender: Mutex::new(Some(dead)),
-            ..AnalysisThread::default()
-        };
-        runtime()?.block_on(async {
-            let first = worker
-                .run(|| {
-                    let current = std::thread::current();
-                    (current.id(), current.name().map(str::to_owned))
-                })
-                .await?;
-            assert_eq!(first.1.as_deref(), Some(ANALYSIS_THREAD_NAME));
-            // The fresh thread replaced the dead sender: the next job reuses
-            // it instead of starting a third.
-            let second = worker.run(|| std::thread::current().id()).await?;
-            assert_eq!(first.0, second);
-            assert_eq!(worker.job_threads_for_test().len(), 2);
-            Ok(())
-        })
-    }
-}
+mod tests;

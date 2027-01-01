@@ -1,0 +1,8 @@
+# Registers the #20229 row-argument tests under RIPR-SPEC-0197.
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/tests/array_row_argument_step.rs::rows_that_agree_on_both_versions_are_not_exposed",
+  "crates/ripr/tests/array_row_argument_step.rs::a_row_that_tells_the_versions_apart_stays_exposed",
+  "crates/ripr/tests/array_row_argument_step.rs::a_step_the_reading_cannot_follow_keeps_its_verdict",
+]

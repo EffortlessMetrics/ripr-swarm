@@ -1,7 +1,14 @@
 import * as cp from 'child_process';
 import * as crypto from 'crypto';
+import { hasUnsafeShellMetacharacter } from './packetJson.js';
 
 const DEFAULT_PROBE_TIMEOUT_MS = 5000;
+// The Windows probe timed out at 10s on a cold runner and failed activation in
+// #9526. Where that time goes (PowerShell start, the Add-Type compile, or the
+// server itself) is not measured yet; #9631 tracks it. The install probe takes
+// the same limit: it is the first launch of a new binary, which the platform's
+// malware scan can hold up (#20660).
+export const SERVER_START_TIMEOUT_MS = process.platform === 'win32' ? 30_000 : 10_000;
 const MAX_MESSAGE_BYTES = 1024 * 1024;
 const PROBE_EXIT_CODE_MARKER = '__RIPR_PROBE_EXIT_CODE__';
 const PROBE_START_FAILURE_MARKER = '__RIPR_PROBE_ERROR__';
@@ -54,6 +61,38 @@ export interface LspCompatibilityFailure {
   readonly status: 'incompatible';
   readonly kind: LspProbeFailureKind;
   readonly detail: string;
+  /** What the server printed to stderr, bounded; absent when it printed nothing. */
+  readonly stderr?: string;
+}
+
+/** The most server stderr a failed probe keeps for the output channel. */
+export const PROBE_STDERR_LIMIT = 2000;
+
+// Time for a server that closed its stdin to exit, so the failure names the
+// exit code and keeps its stderr rather than a bare write EPIPE.
+const PROBE_STDIN_ERROR_GRACE_MS = 1000;
+
+/**
+ * The first `PROBE_STDERR_LIMIT` characters of what the probed server wrote to
+ * stderr. The Windows job wrapper's own marker and CLIXML lines share that
+ * stream and are dropped.
+ */
+export function captureProbeStderr(child: cp.ChildProcess): () => string | undefined {
+  let captured = '';
+  child.stderr?.on('data', (chunk: Buffer) => {
+    if (captured.length < PROBE_STDERR_LIMIT * 2) {
+      captured += chunk.toString('utf8');
+    }
+  });
+  return () => {
+    const text = captured
+      .split(/\r?\n/)
+      .filter((line) => !/^(__RIPR_PROBE_|#< CLIXML|<Objs )/.test(line))
+      .join('\n')
+      .trim()
+      .slice(0, PROBE_STDERR_LIMIT);
+    return text.length > 0 ? text : undefined;
+  };
 }
 
 export type LspCompatibilityResult = LspCompatibilityEvidence | LspCompatibilityFailure;
@@ -266,14 +305,17 @@ export async function probeStandardLspCompatibility(
   command: string,
   useShell = false,
   timeoutMs = DEFAULT_PROBE_TIMEOUT_MS,
-  onInitializeCapabilities?: (capabilities: Readonly<Record<string, unknown>>) => void
+  onInitializeCapabilities?: (capabilities: Readonly<Record<string, unknown>>) => void,
+  serverArgs: readonly string[] = ['lsp', '--stdio']
 ): Promise<LspCompatibilityResult> {
   return new Promise((resolve) => {
     let settled = false;
     let phase: 'initialize' | 'shutdown' | 'exit' = 'initialize';
     let evidence: Omit<LspCompatibilityEvidence, 'processResult'> | undefined;
     let stdout: Buffer<ArrayBufferLike> = Buffer.alloc(0);
-    const child = spawnProbeProcess(command, ['lsp', '--stdio'], useShell);
+    const child = spawnProbeProcess(command, serverArgs, useShell);
+    const stderrText = captureProbeStderr(child);
+    let stdinFailureTimer: NodeJS.Timeout | undefined;
 
     const finish = (result: LspCompatibilityResult): void => {
       if (settled) {
@@ -281,12 +323,14 @@ export async function probeStandardLspCompatibility(
       }
       settled = true;
       clearTimeout(timer);
+      clearTimeout(stdinFailureTimer);
       terminateProbeProcessTree(child);
       resolve(result);
     };
 
     const fail = (kind: LspProbeFailureKind, detail: string): void => {
-      finish({ status: 'incompatible', kind, detail });
+      const stderr = stderrText();
+      finish({ status: 'incompatible', kind, detail, ...(stderr ? { stderr } : {}) });
     };
 
     const timer = setTimeout(() => {
@@ -295,7 +339,14 @@ export async function probeStandardLspCompatibility(
     }, timeoutMs);
 
     child.once('error', (error) => fail('spawn_failure', error.message));
-    child.stdin?.once('error', (error) => fail('process_failure', `LSP probe stdin failed: ${error.message}`));
+    // A server that exits at once breaks this pipe before its exit is seen;
+    // 'close' then says more than the write error does.
+    child.stdin?.once('error', (error) => {
+      stdinFailureTimer = setTimeout(
+        () => fail('process_failure', `LSP probe stdin failed: ${error.message}`),
+        PROBE_STDIN_ERROR_GRACE_MS
+      );
+    });
     // Classify on 'close', not 'exit': the wrapper's exit-code and
     // start-failure markers ride stderr, and node can deliver 'exit' before
     // the last stderr chunks. 'close' fires only after stdio has drained, so
@@ -362,7 +413,7 @@ export async function probeStandardLspCompatibility(
         }
         const checked = validateInitializeResult(response.result);
         if (checked.status === 'incompatible') {
-          finish(checked);
+          fail(checked.kind, checked.detail);
           return;
         }
         // The editor e2e fixture observes the real server advertisement here,
@@ -636,13 +687,34 @@ export function terminateProbeProcessTree(child: cp.ChildProcess): void {
   child.kill('SIGKILL');
 }
 
+function windowsDoubleQuoted(argument: string): string {
+  // Native Windows argv uses a backslash to escape an embedded quote.
+  return '"' + argument.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/, '$1$1') + '"';
+}
+
+function windowsCmdDoubleQuoted(argument: string): string {
+  // cmd.exe instead doubles embedded quotes; a backslash-quote pair closes its
+  // quoted span and exposes following metacharacters as command syntax.
+  return '"' + argument.replace(/(\\*)"/g, '$1$1""').replace(/(\\+)$/, '$1$1') + '"';
+}
+
+/** Preserve configured argument boundaries in the shell probe and client launch. */
+export function windowsShellArguments(args: readonly string[]): string[] {
+  return args.map(argument => {
+    const needsQuoting = argument.length === 0
+      || /\s/.test(argument)
+      || hasUnsafeShellMetacharacter(argument, true)
+      || /[<>]/.test(argument);
+    return needsQuoting ? windowsCmdDoubleQuoted(argument) : argument;
+  });
+}
+
 // ProcessStartInfo.Arguments uses native Windows argv quoting when no shell
 // participates. Preserve every token, including empty strings and a trailing
 // backslash before the closing quote. Shell command strings keep their
 // separate existing path and are never encoded with this rule.
 export function windowsNativeArguments(args: readonly string[]): string {
-  return args.map(argument => '"' + argument.replace(/(\\*)"/g, '$1$1\\"')
-    .replace(/(\\+)$/, '$1$1') + '"').join(' ');
+  return args.map(windowsDoubleQuoted).join(' ');
 }
 
 export function spawnProbeProcess(
@@ -679,7 +751,7 @@ export function spawnProbeProcess(
         env: {
           ...(context.env ?? process.env),
           RIPR_PROBE_COMMAND: command,
-          RIPR_PROBE_ARGUMENTS: useShell ? args.join(' ') : windowsNativeArguments(args),
+          RIPR_PROBE_ARGUMENTS: useShell ? windowsShellArguments(args).join(' ') : windowsNativeArguments(args),
           RIPR_PROBE_EXIT_NONCE: exitNonce,
           RIPR_PROBE_DRAIN_OUTPUT: context.drainOutput ? '1' : '0',
           RIPR_PROBE_USE_SHELL: useShell ? '1' : '0'

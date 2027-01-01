@@ -1,0 +1,11 @@
+# Registers the switch-return witness module-shape tests (#18074) under RIPR-SPEC-0243.
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/tests/infection_tests.rs::switch_return_witness_reads_the_owner_among_inert_siblings",
+  "crates/ripr/src/analysis/language/typescript/tests/infection_tests.rs::switch_return_witness_refuses_siblings_that_can_touch_the_owner",
+]
+fixtures = [
+  "fixtures/typescript_switch_return_module_siblings",
+  "fixtures/typescript_switch_return_module_load_statement",
+]

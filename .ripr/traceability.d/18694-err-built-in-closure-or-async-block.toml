@@ -1,0 +1,8 @@
+# Error built in a closure or async block is not the owner's exit (#18694).
+[[extend]]
+id = "RIPR-SPEC-0106"
+tests = [
+  "crates/ripr/src/analysis/classify/flow/tests.rs::an_error_built_in_a_closure_or_async_block_is_not_the_owners",
+  "crates/ripr/src/analysis/classify/flow/tests.rs::an_error_built_in_the_owner_or_a_nested_fn_keeps_the_existing_reading",
+  "crates/ripr/src/analysis/classify/flow/tests.rs::closure_error_path_has_no_owner_sink_and_unknown_propagation",
+]

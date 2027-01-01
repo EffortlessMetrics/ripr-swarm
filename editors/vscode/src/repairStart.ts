@@ -231,3 +231,99 @@ export function extractAgentRepairLoopTarget(
 export function seamIdFromAgentRepairTarget(target: Record<string, unknown>): string | undefined {
   return nonEmptyString(target['seam_id']);
 }
+
+/**
+ * Machine action names (`CodeAction.data.action_name`, RIPR-SPEC-0129) whose
+ * inert form explains why no repair can start here, most specific first
+ * (#13636): the seam start itself (for example `uncommitted_production_change`),
+ * then the targeted-test brief and the gap repair packet.
+ */
+export const BLOCKED_REPAIR_START_ACTION_NAMES: readonly string[] = [
+  'copy_agent_repair_command',
+  'copy_targeted_test_brief',
+  'copy_gap_repair_packet',
+];
+
+/**
+ * The server's own reason a repair cannot start, read from raw LSP code
+ * actions (#13636). `vscode.executeCodeActionProvider` drops
+ * `CodeAction.disabled`, so the caller asks the server directly and passes
+ * the protocol result here. Returns the first inert action's human reason
+ * in {@link BLOCKED_REPAIR_START_ACTION_NAMES} order, or `undefined` when
+ * none names one.
+ */
+export function blockedRepairStartReason(actions: unknown): string | undefined {
+  return blockedRepairStart(actions)?.reason;
+}
+
+/** An inert ripr action's machine name and human reason (#13636). */
+export interface BlockedRepairStart {
+  actionName: string;
+  reason: string;
+  /** The server's machine reason (`data.disabled_reason`), when it sent one. */
+  reasonCode?: string;
+}
+
+/**
+ * The server's reason code for a repair start that the current settings can
+ * never offer: the default actionable profile, or spot diagnostics off
+ * (`ActionDisabledReason::SeamInventoryNotEnabled`).
+ */
+export const REPAIR_START_NEEDS_SETTINGS_REASON = 'seam_inventory_not_enabled';
+
+/**
+ * The test name in a finding diagnostic's fix-site related-information row
+ * ("Fix site: related test `name` has ..."), or `undefined` for any other
+ * row (an examined-test row, a row with an empty name).
+ */
+export function fixSiteTestName(message: string): string | undefined {
+  const prefix = 'Fix site: related test `';
+  if (!message.startsWith(prefix)) {
+    return undefined;
+  }
+  const rest = message.slice(prefix.length);
+  const end = rest.indexOf('`');
+  const name = end > 0 ? rest.slice(0, end).trim() : '';
+  return name === '' ? undefined : name;
+}
+
+/**
+ * What Start Current Repair says after it opened the finding's related test
+ * because the settings offer no guided start (#21633). The context copy
+ * reports its own result, so this makes no claim about the clipboard.
+ */
+export function settingsFallbackStartMessage(testName: string | undefined): string {
+  return `ripr opened the related test${testName ? `, ${testName},` : ''} for this finding. `
+    + 'Check what the test asserts, then add the missing check the finding names. '
+    + 'A guided repair start needs ripr.diagnosticProfile "full" and ripr.seamDiagnostics on.';
+}
+
+/**
+ * {@link blockedRepairStartReason} with the machine name of the inert action
+ * that supplied it, so a caller can tell the start's own refusal
+ * (`copy_agent_repair_command`) from a weaker packet/brief refusal.
+ */
+export function blockedRepairStart(actions: unknown): BlockedRepairStart | undefined {
+  if (!Array.isArray(actions)) {
+    return undefined;
+  }
+  for (const name of BLOCKED_REPAIR_START_ACTION_NAMES) {
+    for (const action of actions) {
+      if (!isRecord(action) || !isRecord(action['disabled']) || !isRecord(action['data'])) {
+        continue;
+      }
+      if (action['data']['action_name'] !== name) {
+        continue;
+      }
+      const reason = nonEmptyString(action['disabled']['reason']);
+      if (reason) {
+        const reasonCode = nonEmptyString(action['data']['disabled_reason']);
+        return reasonCode ? { actionName: name, reason, reasonCode } : { actionName: name, reason };
+      }
+    }
+  }
+  return undefined;
+}
+
+/** The machine name of the seam repair start action (RIPR-SPEC-0129). */
+export const REPAIR_START_ACTION_NAME = 'copy_agent_repair_command';

@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- The commands on a `ripr review-comments` card for a raised or lowered comparison threshold now read the same diff as the card. Such a card carries `"boundary_read_from": "diff"` and offers `ripr check --root . --base <base>`, also in the inline comment and the pull request front panel. It leaves out `ripr agent brief`, `verify` and `receipt`, which read the head commit alone and still name the head value (#20561).

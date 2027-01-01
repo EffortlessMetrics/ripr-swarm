@@ -1,0 +1,4 @@
+[package]
+name = "rust_effect_observer_fresh_literal_operands"
+version = "0.1.0"
+edition = "2024"

@@ -27,9 +27,10 @@ use crate::analysis::classify::{
 };
 use crate::analysis::rust_index::{FunctionSummary, TestSummary, is_test_file};
 use crate::analysis::seams::RepoSeam;
-use crate::domain::{Confidence, StageEvidence, StageState};
+use crate::domain::{Confidence, StageEvidence, StageState, StaticLimitKind};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
+use std::sync::Arc;
 
 /// Where an unresolved trait-dispatch path starts: a test that names the
 /// self type, or a test-reached production function that does.
@@ -72,20 +73,48 @@ pub(in crate::analysis::test_grip_evidence) struct TypeMentionIndex {
     mentions: BTreeMap<String, (TypeMention, u8)>,
     /// Owner id to the trait method it may run from.
     dispatch_reached: BTreeMap<String, DispatchRoot>,
-    /// First use of each gated trait's call syntax. The key's type is
-    /// `None` for a test, a test-file helper or a generic function
-    /// (`fn render<T: Display>`), whose use may run the trait for any type.
-    /// Other test-reached production code counts only for a type the same
-    /// body names: a `Display` impl writing a `char` with `{:?}` runs
-    /// `char`'s `Debug`, not every type's. A gated trait with no matching
-    /// entry never dispatches.
-    trait_uses: BTreeMap<(GatedTrait, Option<String>), TraitUse>,
+    /// First uses of each gated trait's call syntax. A test, a test-file
+    /// helper or a generic function (`fn render<T: Display>`) is an
+    /// any-type use: it may run the trait for any type. Other test-reached
+    /// production code counts only for a type the same body names or
+    /// holds: a `Display` impl writing a `char` with `{:?}` runs `char`'s
+    /// `Debug`, not every type's. A gated trait with no matching use never
+    /// dispatches.
+    trait_uses: BTreeMap<GatedTrait, TraitUses>,
     /// Type-shaped identifiers in each struct or enum definition, by type
     /// name: what `self.field` or a `match self` binding may hold.
     field_types: BTreeMap<String, BTreeSet<String>>,
+    /// [`Self::held_types`] answers by self type. `field_types` is complete
+    /// before the first function is read, so an answer never changes; a
+    /// large workspace asks for the same few receiver types from thousands
+    /// of bodies. Emptied when the build ends, its only reader.
+    held_types: BTreeMap<String, Arc<BTreeSet<String>>>,
     /// Whether a test expects a panic (`#[should_panic]`, `catch_unwind`),
     /// so production failure messages may format on a passing run.
     panics_expected: bool,
+}
+
+/// The `types` argument of [`TypeMentionIndex::add_trait_uses_for`] for a use
+/// that may run the trait for any type.
+const ANY_TYPE: Option<std::iter::Empty<&'static str>> = None;
+
+#[cfg(test)]
+thread_local! {
+    /// Field walks [`TypeMentionIndex::held_types`] has computed on this
+    /// thread (not served from its memo).
+    static HELD_TYPE_WALKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The first uses of one gated trait's call syntax.
+#[derive(Default)]
+struct TraitUses {
+    /// A use that may run the trait for any type (a test, a test-file
+    /// helper, a generic function). Once set it answers every lookup, so
+    /// per-type uses are no longer recorded.
+    any_type: Option<TraitUse>,
+    /// A use by test-reached production code, by each type its body names
+    /// or holds.
+    by_type: BTreeMap<String, TraitUse>,
 }
 
 /// Where test-reached code first uses a gated trait's call syntax.
@@ -115,13 +144,12 @@ impl TypeMentionIndex {
         }
         for test in tests {
             index.add_test_mentions(test);
-            index.add_trait_uses(
-                &test.body,
+            index.add_trait_uses_for(
+                &gated_trait_uses(&test.body, expects_panic(test)),
                 &test.name,
                 &test.file,
                 test.start_line,
-                true,
-                expects_panic(test),
+                ANY_TYPE,
             );
             test_files.insert(test.file.as_path());
         }
@@ -130,7 +158,13 @@ impl TypeMentionIndex {
         for file in test_files {
             if let Some(facts) = context.index.files().get(file) {
                 let imports = use_items(&facts.data().source);
-                index.add_trait_uses(&imports, "use", file, 1, true, false);
+                index.add_trait_uses_for(
+                    &gated_trait_uses(&imports, false),
+                    "use",
+                    file,
+                    1,
+                    ANY_TYPE,
+                );
             }
         }
         let reach = &context.transitive_reach;
@@ -220,6 +254,7 @@ impl TypeMentionIndex {
                 break;
             }
         }
+        index.held_types = BTreeMap::new();
         index
     }
 
@@ -264,50 +299,59 @@ impl TypeMentionIndex {
 
     fn add_function_trait_uses(&mut self, function: &FunctionSummary) {
         let test_code = is_test_file(&function.file) || is_generic_signature(&function.body);
-        let failure_paths_run = self.panics_expected;
-        self.add_trait_uses(
-            &function.body,
-            &function.name,
-            &function.file,
-            function.start_line,
-            test_code,
-            failure_paths_run,
-        );
-        if test_code || gated_trait_uses(&function.body, failure_paths_run).is_empty() {
+        let uses = gated_trait_uses(&function.body, self.panics_expected);
+        if uses.is_empty() {
+            return;
+        }
+        if test_code {
+            self.add_trait_uses_for(
+                &uses,
+                &function.name,
+                &function.file,
+                function.start_line,
+                ANY_TYPE,
+            );
             return;
         }
         // Syntax used on `self`, `Self`, a parameter or a field
         // (`self.to_string()`, `format!("{:?}", self.inner)`,
         // `item.kind.to_string()`) runs it for the types those values
         // hold, which the body never names.
-        let mut roots: Vec<String> = identifiers(&function.body)
-            .into_iter()
-            .map(|(token, _)| token)
-            .filter(|token| self.field_types.contains_key(token))
+        let named = identifiers(&function.body);
+        let mut roots: Vec<&str> = named
+            .iter()
+            .map(|(token, _)| token.as_str())
+            .filter(|token| self.field_types.contains_key(*token))
             .collect();
         let words = words(&function.body);
-        if words.contains("self") || words.contains("Self") {
-            roots.extend(impl_self_type_name(&function.id.0));
-        }
-        let held: BTreeSet<String> = roots
-            .iter()
-            .flat_map(|root| self.held_types(root))
+        let self_type = (words.contains("self") || words.contains("Self"))
+            .then(|| impl_self_type_name(&function.id.0))
+            .flatten();
+        roots.extend(self_type.as_deref());
+        let held: Vec<Arc<BTreeSet<String>>> = roots
+            .into_iter()
+            .map(|root| self.held_types(root))
             .collect();
-        if held.is_empty() {
-            return;
-        }
+        let types = named
+            .iter()
+            .map(|(token, _)| token.as_str())
+            .chain(held.iter().flat_map(|held| held.iter().map(String::as_str)));
         self.add_trait_uses_for(
-            &function.body,
+            &uses,
             &function.name,
             &function.file,
             function.start_line,
-            held.into_iter().map(Some).collect(),
-            failure_paths_run,
+            Some(types),
         );
     }
 
     /// `self_type` and the types its fields hold, a few levels deep.
-    fn held_types(&self, self_type: &str) -> BTreeSet<String> {
+    fn held_types(&mut self, self_type: &str) -> Arc<BTreeSet<String>> {
+        if let Some(known) = self.held_types.get(self_type) {
+            return Arc::clone(known);
+        }
+        #[cfg(test)]
+        HELD_TYPE_WALKS.with(|walks| walks.set(walks.get() + 1));
         let mut held = BTreeSet::from([self_type.to_string()]);
         let mut frontier = vec![self_type.to_string()];
         for _ in 0..HELD_TYPE_DEPTH {
@@ -321,49 +365,46 @@ impl TypeMentionIndex {
             }
             frontier = next;
         }
+        let held = Arc::new(held);
+        self.held_types
+            .insert(self_type.to_string(), Arc::clone(&held));
         held
     }
 
-    fn add_trait_uses(
+    /// Records `uses` at `site` for any type (`types` is `None`) or for each
+    /// of `types`. The first use recorded for a key stands. A per-type use
+    /// of a trait that already has an any-type use is not recorded:
+    /// [`Self::trait_use`] reads the any-type use first and it is never
+    /// removed, so that entry could not be read.
+    fn add_trait_uses_for<'t>(
         &mut self,
-        body: &str,
+        uses: &[(GatedTrait, &'static str)],
         site: &str,
         file: &std::path::Path,
         line: usize,
-        test_code: bool,
-        failure_paths_run: bool,
+        types: Option<impl Iterator<Item = &'t str> + Clone>,
     ) {
-        let types: Vec<Option<String>> = if test_code {
-            vec![None]
-        } else {
-            identifiers(body)
-                .into_iter()
-                .map(|(token, _)| Some(token))
-                .collect()
+        let trait_use = |syntax| TraitUse {
+            syntax,
+            site: site.to_string(),
+            file: file.to_path_buf(),
+            line,
         };
-        self.add_trait_uses_for(body, site, file, line, types, failure_paths_run);
-    }
-
-    fn add_trait_uses_for(
-        &mut self,
-        body: &str,
-        site: &str,
-        file: &std::path::Path,
-        line: usize,
-        types: Vec<Option<String>>,
-        failure_paths_run: bool,
-    ) {
-        let uses = gated_trait_uses(body, failure_paths_run);
-        for (gated, syntax) in uses {
-            for type_name in &types {
-                self.trait_uses
-                    .entry((gated, type_name.clone()))
-                    .or_insert_with(|| TraitUse {
-                        syntax,
-                        site: site.to_string(),
-                        file: file.to_path_buf(),
-                        line,
-                    });
+        for &(gated, syntax) in uses {
+            let recorded = self.trait_uses.entry(gated).or_default();
+            let Some(types) = types.clone() else {
+                recorded.any_type.get_or_insert_with(|| trait_use(syntax));
+                continue;
+            };
+            if recorded.any_type.is_some() {
+                continue;
+            }
+            for type_name in types {
+                if !recorded.by_type.contains_key(type_name) {
+                    recorded
+                        .by_type
+                        .insert(type_name.to_string(), trait_use(syntax));
+                }
             }
         }
     }
@@ -380,10 +421,13 @@ impl TypeMentionIndex {
         let Some(gated) = GatedTrait::of_owner(owner_id) else {
             return Ok(None);
         };
-        let self_type = impl_self_type_name(owner_id);
-        self.trait_uses
-            .get(&(gated, None))
-            .or_else(|| self.trait_uses.get(&(gated, self_type)))
+        let recorded = self.trait_uses.get(&gated).ok_or(())?;
+        recorded
+            .any_type
+            .as_ref()
+            .or_else(|| {
+                impl_self_type_name(owner_id).and_then(|self_type| recorded.by_type.get(&self_type))
+            })
             .map(|found| Some((gated, found)))
             .ok_or(())
     }
@@ -497,7 +541,7 @@ fn identifiers(body: &str) -> Vec<(String, bool)> {
         .collect::<Vec<_>>()
         .join("\n");
     let mut out: BTreeMap<String, bool> = BTreeMap::new();
-    let is_ident = |ch: char| ch.is_alphanumeric() || ch == '_';
+    let is_ident = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
     let mut start = None;
     for (index, ch) in code.char_indices().chain([(code.len(), ' ')]) {
         if is_ident(ch) {
@@ -549,7 +593,7 @@ pub(in crate::analysis::test_grip_evidence) fn reach_without_related_tests(
     context: &CompactGripContext<'_>,
 ) -> StageEvidence {
     if let Some(owner_fn) = owner_fn
-        && let Some(summary) = unresolved_reach_summary(owner_fn, context)
+        && let Some((summary, _kind)) = unresolved_reach_evidence(owner_fn, context)
     {
         return StageEvidence::new(StageState::Opaque, Confidence::Low, summary);
     }
@@ -560,66 +604,92 @@ pub(in crate::analysis::test_grip_evidence) fn reach_without_related_tests(
     )
 }
 
-fn unresolved_reach_summary(
+pub(in crate::analysis::test_grip_evidence) fn unresolved_reach_evidence(
     owner_fn: &FunctionSummary,
     context: &CompactGripContext<'_>,
-) -> Option<String> {
+) -> Option<(String, StaticLimitKind)> {
     let owner_name = owner_fn.name.as_str();
     if owner_name.is_empty() {
         return None;
     }
     // RIPR-SPEC-0236 rule R4: cache by owner id so same-file same-named owners
     // cannot leak one witness to another (#6621).
-    if let Some(summary) = cached(context, format!("owner:{}", owner_fn.id.0), || {
-        witness_summary(owner_fn, context)
+    if let Some(evidence) = cached_evidence(context, format!("owner:{}", owner_fn.id.0), || {
+        witness_evidence(owner_fn, context)
     }) {
-        return Some(summary);
+        return Some(evidence);
     }
-    if let Some(summary) = cached(context, format!("id:{}", owner_fn.id.0), || {
-        trait_dispatch_reach_summary(owner_fn, context)
+    if let Some(evidence) = cached_evidence(context, format!("id:{}", owner_fn.id.0), || {
+        trait_dispatch_reach_evidence(owner_fn, context)
     }) {
-        return Some(summary);
+        return Some(evidence);
     }
     // Last: a chain past five hops never displaces a shallower or more
     // specific witness (#8047).
-    cached(context, format!("deep:{}", owner_fn.id.0), || {
+    cached_evidence(context, format!("deep:{}", owner_fn.id.0), || {
         let witness = context
             .transitive_reach
             .deep_transitive_witness(owner_name)?;
-        Some(transitive_summary(owner_name, &witness))
+        Some((
+            transitive_summary(owner_name, &witness),
+            transitive_reach_limit_kind(&witness.test_file),
+        ))
     })
 }
 
-fn cached(
+fn cached_evidence(
     context: &CompactGripContext<'_>,
     key: String,
-    compute: impl FnOnce() -> Option<String>,
-) -> Option<String> {
+    compute: impl FnOnce() -> Option<(String, StaticLimitKind)>,
+) -> Option<(String, StaticLimitKind)> {
     if let Some(cached) = context.unresolved_reach_cached(&key) {
         return cached;
     }
-    let summary = compute();
-    context.cache_unresolved_reach(key, summary.clone());
-    summary
+    let evidence = compute();
+    context.cache_unresolved_reach(key, evidence.clone());
+    evidence
 }
 
-fn witness_summary(owner_fn: &FunctionSummary, context: &CompactGripContext<'_>) -> Option<String> {
+pub(in crate::analysis::test_grip_evidence) fn summary_limit_kind(
+    summary: &str,
+) -> Option<StaticLimitKind> {
+    [
+        StaticLimitKind::RustIntegrationPublicApiPathUnresolved,
+        StaticLimitKind::RustTransitiveReachUnresolved,
+        StaticLimitKind::RustMacroReachUnresolved,
+        StaticLimitKind::RustMacroWrappedTestCallUnresolved,
+        StaticLimitKind::RustTraitDispatchUnresolved,
+    ]
+    .into_iter()
+    .find(|kind| summary.contains(kind.as_str()))
+}
+
+fn witness_evidence(
+    owner_fn: &FunctionSummary,
+    context: &CompactGripContext<'_>,
+) -> Option<(String, StaticLimitKind)> {
     if let Some(witness) = context
         .transitive_reach
         .transitive_witness_for_owner(owner_fn)
     {
-        return Some(transitive_summary(owner_fn.name.as_str(), &witness));
+        return Some((
+            transitive_summary(owner_fn.name.as_str(), &witness),
+            transitive_reach_limit_kind(&witness.test_file),
+        ));
     }
     let witness = context
         .transitive_reach
         .macro_reach_witness_for_owner(owner_fn)?;
-    Some(macro_summary(owner_fn.name.as_str(), &witness))
+    Some((
+        macro_summary(owner_fn.name.as_str(), &witness),
+        macro_reach_limit_kind(&witness.macro_host),
+    ))
 }
 
-fn trait_dispatch_reach_summary(
+fn trait_dispatch_reach_evidence(
     owner_fn: &FunctionSummary,
     context: &CompactGripContext<'_>,
-) -> Option<String> {
+) -> Option<(String, StaticLimitKind)> {
     let owner_name = owner_fn.name.as_str();
     let mentions = context.type_mentions();
     if is_trait_impl_method(owner_fn)
@@ -628,8 +698,9 @@ fn trait_dispatch_reach_summary(
         && let Some(mention) = mentions.mention(&self_type)
     {
         let trait_use = mentions.trait_use(&owner_fn.id.0).ok().flatten();
-        return Some(trait_dispatch_summary(
-            owner_name, &self_type, mention, trait_use,
+        return Some((
+            trait_dispatch_summary(owner_name, &self_type, mention, trait_use),
+            StaticLimitKind::RustTraitDispatchUnresolved,
         ));
     }
     // A trait method whose own type nothing names may still run from another
@@ -637,8 +708,9 @@ fn trait_dispatch_reach_summary(
     let root = mentions.dispatch_root(&owner_fn.id.0)?;
     let mention = mentions.mention(&root.self_type)?;
     let trait_use = mentions.trait_use(&root.id).ok().flatten();
-    Some(dispatch_reached_summary(
-        owner_name, root, mention, trait_use,
+    Some((
+        dispatch_reached_summary(owner_name, root, mention, trait_use),
+        StaticLimitKind::RustTraitDispatchUnresolved,
     ))
 }
 
@@ -906,7 +978,7 @@ fn gated_trait_uses(body: &str, failure_paths_run: bool) -> Vec<(GatedTrait, &'s
 }
 
 fn words(code: &str) -> BTreeSet<&str> {
-    code.split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+    code.split(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))
         .filter(|word| !word.is_empty())
         .collect()
 }
@@ -1015,7 +1087,7 @@ fn last_ident(text: &str) -> (usize, &str) {
     let start = text
         .char_indices()
         .rev()
-        .take_while(|(_, ch)| ch.is_alphanumeric() || *ch == '_')
+        .take_while(|(_, ch)| crate::analysis::is_name_letter(ch) || *ch == '_')
         .last()
         .map_or(text.len(), |(at, _)| at);
     (start, &text[start..])
@@ -1209,7 +1281,7 @@ fn type_definitions(source: &str) -> Vec<(String, BTreeSet<String>)> {
         .collect::<Vec<_>>()
         .join("\n");
     let bytes = code.as_bytes();
-    let is_ident = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_';
+    let is_ident = |byte: u8| (byte.is_ascii_alphanumeric() || !byte.is_ascii()) || byte == b'_';
     let mut out = Vec::new();
     let mut i = 0;
     while i < bytes.len() {
@@ -1228,7 +1300,7 @@ fn type_definitions(source: &str) -> Vec<(String, BTreeSet<String>)> {
             .find(|ch: char| !ch.is_whitespace())
             .map_or(bytes.len(), |at| i + at);
         let name_end = code[name_start..]
-            .find(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+            .find(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))
             .map_or(bytes.len(), |at| name_start + at);
         let name = &code[name_start..name_end];
         if name.is_empty() {
@@ -1284,7 +1356,7 @@ fn is_generic_signature(body: &str) -> bool {
         return false;
     };
     let name_end = after_fn
-        .find(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+        .find(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))
         .unwrap_or(after_fn.len());
     let rest = &after_fn[name_end..];
     if let Some(params) = rest.strip_prefix('<') {
@@ -1415,7 +1487,8 @@ fn trait_dispatch_summary(
     trait_use: Option<(GatedTrait, &TraitUse)>,
 ) -> String {
     format!(
-        "Reach unresolved (trait dispatch): `{owner_name}` is a trait method of `{self_type}`, which operators, formatting and generic calls run without naming it; {}{}. ripr does not trace trait dispatch, so no gap is reported",
+        "Reach unresolved ({}): `{owner_name}` is a trait method of `{self_type}`, which operators, formatting and generic calls run without naming it; {}{}. ripr does not trace trait dispatch, so no gap is reported",
+        StaticLimitKind::RustTraitDispatchUnresolved.as_str(),
         mention_text(self_type, mention),
         trait_use_text(trait_use),
     )
@@ -1428,7 +1501,8 @@ fn dispatch_reached_summary(
     trait_use: Option<(GatedTrait, &TraitUse)>,
 ) -> String {
     format!(
-        "Reach unresolved (trait dispatch): `{owner_name}` may run from `{}` ({}), a trait method of `{}` that operators, formatting and generic calls run without naming it; {}{}. ripr does not trace trait dispatch, so no gap is reported",
+        "Reach unresolved ({}): `{owner_name}` may run from `{}` ({}), a trait method of `{}` that operators, formatting and generic calls run without naming it; {}{}. ripr does not trace trait dispatch, so no gap is reported",
+        StaticLimitKind::RustTraitDispatchUnresolved.as_str(),
         root.method,
         location(&root.file, root.line),
         root.self_type,
@@ -1438,324 +1512,4 @@ fn dispatch_reached_summary(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn identifiers_keep_type_shaped_tokens_outside_comments_and_strings() {
-        let tokens = identifiers(
-            "let v = Version::parse(\"Prerelease\"); // BuildMetadata\nassert_send_sync::<Op>();",
-        );
-        assert_eq!(
-            tokens,
-            vec![("Op".to_string(), false), ("Version".to_string(), true)]
-        );
-    }
-
-    #[test]
-    fn identifiers_keep_primitive_types() {
-        let tokens = identifiers("let n: u32 = width(3usize);");
-        assert_eq!(tokens, vec![("u32".to_string(), false)]);
-    }
-
-    #[test]
-    fn format_strings_count_outside_failure_messages_only() {
-        assert_eq!(
-            format_placeholders("let s = format!(\"{}\", v);", false),
-            (true, false)
-        );
-        assert_eq!(
-            format_placeholders("println!(\"{v:#?}\");", false),
-            (false, true)
-        );
-        assert_eq!(
-            format_placeholders("write!(f, \"{:>8}\", v)", false),
-            (true, false)
-        );
-        assert_eq!(
-            format_placeholders("assert!(ok(v), \"bad {:?}\", v); x.expect(\"{}\");", false),
-            (false, false)
-        );
-        assert_eq!(
-            format_placeholders("assert_eq!(f(x), 1, \"bad {}\", v);", false),
-            (false, false)
-        );
-        // A format string passed to another call inside an assertion runs.
-        assert_eq!(
-            format_placeholders("assert_eq!(format!(\"{:?}\", v), \"V\");", false),
-            (false, true)
-        );
-        // Escaped braces and a char literal quote do not open a placeholder.
-        assert_eq!(
-            format_placeholders("let q = '\"'; let s = \"{{x}}\";", false),
-            (false, false)
-        );
-    }
-
-    #[test]
-    fn raw_strings_are_read_whole() {
-        // The inner quote does not end `r#"…"#`, so the later `{:?}` is
-        // still read as its own literal.
-        assert_eq!(
-            format_placeholders(
-                "let a = r#\"say \"x\" {}\"#; let b = format!(\"{:?}\", a);",
-                false
-            ),
-            (true, true)
-        );
-        assert_eq!(
-            format_placeholders("let p = r\"dir\\\"; let s = format!(\"{:?}\", p);", false),
-            (false, true)
-        );
-        assert_eq!(
-            format_placeholders("let b = br\"{x}\";", false),
-            (true, false)
-        );
-    }
-
-    #[test]
-    fn a_paren_in_an_earlier_message_does_not_hide_the_enclosing_call() {
-        // The `assert(` inside the first literal is text, not the call
-        // that encloses the placeholder.
-        assert_eq!(
-            format_placeholders("let s = label(\"assert(\", \"{:?}\");", false),
-            (false, true)
-        );
-        assert_eq!(
-            format_placeholders("let s = f(\")\", format!(\"{}\", a));", false),
-            (true, false)
-        );
-    }
-
-    #[test]
-    fn type_definitions_read_struct_and_enum_fields() {
-        let found = type_definitions(
-            "pub struct Wrapper { inner: Amount, items: Vec<Item> }\n\
-             struct Quoted(char);\n\
-             struct Unit;\n\
-             enum Kind { Plain(Text), Pair { left: Left } }\n\
-             // struct Commented { x: Hidden }\n",
-        );
-        let get = |name: &str| {
-            found
-                .iter()
-                .find(|(found, _)| found == name)
-                .map(|(_, fields)| fields.iter().map(String::as_str).collect::<Vec<_>>())
-        };
-        assert_eq!(get("Wrapper"), Some(vec!["Amount", "Item", "Vec"]));
-        assert_eq!(get("Quoted"), Some(vec!["char"]));
-        assert_eq!(get("Unit"), Some(vec![]));
-        assert_eq!(get("Kind"), Some(vec!["Left", "Pair", "Plain", "Text"]));
-        assert_eq!(get("Commented"), None);
-    }
-
-    #[test]
-    fn block_comments_hold_no_format_strings() {
-        assert_eq!(
-            format_placeholders("let a = 1; /* \"{:?}\" */ let b = 2;", false),
-            (false, false)
-        );
-        assert_eq!(
-            format_placeholders("/* x */ let s = format!(\"{}\", a);", false),
-            (true, false)
-        );
-    }
-
-    #[test]
-    fn generic_signatures_take_type_parameters_or_impl_arguments() {
-        assert!(is_generic_signature(
-            "fn render<T: Display>(t: &T) -> String { t.to_string() }"
-        ));
-        assert!(is_generic_signature("pub fn show(t: &impl Debug) { }"));
-        assert!(is_generic_signature("fn show(t: &dyn Debug) { }"));
-        assert!(!is_generic_signature(
-            "fn fmt<'a>(&self, f: &mut Formatter<'a>) -> Result { }"
-        ));
-        assert!(!is_generic_signature(
-            "fn fmt(&self, f: &mut Formatter<'_>) -> Result { }"
-        ));
-    }
-
-    #[test]
-    fn gated_trait_uses_read_operators_and_identifiers() {
-        let uses = gated_trait_uses(
-            "if a < b && v == w { list.sort(); }\nlet x: Vec<u8> = Vec::new();",
-            false,
-        );
-        assert_eq!(
-            uses,
-            vec![(GatedTrait::PartialEq, "=="), (GatedTrait::Ord, "sort"),]
-        );
-        // `->` and generics are not comparisons.
-        assert_eq!(
-            gated_trait_uses("fn f() -> Option<Vec<u8>> { None }", false),
-            vec![]
-        );
-    }
-
-    #[test]
-    fn comparisons_read_without_spaces_and_generics_do_not() {
-        // #6662 review: `a<b` compares as much as `a < b`.
-        for (code, op) in [
-            ("assert!(Amount(1)<Amount(2));", "<"),
-            ("if a<b { }", "<"),
-            ("if v[0]>w { }", ">"),
-            ("if n>=MAX { }", ">="),
-            ("if LIMIT<n { }", "<"),
-            ("let v: Vec<u8> = f(); if v.len()>3 { }", ">"),
-            // An unclosed `Low<High` must not swallow a later spaced `>`.
-            ("assert!(Low<High); assert!(b > a);", ">"),
-            ("if f()?<3 { }", "<"),
-            ("if \"\"<s { }", "<"),
-            ("assert!(Low<High); if x >= y { }", ">="),
-        ] {
-            assert_eq!(comparison_operator(code), Some(op), "{code}");
-        }
-        for code in [
-            "fn f<T: Ord>(x: Vec<Option<T>>) -> Box<dyn Fn() -> u8> { g::<T>() }",
-            "impl<T> From<T> for W<T> { }",
-            "let x = <T as Tr>::f(); let m = a << 2; let n = b >> 1;",
-            "match x { Some(_) => 1, None => 2 }",
-            "let it: Vec<Vec<u8>> = x.collect::<Vec<_>>();",
-        ] {
-            assert_eq!(comparison_operator(code), None, "{code}");
-        }
-    }
-
-    #[test]
-    fn a_test_that_expects_a_panic_runs_its_failure_formatting() {
-        // #6662 review: a `#[should_panic]` test passes through its panic
-        // message and its failing `assert_eq!`.
-        let body = "assert_eq!(Amount(1), Amount(2), \"{}\", note);";
-        assert_eq!(
-            gated_trait_uses(body, false),
-            vec![(GatedTrait::PartialEq, "assert_eq")]
-        );
-        assert_eq!(
-            gated_trait_uses(body, true),
-            vec![
-                (GatedTrait::Display, "{}"),
-                (GatedTrait::Debug, "assert_eq"),
-                (GatedTrait::PartialEq, "assert_eq"),
-            ]
-        );
-        assert_eq!(
-            gated_trait_uses("let n = parse(s).unwrap();", true),
-            vec![
-                (GatedTrait::Debug, "unwrap"),
-                (GatedTrait::FromStr, "parse")
-            ]
-        );
-        assert_eq!(
-            gated_trait_uses("let n = parse(s).unwrap();", false),
-            vec![(GatedTrait::FromStr, "parse")]
-        );
-        // #6662 review: a multi-byte character before the call name.
-        assert_eq!(
-            format_placeholders("x→assert!(ok, \"{:?}\", v);", false),
-            (false, false)
-        );
-        assert_eq!(
-            format_placeholders("panic!(\"{:?}\", v);", true),
-            (false, true)
-        );
-    }
-
-    #[test]
-    fn impl_trait_name_reads_the_trait_segment() {
-        assert_eq!(
-            impl_trait_name("src/display.rs::impl fmt::Display for Version::fmt").as_deref(),
-            Some("Display")
-        );
-        assert_eq!(
-            impl_trait_name("src/serde.rs::impl Deserialize<'de> for Version::deserialize")
-                .as_deref(),
-            Some("Deserialize")
-        );
-        assert_eq!(impl_trait_name("src/lib.rs::impl Version::parse"), None);
-        assert_eq!(
-            GatedTrait::of_owner("src/serde.rs::impl Visitor<'de> for V::visit_str"),
-            Some(GatedTrait::Serde)
-        );
-        assert_eq!(
-            GatedTrait::of_owner("src/ast.rs::impl Visitor for Walk::visit"),
-            None
-        );
-    }
-
-    // A derive witness's test calls nothing on the path, so the summary must
-    // not say it calls the expanding function (#6924).
-    #[test]
-    fn transitive_summary_names_a_derive_entry_without_claiming_a_call() {
-        let mut witness = TransitiveWitness {
-            test_name: "test_display".to_string(),
-            test_file: std::path::PathBuf::from("tests/it.rs"),
-            test_line: 3,
-            entry_symbol: "derive_error".to_string(),
-            other_test_count: 0,
-            via_derive: Some("Error".to_string()),
-        };
-
-        let summary = transitive_summary("fmt_impl", &witness);
-        assert!(summary.contains(
-            "`test_display` (tests/it.rs:3) is in a file that applies `#[derive(Error)]`, expanded by `derive_error`, which may lead to `fmt_impl`"
-        ));
-        assert!(!summary.contains("calls `derive_error`"));
-
-        witness.via_derive = None;
-        assert!(transitive_summary("fmt_impl", &witness).contains("calls `derive_error`"));
-    }
-
-    fn function(id: &str, line: usize) -> FunctionSummary {
-        FunctionSummary {
-            id: crate::domain::SymbolId(id.to_string()),
-            name: "run".to_string(),
-            file: PathBuf::from("src/lib.rs"),
-            start_line: line,
-            end_line: line,
-            body: String::new().into(),
-            calls: crate::analysis::facts::SharedFactSlice::empty(),
-            returns: Vec::new(),
-            literals: crate::analysis::facts::SharedFactSlice::empty(),
-            source_role: crate::analysis::facts::FunctionSourceRole::Production,
-            attrs: crate::analysis::facts::SharedFactSlice::empty(),
-            impl_attrs: Vec::new(),
-            nested_fn_names: crate::analysis::facts::SharedFactSlice::empty(),
-            let_bindings: crate::analysis::facts::SharedFactSlice::empty(),
-            item: Default::default(),
-            impl_context: Default::default(),
-        }
-    }
-
-    // Membership stays by id, as it was when the set held id strings: two
-    // functions sharing an id are one entry, listed or not, and a function
-    // outside the production list with a new id gets an entry of its own.
-    #[test]
-    fn reached_ids_track_membership_by_id() {
-        let first = function("src/lib.rs::A::run", 1);
-        let twin = function("src/lib.rs::A::run", 2);
-        let other = function("src/lib.rs::B::run", 3);
-        let unlisted = function("src/lib.rs::C::run", 4);
-        let unlisted_twin = function("src/lib.rs::B::run", 5);
-        let production = [&other, &first, &twin];
-        let mut reached = ReachedIds::new(&production);
-
-        assert_eq!(reached.position(&first), 1);
-        assert_eq!(reached.position(&twin), 2);
-        assert_eq!(reached.position(&unlisted), usize::MAX);
-        assert!(!reached.contains(&twin));
-        assert!(reached.insert(&first));
-        assert!(reached.contains(&twin));
-        assert!(!reached.insert(&twin));
-        assert!(!reached.contains(&other));
-        assert!(!reached.contains(&unlisted));
-        assert!(reached.insert(&unlisted));
-        assert!(reached.contains(&unlisted));
-        assert!(!reached.insert(&unlisted));
-        assert!(!reached.contains(&other));
-        // An unlisted function sharing a listed id shares its entry.
-        assert!(reached.insert(&unlisted_twin));
-        assert!(reached.contains(&other));
-        assert!(!reached.insert(&other));
-    }
-}
+mod tests;

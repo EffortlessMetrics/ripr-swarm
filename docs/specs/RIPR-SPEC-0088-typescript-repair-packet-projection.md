@@ -172,6 +172,20 @@ TypeScript repair packet (advisory)
   next capability needed: <evidence_needed_to_promote>
 ```
 
+`check --format human-full` keeps that blocked note and the full
+`Preview actionability` record. `ripr explain` is the user's drill-in, so for a
+blocked finding (#18348) it prints the `Preview actionability` block as only
+`repair packet ready`, `why not actionable`, any `unlock condition`, and a
+`full record:` pointer to `ripr check --format human-full` for the explain run's
+own scope options (the same ones its listing command carries; `ripr check` has
+no `--from`, so after `explain --from` it re-runs the scope the artifact was
+checked against). It drops the preview
+card's repeated readiness lines and the blocked repair-packet note (unless that
+note carries a non-delegatable target shape), because `next capability needed`,
+`evidence needed` and the producer's repair route name analyzer work, not a step
+the user takes.
+Actionable findings render unchanged.
+
 ### JSON output
 
 A new `typescript_repair_packet` key is added to the finding JSON when
@@ -217,12 +231,26 @@ Canonical gap: `<canonical_gap_id>`
 Authority: preview advisory only
 ```
 
+The two commands name the selected workspace root (#4001): `--root .` is bound
+to it, and a nested package's verify command changes to that package's
+directory under it. A command without `--root` for a root-level package is
+shown as recorded, relative to the workspace. A command that is not a safe
+payload, or names another root, is replaced by `not shown: the recorded command
+cannot be bound to this workspace root`; a withheld verify command also
+withholds the receipt command that records it.
+
 ### LSP code action
 
-A new code action `"Copy TypeScript repair instructions for an AI agent"` is added when the
-diagnostic's `data.preview_actionability.repair_packet_ready == true`. It
-copies the same verify/receipt/edit-surface payload to the clipboard (via the
-existing `COPY_CONTEXT_COMMAND` mechanism).
+A new code action `"Copy TypeScript repair instructions for an AI agent (advisory)"` is added when the
+diagnostic's `data.preview_actionability.repair_packet_ready == true`. The LSP
+diagnostic producer publishes the validated `typescript_repair_packet` (the same
+value as the check JSON field) in `data` exactly when the finding has a ready
+packet, and the action builds its clipboard text from that packet: changed code,
+missing check, related test, edit surface, assertion shape, must-not-change
+list, verify command and receipt command. It uses the existing
+`COPY_CONTEXT_COMMAND` mechanism; the text rides in the target's `packet` field.
+`ripr: Start Current Repair` runs this action for a TypeScript finding that has
+no gap or seam record.
 
 ### Route-quality inputs
 
@@ -257,9 +285,9 @@ separate projection step. This is additive — the field already exists in
   `forbidden_files_for_gap_record`) — no forks.
 - The JSON field `typescript_repair_packet` is built from the same `GapRecord`,
   not a parallel TypeScript-only structure.
-- The LSP hover/action surfaces read from `preview_actionability` (already in
-  diagnostic data) and from the projected `GapRecord` — no new LSP protocol
-  changes.
+- The LSP hover/action surfaces read from `preview_actionability` and
+  `typescript_repair_packet` (both in diagnostic data, produced from the
+  projected `GapRecord`) — no new LSP protocol changes.
 
 ---
 
@@ -292,7 +320,7 @@ output (human):
     related test: src/pricing.test.ts::applies discount at threshold
     oracle: expect(result).toBeGreaterThan(50)
     verify: npx jest src/pricing.test.ts --testNamePattern "applies discount"
-    receipt: ripr receipt write --gap gap:typescript:predicate:xxxxxxxx --verify-command '...' --status not_run --out target/ripr/receipts/gap-typescript-predicate-xxxxxxxx.json
+    receipt: ripr receipt write --gap gap:typescript:predicate:xxxxxxxx --verify-command '...' --status not_run --out 'target/ripr/receipts/gap%3Atypescript%3Apredicate%3Axxxxxxxx.json'
     edit surface: src/pricing.test.ts
     must not change:
       - src/pricing.ts (changed production file — test-only edits required)
@@ -342,17 +370,21 @@ typescript_repair_packet field absent (invariant: no partial packet surfaced)
 
 ## Test Mapping
 
+- `crates/ripr/src/output/human/tests.rs::repo_scoped_typescript_closed_packet_names_scope`
+- `crates/ripr/src/output/gap_decision_ledger/tests.rs::check_output_typescript_repair_packet_becomes_agent_packet_gap_record`
+- `crates/ripr/src/output/agent_seam_packets_tests.rs::typescript_gap_repair_packet_stays_fail_closed`
+- `crates/ripr/src/lsp/tests.rs::typescript_preview_finding_hover_shows_actionability_before_evidence`
+
+Two Python controls exercise the shared first-PR route at the Git root and
+below it. The member-root case checks JSON, terminal output and `start-here.md`.
+
+- `crates/ripr/tests/first_pr_nested_preview_project.rs::the_supplied_check_output_selects_the_nested_python_gap`
+- `crates/ripr/tests/first_pr_nested_preview_project.rs::an_inherited_ancestor_config_admits_a_member_root_as_check_does`
+
+The following fixtures cover the CLI projections. A live editor exercise
+is still needed to confirm the copy action end to end.
+
 ```text
-crates/ripr/src/output/human/sections.rs::tests::
-  ts_actionable_packet_renders_field_note_section
-  ts_blocked_packet_renders_named_limitation
-crates/ripr/src/output/json/report.rs::tests::
-  ts_actionable_packet_emits_typescript_repair_packet_json_field
-  ts_blocked_packet_omits_typescript_repair_packet_json_field
-crates/ripr/src/lsp/hover.rs::tests::
-  ts_actionable_packet_hover_includes_repair_packet_section
-crates/ripr/src/lsp/actions.rs::tests::
-  ts_actionable_packet_action_includes_copy_repair_packet
 fixtures/ts_repair_packet_complete   — complete contract (additive golden)
 fixtures/ts_static_limit             — named limitation (additive golden)
 fixtures/ts_no_verify_command        — named limitation (additive golden)
@@ -376,9 +408,13 @@ accepts, three surfaces agree on one recommended follow-through:
   has a canonical gap id no other record shares, and the ledger's recorded
   analysis outcome is complete (the predicate `check` uses); otherwise the
   field is absent. first-pr judges the ledger record and its recorded
-  outcome. It cannot see the working tree, and `check` may print the resolved
-  dirty origin as `--base` where first-pr prints its own, so the two can
-  differ in that one argument; the start itself still refuses a dirty tree.
+  outcome. It does not establish that the working tree is clean. `check`
+  may print the resolved dirty origin as `--base` where first-pr prints
+  its own. The start itself still refuses a dirty tree.
+  If a start would otherwise be offered and Git places `--root` below
+  the repository top level, first-pr omits the command and sets
+  `selected.repair_start_withheld` to the same refusal as `ripr check`,
+  naming the top level (#15488). An ineligible record gets neither field.
 - A TypeScript preview card whose `repair_packet_ready` is `true` no longer
   states "This card is advisory and is not a repair packet."; it says the card
   is an advisory summary and the complete packet is projected separately. A
@@ -391,22 +427,16 @@ its input is missing.
 
 ## Implementation Mapping
 
-```text
-MOD  crates/ripr/src/output/human/sections.rs
-     (push_typescript_preview_card: add repair-packet field-note subsection
-      for actionable; named-limitation subsection for blocked)
-
-MOD  crates/ripr/src/output/json/report.rs
-     (finding_json_with_config_and_counts: add typescript_repair_packet field
-      when repair_packet_ready: true)
-
-MOD  crates/ripr/src/lsp/hover.rs
-     (push_preview_actionability: add ## Repair packet section when actionable)
-
-MOD  crates/ripr/src/lsp/actions.rs
-     (push_gap_actions / preview_actionability path: add Copy TypeScript repair
-      packet action when repair_packet_ready: true in diagnostic data)
-```
+- `crates/ripr/src/output/first_pr.rs` checks the recommended command in
+  `top_gap_from_record` before applying `subdirectory_root_refusal`.
+- `crates/ripr/src/output/human/sections.rs` renders the field note with
+  `push_typescript_repair_packet_field_note`.
+- `crates/ripr/src/output/json/report.rs` builds the packet object with
+  `typescript_repair_packet_json`.
+- `crates/ripr/src/lsp/hover.rs` renders the hover section with
+  `push_ts_repair_packet_section`.
+- `crates/ripr/src/lsp/actions.rs` selects the copy target with
+  `typescript_repair_packet_target`.
 
 ## Metrics
 
@@ -422,10 +452,10 @@ MOD  crates/ripr/src/lsp/actions.rs
 ## Advisory unknown findings in the first-pr ledger (#12930)
 
 The check-output ledger retains a TypeScript or JavaScript preview finding as
-an advisory static limitation when its classification is `weakly_exposed` or
-`static_unknown`, no repair packet is present, `repair_packet_ready` is explicitly
-false, and the producer provides a nonempty reason. An `already_observed` state
-is excluded. The record preserves the original language and reason; it provides
+an advisory static limitation for `weakly_exposed`, `static_unknown` or
+`infection_unknown` (#21930) when the producer supplies a nonempty reason,
+sets `repair_packet_ready` to false and emits no packet. Exclude `already_observed`.
+The record preserves the original language and reason and provides
 no repair route, verification command, receipt, or gate/agent/badge authority.
 Unknown language, missing explanation, and exposed/no-path findings do not enter
 this limitation route.
@@ -433,8 +463,30 @@ this limitation route.
 This prevents a valid unknown finding from disappearing into an empty ledger
 and an ineffective regeneration instruction. It does not establish whole-corpus
 currentness: first-pr retains `source_currentness_unavailable` where required,
-now with the actual limitation attached. JavaScript repair starts and no-action
-projection are outside this change.
+now with the actual limitation attached.
+
+## JavaScript producer identity (#16581)
+
+The TypeScript-family adapter analyzes TypeScript and JavaScript through one
+producer. Repair-packet projection (`GapRecord.language`), the rendered
+`typescript_repair_packet.language`, check-output ledger reconstruction
+(repair-packet and no-action), preview receipt routing, and gap-bound packet
+rendering, first-pr gap selection (including its language label and the evidence/why wording) and the PR-comment package-root confinement preserve the producer language (`typescript` or `javascript`) instead
+of collapsing JavaScript to TypeScript. A repair packet whose language disagrees
+with its finding's language is refused (fail closed) rather than normalized. The
+canonical gap namespace stays `gap:typescript:` for the whole family, including
+identities the ledger reader synthesizes when the input omits
+`canonical_gap_id`; readiness, authority boundary, support tier and schema
+versions are unchanged, and TypeScript output is byte-identical.
+
+Regression mapping:
+
+- `typescript_packet_projection::tests::gap_record_preserves_typescript_family_language`
+- `gap_decision_ledger::tests::check_output_typescript_family_no_action_preserves_language`
+- `gap_decision_ledger::tests::check_output_typescript_family_repair_packet_preserves_language`
+- `agent_seam_packets_tests::javascript_gap_repair_packet_renders_through_shared_builder`
+- `first_pr::tests::javascript_gap_record_is_selected_with_javascript_wording`
+- `review_comments::tests::typescript_review_verify_uses_the_confined_package_root` (runs for TypeScript and JavaScript records)
 
 Check JSON source-subject stamps also include the source anchors of these
 retained records. Their file digests bind the observed source bytes even when

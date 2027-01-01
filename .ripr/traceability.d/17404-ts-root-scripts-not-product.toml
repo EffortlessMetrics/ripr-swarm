@@ -1,0 +1,9 @@
+# Registers the root scripts/ non-product rule (#17404) under RIPR-SPEC-0082.
+[[extend]]
+id = "RIPR-SPEC-0082"
+tests = [
+  "crates/ripr-contract/src/config/typescript/tests.rs::root_scripts_directory_is_non_product_but_nested_and_near_misses_are_source",
+]
+fixtures = [
+  "fixtures/typescript_root_scripts_not_product",
+]

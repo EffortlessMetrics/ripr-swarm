@@ -22,9 +22,11 @@ Support-tier impact:
   are always produced on open/save. The seam inventory runs only on the explicit
   `ripr.refreshDiagnostics` command.
 - Deferred runs are disclosed via a new `run_status` value `"seams_deferred"`.
-  The limited policy (severity downgrade WARNING→INFORMATION, gap-diagnostic
-  suppression) applies to `seams_deferred` snapshots. Nothing partial is ever
-  presented as authoritative.
+  The limited policy (gap-diagnostic suppression) applies to
+  `seams_deferred` snapshots. Nothing partial is ever presented as
+  authoritative. Finding severity is not downgraded by the deferral
+  (#17338): the diff-scoped findings are complete, so the same finding keeps
+  one severity before and after the explicit refresh.
 - No classification change. No `schema_version` bump (additive enum value).
   No version bump.
   Claim boundaries and tier labels remain governed by the canonical ledger in
@@ -68,7 +70,9 @@ full walk completes; it does not reduce latency.
 
 ### Pass-1-only default on interactive open/save
 
-`did_open` / `did_save` / `did_close` call `refresh_diagnostics(defer_seam_inventory: true)`.
+`did_open`, `did_save` and `did_close` request `RefreshScope::Interactive`.
+The refresh orchestrator samples the current root, configuration and workspace revision
+after the interactive debounce and submits that scope to the scheduler.
 The `workspace_diagnostics_with_config` function skips the
 `inventory_classified_seams_at_with_config` block when `defer_seam_inventory` is
 `true`. Diff-scoped findings are still produced — they are complete and fast.
@@ -82,16 +86,19 @@ The snapshot records `seams_deferred: true`.
 
 The existing limited policy (`is_full_run = run_status == "full"`) applies:
 
-- Finding WARNINGs downgrade to INFORMATION (not authoritative without full evidence).
 - Gap-record diagnostics are suppressed (not emitted when not full).
+- Finding severity is not downgraded by the deferral alone (#17338). Finding
+  diagnostics come from the complete diff-scoped pass, so their severity reads
+  the run status without the seam-inventory component and its deferral; any
+  other limitation still downgrades finding WARNINGs to INFORMATION.
 - `collect_workspace_status` returns `run_status: "seams_deferred"` with the
   `refresh_command: "ripr.refresh"` affordance so the cockpit can
   show "run refresh for full seam evidence."
 
 ### Explicit refresh on demand
 
-The `ripr.refresh` (`REFRESH_COMMAND`) handler calls
-`refresh_diagnostics(defer_seam_inventory: false)`. The full seam inventory runs
+The `ripr.refresh` (`REFRESH_COMMAND`) handler requests `RefreshScope::Full`.
+The full seam inventory runs
 and the snapshot transitions to `full` (or `limited`/`stale`/`cache_limited` per
 existing rules) with seam diagnostics present.
 
@@ -111,7 +118,7 @@ Deferral changes WHEN the seam inventory runs, not WHETHER it runs.
 
 ## Behavior
 
-When `refresh_diagnostics(defer_seam_inventory: bool)` is called:
+The executing attempt derives `defer_seam_inventory` from its admitted `RefreshScope`.
 
 - If `defer_seam_inventory = true` (interactive path): `workspace_diagnostics_with_config`
   runs Pass 1 only (`check_workspace_with_config`). The `inventory_classified_seams_at_with_config`
@@ -120,7 +127,7 @@ When `refresh_diagnostics(defer_seam_inventory: bool)` is called:
   - `classified_seams = []` (no seam walk ran)
   - Complete diff-scoped findings (`findings.len()` may be 0 — honest empty, not aborted)
   - `run_status` = `"seams_deferred"` (from `snapshot_run_status` and `workspace_status_run_status`)
-  - Severity downgrade policy applies: finding WARNINGs → INFORMATION
+  - Finding severity is the same as after an explicit refresh (#17338)
   - Gap-record diagnostics suppressed (not emitted when `!is_full_run`)
 
 - If `defer_seam_inventory = false` (explicit refresh path): both passes run.
@@ -131,6 +138,14 @@ When `refresh_diagnostics(defer_seam_inventory: bool)` is called:
 `collect_workspace_status` surfaces `run_status: "seams_deferred"` and
 `refresh_command: "ripr.refresh"` so the cockpit can present an actionable
 "run refresh for full seam evidence" affordance.
+
+An explicit refresh runs under the settings the client has announced. When a
+`workspace/configuration` pull is unanswered, or a re-pull is queued, the
+refresh command waits for it to settle before it reaches the scheduler, for at
+most five seconds. Without the wait the full run started under the previous
+settings, and the pull then invalidated it and replaced it with a
+deferred-seam run, so the requested seam evidence was never published
+(#16548). A settings change still re-runs with the seam inventory deferred.
 
 ## Non-Goals
 
@@ -203,7 +218,7 @@ Test: `spec_0105_seams_deferred_run_status_value_is_not_full`
 ## Acceptance
 
 - All 4 controls pass in CI.
-- `cargo fmt --check` clean under rustfmt 1.9.0 (toolchain 1.95.0).
+- `cargo fmt --check` clean using rustfmt from the repository's pinned toolchain.
 - `RUSTFLAGS="-D warnings" cargo build -p ripr -p xtask` clean.
 - `cargo clippy -p ripr --all-targets -- -D warnings` clean.
 - `cargo xtask check-static-language` passes (no forbidden terms in new output).
@@ -219,6 +234,9 @@ Test: `spec_0105_seams_deferred_run_status_value_is_not_full`
 | `spec_0105_collect_workspace_status_reports_seams_deferred_not_full` | Control 2: workspace_status → seams_deferred + refresh affordance + findings present |
 | `spec_0105_non_deferred_snapshot_has_run_status_not_seams_deferred` | Control 3: full refresh → run_status=full (not seams_deferred) |
 | `spec_0105_seams_deferred_run_status_value_is_not_full` | Control 4: snapshot_run_status unit gate |
+| `explicit_refresh_waits_for_an_unresolved_settings_pull` | The refresh command reaches the scheduler only after a pending pull settles |
+| `explicit_refresh_does_not_wait_out_an_unanswered_settings_pull` | The wait is bounded: an unanswered pull still lets the refresh through |
+| `refresh_publishes_the_pulled_diagnostic_profile_over_stdio` | The real server publishes the full or actionable projection when a settings pull settles before refresh or while refresh is waiting. |
 
 ## Acceptance Examples
 
@@ -256,8 +274,9 @@ collect_workspace_status → run_status: "full" (or "limited"/"stale" per existi
 | `defer_seam_inventory: bool` parameter on `workspace_diagnostics_with_config` | `crates/ripr/src/lsp/diagnostics.rs` |
 | `snapshot_run_status` → `"seams_deferred"` branch | `crates/ripr/src/lsp/diagnostics.rs` |
 | `workspace_status_run_status` → `"seams_deferred"` branch | `crates/ripr/src/lsp/backend.rs` |
-| Interactive path: `did_open`/`did_save`/`did_close` pass `defer_seam_inventory=true` | `crates/ripr/src/lsp/backend.rs` |
-| Explicit refresh: `REFRESH_COMMAND` handler passes `defer_seam_inventory=false` | `crates/ripr/src/lsp/backend.rs` |
+| `did_open`, `did_save` and `did_close` request `RefreshScope::Interactive` | `crates/ripr/src/lsp/backend.rs` |
+| `REFRESH_COMMAND` requests `RefreshScope::Full` | `crates/ripr/src/lsp/backend/command_handler/dispatch.rs` |
+| Derive `defer_seam_inventory` from the accepted scope | `crates/ripr/src/lsp/backend/refresh_orchestrator/execution.rs` |
 | `snapshot_run_status_for_test` test-only export | `crates/ripr/src/lsp/diagnostics.rs` |
 | Spec registration | `policy/doc-artifacts.toml`, `docs/specs/README.md` |
 | Traceability | `.ripr/traceability.toml` |

@@ -43,6 +43,12 @@ use crate::analysis::classify::activation::{
 use crate::analysis::classify::value_transfer::{ExactInputs, evaluate_integer_product};
 use crate::analysis::facts::{FunctionContainer, RustIndex};
 
+mod old_side;
+mod record;
+pub(in crate::analysis) use old_side::ChangedRustFiles;
+pub(in crate::analysis::classify) use old_side::ReceiverSides;
+pub(in crate::analysis::classify) use record::{RecordType, integer_literal, is_integer_type};
+
 /// Whether a row cell value is a constructed receiver string rather than a
 /// scalar literal.
 pub(in crate::analysis::classify) fn is_receiver_cell(value: &str) -> bool {
@@ -60,6 +66,22 @@ pub(in crate::analysis::classify) fn receiver_cell_value(
     index: &RustIndex,
     binding: &dyn Fn(&str) -> Option<String>,
 ) -> Option<String> {
+    receiver_cell_value_typed_in(argument, index, binding, None)
+}
+
+/// [`receiver_cell_value`] for a receiver written in `typed_file`, a test file
+/// where the owner-pin receiver reader has already established that this
+/// receiver's type name is the workspace declaration (#19131): that file's own
+/// `use` of the name (`use bytesize::ByteSize;` in `tests/*.rs`) is how the
+/// test reaches the one declaration, not a second meaning of the name. Every
+/// other file's import still declines, and so do the reader's own refusals
+/// (a foreign, renamed or aliased import, a same-named item in the test).
+pub(in crate::analysis::classify) fn receiver_cell_value_typed_in(
+    argument: &str,
+    index: &RustIndex,
+    binding: &dyn Fn(&str) -> Option<String>,
+    typed_file: Option<&std::path::Path>,
+) -> Option<String> {
     // The parameter's declared type is `Type`, `&Type` or `&mut Type`
     // (checked when the method hop resolved), so a borrow of the constructed
     // value is the same value.
@@ -73,7 +95,7 @@ pub(in crate::analysis::classify) fn receiver_cell_value(
     let arguments = split_call_arguments_text(argument.get(open - callee.len()..)?, callee)?;
     match head.split_once("::") {
         None if is_identifier(head) => {
-            let tuple = tuple_struct(index, head)?;
+            let tuple = tuple_struct(index, head, typed_file)?;
             canonical(
                 &tuple,
                 head,
@@ -85,7 +107,7 @@ pub(in crate::analysis::classify) fn receiver_cell_value(
                 && is_identifier(ctor_name)
                 && !ctor_name.contains("::") =>
         {
-            let tuple = tuple_struct(index, type_name)?;
+            let tuple = tuple_struct(index, type_name, typed_file)?;
             let values =
                 constructor_values(index, &tuple, type_name, ctor_name, &arguments, binding)?;
             canonical(&tuple, type_name, &values)
@@ -165,7 +187,7 @@ fn literal_arguments(
         .collect()
 }
 
-fn integer_max(ty: &str) -> Option<u128> {
+pub(in crate::analysis::classify) fn integer_max(ty: &str) -> Option<u128> {
     Some(match ty {
         "u8" => u128::from(u8::MAX),
         "u16" => u128::from(u16::MAX),
@@ -188,38 +210,25 @@ struct TupleStruct {
 /// The tuple struct `name`, when it is declared exactly once in the
 /// workspace as `struct Name(<integer fields>);` at file top level and no
 /// other item, import or macro fragment can stand for the name.
-fn tuple_struct(index: &RustIndex, name: &str) -> Option<TupleStruct> {
-    let is_word = |ch: char| ch.is_ascii_alphanumeric() || ch == '_';
+///
+/// `typed_file` names the one file whose `use` of the name is not read as a
+/// second meaning (see [`receiver_cell_value_typed_in`]); a declaration of the
+/// name there still counts.
+fn tuple_struct(
+    index: &RustIndex,
+    name: &str,
+    typed_file: Option<&std::path::Path>,
+) -> Option<TupleStruct> {
     let mut declaration: Option<(String, usize)> = None;
     let mut declarations = 0usize;
-    for facts in index.files().values() {
+    for (file, facts) in index.files().iter() {
         let masked = crate::analysis::language::mask_rust_comments_and_strings(&facts.source);
-        if masked.len() != facts.source.len()
-            || masked.contains("struct $")
-            || name_imported_in_file(&facts.source, name)
-        {
+        let imported = typed_file.is_none_or(|typed| typed != file.as_path())
+            && name_imported_in_file(&facts.source, name);
+        if masked.len() != facts.source.len() || masked.contains("struct $") || imported {
             return None;
         }
-        for (at, _) in masked.match_indices(name) {
-            if masked[..at].chars().next_back().is_some_and(is_word)
-                || masked[at + name.len()..]
-                    .chars()
-                    .next()
-                    .is_some_and(is_word)
-            {
-                continue;
-            }
-            let keyword = masked[..at]
-                .trim_end()
-                .rsplit(|ch: char| !is_word(ch))
-                .next()
-                .unwrap_or_default();
-            if !matches!(
-                keyword,
-                "struct" | "enum" | "union" | "type" | "trait" | "fn" | "const" | "static" | "mod"
-            ) {
-                continue;
-            }
+        for (at, keyword) in declaration_offsets(&masked, name) {
             declarations += 1;
             let depth = masked[..at]
                 .chars()
@@ -260,6 +269,43 @@ fn tuple_struct(index: &RustIndex, name: &str) -> Option<TupleStruct> {
         arity: (arity > 0).then_some(arity)?,
         field_type: field_type?,
     })
+}
+
+/// Where `masked` declares an item called `name`, with the item's keyword.
+fn declaration_offsets<'a>(
+    masked: &'a str,
+    name: &'a str,
+) -> impl Iterator<Item = (usize, &'a str)> {
+    let is_word = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
+    masked.match_indices(name).filter_map(move |(at, _)| {
+        if masked[..at].chars().next_back().is_some_and(is_word)
+            || masked[at + name.len()..]
+                .chars()
+                .next()
+                .is_some_and(is_word)
+        {
+            return None;
+        }
+        let keyword = masked[..at]
+            .trim_end()
+            .rsplit(|ch: char| !is_word(ch))
+            .next()
+            .unwrap_or_default();
+        matches!(
+            keyword,
+            "struct" | "enum" | "union" | "type" | "trait" | "fn" | "const" | "static" | "mod"
+        )
+        .then_some((at, keyword))
+    })
+}
+
+/// The declared primitive type of the only field of an unambiguous newtype.
+pub(in crate::analysis) fn single_tuple_field_type(
+    index: &RustIndex,
+    name: &str,
+) -> Option<String> {
+    let tuple = tuple_struct(index, name, None)?;
+    (tuple.arity == 1).then_some(tuple.field_type)
 }
 
 fn strip_visibility(field: &str) -> &str {

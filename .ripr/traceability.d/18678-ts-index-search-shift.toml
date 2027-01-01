@@ -1,0 +1,9 @@
+# Registers the index-search position shift control (#18678) under RIPR-SPEC-0243.
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/added_alternative_guard_tests.rs::index_searches_read_only_an_appended_element",
+]
+fixtures = [
+  "fixtures/typescript_vitest_prepended_index_search_shift",
+]

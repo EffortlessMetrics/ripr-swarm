@@ -1,0 +1,10 @@
+# A body-local macro_rules! definition's rules are read as a macro input for
+# the aliased owner import (#19458).
+[[extend]]
+id = "RIPR-SPEC-0442"
+tests = [
+  "crates/ripr/src/analysis/syntax/renamed_import/tests.rs::a_body_local_macro_rules_that_may_emit_a_binding_of_the_alias_drops_it",
+]
+code = [
+  "crates/ripr/src/analysis/syntax/renamed_import.rs",
+]

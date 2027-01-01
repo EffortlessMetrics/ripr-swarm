@@ -1,0 +1,59 @@
+ripr static RIPR exposure analysis
+mode: fast
+root: fixtures/rust_constant_tail_change/input
+
+Summary: 14 changed behaviors checked on 12 candidate lines: 3 appear noticed by tests, 3 partly noticed, 1 reached but not noticed, 7 unclear (4 base-side evidence, not candidate edit targets)
+
+Analysis outcome: findings below (analysis complete)
+  Counts: 1 changed file, 26 changed lines
+  Evidence terms:
+    Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
+      propagation = changed effect reaches output; observation = related test/assertion evidence;
+      assertion = a test assertion tells intended from wrong behavior
+    States: yes = evidence found; weak = partial evidence; no = evidence not found; unknown/opaque = analysis limited;
+      missing = a needed test input or assertion is absent; not established = assertion unconfirmed; not applicable = stage unused
+    Summary terms: changed behavior = one change point ripr checked; appear noticed by tests = a test appears to notice the change;
+      partly noticed = tests appear to notice it only partly; reached but not noticed = linked to a test, but nothing appears to notice;
+      both can rest on a test link ripr could not confirm; the reach stage says which;
+      no test path = no test path found; unclear = analysis limited, not a verdict;
+      found = listed for review; suppressed by your settings = hidden by your suppression policy;
+      base-side = evidence from the old code, not an edit target; candidate line = changed line ripr considers
+
+Start here:
+  State: a test gap to inspect or repair
+  Next step: The related test `enabled_agrees_where_the_name_holds_the_constant` already has an
+    exact assertion; this does not establish observation of the returned value. Check whether the
+    change can affect the returned value. If it can, add a separating input and assert the exact
+    returned value. If it cannot, test the changed effect separately; another input cannot
+    distinguish unchanged returns
+  File: ./src/lib.rs:20
+  Static exposure: weak (severity: warning, confidence 0.92)
+  Why weak: a related test reaches this change but does not observe the exact changed value
+  Gap ID (for scripts): gap:rust:src/lib.rs:enabled:return_value:return_value:false
+  Changed behavior: false
+  Missing check: No assertion was tied to the changed value
+  Related test: tests/constant_tail_change.rs:24 enabled_agrees_where_the_name_holds_the_constant (ripr could not confirm that this assertion observes the changed behavior)
+  To settle it: run that test, undo only this change and run it again; if only the second run fails its assertion, the test already covers the change
+  Evidence: reach yes · infection yes · propagation yes · observation yes · assertion weak
+    - reach yes: Related tests appear to reach enabled: enabled_agrees_where_the_name_holds_the_constant
+    - infection yes: Reachable tests can plausibly activate this changed behavior
+    - 7 more detail line(s) in --format human-full
+
+Next: drill into the top finding:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/rust_constant_tail_change/input --diff <cwd>/fixtures/rust_constant_tail_change/diff.patch --mode fast probe:src_lib.rs:return_value:7c3be1bd
+  ripr context --root <cwd>/fixtures/rust_constant_tail_change/input --diff <cwd>/fixtures/rust_constant_tail_change/diff.patch --mode fast --at probe:src_lib.rs:return_value:7c3be1bd
+  no repair start offered: `ripr check` reads a gap or limit for this change, but `ripr repair` judges the surrounding code as a whole and finds its tests already notice changes there (exposed), so it has no gap to start from; follow the Next step above
+Write a test for it:
+  ripr agent stub --root <cwd>/fixtures/rust_constant_tail_change/input --at src/lib.rs:20 --kind return_value
+
+Hidden:
+  13 finding(s) omitted: 9 lower-priority, 4 base-side evidence (not candidate edit targets).
+    - ./src/lib.rs:8 (unrevealed)
+    - ./src/lib.rs:38 (weak)
+  For the reason behind a row: run the `explain` command above with FILE:LINE in place of the finding id
+  Not listed: 4 ripr could not judge, 3 the tests appear to notice, 4 in old code (not an edit target)
+  Hidden classes:
+    weak = linked to a test, with only weak evidence of a check
+    unrevealed = linked to a test, with no apparent check
+  More: rerun with --format human-full (full evidence) or --format json (machine data)

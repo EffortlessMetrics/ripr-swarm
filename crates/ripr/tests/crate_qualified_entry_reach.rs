@@ -295,25 +295,20 @@ fn a_unit_test_inside_src_does_not_link() -> Result<(), String> {
 }
 
 #[test]
-fn a_workspace_member_does_not_link() -> Result<(), String> {
-    let member = |tests: String| Package {
+fn a_workspace_member_links_by_its_own_library_name_only() -> Result<(), String> {
+    let member = |lib_name: Option<&str>, tests: String| Package {
         manifest: manifest("qual_reach", None),
         diff_path: "crates/inner/src/lib.rs",
         files: vec![
             ("src/lib.rs", "pub fn root() {}\n".to_string()),
-            ("crates/inner/Cargo.toml", manifest("inner", None)),
+            ("crates/inner/Cargo.toml", manifest("inner", lib_name)),
             ("crates/inner/src/lib.rs", LIB.to_string()),
             ("crates/inner/tests/api.rs", tests),
         ],
     };
-    // No linking baseline exists for a member: its own `use` spelling does
-    // not link either, so this pins the current refusal of the qualified
-    // spelling rather than proving a guard in isolation. The root-package
-    // check (`target_root` must be the root `src/lib.rs`, and neither path
-    // may carry a package prefix) is what refuses it.
     // Control: the member's files are indexed and its tests are related (a
-    // unit test beside the member's library is related by file proximity; the
-    // helper chain is not built for a member, so it is not `helper_owner_call`).
+    // unit test beside the member's library reaches the owner through its
+    // caller, #21287).
     let indexed = Package {
         files: vec![
             ("src/lib.rs", "pub fn root() {}\n".to_string()),
@@ -326,14 +321,18 @@ fn a_workspace_member_does_not_link() -> Result<(), String> {
                 ),
             ),
         ],
-        ..member(String::new())
+        ..member(None, String::new())
     };
-    assert_eq!(indexed.relation()?.as_deref(), Some("same_test_file"));
-    // The member's own name and the root package's name are both refused.
-    for name in ["inner", "qual_reach"] {
-        let tests = test_file(&qualified(name));
-        assert_eq!(member(tests).relation()?, None, "{name}");
-    }
+    assert_eq!(indexed.relation()?.as_deref(), Some("helper_owner_call"));
+    // The member's integration test names the member's library (#21287).
+    let own = member(None, test_file(&qualified("inner")));
+    assert_eq!(own.relation()?.as_deref(), Some("helper_owner_call"));
+    // The root package's name is another library, and a renamed library is no
+    // longer called by its package name.
+    let root_name = member(None, test_file(&qualified("qual_reach")));
+    assert_eq!(root_name.relation()?, None);
+    let renamed = member(Some("renamed"), test_file(&qualified("inner")));
+    assert_eq!(renamed.relation()?, None);
     Ok(())
 }
 
@@ -693,18 +692,32 @@ fn include_spellings_in_the_test_crate_or_library_fail_closed() -> Result<(), St
 fn cfg_on_module_declarations_is_read_from_the_syntax_tree() -> Result<(), String> {
     let qualified_path = spelled("qual_reach::inner::order_discount");
     for lib in [
-        "#[cfg(any())]\npub mod inner;\n",
-        "#[cfg(any())]\n// {\npub mod inner;\n",
-        "#[cfg(any())]\n/* ; } */\npub mod inner;\n",
         "#[cfg(feature = \"alt\")]\n/// note; a doc comment with a semicolon\npub mod inner;\n",
-        "#[doc = \"{\"]\n#[cfg(any())]\npub mod inner;\n",
-        "#[cfg(any())] // pub use other as inner;\npub mod inner;\n",
         "#[cfg_attr(all(), cfg(any()))]\npub mod inner;\n",
         "#[cfg(any())]\npub mod wrapper {\n    pub mod inner {}\n}\npub mod inner;\n",
     ] {
         let package = module_package("src/inner.rs", lib, qualified_path.clone(), vec![]);
         assert_eq!(package.relation()?, None, "{lib}");
         assert_ne!(package.classification()?, "exposed", "{lib}");
+    }
+    // A plain `#[cfg]` no build satisfies, read through comments and other
+    // attributes, mounts nothing: `src/inner.rs` is never compiled, so its
+    // change reports no finding at all (#15877).
+    for lib in [
+        "#[cfg(any())]\npub mod inner;\n",
+        "#[cfg(any())]\n// {\npub mod inner;\n",
+        "#[cfg(any())]\n/* ; } */\npub mod inner;\n",
+        "#[doc = \"{\"]\n#[cfg(any())]\npub mod inner;\n",
+        "#[cfg(any())] // pub use other as inner;\npub mod inner;\n",
+    ] {
+        let package = module_package("src/inner.rs", lib, qualified_path.clone(), vec![]);
+        let outcome = package.outcome();
+        assert!(
+            outcome
+                .as_ref()
+                .is_err_and(|error| error.starts_with("no predicate finding")),
+            "{lib}: {outcome:?}"
+        );
     }
     // An inner cfg in the module's own file.
     let gated_file = Package {

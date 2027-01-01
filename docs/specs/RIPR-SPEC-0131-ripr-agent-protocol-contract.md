@@ -23,8 +23,7 @@ Support-tier impact:
 
 - See: [docs/status/SUPPORT_TIERS.md](../status/SUPPORT_TIERS.md).
 
-- None. This contract makes the capability-only `riprAgent` surface
-  discoverable and versioned. It does not promote lifecycle, evidence, or
+- None. This contract versions discovery and the bounded `riprAgent` request surface. It does not promote lifecycle, evidence, or
   repair usefulness beyond the existing advisory boundary.
 
 ## Problem
@@ -259,8 +258,9 @@ strings are not protocol authority.
 
 ## Acceptance Examples
 
-- A generic client reads `supported_requests: []` and does not probe
-  `ripr/getRepairPacket`; the capability-only claim remains honest.
+- A generic client reads `ripr/listActionableItems` in `supported_requests`.
+  It can request that list with the advertised actionable profile. It skips
+  `ripr/getRepairPacket`, which appears only in the reserved vocabulary.
 - A future request with protocol `1.0` is rejected as
   `unsupported_protocol_version` before any workspace work is assigned.
 - A future success envelope keeps `snapshot_id`, `input_identity`,
@@ -300,13 +300,14 @@ cargo fmt --all -- --check
 git diff --check
 ```
 
-Run under the pinned 1.95.0 toolchain (rustfmt 1.9.0) using the worktree's own
-build artifacts; a stale cross-worktree binary is not proof of this slice.
+Run under the toolchain selected by `rust-toolchain.toml`, using its matching
+rustfmt and the worktree's own build artifacts; a stale cross-worktree binary
+is not proof of this slice.
 
 ## Test Mapping
 
 - Rust vocabulary, version, envelope, and boundary tests live in
-  `crates/ripr/src/lsp/agent_protocol.rs`.
+  `crates/ripr/src/lsp/agent_protocol/tests.rs`.
 - Route-slot coverage (#1617 slice 4) lives in the same module:
   `schema_minor_bump_stays_additive_within_major_zero` (additive minor bump,
   protocol version unchanged), `route_readiness_vocabulary_is_closed` (the
@@ -369,6 +370,6 @@ build artifacts; a stale cross-worktree binary is not proof of this slice.
 ## Claim boundary
 
 This slice establishes the versioned machine contract and compatibility rules
-for a capability-only headless-agent surface. It does not prove lifecycle
+for the experimental headless-agent surface. It does not prove lifecycle
 behavior, transport performance, complete evidence retrieval, or repair
 usefulness.

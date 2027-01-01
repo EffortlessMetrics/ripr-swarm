@@ -39,10 +39,6 @@ use crate::domain::OwnerKind;
 use rustpython_parser::ast::{self, Expr, Mod, Stmt};
 use std::path::Path;
 
-/// The limit evidence this credit replaces.
-pub(super) const IMPORTED_CALL_LIMIT_EVIDENCE: &str =
-    "static_limit missing_import_graph: changed line calls an imported symbol";
-
 /// Methods that let a workspace type answer `+`, `-` or `*` with something
 /// other than the number the assertion pins, so the call result is not a
 /// number the old operator can be solved for.
@@ -371,23 +367,31 @@ fn operator_text(operator: ast::Operator) -> &'static str {
 
 /// Whether two expressions are the same tree, wherever they sit in their
 /// files: the debug text with its source ranges removed.
-fn same_expression(left: &Expr, right: &Expr) -> bool {
+pub(super) fn same_expression(left: &Expr, right: &Expr) -> bool {
     structure(left) == structure(right)
 }
 
 fn structure(expr: &Expr) -> String {
     let text = format!("{expr:?}");
     let mut out = String::with_capacity(text.len());
+    // Text inside a string literal or a name is the program's own.
+    let mut quoted = false;
     let mut rest = text.as_str();
-    while let Some(at) = rest.find("range: ") {
-        out.push_str(&rest[..at]);
-        let after = &rest[at + "range: ".len()..];
-        let end = after
-            .find(|ch: char| !(ch.is_ascii_digit() || ch == '.'))
-            .unwrap_or(after.len());
-        rest = &after[end..];
+    while let Some(ch) = rest.chars().next() {
+        if !quoted && let Some(after) = rest.strip_prefix("range: ") {
+            rest = after.trim_start_matches(|ch: char| ch.is_ascii_digit() || ch == '.');
+            continue;
+        }
+        let escaped = if quoted && ch == '\\' {
+            rest.chars().nth(1).map_or(0, char::len_utf8)
+        } else {
+            0
+        };
+        quoted ^= ch == '"';
+        let (copied, after) = rest.split_at(ch.len_utf8() + escaped);
+        out.push_str(copied);
+        rest = after;
     }
-    out.push_str(rest);
     out
 }
 

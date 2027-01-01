@@ -110,8 +110,11 @@ fn enum_member_root_mentions_are_read_only(code: &str, root: &str, namespace: bo
                     let member = member.trim_start();
                     let length = member
                         .chars()
-                        .take_while(|ch| ch.is_ascii_alphanumeric() || matches!(*ch, '_' | '$'))
-                        .count();
+                        .take_while(|ch| {
+                            crate::analysis::is_name_letter(ch) || matches!(*ch, '_' | '$')
+                        })
+                        .map(char::len_utf8)
+                        .sum::<usize>();
                     if length == 0 {
                         return false;
                     }
@@ -136,10 +139,12 @@ fn enum_member_tail_is_read_only(rest: &str) -> bool {
     }
     !rest.starts_with('(')
         && !rest.starts_with('`')
-        && !enum_generic_invocation_tail(rest)
+        && !generic_invocation_tail(rest)
         && !["as", "satisfies"].iter().any(|keyword| {
             rest.strip_prefix(keyword).is_some_and(|tail| {
-                !tail.starts_with(|ch: char| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '$'))
+                !tail.starts_with(|ch: char| {
+                    crate::analysis::is_name_letter(ch) || matches!(ch, '_' | '$')
+                })
             })
         })
 }
@@ -156,8 +161,9 @@ fn enum_member_prefix_is_read_only(mut before: &str) -> bool {
     !before.ends_with("++")
         && !before.ends_with("--")
         && !before.strip_suffix("delete").is_some_and(|head| {
-            !head.ends_with(|ch: char| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '$'))
-                && !head.trim_end().ends_with('.')
+            !head.ends_with(|ch: char| {
+                crate::analysis::is_name_letter(ch) || matches!(ch, '_' | '$')
+            }) && !head.trim_end().ends_with('.')
         })
 }
 
@@ -182,7 +188,7 @@ fn enum_after_grouping_wrappers(mut rest: &str) -> &str {
 
 /// A plain less-than comparison remains a scalar read. Only a balanced
 /// type-argument-shaped span followed by invocation creates this uncertainty.
-fn enum_generic_invocation_tail(rest: &str) -> bool {
+pub(super) fn generic_invocation_tail(rest: &str) -> bool {
     let Some(arguments) = rest.strip_prefix('<') else {
         return false;
     };

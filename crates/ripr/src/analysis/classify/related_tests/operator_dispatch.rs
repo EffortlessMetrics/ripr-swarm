@@ -114,15 +114,24 @@ const OPERATORS: [OperatorTrait; 24] = [
 ];
 
 /// The operator reading of an owner.
-pub(super) struct OperatorOwner<'a> {
+pub(in crate::analysis) struct OperatorOwner<'a> {
     /// Self type of the operator impl (`Money`).
     impl_type: &'a str,
-    token: &'static str,
+    pub(in crate::analysis) token: &'static str,
     unary: bool,
     access: Option<IndexAccess>,
     /// File-level refusals are the same for every test of the owner's file,
     /// so they are computed once per owner on first use.
     file_level_clear: std::cell::OnceCell<bool>,
+}
+
+/// The token of a standard binary operator trait method (`add` -> `+`), when
+/// `method` names one.
+pub(in crate::analysis) fn binary_std_operator_token(method: &str) -> Option<&'static str> {
+    OPERATORS
+        .iter()
+        .find(|row| !row.unary && row.method == method)
+        .map(|row| row.token)
 }
 
 /// The operator trait `trait_ty` names (`Add`, `Add<Money>`, `std::ops::Add`),
@@ -153,7 +162,7 @@ fn shape(owner: &FunctionSummary) -> Option<(&'static OperatorTrait, &str)> {
 
 /// The operator reading of `owner`, or `None` when it is not the method of a
 /// plain impl of a standard operator trait that is the type's only impl of it.
-pub(super) fn operator_owner<'a>(
+pub(in crate::analysis) fn operator_owner<'a>(
     owner: &'a FunctionSummary,
     index: &RustIndex,
 ) -> Option<OperatorOwner<'a>> {
@@ -451,7 +460,7 @@ fn is_path_byte(byte: u8) -> bool {
 fn starts_like_ident(text: &str) -> bool {
     text.bytes()
         .next()
-        .is_some_and(|byte| byte.is_ascii_alphabetic() || byte == b'_')
+        .is_some_and(|byte| (byte.is_ascii_alphabetic() || !byte.is_ascii()) || byte == b'_')
 }
 
 /// The whole operand ending just before the operator at `op_at`: a path with
@@ -540,7 +549,7 @@ fn index_access(masked: &str, at: usize, mut_borrowed: bool) -> Option<IndexAcce
     if statement.starts_with('(')
         || (!mut_borrowed && statement.contains("&mut"))
         || statement
-            .split(|ch: char| !ch.is_alphanumeric() && ch != '_')
+            .split(|ch: char| !crate::analysis::is_name_letter(ch) && ch != '_')
             .collect::<Vec<_>>()
             .windows(2)
             .any(|pair| pair == ["ref", "mut"])
@@ -607,57 +616,4 @@ fn stands_alone(before: &str) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn before(body: &str, op: &str) -> Option<String> {
-        let at = body.find(op)?;
-        operand_before(body, at).map(|(_, text)| text.to_string())
-    }
-
-    fn after(body: &str, op: &str) -> Option<String> {
-        let at = body.find(op)?;
-        operand_after(body, at + op.len()).map(|(_, text)| text.to_string())
-    }
-
-    #[test]
-    fn the_left_operand_is_a_whole_path_with_one_group() {
-        assert_eq!(
-            before("let s = Money(2) + x;", "+").as_deref(),
-            Some("Money(2)")
-        );
-        assert_eq!(before("let s = a + b;", "+").as_deref(), Some("a"));
-        assert_eq!(
-            before("f(Money { v: 1 } + x)", "+").as_deref(),
-            Some("Money { v: 1 }")
-        );
-        assert_eq!(before("a + b", "+").as_deref(), Some("a"));
-    }
-
-    #[test]
-    fn a_left_operand_that_is_only_a_tail_is_refused() {
-        for body in [
-            "let s = a * b + c;",
-            "let s = &m + n;",
-            "let s = x.y + n;",
-            "let s = x.m() + n;",
-            "let s = (a) + n;",
-            "let s = v[0] + n;",
-            "let ok = a == b + n;",
-        ] {
-            assert_eq!(before(body, "+ "), None, "{body}");
-        }
-    }
-
-    #[test]
-    fn the_unary_operand_is_a_whole_path() {
-        assert_eq!(after("let n = -m;", "-").as_deref(), Some("m"));
-        assert_eq!(
-            after("let n = -Money(2);", "-").as_deref(),
-            Some("Money(2)")
-        );
-        assert_eq!(after("let n = -m.abs();", "-"), None);
-        assert_eq!(after("let n = !m?;", "!"), None);
-        assert_eq!(after("let n = -m[0];", "-"), None);
-    }
-}
+mod tests;

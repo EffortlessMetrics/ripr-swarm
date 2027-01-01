@@ -97,7 +97,7 @@
         "near_test": "above_threshold_gets_discount",
         "proposed_target": null,
         "recommended_file": "tests/pricing.rs",
-        "recommended_name": "discounted_total_boundary_discriminator",
+        "recommended_name": "discounted_total_boundary_test",
         "related_test": {
           "file": "tests/pricing.rs",
           "line": 12,

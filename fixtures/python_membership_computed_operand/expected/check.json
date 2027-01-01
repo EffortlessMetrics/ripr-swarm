@@ -1,0 +1,196 @@
+{
+  "schema_version": "0.2",
+  "tool": "ripr",
+  "mode": "fast",
+  "root": "fixtures/python_membership_computed_operand/input",
+  "config_path": "<cwd>/fixtures/python_membership_computed_operand/input/ripr.toml",
+  "summary": {"changed_rust_files":0,"probes":1,"findings":1,"exposed":0,"weakly_exposed":1,"reachable_unrevealed":0,"no_static_path":0,"infection_unknown":0,"propagation_unknown":0,"static_unknown":0,"changed_files_by_language":[{"language":"python","files":1}]},
+  "analysis_outcome": {
+    "analysis_complete": true,
+    "outcome": {"schema_version":"0.1","kind":"complete_with_findings","identity":{"repository_identity":null,"root_identity":null,"config_identity":"fnv1a64:22d926b58d6300e8","base_revision":null,"input_identity":"sha256:8afbe19446d9ec62ecea77ed40de3ff6fc1e2b1e328668177683006e930b61ac","snapshot_identity":null,"git_candidate_subject":null},"counts":{"changed_file_count":1,"changed_line_count":2,"candidate_line_count":1,"probe_count":1,"finding_count":1},"limitations":[],"claim_boundary":"Static analysis outcome only; no correctness, test-adequacy, runtime-execution, or merge-readiness claim."}
+  },
+  "findings": [
+    {
+      "id": "probe:ordinals_convert.py:python_preview:aae0a53a",
+      "canonical_gap_id": "gap:python:ordinals/convert.py:ordinal:predicate_boundary:predicate:value%100_in_11_12_13",
+      "canonical_gap_group_size": 1,
+      "canonical_gap": {
+        "id": "gap:python:ordinals/convert.py:ordinal:predicate_boundary:predicate:value%100_in_11_12_13",
+        "language": "python",
+        "file": "ordinals/convert.py",
+        "owner": "ordinal",
+        "behavior_kind": "predicate_boundary",
+        "probe_kind": "predicate",
+        "normalized_discriminator": "value%100_in_11_12_13"
+
+      },
+      "classification": "weakly_exposed",
+      "severity": "warning",
+      "confidence": 0.40,
+      "confidence_basis": [
+        {"code": "preview_stages_not_modeled", "summary": "preview adapter: infection/propagation not modeled (Python)"},
+        {"code": "syntax_first_no_type_resolution", "summary": "syntax-first, no type or import resolution"},
+        {"code": "boundary_input_not_matched", "summary": "no observed call supplies the changed boundary input"}
+      ],
+      "confidence_why_capped": "Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; no observed call supplies the changed boundary input. Preview score, not on the same scale as Rust confidence.",
+      "probe": {
+        "id": "probe:ordinals_convert.py:python_preview:aae0a53a",
+        "family": "predicate",
+        "delta": "control",
+        "file": "ordinals/convert.py",
+        "line": 8,
+        "expression": "    if value % 100 in (11, 12, 13):",
+        "owner": "python:ordinals/convert.py::ordinal"
+       },
+      "ripr": {
+        "reach": {"state":"yes","confidence":"low","summary":"1 related Python test(s) found for owner `ordinal`"},
+        "infect": {"state":"weak","confidence":"low","summary":"Related tests reach the changed predicate, but no strong related test call places an input at the changed boundary."},
+        "propagate": {"state":"weak","confidence":"low","summary":"Changed Python control flow can propagate by selecting a different branch; preview evidence does not prove the concrete downstream sink."},
+        "observe": {"state":"yes","confidence":"low","summary":"Strongest extracted Python oracle kind: `exact_value` (rank 5)"},
+        "discriminate": {"state":"weak","confidence":"low","summary":"Related Python test uses an `exact_value` oracle, but static evidence does not establish discrimination of the changed behavior."}
+       },
+      "evidence_stages": [
+        {"stage":"reach","state":"yes","confidence":"low"},
+        {"stage":"infect","state":"weak","confidence":"low"},
+        {"stage":"propagate","state":"weak","confidence":"low"},
+        {"stage":"observe","state":"yes","confidence":"low"},
+        {"stage":"discriminate","state":"weak","confidence":"low"}
+      ],
+      "evidence_path": ["reach yes: 1 related Python test(s) found for owner `ordinal`", "infection weak: Related tests reach the changed predicate, but no strong related test call places an input at the changed boundary.", "propagation weak: Changed Python control flow can propagate by selecting a different branch; preview evidence does not prove the concrete downstream sink.", "observation yes: Strongest extracted Python oracle kind: `exact_value` (rank 5)", "discriminator weak: Related Python test uses an `exact_value` oracle, but static evidence does not establish discrimination of the changed behavior.", "local flow reaches unknown sink: if value % 100 in (11, 12, 13): (line 8)", "related test tests/test_convert.py:4 test_ordinals uses strong exact value oracle: assert ordinal(11) == \"11th\"", "source function argument value value = 1 at line 5", "source function argument value value = 22 at line 6", "source function argument value value = 11 at line 7", "missing discriminator value%100 == 13: The edit changes `value%100 in` for 13 only, and no strong related test call passes `value` a value that evaluates to it; observed value values: 1, 22, 11. Add a test case that passes a `value` for which `value%100` equals 13"],
+      "flow_sinks": [
+        {"kind":"unknown","text":"if value % 100 in (11, 12, 13):","line":8}
+      ],
+      "evidence": ["owner: ordinal", "owner_kind: function", "missing_discriminator: value%100 == 13", "suggested_repair_action: strengthen_existing_test", "suggested_test_file: tests/test_convert.py", "suggested_test_name: test_ordinals", "suggested_test_node_id: tests/test_convert.py::test_ordinals", "suggested_verify_command: python -m pytest tests/test_convert.py::test_ordinals", "suggested_verify_command_confidence: high", "suggested_test_location_reason: strengthen existing weak pytest relation", "test_framework: pytest (test_ordinals)", "test_verify_command: python -m pytest tests/test_convert.py::test_ordinals (test_ordinals)", "related_test_relation: syntactic_call (test_ordinals)", "test_oracle: exact_value strong (test_ordinals)"],
+      "missing": ["A strong Python oracle reaches `ordinal`, but static evidence does not place a related test input at the changed predicate boundary `value%100 == 13`. The edit changes `value%100 in` for 13 only, and no strong related test call passes `value` a value that evaluates to it; observed value values: 1, 22, 11. Add a test case that passes a `value` for which `value%100` equals 13."],
+      "assertion_texts": {
+        "5": "assert ordinal(1) == \"1st\"",
+        "6": "assert ordinal(22) == \"22nd\"",
+        "7": "assert ordinal(11) == \"11th\""
+      },
+      "activation": {
+        "observed_values": [
+          {
+            "line": 5,
+            "value": "value = 1",
+            "context": "function_argument"
+          },
+          {
+            "line": 6,
+            "value": "value = 22",
+            "context": "function_argument"
+          },
+          {
+            "line": 7,
+            "value": "value = 11",
+            "context": "function_argument"
+          }
+        ],
+        "missing_discriminators": [
+          {
+            "value": "value%100 == 13",
+            "reason": "The edit changes `value%100 in` for 13 only, and no strong related test call passes `value` a value that evaluates to it; observed value values: 1, 22, 11. Add a test case that passes a `value` for which `value%100` equals 13",
+            "flow_sink": {"kind":"unknown","text":"if value % 100 in (11, 12, 13):","line":8}
+          }
+        ]
+      },
+      "observed_values": [
+        {
+          "line": 5,
+          "value": "value = 1",
+          "context": "function_argument"
+        },
+        {
+          "line": 6,
+          "value": "value = 22",
+          "context": "function_argument"
+        },
+        {
+          "line": 7,
+          "value": "value = 11",
+          "context": "function_argument"
+        }
+      ],
+      "missing_discriminators": [
+        {
+          "value": "value%100 == 13",
+          "reason": "The edit changes `value%100 in` for 13 only, and no strong related test call passes `value` a value that evaluates to it; observed value values: 1, 22, 11. Add a test case that passes a `value` for which `value%100` equals 13",
+          "flow_sink": {"kind":"unknown","text":"if value % 100 in (11, 12, 13):","line":8}
+        }
+      ],
+      "related_tests_total": 1,
+      "related_tests": [
+        {
+          "name": "test_ordinals",
+          "file": "tests/test_convert.py",
+          "line": 4,
+          "oracle_strength": "strong",
+          "oracle_kind": "exact_value",
+          "oracle": "assert ordinal(11) == \"11th\""
+        }
+      ],
+      "repair_placement": {
+        "suggested_test_file": "tests/test_convert.py",
+        "suggested_test_name": "test_ordinals",
+        "suggested_test_node_id": "tests/test_convert.py::test_ordinals",
+        "verify_command": "python -m pytest tests/test_convert.py::test_ordinals",
+        "verify_command_confidence": "high"
+       },
+      "python_repair_card": {
+        "card_version": "python_repair_card.v1",
+        "source": "check_python_preview",
+        "canonical_gap_id": "gap:python:ordinals/convert.py:ordinal:predicate_boundary:predicate:value%100_in_11_12_13",
+        "language": "python",
+        "language_status": "preview",
+        "authority_boundary": "preview_advisory_only",
+        "repair_action": "strengthen_existing_test",
+        "changed_owner": "ordinal",
+        "changed_behavior": "predicate_boundary changed at ordinals/convert.py:8: `if value % 100 in (11, 12, 13):`",
+        "current_test_evidence": "tests/test_convert.py:4 test_ordinals currently has oracle_strength=strong, oracle_kind=exact_value: assert ordinal(11) == \"11th\"",
+        "missing_discriminator": "value%100 == 13",
+        "recommended_test_shape": "Strengthen the existing pytest boundary assertion for `value%100 == 13`.",
+        "suggested_assertion": "Assert the owner result or effect at the boundary `value%100 == 13`.",
+        "suggested_location": {
+          "test_file": "tests/test_convert.py",
+          "test_name": "test_ordinals",
+          "pytest_node_id": "tests/test_convert.py::test_ordinals"
+         },
+        "verify": {
+          "command": "python -m pytest tests/test_convert.py::test_ordinals",
+          "confidence": "high"
+         },
+        "receipt": {
+          "command": null,
+          "status": "unavailable_until_python_gap_ledger",
+          "guidance": "Save this `ripr check --format json` report, then run `ripr first-pr --check-output <check.json>` or `ripr reports gap-ledger --check-output <check.json>` to materialize a gap ledger with a concrete receipt command."
+         },
+        "stop_conditions": ["Stop if imports, fixtures, or test setup cannot call the changed owner.", "Stop if the expected value for the missing discriminator is ambiguous.", "Stop if adding the test appears to require a production-code edit."],
+        "limits": ["Syntax-first Python preview evidence only.", "No source edits, generated tests, mutation execution, provider calls, or gate authority.", "Verify success alone is not a gap-closure receipt."]
+       },
+      "stop_reasons": [],
+      "oracle_kind": "exact_value",
+      "oracle_strength": "strong",
+      "recommended_next_step": "Python preview: strengthen the existing related test with a focused boundary assertion for the missing check `value%100 == 13`.",
+      "suggested_next_action": "Python preview: strengthen the existing related test with a focused boundary assertion for the missing check `value%100 == 13`.",
+      "language": "python",
+      "language_status": "preview",
+      "owner_kind": "function",
+      "changed_sink": "value",
+      "observed_sink": "assert ordinal(1) == \"1st\"",
+      "oracle_alignment": "direct",
+      "alignment_reason": "strong_oracle_observes_owner_name",
+      "source_currentness": "candidate_current"
+    }
+  ],
+  "preview_languages": [
+    {
+      "language": "python",
+      "file_count": 1,
+      "sample_paths": ["ordinals/convert.py"],
+      "enabled": true,
+      "analyzed": true,
+      "category": "preview_language_advisory",
+      "why": "preview adapter; advisory; may be incomplete; empty result is not Rust-grade clean"
+    }
+  ],
+  "source_subject": {"digest_algorithm":"sha256","files":[{"path":"ordinals/convert.py","digest":"sha256:821d89dd48c6e9d04b8c22a7164fdee133fc697efc3a1d5f6bb7fad7ddc4b0d5"},{"path":"tests/test_convert.py","digest":"sha256:edfe535471aa7c964a9ffde82f68fd131e3ac59cee105759cc719057b230c829"}]}
+}

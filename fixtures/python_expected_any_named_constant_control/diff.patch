@@ -1,0 +1,7 @@
+diff --git a/src/lib.py b/src/lib.py
+--- a/src/lib.py
++++ b/src/lib.py
+@@ -1,2 +1,2 @@
+ def cfg(n):
+-    return {"size": n * 3, "unit": "px"}
++    return {"size": n * 4, "unit": "px"}

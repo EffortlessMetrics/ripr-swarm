@@ -13,7 +13,10 @@
   "changed_since_labeling": true,
   "observed_classifications": [
     "exposed",
-    "infection_unknown"
+    "propagation_unknown"
+  ],
+  "stop_reasons": [
+    "propagation_evidence_unknown"
   ],
   "outcome": "ideal",
   "contradictions": [],

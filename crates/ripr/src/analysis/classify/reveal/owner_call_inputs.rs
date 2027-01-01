@@ -1,0 +1,250 @@
+//! #21840: a name in what a test passes the owner is not a read of what the
+//! owner returns.
+//!
+//! `assert_eq!(V::new(1, u64::MAX).next(), None)` spells `V::new` in the
+//! receiver of the owner call. The changed line `Some(V::new(self.a, b))`
+//! spells it too, but the test builds its input there and the shared name
+//! says nothing about the exit the call took. Bound with `let` first, the
+//! same receiver shares no name with the assertion.
+//!
+//! This module blanks the inputs of every owner call in an assertion: the
+//! receiver, the argument list, and the path before the owner's name
+//! (`V::next(..)`). What is left (the expected side, and what the test reads
+//! off the result) can still name the changed value. It narrows credit and
+//! never adds any.
+
+mod line_reach;
+
+pub(super) use line_reach::shows_a_filled_result;
+pub(in crate::analysis) use line_reach::{LineReach, line_reach};
+
+use crate::analysis::extract::mask_comments_and_strings;
+
+/// The changed owner as an assertion can call it.
+#[derive(Clone, Copy)]
+pub(in crate::analysis) struct Callee<'a> {
+    /// The bare name (`next`).
+    pub(super) name: &'a str,
+    /// The type of an associated function (`V`), when known.
+    pub(super) impl_type: Option<&'a str>,
+    /// A free function is never called on a receiver.
+    pub(super) free: bool,
+}
+
+/// `text` with the inputs of every call of `owner` replaced by spaces.
+/// The helper-chain entry a test may call instead of the changed owner.
+pub(in crate::analysis) fn callee_for_function(
+    function: &crate::analysis::facts::FunctionSummary,
+) -> Callee<'_> {
+    let (impl_type, free) = match &function.impl_context {
+        crate::analysis::facts::FunctionImplContext::Free => (None, true),
+        crate::analysis::facts::FunctionImplContext::Impl { self_type } => (
+            self_type
+                .rsplit("::")
+                .next()
+                .filter(|segment| !segment.is_empty()),
+            false,
+        ),
+        crate::analysis::facts::FunctionImplContext::Unknown => (None, false),
+    };
+    Callee {
+        name: &function.name,
+        impl_type,
+        free,
+    }
+}
+
+pub(super) fn without_owner_call_inputs(text: &str, owner: Callee<'_>) -> String {
+    let mut kept = text.to_string();
+    if owner.name.is_empty() {
+        return kept;
+    }
+    let masked = mask_comments_and_strings(text);
+    for (at, _) in masked.match_indices(owner.name) {
+        for (start, end) in input_ranges(&masked, at, owner).into_iter().flatten() {
+            if kept.is_char_boundary(start) && kept.is_char_boundary(end) && start < end {
+                kept.replace_range(start..end, &" ".repeat(end - start));
+            }
+        }
+    }
+    kept
+}
+
+/// Whether `name` in the changed text is a constant read as a value
+/// (`subtotal * RATE`), not a type or path it is built through (`URL::new`,
+/// `URL { .. }`) or a call.
+pub(super) fn names_a_constant(expression: &str, name: &str) -> bool {
+    super::super::argument_fold::is_const_like(name)
+        && !expression.match_indices(name).any(|(at, _)| {
+            expression[at + name.len()..]
+                .trim_start()
+                .starts_with(['(', ':', '{'])
+        })
+}
+
+/// The byte ranges of what comes before the owner's name at `at` (its
+/// receiver or path) and of its argument list. `None` when the word there is
+/// not a call that can run the owner.
+fn input_ranges(masked: &str, at: usize, owner: Callee<'_>) -> Option<[(usize, usize); 2]> {
+    let bytes = masked.as_bytes();
+    let name_end = at + owner.name.len();
+    if at > 0 && is_word(bytes[at - 1]) || bytes.get(name_end).copied().is_some_and(is_word) {
+        return None;
+    }
+    let mut open = skip_space(bytes, name_end);
+    if bytes[open..].starts_with(b"::") {
+        let generics = skip_space(bytes, open + 2);
+        if bytes.get(generics) != Some(&b'<') {
+            return None;
+        }
+        open = skip_space(bytes, close_after(bytes, generics)? + 1);
+    }
+    if bytes.get(open) != Some(&b'(') {
+        return None;
+    }
+    let arguments = (open + 1, close_after(bytes, open)?);
+    let before = masked[..at].trim_end();
+    let head = if let Some(path) = before.strip_suffix("::") {
+        let start = operand_start(masked, before.len());
+        let qualifier = path.trim_end();
+        let qualifier = &qualifier[word_start(bytes, qualifier.len())..];
+        // `Other::new(..)` is not the owner `V::new(..)`. A qualifier that
+        // ends in generics or an `<V as T>` cast names no plain type here.
+        let other_type = qualifier.starts_with(|first: char| first.is_ascii_uppercase())
+            && qualifier != "Self"
+            && owner.impl_type != Some(qualifier);
+        if other_type {
+            return None;
+        }
+        (start, before.len())
+    } else if before.ends_with('.') && !before.ends_with("..") {
+        if owner.free {
+            return None;
+        }
+        (operand_start(masked, before.len()), before.len() - 1)
+    } else {
+        (at, at)
+    };
+    Some([head, arguments])
+}
+
+/// The start of the path or postfix chain that ends at `end`, just after its
+/// last `.` or `::`. Text it cannot read ends the walk, which leaves the
+/// rest as it is.
+fn operand_start(masked: &str, end: usize) -> usize {
+    let mut start = end;
+    loop {
+        let before = masked[..start].trim_end();
+        let at = if before.ends_with("::") {
+            before.len() - 2
+        } else if before.ends_with('.') && !before.ends_with("..") {
+            before.len() - 1
+        } else {
+            return start;
+        };
+        let Some(next) = link_start(masked, at) else {
+            return at;
+        };
+        start = next;
+    }
+}
+
+/// The start of the one chain link that ends at `end`: a name with its
+/// generics, call or index brackets and `?`.
+fn link_start(masked: &str, end: usize) -> Option<usize> {
+    let bytes = masked.as_bytes();
+    let mut at = masked[..end].trim_end().len();
+    let mut read_any = false;
+    loop {
+        match at.checked_sub(1).map(|last| bytes[last]) {
+            Some(b'?') => at -= 1,
+            Some(b'!') if read_any => at -= 1,
+            Some(b')' | b']') => at = open_before(bytes, at - 1)?,
+            Some(b'}') if !read_any => {
+                let open = open_before(bytes, at - 1)?;
+                // `V { a: 1 }` puts a space before its brace.
+                let head = masked[..open].trim_end().len();
+                at = if head > 0 && is_word(bytes[head - 1]) {
+                    head
+                } else {
+                    open
+                };
+            }
+            Some(b'>') => {
+                at = open_before(bytes, at - 1)?;
+                // The `::` of `Vec::<u8>` belongs to this link.
+                if masked[..at].ends_with("::") {
+                    at -= 2;
+                }
+            }
+            Some(last) if is_word(last) => return Some(word_start(bytes, at)),
+            _ => return read_any.then_some(at),
+        }
+        read_any = true;
+    }
+}
+
+fn is_word(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || byte == b'_' || !byte.is_ascii()
+}
+
+fn word_start(bytes: &[u8], end: usize) -> usize {
+    bytes[..end]
+        .iter()
+        .rposition(|byte| !is_word(*byte))
+        .map_or(0, |at| at + 1)
+}
+
+fn skip_space(bytes: &[u8], from: usize) -> usize {
+    bytes[from..]
+        .iter()
+        .position(|byte| !byte.is_ascii_whitespace())
+        .map_or(bytes.len(), |at| from + at)
+}
+
+/// The bracket that closes the one at `open`.
+fn close_after(bytes: &[u8], open: usize) -> Option<usize> {
+    let (opener, closer) = pair_of(bytes[open])?;
+    let mut depth = 0usize;
+    for (at, byte) in bytes.iter().enumerate().skip(open) {
+        if *byte == opener {
+            depth += 1;
+        } else if *byte == closer && !(closer == b'>' && bytes[at - 1] == b'-') {
+            depth -= 1;
+            if depth == 0 {
+                return Some(at);
+            }
+        }
+    }
+    None
+}
+
+/// The bracket that opens the one at `close`.
+fn open_before(bytes: &[u8], close: usize) -> Option<usize> {
+    let (opener, closer) = pair_of(bytes[close])?;
+    let mut depth = 0usize;
+    for at in (0..=close).rev() {
+        if bytes[at] == closer && !(closer == b'>' && at > 0 && bytes[at - 1] == b'-') {
+            depth += 1;
+        } else if bytes[at] == opener {
+            depth = depth.checked_sub(1)?;
+            if depth == 0 {
+                return Some(at);
+            }
+        }
+    }
+    None
+}
+
+fn pair_of(bracket: u8) -> Option<(u8, u8)> {
+    match bracket {
+        b'(' | b')' => Some((b'(', b')')),
+        b'[' | b']' => Some((b'[', b']')),
+        b'{' | b'}' => Some((b'{', b'}')),
+        b'<' | b'>' => Some((b'<', b'>')),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests;

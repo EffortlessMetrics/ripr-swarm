@@ -1,0 +1,1 @@
+crates/ripr/tests/linguist_attributes_scope.rs|Command::new|1|linguist-attributes-test|#20768: runs the built ripr binary once per temporary repository to read its stdout and stderr; no network and no repository mutation.

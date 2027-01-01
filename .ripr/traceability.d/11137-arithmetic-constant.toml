@@ -1,0 +1,7 @@
+[[extend]]
+id = "RIPR-SPEC-0243"
+code = ["crates/ripr/src/analysis/language/typescript/module_entries.rs"]
+tests = [
+  "crates/ripr/src/analysis/language/typescript/tests/closure_entry_tests.rs::computed_year_constant_has_only_indirect_reach",
+  "crates/ripr/src/analysis/language/typescript/tests/closure_entry_tests.rs::arithmetic_constant_entries_respect_binding_and_module_guards",
+]

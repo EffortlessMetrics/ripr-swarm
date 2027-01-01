@@ -7,7 +7,7 @@
 //! structured input.
 
 use crate::output::baseline_delta::normalize_root_for_comparison;
-use crate::output::suppressions::is_iso_date;
+use crate::output::suppressions::{is_iso_date, iso_date_problem};
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -30,6 +30,9 @@ pub(crate) struct StructuredAcknowledgementRecord {
     pub(crate) acknowledgement_id: String,
     pub(crate) canonical_gap_id: String,
     pub(crate) seam_id: Option<String>,
+    /// The reviewed expression. The gap identity stays the same when only the
+    /// operator changes, so this binds a row to one change (#21199).
+    pub(crate) changed_behavior: Option<String>,
     pub(crate) reason: String,
     pub(crate) actor: String,
     pub(crate) created_at: String,
@@ -43,6 +46,67 @@ pub(crate) struct StructuredAcknowledgementRecord {
 pub(crate) struct StructuredAcknowledgementLedger {
     pub(crate) root: Option<String>,
     pub(crate) records: Vec<StructuredAcknowledgementRecord>,
+}
+
+impl StructuredAcknowledgementRecord {
+    /// Why this row, whose canonical gap already matches, does not apply to
+    /// the candidate, as a clause for a warning. `None` when it applies.
+    fn mismatch(
+        &self,
+        seam_id: Option<&str>,
+        changed_behavior: Option<&str>,
+        gate_root: &str,
+    ) -> Option<String> {
+        if let Some(expected) = self.seam_id.as_deref()
+            && seam_id != Some(expected)
+        {
+            return Some(format!(
+                "its `seam_id` is `{expected}` and the gap's is `{}`",
+                seam_id.unwrap_or("unknown")
+            ));
+        }
+        if let Some(expected) = self.changed_behavior.as_deref()
+            && changed_behavior.map(str::trim) != Some(expected.trim())
+        {
+            return Some(format!(
+                "its `changed_behavior` is `{expected}` and the change now reads `{}`",
+                changed_behavior.unwrap_or("unknown")
+            ));
+        }
+        if let Some(repository) = self.repository.as_deref()
+            && normalize_root_for_comparison(repository) != normalize_root_for_comparison(gate_root)
+        {
+            return Some(format!(
+                "its `repository` is `{repository}` and the gate root is `{gate_root}`"
+            ));
+        }
+        None
+    }
+}
+
+impl StructuredAcknowledgementLedger {
+    /// Rows that name the blocking gap `canonical` but were passed over because
+    /// another field does not match, one sentence each (#21201). Expired and
+    /// used-up rows already have a limitation.
+    pub(crate) fn rows_not_applied(
+        &self,
+        canonical: &str,
+        seam_id: Option<&str>,
+        changed_behavior: Option<&str>,
+        gate_root: &str,
+    ) -> Vec<String> {
+        self.records
+            .iter()
+            .filter(|record| record.canonical_gap_id == canonical)
+            .filter_map(|record| {
+                let mismatch = record.mismatch(seam_id, changed_behavior, gate_root)?;
+                Some(format!(
+                    "acknowledgement `{}` names the blocking gap `{canonical}` but was not applied: {mismatch}",
+                    record.acknowledgement_id
+                ))
+            })
+            .collect()
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -94,6 +158,7 @@ struct RawRecord {
     acknowledgement_id: String,
     canonical_gap_id: String,
     seam_id: Option<String>,
+    changed_behavior: Option<String>,
     reason: String,
     actor: String,
     created_at: String,
@@ -128,6 +193,7 @@ pub(crate) fn load_structured_acknowledgements_from_text(
     display: &str,
 ) -> Result<StructuredAcknowledgementLedger, String> {
     let raw: RawLedger = toml::de::from_str(text).map_err(|err| {
+        let err = super::input::toml_error_without_excerpt(text, &err);
         format!(
             "structured acknowledgements `{display}` is not valid TOML: {err}; fix the ledger or omit --acknowledgements when using label-only compatibility"
         )
@@ -153,6 +219,7 @@ pub(crate) fn load_structured_acknowledgements_from_text(
             acknowledgement_id: record.acknowledgement_id,
             canonical_gap_id: record.canonical_gap_id,
             seam_id: record.seam_id,
+            changed_behavior: record.changed_behavior,
             reason: record.reason,
             actor: record.actor,
             created_at: record.created_at,
@@ -212,6 +279,11 @@ fn validate_optional_date(value: &str, field: &str) -> Result<(), String> {
         ))
     } else if is_iso_date(value) {
         Ok(())
+    } else if iso_date_problem(value).starts_with("is not a calendar date") {
+        Err(format!(
+            "{field} `{value}` {}; use a date such as 2026-12-31",
+            iso_date_problem(value)
+        ))
     } else {
         Err(format!(
             "{field} must be an ISO-8601 YYYY-MM-DD date (got `{value}`); use a date such as 2026-12-31"
@@ -230,6 +302,7 @@ pub(crate) fn resolve_candidate_acknowledgement(
     gate_root: &str,
     canonical_gap_id: Option<&str>,
     seam_id: Option<&str>,
+    changed_behavior: Option<&str>,
     legacy_label: Option<&str>,
     structured_loaded: bool,
 ) -> CandidateAcknowledgement {
@@ -243,14 +316,9 @@ pub(crate) fn resolve_candidate_acknowledgement(
                 if record.canonical_gap_id != canonical {
                     continue;
                 }
-                if let Some(expected_seam) = record.seam_id.as_deref()
-                    && seam_id != Some(expected_seam)
-                {
-                    continue;
-                }
-                if let Some(repo) = record.repository.as_deref()
-                    && normalize_root_for_comparison(repo)
-                        != normalize_root_for_comparison(gate_root)
+                if record
+                    .mismatch(seam_id, changed_behavior, gate_root)
+                    .is_some()
                 {
                     continue;
                 }
@@ -312,206 +380,4 @@ pub(crate) fn resolve_candidate_acknowledgement(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn equivalent_root_spellings_match_gate_root() -> Result<(), String> {
-        let ledger = StructuredAcknowledgementLedger {
-            root: Some("repo".to_string()),
-            records: Vec::new(),
-        };
-        validate_ledger_root(&ledger, "./repo", "ledger.toml")?;
-        Ok(())
-    }
-
-    #[test]
-    fn duplicate_ids_fail_closed() -> Result<(), String> {
-        let text = r#"
-schema_version = 1
-[[acknowledgements]]
-acknowledgement_id = "dup"
-canonical_gap_id = "gap:a"
-reason = "r"
-actor = "a"
-created_at = "2026-01-01"
-[[acknowledgements]]
-acknowledgement_id = "dup"
-canonical_gap_id = "gap:b"
-reason = "r"
-actor = "a"
-created_at = "2026-01-01"
-"#;
-        let err = load_structured_acknowledgements_from_text(text, "ledger.toml")
-            .err()
-            .ok_or_else(|| "expected duplicate failure".to_string())?;
-        assert!(err.contains("duplicate acknowledgement_id"));
-        Ok(())
-    }
-
-    #[test]
-    fn scoped_match_respects_max_matches() -> Result<(), String> {
-        let text = r#"
-schema_version = 1
-[[acknowledgements]]
-acknowledgement_id = "one"
-canonical_gap_id = "gap:a"
-reason = "r"
-actor = "a"
-created_at = "2026-01-01"
-max_matches = 1
-"#;
-        let ledger = load_structured_acknowledgements_from_text(text, "ledger.toml")?;
-        let mut counters = MatchCounters::default();
-        let first = resolve_candidate_acknowledgement(
-            Some(&ledger),
-            &mut counters,
-            "2026-06-01",
-            "/repo",
-            Some("gap:a"),
-            None,
-            None,
-            true,
-        );
-        assert!(matches!(first, CandidateAcknowledgement::Applied(_)));
-        let second = resolve_candidate_acknowledgement(
-            Some(&ledger),
-            &mut counters,
-            "2026-06-01",
-            "/repo",
-            Some("gap:a"),
-            None,
-            None,
-            true,
-        );
-        assert!(matches!(
-            second,
-            CandidateAcknowledgement::Limitation { .. }
-        ));
-        Ok(())
-    }
-
-    fn resolve_for_gap_a(
-        ledger: &StructuredAcknowledgementLedger,
-        counters: &mut MatchCounters,
-        legacy_label: Option<&str>,
-    ) -> CandidateAcknowledgement {
-        resolve_candidate_acknowledgement(
-            Some(ledger),
-            counters,
-            "2026-06-01",
-            "/repo",
-            Some("gap:a"),
-            None,
-            legacy_label,
-            true,
-        )
-    }
-
-    fn two_row_ledger(
-        first: &str,
-        second: &str,
-    ) -> Result<StructuredAcknowledgementLedger, String> {
-        let text = format!(
-            r#"
-schema_version = 1
-[[acknowledgements]]
-acknowledgement_id = "first"
-canonical_gap_id = "gap:a"
-reason = "r"
-actor = "a"
-created_at = "2026-01-01"
-{first}
-[[acknowledgements]]
-acknowledgement_id = "second"
-canonical_gap_id = "gap:a"
-reason = "r"
-actor = "a"
-created_at = "2026-01-01"
-{second}
-"#
-        );
-        load_structured_acknowledgements_from_text(&text, "ledger.toml")
-    }
-
-    fn applied_id(result: &CandidateAcknowledgement) -> Result<&str, String> {
-        match result {
-            CandidateAcknowledgement::Applied(applied) => Ok(applied.acknowledgement_id.as_str()),
-            other => Err(format!(
-                "expected an applied acknowledgement, got {other:?}"
-            )),
-        }
-    }
-
-    #[test]
-    fn renewed_row_wins_over_an_earlier_expired_row() -> Result<(), String> {
-        let ledger = two_row_ledger(
-            r#"expires_at = "2026-03-01""#,
-            r#"expires_at = "2026-12-31""#,
-        )?;
-        let mut counters = MatchCounters::default();
-        let result = resolve_for_gap_a(&ledger, &mut counters, None);
-        assert_eq!(applied_id(&result)?, "second");
-        assert_eq!(counters.count("first"), 0);
-        assert_eq!(counters.count("second"), 1);
-        Ok(())
-    }
-
-    #[test]
-    fn valid_row_wins_regardless_of_order_against_an_expired_row() -> Result<(), String> {
-        let ledger = two_row_ledger(
-            r#"expires_at = "2026-12-31""#,
-            r#"expires_at = "2026-03-01""#,
-        )?;
-        let mut counters = MatchCounters::default();
-        let result = resolve_for_gap_a(&ledger, &mut counters, None);
-        assert_eq!(applied_id(&result)?, "first");
-        assert_eq!(counters.count("second"), 0);
-        Ok(())
-    }
-
-    #[test]
-    fn renewed_row_wins_over_an_earlier_exhausted_row() -> Result<(), String> {
-        let ledger = two_row_ledger("max_matches = 1", "max_matches = 1")?;
-        let mut counters = MatchCounters::default();
-        let first = resolve_for_gap_a(&ledger, &mut counters, None);
-        assert_eq!(applied_id(&first)?, "first");
-        let second = resolve_for_gap_a(&ledger, &mut counters, None);
-        assert_eq!(applied_id(&second)?, "second");
-        let third = resolve_for_gap_a(&ledger, &mut counters, None);
-        match third {
-            CandidateAcknowledgement::Limitation { kind, detail } => {
-                assert_eq!(kind, LIMITATION_OVER_MATCH);
-                assert!(
-                    detail.contains("`first`"),
-                    "first limitation is kept: {detail}"
-                );
-            }
-            other => return Err(format!("expected over-match limitation, got {other:?}")),
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn all_matching_rows_limited_reports_the_first_limitation_not_the_legacy_label()
-    -> Result<(), String> {
-        let ledger = two_row_ledger(
-            r#"expires_at = "2026-03-01""#,
-            r#"expires_at = "2026-04-01""#,
-        )?;
-        let mut counters = MatchCounters::default();
-        let result = resolve_for_gap_a(&ledger, &mut counters, Some("ripr-waive"));
-        match result {
-            CandidateAcknowledgement::Limitation { kind, detail } => {
-                assert_eq!(kind, LIMITATION_EXPIRED);
-                assert!(
-                    detail.contains("`first`"),
-                    "first limitation is kept: {detail}"
-                );
-            }
-            other => return Err(format!("expected expired limitation, got {other:?}")),
-        }
-        assert_eq!(counters.count("first") + counters.count("second"), 0);
-        Ok(())
-    }
-}
+mod tests;

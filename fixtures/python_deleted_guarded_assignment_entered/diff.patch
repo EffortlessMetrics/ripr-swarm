@@ -1,0 +1,10 @@
+diff --git a/src/cart.py b/src/cart.py
+--- a/src/cart.py
++++ b/src/cart.py
+@@ -1,6 +1,5 @@
+ def apply_discount(total):
+     result = total
+     if total > 1000:
+-        result = total - 50
+         result += 1
+     return result

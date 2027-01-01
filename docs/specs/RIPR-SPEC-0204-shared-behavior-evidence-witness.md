@@ -65,6 +65,12 @@ project the same producer facts into the shared internal `TestEvidenceSummary`
 used by #1658/#3507 cargo-allow relevance work. Diff findings and repo
 `TestGripEvidence` share one constructor (`from_parts`) and fingerprint rules.
 
+For provider receipts (#11532), converting a row of this summary into
+`RiprProviderEvidenceEntryV1` preserves the test name, portable file path,
+source line, oracle kind and strength, relation reason, and target-presence
+flag. Receipt validation accepts the producer spelling `guarded_result_match`
+and rejects an unrecognized spelling with `MalformedIdentity`.
+
 The witness retains portable item identity, language and family, owner and
 normalized expression, required discriminator and expected sink, candidate
 versus established test relations, five stage records, selected target or
@@ -152,10 +158,17 @@ and named cross-language limits may explain a difference.
 - `crates/ripr/src/analysis/witness/tests.rs::json_and_markdown_derive_from_the_same_normalized_dto`
 - `crates/ripr/src/analysis/witness/tests.rs::unspecified_repo_completeness_is_a_typed_limitation_not_optimistic_parity`
 - `crates/ripr/src/analysis/witness/tests.rs::production_retain_does_not_mutate_producer_classes_or_relations`
-- `crates/ripr/src/analysis/test_grip_evidence/summary.rs::exact_and_broad_oracles_produce_distinct_fingerprints`
-- `crates/ripr/src/analysis/test_grip_evidence/summary.rs::proximity_relation_stays_in_the_semantic_fingerprint`
-- `crates/ripr/src/analysis/test_grip_evidence/summary.rs::missing_discriminator_identity_changes_the_fingerprint`
-- `crates/ripr-contract/src/domain/finding_test_evidence.rs::finding_projection_prefers_canonical_identity_and_does_not_invent_targets`
+- `crates/ripr/src/analysis/test_grip_evidence/summary/tests.rs::exact_and_broad_oracles_produce_distinct_fingerprints`
+- `crates/ripr/src/analysis/test_grip_evidence/summary/tests.rs::proximity_relation_stays_in_the_semantic_fingerprint`
+- `crates/ripr/src/analysis/test_grip_evidence/summary/tests.rs::missing_discriminator_identity_changes_the_fingerprint`
+- `crates/ripr-contract/src/domain/finding_test_evidence/tests.rs::finding_projection_prefers_canonical_identity_and_does_not_invent_targets`
+- `crates/ripr/src/analysis/test_grip_evidence/summary/corpus_tests.rs::broad_is_err_stays_distinct_from_exact_error_variant`
+- `crates/ripr/src/analysis/test_grip_evidence/summary/corpus_tests.rs::boundary_equality_pins_alternate_value`
+- `crates/ripr/src/analysis/test_grip_evidence/summary/corpus_tests.rs::wrong_owner_nearby_stays_weak_not_direct`
+- `crates/ripr/src/analysis/test_grip_evidence/summary/corpus_tests.rs::proximity_only_relation_is_labeled`
+- `crates/ripr/src/analysis/test_grip_evidence/summary/corpus_tests.rs::formatting_only_test_changes_preserve_fingerprint`
+- `crates/ripr/src/analysis/test_grip_evidence/summary/corpus_tests.rs::semantic_oracle_change_alters_fingerprint`
+- `crates/ripr/src/analysis/test_grip_evidence/summary/corpus_tests.rs::producer_summary_carries_owner_and_sink`
 
 ## Implementation Mapping
 

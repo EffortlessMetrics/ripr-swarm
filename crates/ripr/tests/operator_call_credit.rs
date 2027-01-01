@@ -1036,7 +1036,10 @@ fn a_std_derive_that_defines_the_method_withholds_the_sole_credit() -> Result<()
         signature: "fn partial_cmp(&self, other: &Money) -> Option<std::cmp::Ordering>",
         old_line: "        self.0.partial_cmp(&other.0)",
         new_line: "        other.0.partial_cmp(&self.0)",
-        test_body: "let less = Money(2) < Money(3);\n        assert_eq!(less, true);",
+        // Both directions pinned at once is an exact pin of the ordering; a
+        // lone stored bool compared with `true` reads as the relational check
+        // it stores (#16296), which this credit question does not study.
+        test_body: "let order = [Money(2) < Money(3), Money(3) < Money(2)];\n        assert_eq!(order, [true, false]);",
         extra_items: concat!(
             "#[derive(Debug, Clone, Copy)]\npub struct Money(pub i64);\n",
             "#[cfg(test)] mod named { use super::*; #[test] fn named_call() { let order = Money::partial_cmp(&Money(1), &Money(2)); assert!(order.is_some()); } }"
@@ -1395,48 +1398,73 @@ mod pathed {
         extra_items: "
 #[cfg(test)]
 mod crowded {
+    // Each crowd row also calls a foreign `add`, so it ranks as near the owner
+    // by name like `zz_pathed` (#15026). Eight of them fill the window ahead
+    // of it, and the tie keeps name order.
     use super::*;
 
     #[test]
     fn a01_operator() {
         let sum = Money(1) + Money(1);
+        let one = 0i64.add(1);
         assert_eq!(sum.0, 2);
+        assert_eq!(one, 1);
     }
 
     #[test]
     fn a02_operator() {
         let sum = Money(1) + Money(1);
+        let one = 0i64.add(1);
         assert_eq!(sum.0, 2);
+        assert_eq!(one, 1);
     }
 
     #[test]
     fn a03_operator() {
         let sum = Money(1) + Money(1);
+        let one = 0i64.add(1);
         assert_eq!(sum.0, 2);
+        assert_eq!(one, 1);
     }
 
     #[test]
     fn a04_operator() {
         let sum = Money(1) + Money(1);
+        let one = 0i64.add(1);
         assert_eq!(sum.0, 2);
+        assert_eq!(one, 1);
     }
 
     #[test]
     fn a05_operator() {
         let sum = Money(1) + Money(1);
+        let one = 0i64.add(1);
         assert_eq!(sum.0, 2);
+        assert_eq!(one, 1);
     }
 
     #[test]
     fn a06_operator() {
         let sum = Money(1) + Money(1);
+        let one = 0i64.add(1);
         assert_eq!(sum.0, 2);
+        assert_eq!(one, 1);
     }
 
     #[test]
     fn a07_operator() {
         let sum = Money(1) + Money(1);
+        let one = 0i64.add(1);
         assert_eq!(sum.0, 2);
+        assert_eq!(one, 1);
+    }
+
+    #[test]
+    fn a08_operator() {
+        let sum = Money(1) + Money(1);
+        let one = 0i64.add(1);
+        assert_eq!(sum.0, 2);
+        assert_eq!(one, 1);
     }
 
     #[test]
@@ -1460,7 +1488,9 @@ mod crowded {
         !crowded_last[0]
             .related_tests
             .iter()
-            .any(|test| test.name == "zz_pathed")
+            .any(|test| test.name == "zz_pathed"),
+        "{:#?}",
+        crowded_last[0].related_tests
     );
     assert_eq!(crowded_last[0].class, ExposureClass::WeaklyExposed);
     let crowded_path_call_first = Case {
@@ -1625,8 +1655,11 @@ mod operator {
         [ExposureClass::WeaklyExposed]
     );
 
-    // A finding whose infection is not read has a different missing leg: the
-    // changed line sits behind a branch the test's operands never take.
+    // The changed arm sits behind a branch the test's operands never take.
+    // #15274: the edit is a value arm of a one-line tail `if`, probed on the
+    // arm itself; no branch-selection reader reads that layout, so only an
+    // owner-return pin could confirm it. None does through the operator, so
+    // the credit is withheld as the implicit-call limit, never `exposed`.
     let branch_not_driven = Case {
         label: "branch_not_driven",
         signature: "type Output = Money;\n    fn add(self, other: Money) -> Money",
@@ -1635,7 +1668,21 @@ mod operator {
         test_body: "assert_eq!(Money(2) + Money(3), Money(0));",
         ..ADD
     };
-    assert_eq!(classes(&branch_not_driven)?, [ExposureClass::WeaklyExposed]);
+    let findings = findings_of(&branch_not_driven)?;
+    let got: Vec<_> = findings
+        .iter()
+        .map(|finding| (finding.class.clone(), finding.probe.expression.clone()))
+        .collect();
+    if got
+        != [(
+            ExposureClass::StaticUnknown,
+            "Money(other.0 + self.0)".to_string(),
+        )]
+    {
+        return Err(format!("branch_not_driven: got {got:?}"));
+    }
+    let limit = findings[0].static_limit_kind.map(|kind| kind.as_str());
+    assert_eq!(limit, Some("rust_implicit_call_unresolved"));
 
     // The same impl is a gap when the test never exercises the operator.
     let unexercised = Case {

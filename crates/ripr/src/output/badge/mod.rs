@@ -25,11 +25,14 @@ pub(crate) use public_projection::{
 };
 pub(crate) use render::{render_native_json, render_shields_json};
 pub(crate) use summaries::{
-    refusal_badge_summary, repo_gap_ledger_badge_summary_from_json,
-    ripr_badge_summary_with_suppressions, ripr_canonical_actionable_gap_badge_summary,
+    refusal_badge_summary, refusal_badge_summary_for, repo_gap_ledger_badge_summary_from_json,
+    ripr_badge_summary_with_suppressions,
+    ripr_canonical_actionable_gap_badge_summary_with_suppressed,
 };
 #[cfg(test)]
-pub(crate) use summaries::{ripr_badge_summary, ripr_seam_badge_summary};
+pub(crate) use summaries::{
+    ripr_badge_summary, ripr_canonical_actionable_gap_badge_summary, ripr_seam_badge_summary,
+};
 #[cfg(test)]
 pub(crate) use test_efficiency::ripr_plus_badge_summary;
 pub(crate) use test_efficiency::{

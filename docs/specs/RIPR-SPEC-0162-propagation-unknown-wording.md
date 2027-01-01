@@ -43,8 +43,15 @@ can check (a return value or side effect)" for the why-hint and for the
 producer's fixed `missing` entry, and the `Missing discriminator` label became
 `Missing check`. Classification, JSON, SARIF and the decision-layer text are
 unchanged; this is still renderer-owned wording. The wording is pinned by
-`output/human.rs` tests `propagation_unknown_wording_is_honest` and
+`crates/ripr/src/output/human/tests.rs` tests `propagation_unknown_wording_is_honest` and
 `plain_language_default_and_glossed_human_full`.
+
+## Amendment (#14308)
+
+When the honest hint and the producer's fixed `missing` entry render the same
+sentence, the default digest prints it once, under `Analyzer limit`, and omits
+the `Why unknown` line. `--format human-full` keeps its own rendering. The
+test `propagation_unknown_wording_is_honest` pins exactly one copy.
 
 ## Required Evidence
 
@@ -81,7 +88,7 @@ and the renderer unit test.
 
 ## Test Mapping
 
-`output/human.rs` tests `propagation_unknown_wording_is_honest`;
+`crates/ripr/src/output/human/tests.rs` tests `propagation_unknown_wording_is_honest`;
 the 32 re-blessed goldens.
 
 ## Non-Goals
@@ -90,5 +97,5 @@ the 32 re-blessed goldens.
 
 ## Implementation Mapping
 
-- `output/human/sections.rs` — `classification_hint` and the header
+- `crates/ripr/src/output/human/sections.rs` — `classification_hint` and the header
   label switch.

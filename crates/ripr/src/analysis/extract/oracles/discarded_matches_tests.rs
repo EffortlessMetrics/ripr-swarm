@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::extract"))]
 use super::{extract_assertions, extract_line_scanned_oracles};
 use crate::analysis::syntax::{RaRustSyntaxAdapter, RustSyntaxAdapter};
 use crate::domain::{OracleKind, OracleStrength};
@@ -986,4 +987,35 @@ fn nonmatcher_blocks_keep_their_actual_observer_coordinates() -> Result<(), Stri
         }
     }
     Ok(())
+}
+
+/// Joining a nested block reads it to its end. With no `matches!` ahead no
+/// block can be a discarded matcher, so none of these is joined; joining each
+/// of them took minutes.
+#[test]
+fn nested_blocks_without_a_matcher_keep_their_assertion() {
+    let depth = 2_000;
+    let body = format!(
+        "{}assert_eq!(f(3), 1);\n{}",
+        "{\n".repeat(depth),
+        "}\n".repeat(depth)
+    );
+    let found = extract_assertions(&body, 1);
+    assert_eq!(
+        found
+            .iter()
+            .map(|oracle| (oracle.line, oracle.text.as_str()))
+            .collect::<Vec<_>>(),
+        [(depth + 1, "assert_eq!(f(3), 1);")]
+    );
+    // A matcher ahead, on its own row or the block's, is still dropped.
+    for body in [
+        "{\nmatches!(f(3), Some(1))\n};\nassert_eq!(f(3), 1);",
+        "{ matches!(f(3),\nSome(1)) };\nassert_eq!(f(3), 1);",
+        "{\nmatches !(f(3), Some(1))\n};\nassert_eq!(f(3), 1);",
+    ] {
+        let found = extract_assertions(body, 1);
+        let texts: Vec<&str> = found.iter().map(|oracle| oracle.text.as_str()).collect();
+        assert_eq!(texts, ["assert_eq!(f(3), 1);"], "{body}");
+    }
 }

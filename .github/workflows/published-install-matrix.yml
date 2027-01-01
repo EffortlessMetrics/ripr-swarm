@@ -27,9 +27,6 @@ on:
         required: false
         default: ""
         type: string
-  schedule:
-    - cron: "23 6 * * 1"
-
 permissions:
   contents: read
 
@@ -70,7 +67,7 @@ jobs:
     steps:
       - name: Install cargo-binstall
         if: matrix.channel == 'binstall'
-        uses: taiki-e/install-action@1e29709c0ec63babbe8f266397a465f29a825f91 # v2.87.31
+        uses: taiki-e/install-action@fa9a24974447b01f323a039fb99616ba813a2037 # v2.91.10
         with:
           tool: cargo-binstall
 

@@ -141,20 +141,20 @@ preregistration does not prove intervention value.
 
 ## Test Mapping
 
-- `crates/ripr-contract/src/domain/intervention_study.rs::tests::example_preregistration_satisfies_study_laws`
-- `crates/ripr-contract/src/domain/intervention_study.rs::tests::assignment_after_outcome_is_rejected`
-- `crates/ripr-contract/src/domain/intervention_study.rs::tests::unequal_condition_budgets_are_rejected`
-- `crates/ripr-contract/src/domain/intervention_study.rs::tests::control_reading_ripr_outputs_is_rejected`
-- `crates/ripr-contract/src/domain/intervention_study.rs::tests::assisted_undeclared_context_is_rejected`
-- `crates/ripr-contract/src/domain/intervention_study.rs::tests::task_replacement_after_failure_is_rejected`
-- `crates/ripr-contract/src/domain/intervention_study.rs::tests::retry_only_in_weaker_condition_is_rejected`
-- `crates/ripr-contract/src/domain/intervention_study.rs::tests::dropping_timeouts_or_invalid_attempts_is_rejected`
-- `crates/ripr-contract/src/domain/intervention_study.rs::tests::stopping_on_favorable_interim_is_rejected`
-- `crates/ripr-contract/src/domain/intervention_study.rs::tests::missing_grader_or_rubric_is_rejected`
-- `crates/ripr-contract/src/domain/intervention_study.rs::tests::protocol_mutation_after_first_attempt_requires_new_study_id`
-- `crates/ripr/src/output/intervention_study.rs::tests::json_and_markdown_derive_from_one_sealed_object`
-- `crates/ripr/src/output/intervention_study.rs::tests::committed_valid_fixture_matches_sealed_example`
-- `crates/ripr/src/output/intervention_study.rs::tests::corpus_falsifiers_are_rejected_with_preregistered_codes`
+- `crates/ripr-contract/src/domain/intervention_study/tests.rs::example_preregistration_satisfies_study_laws`
+- `crates/ripr-contract/src/domain/intervention_study/tests.rs::assignment_after_outcome_is_rejected`
+- `crates/ripr-contract/src/domain/intervention_study/tests.rs::unequal_condition_budgets_are_rejected`
+- `crates/ripr-contract/src/domain/intervention_study/tests.rs::control_reading_ripr_outputs_is_rejected`
+- `crates/ripr-contract/src/domain/intervention_study/tests.rs::assisted_undeclared_context_is_rejected`
+- `crates/ripr-contract/src/domain/intervention_study/tests.rs::task_replacement_after_failure_is_rejected`
+- `crates/ripr-contract/src/domain/intervention_study/tests.rs::retry_only_in_weaker_condition_is_rejected`
+- `crates/ripr-contract/src/domain/intervention_study/tests.rs::dropping_timeouts_or_invalid_attempts_is_rejected`
+- `crates/ripr-contract/src/domain/intervention_study/tests.rs::stopping_on_favorable_interim_is_rejected`
+- `crates/ripr-contract/src/domain/intervention_study/tests.rs::missing_grader_or_rubric_is_rejected`
+- `crates/ripr-contract/src/domain/intervention_study/tests.rs::protocol_mutation_after_first_attempt_requires_new_study_id`
+- `crates/ripr/src/output/intervention_study/tests.rs::json_and_markdown_derive_from_one_sealed_object`
+- `crates/ripr/src/output/intervention_study/tests.rs::committed_valid_fixture_matches_sealed_example`
+- `crates/ripr/src/output/intervention_study/tests.rs::corpus_falsifiers_are_rejected_with_preregistered_codes`
 
 ## Implementation Mapping
 

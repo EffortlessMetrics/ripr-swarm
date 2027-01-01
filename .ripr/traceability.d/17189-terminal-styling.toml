@@ -1,0 +1,11 @@
+# Restrained terminal styling under one explicit policy (ADR 0029, #17189).
+[[extend]]
+id = "RIPR-SPEC-0122"
+tests = [
+  "crates/ripr/src/output/style/tests.rs::auto_requires_a_terminal_and_no_no_color",
+  "crates/ripr/src/output/style/tests.rs::always_styles_redirected_output_but_no_color_still_wins",
+  "crates/ripr/src/output/style/tests.rs::disabled_styling_is_byte_identical",
+  "crates/ripr/src/output/style/tests.rs::styling_wraps_only_structural_tokens",
+  "crates/ripr/src/output/style/tests.rs::severity_words_in_repository_lines_are_never_painted",
+  "crates/ripr/tests/terminal_styling_inert.rs::always_styles_the_human_report_but_never_the_json_report",
+]

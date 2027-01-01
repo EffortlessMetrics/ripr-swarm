@@ -1,0 +1,18 @@
+{
+  "connected": [
+    ["zy_direct", "direct_owner_call", "high", "none"],
+    ["zz_wrapper", "same_test_file", "medium", "none"],
+    ["aa_unindexed", "same_test_file", "medium", "none"],
+    ["ab_indexed", "same_test_file", "medium", "none"],
+    ["ac_macro", "same_test_file", "medium", "none"],
+    ["via", "same_test_file", "medium", "none"]
+  ],
+  "disconnected": [
+    ["zy_direct", "direct_owner_call", "high", "none"],
+    ["aa_unindexed", "same_test_file", "medium", "none"],
+    ["ab_indexed", "same_test_file", "medium", "none"],
+    ["ac_macro", "same_test_file", "medium", "none"],
+    ["via", "same_test_file", "medium", "none"],
+    ["zz_wrapper", "same_test_file", "medium", "none"]
+  ]
+}

@@ -25,6 +25,10 @@
 //! - a non-literal `include!`, including the generated-code shape that
 //!   names `OUT_DIR` (build output can declare `#[path]` modules).
 //!
+//! A `mod` item gated by a `#[cfg]` no build satisfies (`#[cfg(any())]`),
+//! directly or through an enclosing inline module, declares nothing: rustc
+//! strips it before loading a file for it (#15877).
+//!
 //! An incomplete scan never proves a file unreachable; the consumer keeps its
 //! layout rule for that package.
 //!
@@ -46,11 +50,11 @@ use super::ra::{
     parse_rust_string_literal, path_target_from_attributes,
 };
 use crate::analysis::facts::ModulePathTarget;
-use crate::analysis::facts::cfg_predicates::rust_ident_name;
+use crate::analysis::facts::cfg_predicates::{attribute_disables_every_build, rust_ident_name};
 
 /// Std item-position macros whose expansion cannot declare a module.
 /// Compared after any `std::`/`core::` prefix is dropped.
-const ITEM_MACROS_WITHOUT_MODULES: [&str; 2] = ["thread_local", "compile_error"];
+pub(super) const ITEM_MACROS_WITHOUT_MODULES: [&str; 2] = ["thread_local", "compile_error"];
 
 /// Std macros that expand to an expression or statement with no item in it,
 /// so their calls inside a body cannot declare a module. Compared after any
@@ -103,6 +107,18 @@ pub(crate) enum RustModuleTreeEdge {
     /// Top-level `#[path = "..."] mod name;`, relative to the declaring
     /// file's directory.
     Path(PathBuf),
+    /// Item-level `#[path = "..."] mod name;` inside one or more inline
+    /// modules. rustc resolves the literal below the directory those
+    /// modules own: the declaring file's module directory, then each inline
+    /// module name (#19984). Unlike `BlockPath`, the loaded file's tests
+    /// are ordinary module tests libtest runs.
+    InlinePath { inline: Vec<String>, path: PathBuf },
+    /// `#[path = "..."] mod name;` outside the item tree (function body,
+    /// `const` block, …). The file compiles but libtest never runs tests in
+    /// the loaded module. `inline` names the inline modules that enclose the
+    /// block, outermost first: rustc resolves the path below the directory
+    /// those modules own, not beside the declaring file (#19984).
+    BlockPath { inline: Vec<String>, path: PathBuf },
     /// `include!("...")`, relative to the including file's directory.
     Include(PathBuf),
     /// Out-of-line `mod name;` whose `#[path]` target is unresolved (a
@@ -132,6 +148,18 @@ pub(crate) struct RustModuleTreeScan {
     /// local to its function, is not counted. Crate-level module
     /// ownership (`call_identity`) reads this one.
     pub(crate) items_complete: bool,
+    /// Whether the scan saw every module the file can declare at its own
+    /// top level: `items_complete`, or incomplete only for item macros
+    /// inside inline modules, which expand inside the module that holds
+    /// them and so add no top-level name (#20729).
+    #[serde(default)]
+    pub(crate) root_modules_complete: bool,
+    /// The top-level inline module around each item macro the scan could
+    /// not expand. The macro may declare file modules under that name, so
+    /// a reader of `root_modules_complete` counts the name as declared
+    /// (#20729).
+    #[serde(default)]
+    pub(crate) macro_module_roots: Vec<String>,
 }
 
 /// Upper bound on the key text (plus a charge per edge) the scan memo keeps. The cargo pin
@@ -174,6 +202,44 @@ pub(crate) fn rust_module_tree_scan(text: &str) -> RustModuleTreeScan {
     scan
 }
 
+/// The module-tree edges of `text`, for a caller that reads only the edges
+/// and not whether the scan is complete.
+///
+/// Every edge comes from a `mod` item or an `include!` call written in the
+/// file, so a text that spells neither the word `mod` nor `include` has no
+/// edge and is answered without a parse (about half the files of a large
+/// workspace, #13738). Any other text is read by
+/// `scan`, which answers as [`rust_module_tree_scan`] does.
+pub(crate) fn rust_module_tree_edges(
+    text: &str,
+    scan: impl FnOnce(&str) -> RustModuleTreeScan,
+) -> Vec<RustModuleTreeEdge> {
+    if !may_spell_module_tree_edge(text) {
+        return Vec::new();
+    }
+    scan(text).edges
+}
+
+/// Whether `text` spells `include` anywhere, or `mod` with no ASCII
+/// identifier byte on either side. The `mod` keyword and an `include!`
+/// callee are tokens the lexer cannot produce from any other spelling, so
+/// this over-approximates the files [`scan_module_tree`] finds an edge in:
+/// a comment, a string or a longer path segment that spells the word only
+/// costs the parse it had before. A non-ASCII neighbour counts as a
+/// boundary, which again only costs a parse.
+fn may_spell_module_tree_edge(text: &str) -> bool {
+    if text.contains("include") {
+        return true;
+    }
+    let bytes = text.as_bytes();
+    let is_ident = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_';
+    text.match_indices("mod").any(|(at, _)| {
+        let before = at.checked_sub(1).and_then(|index| bytes.get(index));
+        let after = bytes.get(at + 3);
+        !before.is_some_and(|byte| is_ident(*byte)) && !after.is_some_and(|byte| is_ident(*byte))
+    })
+}
+
 fn scan_memo_lookup(text: &str) -> Option<RustModuleTreeScan> {
     let guard = SCAN_MEMO.lock().unwrap_or_else(PoisonError::into_inner);
     guard.as_ref()?.scans.get(text).cloned()
@@ -193,6 +259,20 @@ fn scan_memo_insert(text: &str, scan: &RustModuleTreeScan) {
     }
 }
 
+/// Whether `node` is, or sits inside, a `mod` item that carries a `#[cfg]`
+/// no build satisfies (`#[cfg(any())]`). rustc strips the item before
+/// loading any file for it or expanding a macro in it, so nothing there
+/// declares an edge or leaves the scan incomplete (#15877).
+fn module_disabled_in_every_build(node: &ra_ap_syntax::SyntaxNode) -> bool {
+    node.ancestors()
+        .filter_map(ast::Module::cast)
+        .any(|enclosing| {
+            enclosing
+                .attrs()
+                .any(|attr| attribute_disables_every_build(&attr.syntax().text().to_string()))
+        })
+}
+
 fn scan_module_tree(text: &str) -> RustModuleTreeScan {
     #[cfg(test)]
     tests::UNCACHED_SCANS.with(|count| count.set(count.get() + 1));
@@ -204,8 +284,14 @@ fn scan_module_tree(text: &str) -> RustModuleTreeScan {
         edges: Vec::new(),
         complete: true,
         items_complete: true,
+        root_modules_complete: true,
+        macro_module_roots: Vec::new(),
     };
+    let mut nested_item_macro = false;
     for module in tree.syntax().descendants().filter_map(ast::Module::cast) {
+        if module_disabled_in_every_build(module.syntax()) {
+            continue;
+        }
         let attributes = module
             .attrs()
             .map(|attr| attr.syntax().text().to_string())
@@ -224,8 +310,18 @@ fn scan_module_tree(text: &str) -> RustModuleTreeScan {
             continue;
         };
         let Some(inline) = enclosing_inline_modules(&module) else {
-            scan.complete = false;
-            scan.items_complete = false;
+            match (path_target, block_inline_modules(&module)) {
+                (ModulePathTarget::Literal(path), Some(inline)) if !path.contains('\\') => {
+                    scan.edges.push(RustModuleTreeEdge::BlockPath {
+                        inline,
+                        path: PathBuf::from(path),
+                    });
+                }
+                _ => {
+                    scan.complete = false;
+                    scan.items_complete = false;
+                }
+            }
             continue;
         };
         match path_target {
@@ -246,9 +342,21 @@ fn scan_module_tree(text: &str) -> RustModuleTreeScan {
                 scan.edges
                     .push(RustModuleTreeEdge::Path(PathBuf::from(path)));
             }
-            ModulePathTarget::Literal(_) => {
-                scan.complete = false;
-                scan.items_complete = false;
+            ModulePathTarget::Literal(path) => {
+                // An item-level `#[path]` inside inline modules names a
+                // file below the directory those modules own (#19984). A
+                // backslash separates components only on Windows, so which
+                // file it names depends on the build host: the scan can no
+                // longer prove a file unreached then, as above.
+                if path.contains('\\') {
+                    scan.complete = false;
+                    scan.items_complete = false;
+                } else {
+                    scan.edges.push(RustModuleTreeEdge::InlinePath {
+                        inline,
+                        path: PathBuf::from(path),
+                    });
+                }
             }
             ModulePathTarget::Unknown => {
                 scan.complete = false;
@@ -287,6 +395,9 @@ fn scan_module_tree(text: &str) -> RustModuleTreeScan {
         }
     }
     for macro_call in tree.syntax().descendants().filter_map(ast::MacroCall::cast) {
+        if module_disabled_in_every_build(macro_call.syntax()) {
+            continue;
+        }
         let Some(path) = macro_call.path() else {
             continue;
         };
@@ -324,7 +435,33 @@ fn scan_module_tree(text: &str) -> RustModuleTreeScan {
             {
                 scan.complete = false;
                 if item_position {
-                    scan.items_complete = false;
+                    if macro_call
+                        .syntax()
+                        .parent()
+                        .is_some_and(|parent| parent.kind() == SyntaxKind::ITEM_LIST)
+                    {
+                        nested_item_macro = true;
+                        let root = macro_call
+                            .syntax()
+                            .ancestors()
+                            .filter_map(ast::Module::cast)
+                            .last()
+                            .and_then(|module| module.name())
+                            .map(|name| {
+                                crate::analysis::syntax::unraw_identifier(name.text()).to_string()
+                            });
+                        match root {
+                            Some(root) if !scan.macro_module_roots.contains(&root) => {
+                                scan.macro_module_roots.push(root);
+                            }
+                            Some(_) => {}
+                            // No named module around it: read it as a
+                            // top-level macro, which may add any name.
+                            None => scan.items_complete = false,
+                        }
+                    } else {
+                        scan.items_complete = false;
+                    }
                 }
             }
             continue;
@@ -352,6 +489,10 @@ fn scan_module_tree(text: &str) -> RustModuleTreeScan {
                 }))
     }) {
         scan.complete = false;
+        scan.items_complete = false;
+    }
+    scan.root_modules_complete = scan.items_complete;
+    if nested_item_macro {
         scan.items_complete = false;
     }
     scan
@@ -539,245 +680,36 @@ pub(crate) fn enclosing_inline_modules(module: &ast::Module) -> Option<Vec<Strin
     None
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Held by the tests that read the memo back or force it to restart, so
-    /// a parallel restart cannot evict the entry another test is checking.
-    static MEMO_RESET_LOCK: Mutex<()> = Mutex::new(());
-
-    thread_local! {
-        /// Uncached scans run on the observing thread, so parallel tests
-        /// never pollute each other's count.
-        pub(super) static UNCACHED_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    }
-
-    fn default(inline: &[&str], name: &str) -> RustModuleTreeEdge {
-        RustModuleTreeEdge::Default {
-            inline: inline.iter().map(|segment| segment.to_string()).collect(),
-            name: name.to_string(),
+/// The inline modules enclosing a `mod` declaration that sits in a block (a
+/// function body, a `const` initializer), outermost first; empty when no
+/// inline module encloses the block. rustc resolves the declaration's
+/// `#[path]` below the directory those modules own (`mod m { fn f() {
+/// #[path = "x.rs"] mod x; } }` in a crate root loads `m/x.rs`).
+///
+/// `None` when an enclosing inline module is unnamed or carries an outer
+/// `#[path]` of its own, in any spelling: that attribute moves the directory,
+/// so this reading cannot place the target. The inner form
+/// (`mod m { #![path = "dir"] .. }`) is not read: the block is then placed
+/// below `m/`, where rustc loads nothing.
+pub(crate) fn block_inline_modules(module: &ast::Module) -> Option<Vec<String>> {
+    let mut names = Vec::new();
+    for ancestor in module.syntax().ancestors().skip(1) {
+        if ancestor.kind() != SyntaxKind::MODULE {
+            continue;
         }
-    }
-
-    #[test]
-    fn memoized_scan_equals_a_fresh_scan_for_complete_and_incomplete_sources() {
-        for source in [
-            "mod a;\n#[path = \"b.rs\"]\nmod b;\n",
-            "mod a { mod b; }\n",
-            "mod broken {",
-            "cfg_if::cfg_if! { if #[cfg(unix)] { mod unix; } }\n",
-        ] {
-            let fresh = scan_module_tree(source);
-            assert_eq!(rust_module_tree_scan(source), fresh, "{source}");
-            assert_eq!(rust_module_tree_scan(source), fresh, "repeat {source}");
+        let inline = ast::Module::cast(ancestor)?;
+        let attributes = inline
+            .attrs()
+            .map(|attr| attr.syntax().text().to_string())
+            .collect::<Vec<_>>();
+        if path_target_from_attributes(&attributes) != ModulePathTarget::Default {
+            return None;
         }
+        names.push(inline.name()?.text().trim_start_matches("r#").to_string());
     }
-
-    #[test]
-    fn a_repeat_ask_is_served_from_the_memo() {
-        let _serial = MEMO_RESET_LOCK
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        let source = "mod served_from_memo;\n";
-        let before = UNCACHED_SCANS.with(std::cell::Cell::get);
-        let first = rust_module_tree_scan(source);
-        let second = rust_module_tree_scan(source);
-        let third = rust_module_tree_scan(source);
-        assert_eq!(first, second);
-        assert_eq!(first, third);
-        assert_eq!(
-            UNCACHED_SCANS.with(std::cell::Cell::get) - before,
-            1,
-            "three asks of one exact text must parse it once"
-        );
-    }
-
-    #[test]
-    fn memo_is_keyed_by_exact_text_not_by_a_prefix_or_hash() {
-        let first = rust_module_tree_scan("mod same_len_a;\n");
-        let second = rust_module_tree_scan("mod same_len_b;\n");
-        assert_eq!(first.edges, vec![default(&[], "same_len_a")]);
-        assert_eq!(second.edges, vec![default(&[], "same_len_b")]);
-    }
-
-    #[test]
-    fn spent_key_budget_restarts_the_memo_without_changing_results() {
-        let _serial = MEMO_RESET_LOCK
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        // Distinct texts large enough to overflow the budget several times.
-        let filler = " ".repeat(SCAN_MEMO_MAX_TEXT_BYTES / 2);
-        let count = SCAN_MEMO_KEY_BYTES / filler.len() * 3;
-        for n in 0..count {
-            let source = format!("mod m{n};\n{filler}");
-            assert_eq!(
-                rust_module_tree_scan(&source).edges,
-                vec![default(&[], &format!("m{n}"))]
-            );
-        }
-        let guard = SCAN_MEMO.lock().unwrap_or_else(PoisonError::into_inner);
-        let held = guard.as_ref().map_or(0, |memo| memo.key_bytes);
-        assert!(held <= SCAN_MEMO_KEY_BYTES, "{held}");
-    }
-
-    #[test]
-    fn oversized_text_is_scanned_but_never_kept() {
-        let big = format!("mod big_one;\n{}", " ".repeat(SCAN_MEMO_MAX_TEXT_BYTES));
-        assert_eq!(
-            rust_module_tree_scan(&big).edges,
-            vec![default(&[], "big_one")]
-        );
-        assert!(scan_memo_lookup(&big).is_none());
-    }
-
-    #[test]
-    fn scan_reports_default_path_include_and_nested_inline_edges() {
-        let scan = rust_module_tree_scan(
-            "mod plain;\n\
-             #[cfg(test)]\nmod tests;\n\
-             #[path = \"odd/place.rs\"]\nmod placed;\n\
-             #[r#path = \"odd/raw.rs\"]\nmod placed_raw;\n\
-             pub mod outer { pub mod inner { mod leaf; } }\n\
-             mod inline_only { fn f() {} }\n\
-             include!(\"fragment.rs\");\n",
-        );
-        assert!(scan.complete, "{scan:?}");
-        assert!(scan.items_complete, "{scan:?}");
-        assert_eq!(
-            scan.edges,
-            vec![
-                default(&[], "plain"),
-                default(&[], "tests"),
-                RustModuleTreeEdge::Path(PathBuf::from("odd/place.rs")),
-                RustModuleTreeEdge::Path(PathBuf::from("odd/raw.rs")),
-                default(&["outer", "inner"], "leaf"),
-                RustModuleTreeEdge::Include(PathBuf::from("fragment.rs")),
-            ]
-        );
-    }
-
-    #[test]
-    fn scan_is_incomplete_for_edges_it_cannot_resolve() {
-        for source in [
-            "#[path = concat!(\"a\", \".rs\")]\nmod dynamic;\n",
-            "#[r#path = concat!(\"a\", \".rs\")]\nmod dynamic_raw;\n",
-            "#[cfg_attr(unix, path = \"unix.rs\")]\nmod platform;\n",
-            "#[cfg_attr(unix, r#path = \"unix.rs\")]\nmod platform_raw;\n",
-            "#[path = \"inline\"]\nmod inline { mod child; }\n",
-            "mod outer { #[path = \"x.rs\"] mod child; }\n",
-            "fn f() { mod hidden; }\n",
-            "cfg_if::cfg_if! { if #[cfg(unix)] { mod unix; } }\n",
-            "macro_rules! declare { ($name:ident) => { mod $name; }; }\n",
-            "include!(concat!(\"frag\", \".rs\"));\n",
-            "include!(concat!(env!(\"OUT_DIR\"), \"/generated.rs\"));\n",
-            "decl::declare_mod!(generated);\n",
-            "cfg_if::cfg_if! { if #[cfg(unix)] { include!(\"unix.rs\"); } }\n",
-            "mod outer { lazy_static::lazy_static! { static ref X: u8 = 1; } }\n",
-            "fn f() { decl::declare_path_mod!(generated); }\n",
-            "fn f() -> u8 { decl::with_module!(generated) }\n",
-            "fn f() { let _ = preinclude!(\"x.rs\"); }\n",
-            "fn f() { println!(\"{}\", decl::with_module!(generated)); }\n",
-            "mod broken\n",
-            // A backslash names a different file on Windows than elsewhere.
-            "#[path = \"back\\\\slash.rs\"]\nmod platform;\n",
-        ] {
-            let scan = rust_module_tree_scan(source);
-            assert!(!scan.complete, "`{source}` must not scan as complete");
-            // Only a body macro call leaves the item tree complete: it can
-            // declare a module local to its function, never a crate-level one.
-            let body_macro = source.starts_with("fn f()") && source.contains("!(");
-            assert_eq!(scan.items_complete, body_macro, "`{source}` items");
-        }
-        // Over the nesting budget the parse is refused and the scan stays incomplete.
-        let deep = format!(
-            "mod plain;\nfn f() {}{}\n",
-            "{".repeat(300),
-            "}".repeat(300)
-        );
-        assert!(!rust_module_tree_scan(&deep).complete);
-        assert!(!rust_module_tree_scan(&deep).items_complete);
-    }
-
-    fn unresolved(
-        line: usize,
-        name: &str,
-        candidates: &[&str],
-        default_applies: bool,
-    ) -> RustModuleTreeEdge {
-        RustModuleTreeEdge::UnresolvedPath {
-            inline: Vec::new(),
-            name: name.to_string(),
-            line,
-            candidates: candidates.iter().map(PathBuf::from).collect(),
-            default_applies,
-        }
-    }
-
-    #[test]
-    fn unresolved_path_declarations_report_the_targets_they_spell() {
-        let scan = rust_module_tree_scan(
-            "#[cfg_attr(all(unix, feature = \"fast\"), path = \"unix.rs\")]\n\
-             #[cfg_attr(windows, cfg_attr(target_env = \"msvc\", path = r\"win/msvc.rs\"))]\n\
-             mod sys;\n\
-             #[path = \"a.rs\"]\n#[path = \"b.rs\"]\nmod twice;\n\
-             #[path = concat!(\"dyn\", \".rs\")]\nmod r#dynamic;\n\
-             mod outer { #[cfg_attr(unix, path = \"nested.rs\")] mod inner; }\n\
-             #[cfg_attr(path = \"predicate.rs\", path = \"chosen.rs\")] mod keyed;\n\
-             #[cfg_attr(unix, path = \"u.rs\")]\n#[cfg_attr(not(unix), path = \"w.rs\")]\nmod either;\n\
-             #[cfg_attr(unix, cfg_attr(x, path = \"n.rs\"))]\n#[cfg_attr(not(unix), path = \"m.rs\")]\nmod nested_pair;\n",
-        );
-        assert!(!scan.complete, "{scan:?}");
-        assert_eq!(
-            scan.edges,
-            vec![
-                // A cfg predicate's own `feature = "..."` is not a target.
-                unresolved(3, "sys", &["unix.rs", "win/msvc.rs"], true),
-                // A plain `#[path]` always applies: no default resolution.
-                unresolved(6, "twice", &["a.rs", "b.rs"], false),
-                unresolved(8, "dynamic", &[], false),
-                // Inside an inline module the directory rules differ, so no
-                // spelled target is reported; default resolution still is.
-                RustModuleTreeEdge::UnresolvedPath {
-                    inline: vec!["outer".to_string()],
-                    name: "inner".to_string(),
-                    line: 9,
-                    candidates: Vec::new(),
-                    default_applies: true,
-                },
-                // A custom cfg whose key is `path` is predicate, not target.
-                unresolved(10, "keyed", &["chosen.rs"], true),
-                // `unix` and `not(unix)` cover every target: no default.
-                unresolved(13, "either", &["u.rs", "w.rs"], false),
-                // Under `unix` without `x` neither path applies.
-                unresolved(16, "nested_pair", &["n.rs", "m.rs"], true),
-            ]
-        );
-    }
-
-    #[test]
-    fn scan_ignores_non_item_text_and_resolves_raw_identifiers() {
-        let scan = rust_module_tree_scan(
-            "// mod commented;\n\
-             const TEXT: &str = \"mod quoted;\";\n\
-             fn f() { println!(\"in a body\"); assert_eq!(1, 1); let _ = std::vec![1]; assert!(!(1 != 2), \"{}\", format!(\"x\")); }\n\
-             thread_local! { static COUNT: u8 = 0; }\n\
-             mod r#type;\n\
-             mod r#async { mod r#match; }\n\
-             std::include!(\"frag.rs\");\n\
-             r#include!(\"raw_frag.rs\");\n\
-             include!(/* note */ \"trivia_frag.rs\");\n",
-        );
-        assert!(scan.complete, "{scan:?}");
-        assert_eq!(
-            scan.edges,
-            vec![
-                default(&[], "type"),
-                default(&["async"], "match"),
-                RustModuleTreeEdge::Include(PathBuf::from("frag.rs")),
-                RustModuleTreeEdge::Include(PathBuf::from("raw_frag.rs")),
-                RustModuleTreeEdge::Include(PathBuf::from("trivia_frag.rs")),
-            ]
-        );
-    }
+    names.reverse();
+    Some(names)
 }
+
+#[cfg(test)]
+mod tests;

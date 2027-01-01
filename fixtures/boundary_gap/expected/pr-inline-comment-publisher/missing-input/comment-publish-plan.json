@@ -24,6 +24,7 @@
     "planned_update": 0,
     "planned_keep": 0,
     "planned_delete": 0,
+    "planned_resolve": 0,
     "skipped": 0,
     "blocked": 1,
     "safe_to_publish": false

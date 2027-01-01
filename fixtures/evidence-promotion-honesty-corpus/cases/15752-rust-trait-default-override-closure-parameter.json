@@ -1,0 +1,34 @@
+{
+  "id": "rust_trait_default_override_closure_parameter",
+  "language": "rust",
+  "tier": "pure",
+  "source_fixture": "fixtures/rust_trait_default_override_closure_parameter",
+  "vector": "a_changed_trait_default_gets_no_direct_owner_call_from_an_overriding_receiver_through_closure_parameter",
+  "control": "must_stay_reachable_unrevealed",
+  "probe_family": "return_value",
+  "assertions": [
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "reachable_unrevealed"
+    },
+    {
+      "type": "expected_related_test",
+      "name": "shape_area",
+      "file": "tests/area.rs",
+      "line": 4,
+      "kind": "exact_value",
+      "strength": "strong",
+      "relation_reason": "weak_token_substring"
+    }
+  ]
+}

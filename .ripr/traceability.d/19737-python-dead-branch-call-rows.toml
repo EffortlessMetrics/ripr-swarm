@@ -1,0 +1,26 @@
+# Calls in statically dead test code supply no boundary row, for function
+# and constructor rows alike (#19737).
+[[extend]]
+id = "RIPR-SPEC-0238"
+tests = [
+  "crates/ripr/src/analysis/language/python/dead_code/tests.rs::given_falsy_literal_branches_then_their_bodies_are_dead",
+  "crates/ripr/src/analysis/language/python/dead_code/tests.rs::given_an_unconditional_exit_then_the_rest_of_its_block_is_dead",
+  "crates/ripr/src/analysis/language/python/dead_code/tests.rs::given_a_branch_that_may_run_then_nothing_is_dead",
+]
+fixtures = [
+  "fixtures/python_dead_branch_boundary_row",
+  "fixtures/python-verdict-corpus/subjects/authored-py-pytest-dead-rows",
+  "fixtures/python-verdict-corpus/cases/py-dead-branch-call-row.json",
+  "fixtures/python-verdict-corpus/cases/py-after-return-call-row.json",
+  "fixtures/python-verdict-corpus/cases/py-live-branch-call-row.json",
+  "fixtures/python-verdict-corpus/subjects/authored-py-pytest-dead-ctor-rows",
+  "fixtures/python-verdict-corpus/cases/py-dead-branch-constructor-row.json",
+  "fixtures/python-verdict-corpus/cases/py-after-return-constructor-row.json",
+  "fixtures/python-verdict-corpus/cases/py-live-branch-constructor-row.json",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/python_dead_branch_boundary_row",
+]

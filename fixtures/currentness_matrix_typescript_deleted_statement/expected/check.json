@@ -106,6 +106,7 @@
       "language": "typescript",
       "language_status": "preview",
       "owner_kind": "function",
+      "base_line": 7,
       "source_currentness": "base_deleted"
     },
     {
@@ -204,6 +205,7 @@
       "language": "typescript",
       "language_status": "preview",
       "owner_kind": "function",
+      "base_line": 13,
       "source_currentness": "base_deleted"
     },
     {

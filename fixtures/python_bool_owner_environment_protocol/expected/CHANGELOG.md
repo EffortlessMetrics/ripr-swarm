@@ -114,3 +114,39 @@ Command:
 Updated:
 - `expected/check.json`
 - `expected/human-full.txt`
+
+## Pending — python_bool_owner_environment_protocol (10)
+
+Reason:
+human-full: one blank line, not two, separates the last finding from a trailing Note (#14318)
+
+Command:
+`cargo xtask goldens bless python_bool_owner_environment_protocol --reason "..."`
+
+Updated:
+- `expected/human-full.txt`
+
+## Pending — python_bool_owner_environment_protocol (11)
+
+Reason:
+RIPR-SPEC-0122: #15336 human-full Terms line stops claiming test reach for weakly_exposed and reachable_unrevealed
+
+Command:
+`cargo xtask goldens bless python_bool_owner_environment_protocol --reason "..."`
+
+Updated:
+- `expected/human.txt`
+- `expected/human-full.txt`
+
+## Pending — python_bool_owner_environment_protocol (12)
+
+Reason:
+RIPR-SPEC-0028: #17344 a truthiness assertion that already calls the owner on the changed boundary withholds the Python repair card; the finding stays weakly_exposed and names that assertion
+
+Command:
+`cargo xtask goldens bless python_bool_owner_environment_protocol --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`

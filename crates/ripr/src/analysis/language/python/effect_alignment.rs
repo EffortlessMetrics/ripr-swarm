@@ -12,9 +12,10 @@
 
 use super::no_behavior::{call_arglists_with_offsets, split_top_level_args};
 use super::related_tests::{
-    import_source_module_matches_owner, is_python_identifier_char, owner_class_locals,
-    owner_method_bound_locals, owner_module_callees, owner_result_locals, python_text_hides_code,
-    test_rebinds_import_alias, with_entry,
+    PythonHiddenCode, import_source_module_matches_owner, is_python_identifier_char,
+    owner_class_locals, owner_method_bound_locals, owner_method_called_locals,
+    owner_module_callees, owner_result_locals, python_text_hides_code, test_rebinds_import_alias,
+    with_entry,
 };
 use super::{PythonOwner, PythonTest};
 use crate::domain::OwnerKind;
@@ -118,17 +119,11 @@ impl ChangedEffect {
         }
         let (callee, args) = statement_call(line)?;
         match callee {
-            "print" => {
-                let file = split_top_level_args(args).into_iter().find_map(|arg| {
-                    let (name, value) = arg.split_once('=')?;
-                    (name.trim() == "file").then(|| value.trim().to_string())
-                });
-                match file.as_deref() {
-                    None | Some("sys.stdout") => Some(Self::Stdout),
-                    Some("sys.stderr") => Some(Self::Stderr),
-                    Some(_) => None,
-                }
-            }
+            "print" => match print_destination(args)?.as_deref() {
+                None | Some("sys.stdout") => Some(Self::Stdout),
+                Some("sys.stderr") => Some(Self::Stderr),
+                Some(_) => None,
+            },
             "sys.stdout.write" => Some(Self::Stdout),
             "sys.stderr.write" => Some(Self::Stderr),
             _ => {
@@ -182,6 +177,325 @@ impl ChangedEffect {
             }
         )
     }
+
+    /// The same channel: both lines print to one stream, or call or write
+    /// through one parameter.
+    fn same_channel(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Stdout, Self::Stdout) | (Self::Stderr, Self::Stderr) => true,
+            (Self::FileWrite { receiver: a }, Self::FileWrite { receiver: b }) => a == b,
+            (
+                Self::CallOnParameter {
+                    receiver: a,
+                    method: ma,
+                    ..
+                },
+                Self::CallOnParameter {
+                    receiver: b,
+                    method: mb,
+                    ..
+                },
+            ) => a == b && ma == mb,
+            _ => false,
+        }
+    }
+}
+
+/// Whether the owner's return value cannot carry a changed effect statement
+/// (#17962): `print("ran", n)` -> `print("done", n)` in `def run(n): ...;
+/// return n` changes what the call writes, never what it returns, so an
+/// exact assertion on `run(2)` cannot tell the versions apart.
+///
+/// Proved only for a one-line call statement written directly in the body
+/// (it runs once, under no `with redirect_stdout(...)`) whose old line made
+/// a call on the same channel, whose arguments run no code of their own (no
+/// call, f-string field, walrus, `await` or `yield`), and whose channel no
+/// other line of the owner mentions: no `stdout` / `stderr` read or rebind
+/// for a stream, no other use of the parameter for a call or file write
+/// (`return sink.sent` reads it back) and no file read after a write, or a
+/// `self.attr` store whose field no other line reads (`self.total += x`
+/// beside `return self.count`). The rest of the body may read only its own
+/// names, with no call, so a helper cannot read the state back. Module-object
+/// field writes keep their own rule (#10178).
+/// Unknown source, span or shape reads `false`, which keeps the existing
+/// credit.
+pub(super) fn result_cannot_read_effect(
+    owner: &PythonOwner,
+    source: &str,
+    changed_line: usize,
+    line_text: &str,
+    old_line_text: Option<&str>,
+) -> bool {
+    let Some(old_line_text) = old_line_text else {
+        return false;
+    };
+    let line = line_text.trim();
+    if owner.start_line == 0 || changed_line <= owner.start_line || changed_line > owner.end_line {
+        return false;
+    }
+    if !owner
+        .class_facts
+        .direct_statements
+        .iter()
+        .any(|statement| statement == line)
+    {
+        return false;
+    }
+    // The owner's other lines; the changed line is the one statement that
+    // spells it (a second copy may sit under a guard the body reads).
+    let mut copies = 0;
+    let mut rest = String::new();
+    for (index, text) in source
+        .lines()
+        .enumerate()
+        .take(owner.end_line)
+        .skip(owner.start_line.saturating_sub(1))
+    {
+        if text.trim() == line {
+            copies += 1;
+        }
+        if index + 1 != changed_line {
+            rest.push_str(text);
+            rest.push('\n');
+        }
+    }
+    if copies != 1 || !body_reads_only_own_names(&rest, owner) {
+        return false;
+    }
+    let old_line = old_line_text.trim();
+    if let Some(attr) = self_store(line, old_line, owner) {
+        return self_reads_leave_field_alone(&rest, attr, owner);
+    }
+    let Some(effect) = ChangedEffect::of(line_text, Some(old_line_text), owner, false) else {
+        return false;
+    };
+    let Some(old_effect) = ChangedEffect::of(old_line_text, None, owner, false) else {
+        return false;
+    };
+    if !effect.same_channel(&old_effect)
+        || matches!(
+            effect,
+            ChangedEffect::SelfField { .. } | ChangedEffect::ModuleField { .. }
+        )
+        || !arguments_run_no_code(line)
+        || !arguments_run_no_code(old_line)
+    {
+        return false;
+    }
+    let mentions = super::term_activation::code_mention_count;
+    match &effect {
+        // A caller in the same module may capture the stream and return it
+        // (`with redirect_stdout(buf): emit(n)`), so the whole file is read.
+        ChangedEffect::Stdout | ChangedEffect::Stderr => {
+            ["stdout", "stderr", "StringIO"]
+                .iter()
+                .all(|word| mentions(source, word) == mentions(line, word))
+                && !source.contains("redirect_")
+        }
+        // The signature spells the parameter once; any other mention may
+        // read back what the call or write left on it.
+        ChangedEffect::FileWrite { receiver } => {
+            mentions(&rest, receiver) <= 1
+                && ["open", "read_text", "read_bytes"]
+                    .iter()
+                    .all(|reader| mentions(&rest, reader) == 0)
+        }
+        ChangedEffect::CallOnParameter { receiver, .. } => mentions(&rest, receiver) <= 1,
+        ChangedEffect::SelfField { .. } | ChangedEffect::ModuleField { .. } => false,
+    }
+}
+
+/// Whether the line prints or writes to a standard stream.
+pub(super) fn writes_to_stream(line: &str) -> bool {
+    statement_call(line.trim()).is_some_and(|(callee, _)| {
+        matches!(callee, "print" | "sys.stdout.write" | "sys.stderr.write")
+    })
+}
+
+/// The `file=` value of a `print(...)` with these arguments, when it names one.
+/// `None` when an unpacked `**options` may name it.
+fn print_destination(args: &str) -> Option<Option<String>> {
+    let args = split_top_level_args(args);
+    if args.iter().any(|arg| arg.trim_start().starts_with("**")) {
+        return None;
+    }
+    Some(args.into_iter().find_map(|arg| {
+        let (name, value) = arg.split_once('=')?;
+        (name.trim() == "file").then(|| value.trim().to_string())
+    }))
+}
+
+/// Whether both lines are `print(...)` calls on the same standard stream.
+pub(super) fn prints_to_one_stream(line: &str, old_line: &str) -> bool {
+    let stream = |text: &str| {
+        let (callee, args) = statement_call(text)?;
+        if callee != "print" {
+            return None;
+        }
+        let file = print_destination(args)?;
+        matches!(file.as_deref(), None | Some("sys.stdout" | "sys.stderr"))
+            .then(|| file.unwrap_or_else(|| "sys.stdout".to_string()))
+    };
+    stream(line).is_some_and(|new| stream(old_line) == Some(new))
+}
+
+/// Python keywords and literal names an owner body may spell without
+/// reading any state.
+const PLAIN_WORDS: [&str; 35] = [
+    "False", "None", "True", "and", "as", "assert", "async", "await", "break", "class", "continue",
+    "def", "del", "elif", "else", "except", "finally", "for", "from", "global", "if", "import",
+    "in", "is", "lambda", "nonlocal", "not", "or", "pass", "raise", "return", "try", "while",
+    "with", "yield",
+];
+
+/// Whether the owner's other body lines (`rest`, the changed line removed)
+/// compute the result only from its own parameters and locals: no call (a
+/// helper such as `total()` may read the state the edit writes, through a
+/// module list the test also passed in), no module-level name, and only
+/// names the body itself binds. A print statement whose arguments run no
+/// code may stand beside the changed line. A decorator, or a header or body
+/// the reader cannot follow, reads `false`.
+fn body_reads_only_own_names(rest: &str, owner: &PythonOwner) -> bool {
+    let Some(bound) = owner.class_facts.bound_names.as_ref() else {
+        return false;
+    };
+    let Some(def_at) = rest.match_indices("def ").map(|(at, _)| at).find(|at| {
+        let before = rest[..*at].trim();
+        before.is_empty() || before == "async"
+    }) else {
+        return false;
+    };
+    let Some(open) = rest[def_at..].find('(').map(|at| def_at + at) else {
+        return false;
+    };
+    let Some(close) = super::no_behavior::matching_call_paren(rest, open) else {
+        return false;
+    };
+    let Some(body) = rest
+        .get(close..)
+        .and_then(|tail| tail.find(':').map(|colon| &tail[colon + 1..]))
+    else {
+        return false;
+    };
+    // Blanked as a whole, so a docstring spanning lines reads as one blank.
+    let blanked = super::sink_alignment::blank_quoted_strings(body);
+    blanked.lines().all(|text| {
+        let code = text.split('#').next().unwrap_or_default().trim();
+        if code.starts_with("global ") || code.starts_with("nonlocal ") {
+            return false;
+        }
+        if statement_call(code).is_some_and(|(callee, _)| callee == "print")
+            && arguments_run_no_code(code)
+        {
+            return true;
+        }
+        if code.contains('(') {
+            return false;
+        }
+        let mut words = Vec::new();
+        let mut start = None;
+        for (at, ch) in code
+            .char_indices()
+            .chain(std::iter::once((code.len(), ' ')))
+        {
+            match (start, is_python_identifier_char(ch)) {
+                (None, true) => start = Some(at),
+                (Some(from), false) => {
+                    let attribute = code[..from].trim_end().ends_with('.');
+                    words.push((&code[from..at], attribute));
+                    start = None;
+                }
+                _ => {}
+            }
+        }
+        words.into_iter().all(|(word, attribute)| {
+            attribute
+                || word.starts_with(|ch: char| ch.is_ascii_digit())
+                || PLAIN_WORDS.contains(&word)
+                || bound.iter().any(|name| name == word)
+        })
+    })
+}
+
+/// The attribute both lines store into on `self` (`self.total += x` ->
+/// `self.total += 2 * x`) in a method, when the stored value runs no code.
+fn self_store<'a>(line: &'a str, old_line: &str, owner: &PythonOwner) -> Option<&'a str> {
+    let attr = self_attribute_write(line)?;
+    let value_ok = |text: &str| {
+        text.split_once('=')
+            .is_some_and(|(_, value)| value_runs_no_code(value))
+    };
+    (matches!(owner.owner_kind, Some(OwnerKind::Method))
+        && self_attribute_write(old_line) == Some(attr)
+        && value_ok(line)
+        && value_ok(old_line))
+    .then_some(attr)
+}
+
+/// Whether every other `self` use in the owner's body reads a plain field
+/// other than `attr`: not `attr` itself, not `self` handed on whole
+/// (`return self`), and not a name the class defines as a method or
+/// property (`self.average` may compute from `attr`), nor a dunder.
+fn self_reads_leave_field_alone(rest: &str, attr: &str, owner: &PythonOwner) -> bool {
+    let blanked = super::sink_alignment::blank_quoted_strings(rest);
+    // The signature spells `self` once; it has no attribute after it.
+    let mut uses = blanked.match_indices("self").filter(|(at, _)| {
+        let before = blanked[..*at].chars().next_back();
+        let after = blanked[at + 4..].chars().next();
+        !before.is_some_and(is_python_identifier_char)
+            && !after.is_some_and(is_python_identifier_char)
+    });
+    if uses.next().is_none() {
+        return false;
+    }
+    uses.all(|(at, _)| {
+        let Some(field) = blanked[at + 4..].strip_prefix('.') else {
+            return false;
+        };
+        let end = field
+            .find(|ch: char| !is_python_identifier_char(ch))
+            .unwrap_or(field.len());
+        let name = &field[..end];
+        !name.is_empty()
+            && name != attr
+            && !name.starts_with("__")
+            && !owner
+                .class_facts
+                .methods
+                .iter()
+                .any(|method| method == name)
+    })
+}
+
+/// Whether a call statement's argument text runs no code beyond reading
+/// names and literals: no nested call, f-string, walrus, `await`, `yield` or
+/// `lambda`.
+fn arguments_run_no_code(line: &str) -> bool {
+    statement_call(line).is_some_and(|(_, args)| value_runs_no_code(args))
+}
+
+/// Whether an expression runs no code beyond reading names, attributes,
+/// items and literals: no call, f-string, walrus, `await`, `yield` or
+/// `lambda`.
+fn value_runs_no_code(text: &str) -> bool {
+    let blanked = super::sink_alignment::blank_quoted_strings(text);
+    // String contents are blanked, so a letter right before a quote is a
+    // prefix (`f"`, `rf'`), never the end of a string.
+    let f_string = blanked.char_indices().any(|(at, ch)| {
+        matches!(ch, '"' | '\'')
+            && blanked[..at]
+                .chars()
+                .rev()
+                .take_while(char::is_ascii_alphabetic)
+                .any(|prefix| prefix.eq_ignore_ascii_case(&'f'))
+    });
+    let mentions = super::term_activation::code_mention_count;
+    !f_string
+        && !blanked.contains('(')
+        && !blanked.contains(":=")
+        && ["await", "yield", "lambda"]
+            .iter()
+            .all(|word| mentions(&blanked, word) == 0)
 }
 
 /// What one test can read of a changed effect: the compared operands that
@@ -244,9 +558,14 @@ impl EffectReads {
             } => {
                 let mut mocks = owner_call_argument_locals(test, owner, receiver);
                 // An owner that hands the parameter back makes its result the
-                // very object the test passed: `m = on_parse('1', Mock())`.
+                // very object the test passed: `m = on_parse('1', Mock())`, or
+                // `m = await on_parse('1', Mock())` for a coroutine owner.
                 if owner.term_facts.returned_parameter() == Some(receiver.as_str()) {
-                    mocks.extend(owner_result_locals(test, &owner_call_names(test, owner)));
+                    mocks.extend(owner_result_locals(
+                        test,
+                        &owner_call_names(test, owner),
+                        owner.decorators.iter().any(|name| name == "async_def"),
+                    ));
                 }
                 reads.mocked_calls = mocks
                     .into_iter()
@@ -466,7 +785,23 @@ fn statement_call(line: &str) -> Option<(&str, &str)> {
 /// called only on a local bound to its class (rule 9), so a same-named method
 /// of another class does not count.
 pub(super) fn owner_calls<'a>(test: &'a PythonTest, owner: &PythonOwner) -> Vec<(usize, &'a str)> {
-    let names = owner_call_names(test, owner);
+    calls_named(test, owner_call_names(test, owner))
+}
+
+/// [`owner_calls`], plus a method call on a local the test rebuilds from the
+/// owner's class (#20533). The relation layer credits such a call's result,
+/// so a gate that withholds result credit from a test calling the owner must
+/// count it too: left out, the test reads as one that never calls the owner
+/// and the gate stands down. Not for a reader of the receiver's state: the
+/// local names the class at each call, not one instance.
+pub(super) fn owner_calls_by_class<'a>(
+    test: &'a PythonTest,
+    owner: &PythonOwner,
+) -> Vec<(usize, &'a str)> {
+    calls_named(test, owner_call_names_by_class(test, owner))
+}
+
+fn calls_named(test: &PythonTest, names: Vec<String>) -> Vec<(usize, &str)> {
     let mut calls: Vec<(usize, &str)> = names
         .iter()
         .flat_map(|name| call_arglists_with_offsets(&test.body_text, name, false))
@@ -479,12 +814,28 @@ pub(super) fn owner_calls<'a>(test: &'a PythonTest, owner: &PythonOwner) -> Vec<
 /// a module-qualified name for a function; a local bound to its class for a
 /// method, and the imported class itself for a classmethod or staticmethod
 /// (rule 9, #7634).
-fn owner_call_names(test: &PythonTest, owner: &PythonOwner) -> Vec<String> {
+pub(super) fn owner_call_names(test: &PythonTest, owner: &PythonOwner) -> Vec<String> {
+    call_names(test, owner, false)
+}
+
+/// [`owner_call_names`], plus a method call on a local the test rebuilds from
+/// the owner's class (#20533): for a gate that asks whether the test calls
+/// the owner, as [`owner_calls_by_class`].
+pub(super) fn owner_call_names_by_class(test: &PythonTest, owner: &PythonOwner) -> Vec<String> {
+    call_names(test, owner, true)
+}
+
+fn call_names(test: &PythonTest, owner: &PythonOwner, rebuilt: bool) -> Vec<String> {
     let mut names = Vec::new();
     if is_method_owner(owner) {
         if let Some((class, _)) = owner.qualified_name.rsplit_once('.') {
+            let locals = if rebuilt {
+                owner_method_called_locals
+            } else {
+                owner_method_bound_locals
+            };
             names.extend(
-                owner_method_bound_locals(test, owner, class, &owner.name)
+                locals(test, owner, class, &owner.name)
                     .into_iter()
                     .map(|local| format!("{local}.{}", owner.name)),
             );
@@ -501,11 +852,17 @@ fn owner_call_names(test: &PythonTest, owner: &PythonOwner) -> Vec<String> {
             }
         }
     } else {
-        names.push(owner.name.clone());
+        if super::related_tests::test_binds_bare_owner_name(test, owner) {
+            names.push(owner.name.clone());
+        }
         names.extend(
             test.imports
                 .iter()
-                .filter(|import| import.imported == owner.name)
+                .filter(|import| {
+                    import.imported == owner.name
+                        && import.alias != owner.name
+                        && import_source_module_matches_owner(import, owner, &test.file)
+                })
                 .map(|import| import.alias.clone()),
         );
         names.extend(owner_module_callees(test, owner));
@@ -540,6 +897,26 @@ fn owner_call_argument_locals(
     owner: &PythonOwner,
     parameter: &str,
 ) -> Vec<String> {
+    let mut locals: Vec<String> = owner_call_arguments(test, owner, parameter, false)
+        .into_iter()
+        .filter_map(|(_, argument)| argument)
+        .filter(|local| super::static_limits::is_simple_python_identifier(local))
+        .map(str::to_string)
+        .collect();
+    locals.sort();
+    locals.dedup();
+    locals
+}
+
+/// Each owner call the test makes, as (end offset of the call in the body,
+/// the argument text bound to `parameter`). The argument is `None` when the
+/// call spreads arguments (`*args`, `**kwargs`) or binds no argument to it.
+fn owner_call_arguments<'a>(
+    test: &'a PythonTest,
+    owner: &PythonOwner,
+    parameter: &str,
+    rebuilt: bool,
+) -> Vec<(usize, Option<&'a str>)> {
     // The implicit receiver is bound by the owner's kind, not its name: a
     // classmethod's `klass` is skipped, a staticmethod's `cls` is not (#7634).
     let skip = usize::from(
@@ -555,14 +932,20 @@ fn owner_call_argument_locals(
         .filter(|candidate| !candidate.keyword_only)
         .skip(skip)
         .position(|candidate| candidate.name == parameter && !candidate.keyword_only);
-    let mut locals: Vec<String> = owner_calls(test, owner)
+    let calls = if rebuilt {
+        owner_calls_by_class(test, owner)
+    } else {
+        owner_calls(test, owner)
+    };
+    calls
         .into_iter()
-        .filter_map(|(_, arglist)| {
+        .map(|(_, arglist)| {
+            let end = arglist.as_ptr().addr() - test.body_text.as_ptr().addr() + arglist.len();
             let mut positional = 0usize;
             for argument in split_top_level_args(arglist) {
                 let argument = argument.trim();
                 if argument.starts_with('*') {
-                    return None;
+                    return (end, None);
                 }
                 match argument.split_once('=').filter(|(name, value)| {
                     super::static_limits::is_simple_python_identifier(name.trim())
@@ -570,25 +953,177 @@ fn owner_call_argument_locals(
                 }) {
                     Some((name, value)) => {
                         if name.trim() == parameter {
-                            return Some(value.trim());
+                            return (end, Some(value.trim()));
                         }
                     }
                     None => {
                         if Some(positional) == position {
-                            return Some(argument);
+                            return (end, Some(argument));
                         }
                         positional += 1;
                     }
                 }
             }
-            None
+            (end, None)
         })
-        .filter(|local| super::static_limits::is_simple_python_identifier(local))
-        .map(str::to_string)
-        .collect();
-    locals.sort();
-    locals.dedup();
-    locals
+        .collect()
+}
+
+/// Fixtures that never capture what the owner prints.
+pub(super) const NON_CAPTURING_FIXTURES: [&str; 6] = [
+    "tmp_path",
+    "tmp_path_factory",
+    "tmpdir",
+    "monkeypatch",
+    "request",
+    "caplog",
+];
+
+/// Whether `test` may put its own function in place of `print`: it names
+/// `demo.print` or `"builtins.print"` without calling it, or hands the name
+/// `"print"` to something that sets an attribute or an item.
+pub(super) fn replaces_print(test: &PythonTest) -> bool {
+    let texts = || {
+        std::iter::once(&test.body_text)
+            .chain(&test.decorators)
+            .chain(&test.replacing_helpers)
+    };
+    let sets_by_name = || {
+        ["setattr", "setitem", "patch", "__dict__", "__globals__"]
+            .iter()
+            .any(|word| texts().any(|text| text.contains(word)))
+    };
+    texts().any(|text| {
+        text.match_indices(".print").any(|(start, found)| {
+            let after = &text[start + found.len()..];
+            !after.starts_with(is_python_identifier_char) && !after.trim_start().starts_with('(')
+        })
+    }) || texts().any(|text| text.contains("\"print\"") || text.contains("'print'"))
+        && sets_by_name()
+}
+
+/// Whether `test` itself spells a way to read a standard stream: a known
+/// capture, its own function in place of `print`, or a doctest, which compares
+/// what its example prints.
+pub(super) fn spells_capture(test: &PythonTest) -> bool {
+    [
+        "capsys",
+        "capfd",
+        "readouterr",
+        "stdout",
+        "stderr",
+        "redirect_",
+        "getvalue",
+    ]
+    .iter()
+    .any(|word| {
+        test.body_text.contains(word)
+            || test.decorators.iter().any(|name| name.contains(word))
+            || test
+                .replacing_helpers
+                .iter()
+                .any(|helper| helper.contains(word))
+    }) || replaces_print(test)
+        || test.doctest_example
+}
+
+/// Whether `test` may read the changed effect's channel some way the effect
+/// branch does not model, so its result assertion keeps the credit it had
+/// before #17962 rather than a repair card asking for a check it may make.
+/// A print or stream write may be read by any capture (`capsys`, `capfd`
+/// destructured, `redirect_stdout`, a patched `sys.stdout`, a capturing
+/// fixture). A call or file write on a parameter may be read through any
+/// name the test passed for it, after the call (`s.log`, `p.read_text()`,
+/// `(tmp_path / "o.txt").read_text()`). Unknown reads `true`.
+pub(super) fn test_may_read_effect(
+    effect: &ChangedEffect,
+    test: &PythonTest,
+    owner: &PythonOwner,
+) -> bool {
+    match effect {
+        ChangedEffect::Stdout | ChangedEffect::Stderr => {
+            spells_capture(test)
+                || test.fixtures.iter().any(|fixture| {
+                    !NON_CAPTURING_FIXTURES.contains(&fixture.as_str())
+                        && !test.takes_parametrize_value(fixture)
+                })
+        }
+        ChangedEffect::FileWrite { receiver } | ChangedEffect::CallOnParameter { receiver, .. } => {
+            // The gate's own question, so a rebuilt receiver's calls count.
+            let calls = owner_call_arguments(test, owner, receiver, true);
+            let rebuilt = rebuilt_receivers(test, owner);
+            calls.is_empty()
+                || calls.iter().any(|(end, argument)| {
+                    let Some(argument) = argument else {
+                        return true;
+                    };
+                    let later = test.body_text.get(*end..).unwrap_or_default();
+                    super::sink_alignment::blank_quoted_strings(argument)
+                        .split(|ch: char| !is_python_identifier_char(ch))
+                        .filter(|word| {
+                            !word.is_empty() && !word.starts_with(|ch: char| ch.is_ascii_digit())
+                        })
+                        .any(|word| {
+                            !rebuilt.iter().any(|local| local == word)
+                                && super::term_activation::code_mention_count(later, word) > 0
+                        })
+                })
+        }
+        // The instance the test called the method on may be read after the
+        // call (`c.total`, `c.summary()`); one built inline in the call
+        // (`C().add(3)`) is gone once the assertion has its result.
+        // A receiver the test rebuilds (#20533) is not one instance, so no
+        // later mention of it counts as a read of this call's write.
+        ChangedEffect::SelfField { .. } => {
+            let calls = owner_calls_by_class(test, owner);
+            let rebuilt = rebuilt_receivers(test, owner);
+            calls.is_empty()
+                || calls.iter().any(|(_, arglist)| {
+                    let start = arglist.as_ptr().addr() - test.body_text.as_ptr().addr();
+                    let end = start + arglist.len();
+                    let Some(receiver) = test
+                        .body_text
+                        .get(..start)
+                        .and_then(|head| head.strip_suffix('('))
+                        .and_then(|head| head.strip_suffix(owner.name.as_str()))
+                        .and_then(|head| head.strip_suffix('.'))
+                    else {
+                        return true;
+                    };
+                    let root_start = receiver
+                        .trim_end_matches(|ch: char| is_python_identifier_char(ch) || ch == '.')
+                        .len();
+                    let root = receiver[root_start..].split('.').next().unwrap_or_default();
+                    if root.is_empty() {
+                        // `C().add(3)`: only a constructed temporary.
+                        return !receiver.ends_with(')');
+                    }
+                    let later = test.body_text.get(end..).unwrap_or_default();
+                    !rebuilt.iter().any(|local| local == root)
+                        && super::term_activation::code_mention_count(later, root) > 0
+                })
+        }
+        ChangedEffect::ModuleField { .. } => true,
+    }
+}
+
+/// The locals `test` rebuilds from the owner's class (#20533): bound for a
+/// method call, but not one instance. A later mention of such a local may
+/// name another instance than the one a call ran on or received a part of,
+/// so it is never counted as a read of that call's effect.
+fn rebuilt_receivers(test: &PythonTest, owner: &PythonOwner) -> Vec<String> {
+    let Some((class, _)) = owner
+        .qualified_name
+        .rsplit_once('.')
+        .filter(|_| is_method_owner(owner))
+    else {
+        return Vec::new();
+    };
+    let once = owner_method_bound_locals(test, owner, class, &owner.name);
+    owner_method_called_locals(test, owner, class, &owner.name)
+        .into_iter()
+        .filter(|local| !once.contains(local))
+        .collect()
 }
 
 /// The compared operands that read the captured `stream` (`out` or `err`)
@@ -902,13 +1437,14 @@ fn operand_occurrences<'a>(
     text: &'a str,
     needle: &'a str,
 ) -> impl Iterator<Item = (&'a str, &'a str)> + 'a {
+    let mut hidden = PythonHiddenCode::new(text);
     text.match_indices(needle).filter_map(move |(idx, _)| {
         let end = idx + needle.len();
         let bounded_before = !text[..idx]
             .chars()
             .next_back()
             .is_some_and(|ch| ch == '.' || is_python_identifier_char(ch));
-        (bounded_before && !python_text_hides_code(text, idx)).then(|| (&text[..idx], &text[end..]))
+        (bounded_before && !hidden.hides(idx)).then(|| (&text[..idx], &text[end..]))
     })
 }
 

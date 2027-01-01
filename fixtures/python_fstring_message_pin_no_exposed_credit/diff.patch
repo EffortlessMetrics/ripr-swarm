@@ -1,0 +1,11 @@
+diff --git a/src/clip.py b/src/clip.py
+--- a/src/clip.py
++++ b/src/clip.py
+@@ -2,6 +2,6 @@ def clip(text, end):
+     if end < 0:
+         if end != -1:
+             raise ValueError(
+-                f"end must be -1 (to end of line) or non-negative, got {end}")
++                f"end must be -1 (to end of line) or nonnegative, got {end}")
+         end = len(text)
+     return text[:end]

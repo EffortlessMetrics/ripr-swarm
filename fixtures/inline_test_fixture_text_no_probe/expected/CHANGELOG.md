@@ -116,3 +116,40 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — inline_test_fixture_text_no_probe (10)
+
+Reason:
+RIPR-SPEC-0122: #15336 human-full Terms line stops claiming test reach for weakly_exposed and reachable_unrevealed
+
+Command:
+`cargo xtask goldens bless inline_test_fixture_text_no_probe --reason "..."`
+
+Updated:
+- `expected/human-full.txt`
+
+## Pending — inline_test_fixture_text_no_probe (11)
+
+Reason:
+RIPR-SPEC-0147: #18055 names an edit confined to an inline test module as evidence_only_change
+
+Command:
+`cargo xtask goldens bless inline_test_fixture_text_no_probe --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`
+
+## Pending — inline_test_fixture_text_no_probe (12)
+
+Reason:
+RIPR-SPEC-0147: #18055 evidence_only_change detail in plain wording
+
+Command:
+`cargo xtask goldens bless inline_test_fixture_text_no_probe --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`

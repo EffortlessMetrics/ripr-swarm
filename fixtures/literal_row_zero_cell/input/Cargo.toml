@@ -1,0 +1,4 @@
+[package]
+name = "literal_row_zero_cell"
+version = "0.1.0"
+edition = "2024"

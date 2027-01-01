@@ -19,9 +19,12 @@
 //! caller keeps today's unresolved behavior. A case value is kept as source
 //! text; the caller decides whether it is a literal.
 
-use super::module_constants::{PythonModuleNames, body_bound_names};
-use super::source_utils::text_for_range;
+use super::module_constants::{
+    PythonModuleNames, body_bound_names, module_parametrize_sequence_name_safe,
+};
+use super::source_utils::{SourceText, text_for_range};
 use super::{PythonImport, expr_full_name};
+use rustpython_parser::ast::Stmt;
 use rustpython_parser::ast::{self, Expr, Ranged};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -33,6 +36,21 @@ const MAX_PARAMETRIZE_CASES: usize = 256;
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(super) struct PythonParametrizeCases {
     pub(super) cases: Vec<BTreeMap<String, String>>,
+    /// Some condition-free `xfail` row was left out of `cases` (#17845).
+    #[serde(default)]
+    pub(super) dropped_expected_failures: bool,
+    /// Every decorator of the test is a pytest `parametrize(argnames,
+    /// argvalues)` call written on the test: two positional arguments, no
+    /// keyword (`ids=`, `indirect=`), not a mark shared through a name, and
+    /// no other decorator beside them (#21647). Only then is the case table
+    /// the one thing that hands the test its arguments.
+    #[serde(default)]
+    pub(super) inline_only: bool,
+    /// The project may run with `--runxfail`, which runs such a row as an
+    /// ordinary case. `cases` then holds rows that run, but not surely all of
+    /// them (#21977). The collection-config pass sets it.
+    #[serde(default)]
+    pub(super) may_have_more: bool,
 }
 
 impl PythonParametrizeCases {
@@ -73,16 +91,31 @@ pub(super) fn parametrize_cases(
 ) -> Option<PythonParametrizeCases> {
     let mut product: Vec<BTreeMap<String, String>> = vec![BTreeMap::new()];
     let mut any = false;
+    let mut dropped_expected_failures = false;
+    let mut inline_only = true;
     for decorator in decorators {
         // The same pytest mark the routing read accepts (#10867): a mark
         // that may be another library's `parametrize` records nothing.
         let call = match scope.parametrize_call(decorator) {
-            None => continue,
+            None => {
+                inline_only = false;
+                continue;
+            }
             Some((_, MarkKind::Unsettled)) => return None,
             Some((call, MarkKind::Pytest)) => call,
         };
         any = true;
-        let rows = decorator_cases(source, call)?;
+        inline_only &=
+            matches!(decorator, Expr::Call(_)) && call.args.len() == 2 && call.keywords.is_empty();
+        let decorator = decorator_cases(source, call, scope)?;
+        dropped_expected_failures |= decorator.expected_failures > 0;
+        let rows = decorator.rows;
+        // Every row skipped or expected to fail: keep the unread reading
+        // rather than an empty table (`every_row_skipped` and
+        // `test_activation.rs` own whole-test activation).
+        if rows.is_empty() {
+            return None;
+        }
         let mut next = Vec::with_capacity(product.len().saturating_mul(rows.len()));
         for base in &product {
             for row in &rows {
@@ -102,7 +135,12 @@ pub(super) fn parametrize_cases(
         }
         product = next;
     }
-    (any && !product.is_empty()).then_some(PythonParametrizeCases { cases: product })
+    (any && !product.is_empty()).then_some(PythonParametrizeCases {
+        cases: product,
+        dropped_expected_failures,
+        inline_only,
+        may_have_more: false,
+    })
 }
 
 /// How a parametrize argname reaches the test, read from `indirect=`.
@@ -134,6 +172,9 @@ pub(super) struct ParametrizeScope<'a> {
     pub(super) class_names: &'a [String],
     /// The enclosing class body binds names the walk cannot enumerate.
     pub(super) class_opaque: bool,
+    /// The test module source, when available for sequence-mutation checks.
+    pub(super) module_source: Option<&'a SourceText<'a>>,
+    pub(super) module_statements: Option<&'a [Stmt]>,
 }
 
 impl<'a> ParametrizeScope<'a> {
@@ -183,20 +224,20 @@ impl<'a> ParametrizeScope<'a> {
         }
     }
 
-    /// Whether `func` names pytest's own `parametrize`. A root an import
+    /// Whether `func` names the requested pytest callable. A root an import
     /// binds (`import pytest as pt`, `from pytest import mark as m`)
     /// resolves through it when the module binds the root only there and
     /// the class body does not rebind it; a module alias of the callee
     /// (`parametrize = pytest.mark.parametrize`) reads through once. A root
     /// no import binds keeps the canonical spellings
-    /// [`is_parametrize_name`] accepts.
-    fn parametrize_kind(&self, func: &Expr) -> Option<MarkKind> {
+    /// accepted for the requested pytest callable.
+    fn pytest_kind(&self, func: &Expr, qualified: &str, short: &str) -> Option<MarkKind> {
         let func = self.resolve(func);
         if !matches!(func, Expr::Name(_) | Expr::Attribute(_)) {
             return None;
         }
         let name = expr_full_name(func)?;
-        let canonical = is_parametrize_name(&name);
+        let canonical = name == qualified || name == short;
         // A spelling pytest's own mark could have, whose root the read
         // cannot pin: its argnames still count toward the fixture limit
         // and make no fixture edge.
@@ -222,7 +263,7 @@ impl<'a> ParametrizeScope<'a> {
             resolved.push('.');
             resolved.push_str(tail);
         }
-        if resolved != "pytest.mark.parametrize" {
+        if resolved != qualified {
             return unsettled;
         }
         if self.module_values.holds(root) {
@@ -240,7 +281,10 @@ impl<'a> ParametrizeScope<'a> {
         'a: 'e,
     {
         match self.resolve(decorator) {
-            Expr::Call(call) => Some((call, self.parametrize_kind(&call.func)?)),
+            Expr::Call(call) => Some((
+                call,
+                self.pytest_kind(&call.func, "pytest.mark.parametrize", "mark.parametrize")?,
+            )),
             _ => None,
         }
     }
@@ -373,6 +417,71 @@ pub(super) fn parametrize_argnames(
     names
 }
 
+/// `(argname, callee)` for every directly passed argname some runnable row
+/// builds with a plain call: `("start, delta", [(date(2000, 1, 1),
+/// Duration(years=1))])` gives `(start, date)` and `(delta, Duration)`. The
+/// table may be a module list. Rows differ, so this says only that the test
+/// may run with such an object; a row that cannot be read is passed over, and
+/// a name the body rebinds is dropped.
+pub(super) fn parametrized_constructions(
+    decorators: &[Expr],
+    body: &[ast::Stmt],
+    scope: ParametrizeScope<'_>,
+) -> Vec<(String, String)> {
+    let mut found: Vec<(String, String)> = Vec::new();
+    for decorator in decorators {
+        let Some((call, MarkKind::Pytest)) = scope.parametrize_call(decorator) else {
+            continue;
+        };
+        let argument = |position: usize, keyword: &str| {
+            call.keywords
+                .iter()
+                .find(|kw| kw.arg.as_deref() == Some(keyword))
+                .map(|kw| &kw.value)
+                .or_else(|| call.args.get(position))
+        };
+        let Some((names, bare_single)) =
+            argument(0, "argnames").and_then(|expr| argnames_list(scope.resolve_value(expr)))
+        else {
+            continue;
+        };
+        let rows = match argument(1, "argvalues").map(|expr| scope.resolve(expr)) {
+            Some(Expr::List(list)) => &list.elts,
+            Some(Expr::Tuple(tuple)) => &tuple.elts,
+            _ => continue,
+        };
+        for row in rows {
+            let Some(RowRead::Values(values)) = row_values(row, names.len(), bare_single, scope)
+            else {
+                continue;
+            };
+            for (name, value) in names.iter().zip(values) {
+                let Expr::Call(built) = scope.resolve(value) else {
+                    continue;
+                };
+                if let Some(callee) = super::oracles::plain_dotted_name(&built.func)
+                    && !found.iter().any(|(n, c)| n == name && *c == callee)
+                {
+                    found.push((name.clone(), callee));
+                }
+            }
+        }
+    }
+    if found.is_empty() {
+        return found;
+    }
+    let Some(rebound) = body_bound_names(body) else {
+        return Vec::new();
+    };
+    let direct: BTreeSet<String> = argname_routings(decorators, scope)
+        .into_iter()
+        .filter(|(_, routing)| *routing == Routing::Direct)
+        .map(|(name, _)| name)
+        .collect();
+    found.retain(|(name, _)| direct.contains(name) && !rebound.contains(name));
+    found
+}
+
 /// Whether any name repeats.
 pub(super) fn has_duplicate<'n>(names: impl IntoIterator<Item = &'n str>) -> bool {
     let mut seen = BTreeSet::new();
@@ -434,16 +543,37 @@ fn indirect_routing(value: &Expr, name: &str) -> Routing {
     }
 }
 
-/// pytest's own decorator only (`@pytest.mark.parametrize`, or
-/// `@mark.parametrize` after `from pytest import mark`). Another
-/// `.parametrize` (a plugin or project helper) may supply other values, so
-/// its cases stay unresolved.
-fn is_parametrize_name(name: &str) -> bool {
-    name == "pytest.mark.parametrize" || name == "mark.parametrize"
+/// The cases of one `parametrize(argnames, argvalues, ...)` call that may
+/// pass, and how many rows pytest always skips.
+struct DecoratorCases {
+    rows: Vec<Vec<(String, String)>>,
+    skipped: usize,
+    expected_failures: usize,
+}
+
+/// Whether some pytest parametrize decorator of the test reads whole and
+/// every one of its rows is unconditionally skipped: pytest then reports each
+/// case skipped and the body never runs, as under a `pytest.mark.skip` on
+/// the test itself (#17845 follow-up). An expected-failure row still runs.
+pub(super) fn every_row_skipped(
+    source: &str,
+    decorators: &[Expr],
+    scope: ParametrizeScope<'_>,
+) -> bool {
+    decorators.iter().any(|decorator| {
+        matches!(scope.parametrize_call(decorator), Some((call, MarkKind::Pytest))
+        if decorator_cases(source, call, scope).is_some_and(|cases| {
+            cases.rows.is_empty() && cases.expected_failures == 0 && cases.skipped > 0
+        }))
+    })
 }
 
 /// The cases of one `parametrize(argnames, argvalues, ...)` call.
-fn decorator_cases(source: &str, call: &ast::ExprCall) -> Option<Vec<Vec<(String, String)>>> {
+fn decorator_cases(
+    source: &str,
+    call: &ast::ExprCall,
+    scope: ParametrizeScope<'_>,
+) -> Option<DecoratorCases> {
     // A third positional argument is `indirect`; a splat may hide one.
     if call.args.len() > 2 || call.args.iter().any(|arg| matches!(arg, Expr::Starred(_))) {
         return None;
@@ -461,27 +591,56 @@ fn decorator_cases(source: &str, call: &ast::ExprCall) -> Option<Vec<Vec<(String
         }
     }
     let (names, bare_single) = argnames_list(argnames?)?;
-    let rows = match argvalues? {
+    let argvalues = argvalues?;
+    let offset = usize::from(argvalues.range().start());
+    let argvalues = match argvalues {
+        Expr::Name(name) => {
+            if let (Some(source), Some(statements)) = (scope.module_source, scope.module_statements)
+                && !module_parametrize_sequence_name_safe(source, statements, name.id.as_str())
+            {
+                return None;
+            }
+            scope.module_value(name.id.as_str(), offset)?
+        }
+        other => other,
+    };
+    let rows = match argvalues {
         Expr::List(list) => &list.elts,
         Expr::Tuple(tuple) => &tuple.elts,
         _ => return None,
     };
-    rows.iter()
-        .map(|row| {
-            let values = row_values(row, names.len(), bare_single)?;
-            Some(
-                names
-                    .iter()
-                    .cloned()
-                    .zip(
-                        values
-                            .iter()
-                            .map(|value| text_for_range(source, value.range()).trim().to_string()),
-                    )
-                    .collect(),
-            )
-        })
-        .collect()
+    let mut cases = DecoratorCases {
+        rows: Vec::new(),
+        skipped: 0,
+        expected_failures: 0,
+    };
+    for row in rows {
+        // A row pytest always skips or expects to fail is no passing case:
+        // leave it out and read the rows that run (#17845).
+        let values = match row_values(row, names.len(), bare_single, scope)? {
+            RowRead::Values(values) => values,
+            RowRead::Skipped => {
+                cases.skipped += 1;
+                continue;
+            }
+            RowRead::ExpectedFailure => {
+                cases.expected_failures += 1;
+                continue;
+            }
+        };
+        cases.rows.push(
+            names
+                .iter()
+                .cloned()
+                .zip(
+                    values
+                        .iter()
+                        .map(|value| text_for_range(source, value.range()).trim().to_string()),
+                )
+                .collect(),
+        );
+    }
+    Some(cases)
 }
 
 /// The argnames, and whether a single-name row is a bare value. pytest
@@ -520,26 +679,131 @@ fn string_elements(elements: &[Expr]) -> Option<Vec<String>> {
         .collect()
 }
 
-/// The values of one argvalues row, unwrapping `pytest.param(...)`. A
-/// `pytest.param` with any keyword but `id=` (`marks=` skip or xfail) may
-/// never run as a passing case, so it records nothing.
-fn row_values(row: &Expr, arity: usize, bare_single: bool) -> Option<Vec<&Expr>> {
-    if let Expr::Call(call) = row
-        && expr_full_name(&call.func)
-            .is_some_and(|name| name == "param" || name.ends_with(".param"))
-    {
-        if call.args.iter().any(|arg| matches!(arg, Expr::Starred(_)))
-            || call
-                .keywords
+/// Python evaluates every case ID while importing the test module. An
+/// unread ID in just one row can therefore prevent even a sibling test
+/// from collecting. Pytest accepts string IDs and None.
+pub(super) fn unresolved_case_id(decorators: &[Expr], scope: ParametrizeScope<'_>) -> bool {
+    decorators.iter().any(|decorator| {
+        let Some((call, MarkKind::Pytest)) = scope.parametrize_call(decorator) else {
+            return false;
+        };
+        let values = call.args.get(1).or_else(|| {
+            call.keywords
                 .iter()
-                .any(|keyword| keyword.arg.as_ref().is_none_or(|arg| arg.as_str() != "id"))
+                .find(|kw| kw.arg.as_deref() == Some("argvalues"))
+                .map(|kw| &kw.value)
+        });
+        let rows = match values {
+            Some(Expr::List(list)) => &list.elts,
+            Some(Expr::Tuple(tuple)) => &tuple.elts,
+            _ => return false,
+        };
+        rows.iter().any(|row| nested_unread_case_id(row, scope))
+    })
+}
+
+// Python evaluates nested tuple and list displays before passing them to
+// pytest. Only the outer row is a parameter set, but any nested ID can raise.
+fn nested_unread_case_id(expr: &Expr, scope: ParametrizeScope<'_>) -> bool {
+    match expr {
+        Expr::Tuple(tuple) => tuple
+            .elts
+            .iter()
+            .any(|item| nested_unread_case_id(item, scope)),
+        Expr::List(list) => list
+            .elts
+            .iter()
+            .any(|item| nested_unread_case_id(item, scope)),
+        _ => param_row_call(expr, scope).is_some_and(|row| {
+            unread_case_id(row, scope)
+                || row
+                    .args
+                    .iter()
+                    .any(|item| nested_unread_case_id(item, scope))
+        }),
+    }
+}
+
+fn param_row_call<'a>(row: &'a Expr, scope: ParametrizeScope<'_>) -> Option<&'a ast::ExprCall> {
+    let Expr::Call(call) = row else { return None };
+    let name = expr_full_name(scope.resolve(&call.func))?;
+    let root = name.split('.').next()?;
+    // A project helper can also be called param. Its ID contract is unknown.
+    if scope.module_values.binds(root) && !scope.imports.iter().any(|import| import.alias == root) {
+        return None;
+    }
+    (scope.pytest_kind(&call.func, "pytest.param", "param") == Some(MarkKind::Pytest))
+        .then_some(call)
+}
+
+fn unread_case_id(row: &ast::ExprCall, scope: ParametrizeScope<'_>) -> bool {
+    row.keywords.iter().any(|keyword| {
+        if keyword.arg.as_deref() != Some("id") {
+            return false;
+        }
+        let value = scope.resolve(&keyword.value);
+        match value {
+            Expr::Constant(c) => !matches!(c.value, ast::Constant::Str(_) | ast::Constant::None),
+            Expr::Tuple(_) | Expr::List(_) | Expr::Dict(_) | Expr::Set(_) => true,
+            _ => super::call_failure::evaluation_fails(value, &|name, called| {
+                !scope.class_shadows(name)
+                    && (scope
+                        .module_values
+                        .absent_at(name, usize::from(value.range().start()))
+                        || (called
+                            && scope
+                                .module_value(name, usize::from(value.range().start()))
+                                .is_some_and(|v| matches!(v, Expr::Constant(_)))))
+            }),
+        }
+    })
+}
+
+/// One argvalues row as read: its values, or a row that never passes.
+enum RowRead<'a> {
+    Values(Vec<&'a Expr>),
+    /// An unconditional `pytest.mark.skip`: the body never runs for it.
+    Skipped,
+    /// A condition-free `pytest.mark.xfail`: the body runs, and its failure
+    /// is tolerated.
+    ExpectedFailure,
+}
+
+/// The values of one argvalues row, unwrapping `pytest.param(...)`: None
+/// when the row cannot be read; `Skipped` or `ExpectedFailure` when it is a
+/// `pytest.param` whose `marks=` always skips it or expects it to fail
+/// (#17845), so it never runs as a passing case. Any other `marks=` (a
+/// dynamic condition, `xfail(raises=...)`, an unrecognized mark)
+/// or keyword but `id=` may or may not run, so the row is unread.
+fn row_values<'a>(
+    row: &'a Expr,
+    arity: usize,
+    bare_single: bool,
+    scope: ParametrizeScope<'_>,
+) -> Option<RowRead<'a>> {
+    if let Some(call) = param_row_call(row, scope) {
+        if unread_case_id(call, scope)
+            || call.args.iter().any(|arg| matches!(arg, Expr::Starred(_)))
         {
             return None;
         }
-        return (call.args.len() == arity).then(|| call.args.iter().collect());
+        let mut fate = None;
+        for keyword in &call.keywords {
+            match keyword.arg.as_ref().map(|arg| arg.as_str()) {
+                Some("id") => {}
+                Some("marks") => fate = Some(marks_fate(&keyword.value, scope)?),
+                _ => return None,
+            }
+        }
+        match fate {
+            Some(RowFate::Skipped) => return Some(RowRead::Skipped),
+            Some(RowFate::ExpectedFailure) => return Some(RowRead::ExpectedFailure),
+            None => {}
+        }
+        return (call.args.len() == arity).then(|| RowRead::Values(call.args.iter().collect()));
     }
     if bare_single {
-        return (!matches!(row, Expr::Starred(_))).then(|| vec![row]);
+        return (!matches!(row, Expr::Starred(_))).then(|| RowRead::Values(vec![row]));
     }
     let elements = match row {
         Expr::Tuple(tuple) => &tuple.elts,
@@ -552,128 +816,135 @@ fn row_values(row: &Expr, arity: usize, bare_single: bool) -> Option<Vec<&Expr>>
     {
         return None;
     }
-    (elements.len() == arity).then(|| elements.iter().collect())
+    (elements.len() == arity).then(|| RowRead::Values(elements.iter().collect()))
+}
+
+/// How a `pytest.param(..., marks=...)` value always keeps the case from
+/// passing on its assertions: a bare or reason-only `pytest.mark.skip`, an
+/// inline or assigned constant-true `skipif`, or a condition-free
+/// `pytest.mark.xfail` without `raises=` (its failures are
+/// tolerated, or under `strict` only an unexpected pass fails). One such mark
+/// in a list decides the row, and a skip wins over an xfail because the body
+/// never runs. None when no mark is one of them.
+fn marks_fate(value: &Expr, scope: ParametrizeScope<'_>) -> Option<RowFate> {
+    // Read a called mark directly or inside a literal sequence.
+    // A named list can be mutated before the decorator runs.
+    let skipped = match value {
+        Expr::List(list) => list.elts.iter().any(|item| called_skip(item, scope)),
+        Expr::Tuple(tuple) => tuple.elts.iter().any(|item| called_skip(item, scope)),
+        other => called_skip(other, scope),
+    };
+    if skipped {
+        return Some(RowFate::Skipped);
+    }
+    let marks: Vec<&Expr> = match scope.resolve(value) {
+        Expr::List(list) => list.elts.iter().collect(),
+        Expr::Tuple(tuple) => tuple.elts.iter().collect(),
+        mark => vec![mark],
+    };
+    let fates: Vec<RowFate> = marks
+        .into_iter()
+        .filter_map(|mark| mark_fate(mark, scope))
+        .collect();
+    if fates.contains(&RowFate::Skipped) {
+        Some(RowFate::Skipped)
+    } else {
+        fates.first().copied()
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RowFate {
+    Skipped,
+    ExpectedFailure,
+}
+
+/// Both inline and assigned skipif calls need a real pytest import (#17963).
+/// A nonzero integer is truthy. Pytest evaluates string conditions as
+/// Python expressions, so only the exact token "True" is admitted here.
+fn called_skip(mark: &Expr, scope: ParametrizeScope<'_>) -> bool {
+    let resolved @ Expr::Call(call) = scope.resolve(mark) else {
+        return false;
+    };
+    let Some(name) = expr_full_name(&call.func) else {
+        return false;
+    };
+    let root = name.split_once('.').map_or(name.as_str(), |(root, _)| root);
+    if !scope.imports.iter().any(|import| import.alias == root) {
+        return false;
+    }
+    // Ordinary inline skip and xfail calls still use mark_fate below.
+    if matches!(mark, Expr::Name(_)) && mark_fate(resolved, scope) == Some(RowFate::Skipped) {
+        return true;
+    }
+    let ([condition], [reason]) = (call.args.as_slice(), call.keywords.as_slice()) else {
+        return false;
+    };
+    // Resolve at each argument's own offset. An assigned mark captures
+    // its inputs when the call runs, before the decorator uses the mark.
+    let (Expr::Constant(condition), Expr::Constant(value)) =
+        (scope.resolve(condition), scope.resolve(&reason.value))
+    else {
+        return false;
+    };
+    let always_skips = match &condition.value {
+        ast::Constant::Bool(value) => *value,
+        ast::Constant::Int(value) => value != &0.into(),
+        ast::Constant::Str(expr) => expr == "True",
+        _ => false,
+    };
+    always_skips
+        && reason.arg.as_ref().map(|arg| arg.as_str()) == Some("reason")
+        && matches!(value.value, ast::Constant::Str(_))
+        && scope.pytest_kind(&call.func, "pytest.mark.skipif", "mark.skipif")
+            == Some(MarkKind::Pytest)
+}
+
+fn mark_fate(mark: &Expr, scope: ParametrizeScope<'_>) -> Option<RowFate> {
+    let is = |func: &Expr, qualified: &str, short: &str| {
+        scope.pytest_kind(func, qualified, short) == Some(MarkKind::Pytest)
+    };
+    let (func, call) = match mark {
+        Expr::Call(call) => (call.func.as_ref(), Some(call)),
+        other => (other, None),
+    };
+    let skip = is(func, "pytest.mark.skip", "mark.skip");
+    let xfail = !skip && is(func, "pytest.mark.xfail", "mark.xfail");
+    if !skip && !xfail {
+        return None;
+    }
+    let fate = if skip {
+        RowFate::Skipped
+    } else {
+        RowFate::ExpectedFailure
+    };
+    let Some(call) = call else {
+        return Some(fate);
+    };
+    let allowed: &[&str] = if skip {
+        &["reason"]
+    } else {
+        &["reason", "strict", "run"]
+    };
+    // `skip("why")` takes its reason positionally; an xfail positional is a
+    // condition.
+    let positional_ok = if skip {
+        call.args.len() <= 1
+            && call.args.iter().all(
+                |arg| matches!(arg, Expr::Constant(c) if matches!(c.value, ast::Constant::Str(_))),
+            )
+    } else {
+        call.args.is_empty()
+    };
+    (positional_ok
+        && call.keywords.iter().all(|keyword| {
+            keyword
+                .arg
+                .as_ref()
+                .is_some_and(|arg| allowed.contains(&arg.as_str()))
+        }))
+    .then_some(fate)
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use rustpython_parser::ast::Stmt;
-
-    fn cases(source: &str) -> Option<Vec<Vec<(String, String)>>> {
-        let module =
-            super::super::source_facts::parse_module(std::path::Path::new("t.py"), source)?;
-        let body = match module {
-            ast::Mod::Module(module) => module.body,
-            _ => return None,
-        };
-        let Some(Stmt::FunctionDef(function)) = body.into_iter().last() else {
-            return None;
-        };
-        let module_values = PythonModuleNames::default();
-        let scope = ParametrizeScope {
-            imports: &[],
-            module_values: &module_values,
-            class_names: &[],
-            class_opaque: false,
-        };
-        parametrize_cases(source, &function.decorator_list, scope).map(|found| {
-            found
-                .cases
-                .into_iter()
-                .map(|case| case.into_iter().collect())
-                .collect()
-        })
-    }
-
-    fn pairs(items: &[(&str, &str)]) -> Vec<(String, String)> {
-        items
-            .iter()
-            .map(|(name, value)| ((*name).to_string(), (*value).to_string()))
-            .collect()
-    }
-
-    #[test]
-    fn records_string_list_and_tuple_argnames_with_param_rows() {
-        let expected = Some(vec![
-            pairs(&[("a", "1"), ("b", "'x'")]),
-            pairs(&[("a", "-2"), ("b", "None")]),
-        ]);
-        for decorator in [
-            "@pytest.mark.parametrize(\"a,b\", [(1, 'x'), pytest.param(-2, None, id=\"n\")])",
-            "@pytest.mark.parametrize([\"a\", \"b\"], ((1, 'x'), [-2, None]))",
-            "@mark.parametrize(argnames=(\"a\", \"b\"), argvalues=[(1, 'x'), (-2, None)], ids=str)",
-        ] {
-            let source = format!("{decorator}\ndef test_x(a, b):\n    pass\n");
-            assert_eq!(cases(&source), expected, "{decorator}");
-        }
-    }
-
-    /// Only pytest's own decorator is expanded: a plugin or project
-    /// `.parametrize` may supply other values.
-    #[test]
-    fn non_pytest_parametrize_decorators_record_nothing() {
-        for decorator in [
-            "@cases.parametrize(\"a\", [1])",
-            "@parametrize(\"a\", [1])",
-            "@my.mark.parametrize(\"a\", [1])",
-        ] {
-            let source = format!("{decorator}\ndef test_x(a):\n    pass\n");
-            assert_eq!(cases(&source), None, "{decorator}");
-        }
-    }
-
-    #[test]
-    fn single_name_sequence_argnames_unpack_their_rows() {
-        let source = "@pytest.mark.parametrize((\"a\",), [(1,), [2]])\ndef test_x(a):\n    pass\n";
-        assert_eq!(
-            cases(source),
-            Some(vec![pairs(&[("a", "1")]), pairs(&[("a", "2")])])
-        );
-    }
-
-    #[test]
-    fn stacked_decorators_form_a_product() {
-        let source = "@pytest.mark.parametrize(\"a\", [1, 2])\n@pytest.mark.parametrize(\"b\", [3])\ndef test_x(a, b):\n    pass\n";
-        assert_eq!(
-            cases(source),
-            Some(vec![
-                pairs(&[("a", "1"), ("b", "3")]),
-                pairs(&[("a", "2"), ("b", "3")]),
-            ])
-        );
-    }
-
-    #[test]
-    fn uncertain_shapes_record_nothing() {
-        for decorator in [
-            "@pytest.mark.parametrize(\"a\", CASES)",
-            "@pytest.mark.parametrize(\"a\", [1], indirect=True)",
-            "@pytest.mark.parametrize(\"a,b\", [(1, 2), (3,)])",
-            "@pytest.mark.parametrize(\"a,b\", [(1, *rest)])",
-            "@pytest.mark.parametrize(\"a\", [1], **options)",
-            "@pytest.mark.parametrize(\"a\", [1])\n@pytest.mark.parametrize(\"a\", [2])",
-            "@pytest.mark.slow",
-            // A skipped or xfail case may never run as a passing case.
-            "@pytest.mark.parametrize(\"a\", [1, pytest.param(0, marks=pytest.mark.skip)])",
-            "@pytest.mark.parametrize(\"a\", [pytest.param(0, marks=[pytest.mark.xfail])])",
-            // pytest unpacks rows for a list/tuple argnames, even of one name.
-            "@pytest.mark.parametrize([\"a\"], [1, 2])",
-        ] {
-            let source = format!("{decorator}\ndef test_x(a, b=0):\n    pass\n");
-            assert_eq!(cases(&source), None, "{decorator}");
-        }
-    }
-
-    #[test]
-    fn oversized_product_records_nothing() {
-        let values = (0..20)
-            .map(|n| n.to_string())
-            .collect::<Vec<_>>()
-            .join(", ");
-        let source = format!(
-            "@pytest.mark.parametrize(\"a\", [{values}])\n@pytest.mark.parametrize(\"b\", [{values}])\ndef test_x(a, b):\n    pass\n"
-        );
-        assert_eq!(cases(&source), None);
-    }
-}
+mod tests;

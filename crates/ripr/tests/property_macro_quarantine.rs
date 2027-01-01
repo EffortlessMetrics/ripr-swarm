@@ -255,9 +255,12 @@ fn property_macro_quarantine_matches_runtime_collection_and_discrimination() -> 
             })?;
             std::fs::write(root.join("src/lib.rs"), &source).map_err(|error| error.to_string())?;
             assert_eq!(baseline.findings.len(), 1, "empty opaque ordinary baseline");
-            assert_eq!(report.findings[0].class, baseline.findings[0].class, "opaque declaration cannot add classification authority");
+            // The local `proptest!` is spelled out in the file, so with no input
+            // it hides no call (#17339). An input that names the owner keeps the
+            // answer undecided instead.
+            assert_eq!(baseline.findings[0].class, ExposureClass::NoStaticPath, "an empty input names no owner");
+            assert_eq!(report.findings[0].class, ExposureClass::InfectionUnknown, "opaque declaration cannot add classification authority");
             assert_eq!(report.findings[0].related_tests, baseline.findings[0].related_tests, "opaque declaration cannot add a relation");
-            assert_eq!(report.findings[0].ripr.reach.state, baseline.findings[0].ripr.reach.state, "opaque declaration cannot add reach authority");
         }
         if limit == Some("rust_macro_reach_unresolved") {
             for stage in ["reach", "infect", "propagate"] {
@@ -474,11 +477,21 @@ fn property_mentions_respect_known_package_boundaries() -> Result<(), String> {
             assert!(!human.contains(plain_action), "{name}: {human}");
             assert!(!human.contains(named_action), "{name}: {human}");
         } else {
-            assert!(human.contains(
+            // #21212: `no_static_path` without a named limit is a possible gap.
+            assert!(human.contains(if limited {
                 "State: ripr cannot tell from reading the code whether tests would notice this"
-            ));
-            assert_eq!(human.contains(plain_action), !limited, "{name}: {human}");
-            assert_eq!(human.contains(named_action), limited, "{name}: {human}");
+            } else {
+                "State: a possible test gap (no test path found)"
+            }));
+            // #20589: the digest's own instruction is the action line, so no
+            // line only sends the reader to the reason below.
+            assert!(!human.contains(plain_action), "{name}: {human}");
+            assert!(!human.contains(named_action), "{name}: {human}");
+            let state = human
+                .split_once("  State: ")
+                .and_then(|(_, rest)| rest.split_once('\n'))
+                .map_or("", |(_, rest)| rest);
+            assert!(state.starts_with("  Next step: "), "{name}: {human}");
         }
         assert_eq!(render_check(&report, &OutputFormat::Json)?, json_text);
         scratch.cleanup()?;

@@ -1,0 +1,7 @@
+# Multi-line Err payload line binds its variant through the enclosing construction (#18602).
+[[extend]]
+id = "RIPR-SPEC-0106"
+tests = [
+  "crates/ripr/src/analysis/classify/text/error_variant/tests.rs::enclosing_err_construction_reads_the_payload_line_only",
+  "crates/ripr/tests/error_path_sibling_variant.rs::a_multi_line_err_payload_edit_is_not_exposed_by_a_sibling_or_wildcard_pin",
+]

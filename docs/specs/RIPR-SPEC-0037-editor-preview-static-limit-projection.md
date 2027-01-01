@@ -195,7 +195,11 @@ Structured kind absent:
 
 ## Test Mapping
 
-Follow-up behavior work must add or preserve tests for:
+- `crates/ripr/src/lsp/tests.rs::preview_finding_hover_shows_boundary_before_evidence`
+- `crates/ripr/src/lsp/tests.rs::typescript_preview_finding_hover_shows_actionability_before_evidence`
+- `crates/ripr/src/lsp/tests.rs::preview_finding_code_actions_stay_bounded_to_context_and_refresh`
+
+The original routing plan called for the following checks.
 
 - preview hover ordering with `static_limit_kind`;
 - preview hover ordering with text-only static-limit evidence;

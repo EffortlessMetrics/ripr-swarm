@@ -119,8 +119,8 @@ Input artifacts:
 | --- | --- | --- |
 | Current policy operations JSON | required | Current ceiling, safe and blocked promotion modes, blockers, grouped actions, warnings, unknowns, and input artifact status. |
 | Policy history JSONL | optional | Prior policy snapshots for trend comparison. Missing history produces a single-snapshot report. |
-| Commit | optional | Human-supplied revision identity for the current snapshot. Missing commit is an unknown, not a failure. |
-| PR number | optional | Human-supplied PR identity for the current snapshot. Missing PR number is an unknown, not a failure. |
+| Commit | optional | Human-supplied revision for the current snapshot. Missing commit is an unknown, not a failure. A full 40- or 64-character commit id is recorded as typed, whether or not the checkout holds it, unless it names a tree or blob there. A branch, tag, short id or `HEAD` is recorded as the full commit id it names in the Git repository at the root; a value naming no commit is refused (exit 2) (#20553). |
+| PR number | optional | Human-supplied PR identity for the current snapshot. Missing PR number is an unknown, not a failure. A supplied `--pr-number` must be a positive integer; other values are refused (exit 2) and echoed (#15259). |
 
 The optional durable history input path is:
 
@@ -145,7 +145,7 @@ The JSON report uses schema version `0.1`:
   "root": ".",
   "generated_at": "unix_ms:1778277000000",
   "current": {
-    "commit": "HEAD",
+    "commit": "8b5b7ac15c84e4b9c2c4a3f0f4e2a9d1c6b7e8f9",
     "pr_number": "123",
     "generated_at": "unix_ms:1778277000000",
     "recommended_mode": "acknowledgeable",
@@ -210,7 +210,7 @@ The JSON report uses schema version `0.1`:
     }
   },
   "example_append_record": {
-    "commit": "HEAD",
+    "commit": "8b5b7ac15c84e4b9c2c4a3f0f4e2a9d1c6b7e8f9",
     "pr_number": "123",
     "generated_at": "unix_ms:1778277000000",
     "current_policy_ceiling": "ready_for_acknowledgeable",
@@ -402,6 +402,11 @@ Malformed history:
   `--out-jsonl` may append a new snapshot line without editing prior records.
 
 ## Test Mapping
+
+- `crates/ripr/src/output/policy_history/tests.rs::policy_history_single_snapshot_marks_trends_unknown`
+- `crates/ripr/src/output/policy_history/tests.rs::policy_history_detects_waiver_pressure_regression`
+- `crates/ripr/src/output/policy_history/tests.rs::policy_history_marks_preview_boundary_still_advisory`
+- `crates/ripr/src/cli/commands/tests.rs::policy_history_out_jsonl_is_opt_in_and_feeds_non_null_trend`
 
 Current implementation coverage includes:
 

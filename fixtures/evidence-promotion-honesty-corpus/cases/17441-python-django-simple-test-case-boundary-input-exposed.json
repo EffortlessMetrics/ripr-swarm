@@ -1,0 +1,32 @@
+{
+  "id": "python_django_simple_test_case_boundary_input_exposed",
+  "language": "python",
+  "tier": "pure",
+  "source_fixture": "fixtures/python_django_simple_test_case_boundary_input_exposed",
+  "vector": "a_django_simple_test_case_method_is_collected_and_its_boundary_input_discriminates",
+  "control": "must_stay_exposed",
+  "assertions": [
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "exposed"
+    },
+    {
+      "type": "expected_related_test",
+      "name": "test_is_bulk",
+      "file": "tests/test_orders.py",
+      "line": 7,
+      "kind": "exact_value",
+      "strength": "strong"
+    }
+  ]
+}

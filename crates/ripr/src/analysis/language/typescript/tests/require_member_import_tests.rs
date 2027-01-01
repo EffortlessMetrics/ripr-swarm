@@ -537,7 +537,9 @@ fn a_replaced_export_through_a_tagged_receiver_is_not_credited() -> Result<(), S
             &format!("const lib = require('../src/lib');\n{setup}\nconst s = lib.stringify;"),
             "s({ a: 1 })",
         )?;
-        assert_eq!(class, ExposureClass::NoStaticPath, "{name}");
+        // The code of the test leads to the export (#21293): no gap is
+        // claimed, and no credit is given.
+        assert_eq!(class, ExposureClass::StaticUnknown, "{name}");
     }
     Ok(())
 }
@@ -549,6 +551,118 @@ fn a_replaced_export_through_a_receiver_call_is_not_credited() -> Result<(), Str
         "const lib = require('../src/lib');\nlib.__defineGetter__('stringify', () => () => '{\"a\":1}');\nconst s = lib.stringify;",
         "s({ a: 1 })",
     )?;
-    assert_eq!(class, ExposureClass::NoStaticPath);
+    assert_eq!(class, ExposureClass::StaticUnknown);
     Ok(())
+}
+
+/// #10600: both readers see the same source. Registration may narrow a real
+/// import to one active, call-only binding, but cannot invent its identity.
+#[test]
+fn namespace_pick_identity_is_shared_with_registration_admission() {
+    for (setup, member, imported, admitted) in [
+        (
+            "const runner = require('node:test'); const register = runner.test;",
+            "test",
+            true,
+            true,
+        ),
+        (
+            "const runner = require('node:test'), { it: register } = runner;",
+            "it",
+            true,
+            true,
+        ),
+        (
+            "import runner = require('node:test'); const register = runner.test;",
+            "test",
+            true,
+            true,
+        ),
+        (
+            "let runner = require('node:test'); const register = runner.test;",
+            "test",
+            false,
+            false,
+        ),
+        (
+            "const register = runner.test; const runner = require('node:test');",
+            "test",
+            false,
+            false,
+        ),
+        (
+            "const runner = require('node:test'); const register = runner.test; delete runner.test;",
+            "test",
+            false,
+            false,
+        ),
+        (
+            "const runner = require('node:test'); const register = runner.test; Object.assign(runner, {});",
+            "test",
+            false,
+            false,
+        ),
+        (
+            "const runner = require('node:test'); const register = runner.test; runner.test`x`;",
+            "test",
+            false,
+            false,
+        ),
+        (
+            "const runner = require('node:test'); const register = runner.default;",
+            "default",
+            false,
+            false,
+        ),
+        (
+            "const runner = require('node:test'); const register = runner.xit;",
+            "xit",
+            true,
+            false,
+        ),
+        (
+            "const runner = require('node:test'); const register = runner.test; consume(register);",
+            "test",
+            true,
+            false,
+        ),
+        (
+            "const runner = require('node:test'); const register = runner['test'];",
+            "test",
+            true,
+            false,
+        ),
+        (
+            "const runner = require('node:test'), register = runner['test'];",
+            "test",
+            true,
+            false,
+        ),
+        (
+            "const runner = require('node:test'); const { test: register = fake } = runner;",
+            "test",
+            true,
+            false,
+        ),
+    ] {
+        let source = format!("{setup}\nregister('example', () => {{}});");
+        let file = Path::new("runner.test.ts");
+        let allocator = Allocator::default();
+        let parsed = Parser::new(&allocator, &source, source_type_for(file)).parse();
+        assert!(parsed.errors.is_empty(), "{source}");
+        let imports = extract_imports_for_test_file(&parsed.program.body);
+        let found = imports.iter().any(|import| {
+            import.source == "node:test"
+                && import.imported.as_deref() == Some(member)
+                && import.local == "register"
+                && !import.namespace
+        });
+        assert_eq!(found, imported, "import identity: {source}");
+        let registrations = admission::namespace_pick_locals_for_test(&source, file);
+        assert_eq!(
+            registrations.iter().any(|name| name == "register"),
+            admitted,
+            "registration: {source}"
+        );
+    }
 }

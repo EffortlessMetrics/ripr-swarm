@@ -1,0 +1,54 @@
+ripr static RIPR exposure analysis
+mode: fast
+root: fixtures/match_arm_tuple_scrutinee_other_arm_control/input
+
+Summary: 3 changed behaviors checked on 1 candidate line: 0 appear noticed by tests, 3 partly noticed, 0 reached but not noticed, 0 no test path. 3 found, 0 suppressed by your settings (1 base-side evidence, not candidate edit targets)
+
+Analysis outcome: findings below (analysis complete)
+  Counts: 1 changed file(s), 2 changed line(s), 1 candidate line(s), 3 changed behavior(s) checked, 3 finding(s)
+
+Start here:
+  State: a test gap to inspect or repair
+  Safe next action: follow the Next step below; this is static advisory evidence only
+  File: ./src/lib.rs:4
+  Static exposure: weak (severity: warning, confidence 0.84)
+  Why weak: a related test reaches this change but does not observe the exact changed value
+  Gap ID (for scripts): gap:rust:src/lib.rs:product_hint:match_arm:match_arm:some_0_none_none_some_0
+  Changed behavior: (Some(0), None) | (None, Some(0)) => Some(5)
+  Missing check (1 of 2): (Some(0), None) | (None, Some(0))
+  Related test: tests/hint.rs:2 both_sides_multiply (no test input selects arm `(Some(0), None) | (None, Some(0)) =>`)
+  Next step: Add a test that calls the changed code with an input that selects the arm `(Some(0), None) | (None, Some(0)) =>` and asserts its result
+  Evidence: reach yes · infection weak · propagation yes · observation yes · assertion weak
+    Terms: rerun with `--legend` for the stage, state and summary definitions
+    - reach yes: Related tests appear to reach product_hint: both_sides_multiply
+    - infection weak: No related test call selects arm `(Some(0), None) | (None, Some(0)) =>`; observed `(a, b)` values: `(Some(2), Some(3))`
+    - 8 more detail line(s) in --format human-full
+
+Next: drill into the top finding:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/match_arm_tuple_scrutinee_other_arm_control/input --diff <cwd>/fixtures/match_arm_tuple_scrutinee_other_arm_control/diff.patch --mode fast probe:src_lib.rs:match_arm:e53b387b
+  ripr context --root <cwd>/fixtures/match_arm_tuple_scrutinee_other_arm_control/input --diff <cwd>/fixtures/match_arm_tuple_scrutinee_other_arm_control/diff.patch --mode fast --at probe:src_lib.rs:match_arm:e53b387b
+  no repair start offered: ripr found 6 spots in this finding's file, but could not tie one to this finding's changed line, so it cannot pick one for you; `ripr pilot` lists them, or follow the Next step above
+Write a test for it:
+  ripr agent stub --root <cwd>/fixtures/match_arm_tuple_scrutinee_other_arm_control/input --at src/lib.rs:4 --kind match_arm
+  Evidence terms:
+    Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
+      propagation = changed effect reaches output; observation = related test/assertion evidence;
+      assertion = a test assertion tells intended from wrong behavior
+    States: yes = evidence found; weak = partial evidence; no = evidence not found; unknown/opaque = analysis limited;
+      missing = a needed test input or assertion is absent; not established = assertion unconfirmed; not applicable = stage unused
+    Summary terms: changed behavior = one change point ripr checked; appear noticed by tests = a test appears to notice the change;
+      partly noticed = tests appear to notice it only partly; reached but not noticed = linked to a test, but nothing appears to notice;
+      both can rest on a test link ripr could not confirm; the reach stage says which;
+      no test path = no test path found; unclear = analysis limited, not a verdict;
+      found = listed for review; suppressed by your settings = hidden by your suppression policy;
+      base-side = evidence from the old code, not an edit target; candidate line = changed line ripr considers
+
+Hidden:
+  2 finding(s) omitted: 1 lower-priority, 1 base-side evidence (not candidate edit targets).
+    - ./src/lib.rs (old line 4) (weak, base-side); kind: match_arm; reason: Missing check value: (Some(0), None) | (None, Some(0))
+    - ./src/lib.rs:4 (weak, lower-priority candidate); kind: return_value; reason: No assertion was tied to the changed value
+  Hidden classes:
+    weak = linked to a test, with only weak evidence of a check
+  Full evidence: rerun with --format human-full
+  Machine data: rerun with --format json

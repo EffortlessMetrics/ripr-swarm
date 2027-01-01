@@ -8,7 +8,8 @@ use super::reach::relation_establishes_reach;
 use super::reveal::contains_as_whole_word;
 use crate::analysis::rust_index::FunctionSummary;
 use crate::analysis::syntax::{
-    constant_table_call_column, direct_literal_call_column, owner_reference_count,
+    EmptyVec, constant_table_call_column, direct_literal_call_column, empty_vec_reference,
+    may_rebind_empty_vec, owner_reference_count, owner_reference_count_with_vec_argument,
     parse_clean_source_file,
 };
 use crate::{
@@ -106,7 +107,7 @@ fn boundary_values(
         crate::analysis::facts::FunctionImplContext::Free
     ) || !context.workspace_complete
         || !super::helper_transfer::callee_is_unique(&owner.name, context.index)
-        || super::helper_transfer::direct_callers(&owner.name, context.index)
+        || super::helper_transfer::direct_callers(&owner.name, Some(&owner.id), context.index)
             .iter()
             .any(|caller| !caller.source_role.registers_executable_test())
     {
@@ -115,6 +116,10 @@ fn boundary_values(
     let mut lengths = Vec::new();
     let mut witness = None;
     let mut admitted_calls = 0usize;
+    // Whether no indexed file rebinds each spelling: a workspace scan, so
+    // answered at most once per spelling.
+    let (mut new_unbound, mut macro_unbound) = (None, None);
+    let mut vec_macro_argument = false;
     for (test, reason) in &context.related_tests {
         if !relation_establishes_reach(*reason, true) {
             if contains_as_whole_word(&test.body, &owner.name) {
@@ -199,8 +204,22 @@ fn boundary_values(
             return Some(Err(unresolved()));
         }
         for (cell, line, source) in rows {
-            let Some(length) = literal_slice_length(&cell) else {
-                return Some(Err(unresolved()));
+            let length = match literal_slice_length(&cell) {
+                Some(length) => length,
+                None => {
+                    let Some(spelling) = empty_vec_spelling(&cell) else {
+                        return Some(Err(unresolved()));
+                    };
+                    let unbound = match spelling {
+                        EmptyVec::New => &mut new_unbound,
+                        EmptyVec::Macro => &mut macro_unbound,
+                    };
+                    if !*unbound.get_or_insert_with(|| no_file_rebinds(context, spelling)) {
+                        return Some(Err(unresolved()));
+                    }
+                    vec_macro_argument |= matches!(spelling, EmptyVec::Macro);
+                    0
+                }
             };
             if length == target && witness.is_none() {
                 witness = Some((test.file.clone(), line, source));
@@ -213,12 +232,17 @@ fn boundary_values(
     if lengths.is_empty() {
         return Some(Err(unresolved()));
     }
+    let count_references = if vec_macro_argument {
+        owner_reference_count_with_vec_argument
+    } else {
+        owner_reference_count
+    };
     let references = context
         .index
         .files()
         .values()
         .try_fold(0usize, |count, facts| {
-            count.checked_add(owner_reference_count(&facts.source, &owner.name)?)
+            count.checked_add(count_references(&facts.source, &owner.name)?)
         });
     // One declaration plus the exact ordinary calls admitted above. Never
     // interpret an additional identifier use as an already-read input.
@@ -382,6 +406,54 @@ pub(super) fn literal_slice_length(text: &str) -> Option<usize> {
     .then_some(elements.len())
 }
 
+/// Whether no indexed file declares a name that could make `spelling` mean
+/// something other than the empty vector (#6501).
+fn no_file_rebinds(context: &ProbeContext<'_>, spelling: EmptyVec) -> bool {
+    context
+        .index
+        .files()
+        .values()
+        .all(|facts| !may_rebind_empty_vec(&facts.source, spelling))
+}
+
+fn empty_vec_spelling(text: &str) -> Option<EmptyVec> {
+    if text.len() > 4096 {
+        return None;
+    }
+    let parse = parse_clean_source_file(&format!("fn input() {{ let value = {text}; }}"))?;
+    let binding = parse
+        .tree()
+        .syntax()
+        .descendants()
+        .find_map(ast::LetStmt::cast)?;
+    empty_vec_reference(&binding.initializer()?)
+}
+
+/// Whether `argument` is an empty-vector spelling and `expression` compares an
+/// immutable slice parameter's `.len()` with a plain integer. Shape only: no
+/// rebinding check and no argument position, and it mints no activation. On
+/// the check path [`refine_slice_boundary`] decides this family's activation,
+/// rebinding included. The repo seam path does not activate a slice `.len()`
+/// operand, so this admission alone credits nothing there; a producer that
+/// starts to must check rebinding itself.
+pub(super) fn pairs_empty_vec_argument(
+    owner: &FunctionSummary,
+    expression: &str,
+    argument: &str,
+) -> bool {
+    empty_vec_spelling(argument).is_some()
+        && comparison_operands(expression).is_some_and(|(left, right)| {
+            [(&left, &right), (&right, &left)]
+                .into_iter()
+                .any(|(operand, boundary)| {
+                    boundary.parse::<usize>().is_ok()
+                        && operand
+                            .strip_suffix(".len()")
+                            .is_some_and(|name| slice_parameter(owner, name).is_some())
+                })
+        })
+}
+
 /// Byte length of a slice argument at an owner call: `&[1, 2]`, `&[b'f'; 16]`,
 /// or a byte string `b"ff"` coerced to `&[u8]`.
 pub(super) fn slice_argument_byte_length(text: &str) -> Option<usize> {
@@ -411,106 +483,4 @@ pub(super) fn slice_argument_byte_length(text: &str) -> Option<usize> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::analysis::facts::FunctionSourceRole;
-    use crate::domain::SymbolId;
-    use std::path::PathBuf;
-
-    fn owner_with_body(body: &str) -> FunctionSummary {
-        FunctionSummary {
-            id: SymbolId("src/lib.rs::mean".to_string()),
-            name: "mean".to_string(),
-            file: PathBuf::from("src/lib.rs"),
-            start_line: 1,
-            end_line: 3,
-            body: body.into(),
-            calls: crate::analysis::facts::SharedFactSlice::empty(),
-            returns: Vec::new(),
-            literals: crate::analysis::facts::SharedFactSlice::empty(),
-            source_role: FunctionSourceRole::Production,
-            attrs: crate::analysis::facts::SharedFactSlice::empty(),
-            impl_attrs: Vec::new(),
-            nested_fn_names: crate::analysis::facts::SharedFactSlice::empty(),
-            let_bindings: crate::analysis::facts::SharedFactSlice::empty(),
-            item: Default::default(),
-            impl_context: Default::default(),
-        }
-    }
-
-    #[test]
-    fn literal_slice_length_counts_only_plain_immutable_literal_rows() {
-        for (text, length) in [
-            ("&[]", Some(0)),
-            ("&[1, 2, 3]", Some(3)),
-            ("&[-1, 2]", Some(2)),
-            ("&[\"a\", \"b\"]", Some(2)),
-            ("&mut [1]", None),
-            ("&raw const [1]", None),
-            ("[1, 2]", None),
-            ("&[0; 4]", Some(4)),
-            ("&[b'f'; 16]", Some(16)),
-            ("&[0; 257]", None),
-            ("&[0; n]", None),
-            ("&[x; 4]", None),
-            ("&[1 + 1]", None),
-            ("&[x]", None),
-            ("&[-x]", None),
-            ("&[!1]", None),
-            ("&[#[cfg(a)] 1]", None),
-            ("&values", None),
-        ] {
-            assert_eq!(literal_slice_length(text), length, "{text}");
-        }
-    }
-
-    #[test]
-    fn literal_slice_length_enforces_element_and_size_bounds() {
-        let at_limit = format!("&[{}]", vec!["1"; 256].join(", "));
-        assert_eq!(literal_slice_length(&at_limit), Some(256));
-        let over_elements = format!("&[{}]", vec!["1"; 257].join(", "));
-        assert_eq!(literal_slice_length(&over_elements), None);
-        // `&["` and `"]` are five bytes, so 4091 filler bytes sit exactly on the limit.
-        let at_bytes = format!("&[\"{}\"]", "a".repeat(4091));
-        assert_eq!(at_bytes.len(), 4096);
-        assert_eq!(literal_slice_length(&at_bytes), Some(1));
-        let over_bytes = format!("&[\"{}\"]", "a".repeat(4092));
-        assert_eq!(over_bytes.len(), 4097);
-        assert_eq!(literal_slice_length(&over_bytes), None);
-    }
-
-    #[test]
-    fn slice_parameter_finds_the_position_of_an_immutable_slice_reference() {
-        let owner = owner_with_body("fn mean(scale: u64, xs: &[u64]) -> u64 { 0 }");
-        assert_eq!(slice_parameter(&owner, "xs"), Some(1));
-        assert_eq!(slice_parameter(&owner, "scale"), None);
-        assert_eq!(slice_parameter(&owner, "missing"), None);
-    }
-
-    #[test]
-    fn slice_parameter_refuses_shapes_that_change_the_len_receiver() {
-        for body in [
-            "fn mean(xs: &mut [u64]) -> u64 { 0 }",
-            "fn mean(mut xs: &[u64]) -> u64 { 0 }",
-            "fn mean(xs: &Vec<u64>) -> u64 { 0 }",
-            "fn mean(xs: [u64; 2]) -> u64 { 0 }",
-            "fn mean(ref xs: &[u64]) -> u64 { 0 }",
-            "fn mean(xs: &[u64]) -> String { String::new() }",
-            "fn mean(xs: &[u64]) { }",
-            "fn mean<T>(xs: &[T]) -> u64 { 0 }",
-            "async fn mean(xs: &[u64]) -> u64 { 0 }",
-            "fn mean(&self, xs: &[u64]) -> u64 { 0 }",
-            "fn mean(xs: &[u64]) -> u64 { let xs = &[1u64][..]; xs.len() as u64 }",
-            "fn mean(xs: &[u64]) -> u64 { println!(\"x\"); 0 }",
-            "not rust {",
-        ] {
-            assert_eq!(
-                slice_parameter(&owner_with_body(body), "xs"),
-                None,
-                "{body}"
-            );
-        }
-        let float = owner_with_body("fn mean(xs: &[f64]) -> f64 { 0.0 }");
-        assert_eq!(slice_parameter(&float, "xs"), Some(0));
-    }
-}
+mod tests;

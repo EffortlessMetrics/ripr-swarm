@@ -1,0 +1,7 @@
+[[extend]]
+id = "RIPR-SPEC-0250"
+tests = [
+  "crates/ripr/tests/typescript_vitest_match_object.rs::vitest_string_match_object_observes_the_changed_return",
+  "crates/ripr/tests/typescript_vitest_match_object.rs::match_object_requires_vitest_and_literal_string_elements",
+  "crates/ripr/tests/typescript_vitest_match_object.rs::array_rows_require_one_safe_read_in_the_selected_branch",
+]

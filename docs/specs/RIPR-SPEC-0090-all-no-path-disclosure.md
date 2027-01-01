@@ -92,6 +92,26 @@ The disclosure does NOT fire when:
 
 ### Human output
 
+When a complete Rust workspace index contains zero tests and an ordinary
+candidate-current function change would receive the generic no-path advice,
+the first screen names the empty Rust test inventory and offers a first test
+for the selected function (#17440). If every finding has this guidance, the
+closing note reports the same inventory. Evidence of an unindexed test or
+harness keeps the general guidance. Partial indexes, named limitations
+and changes with specialized guidance keep their own remedies. Other test
+harnesses may exercise the change. This observation carries no verdict or
+repair authority.
+
+When the analysis root is one package of a larger Cargo workspace, the run did
+not read the other packages, and a test of the change may be in one of them
+(#20826). The first-test guidance is then withheld. The next step says that only
+this package was read and asks for a rerun on the workspace before a new test,
+and the closing note names that root as `--root <workspace>`. This applies when
+the nearest workspace manifest above the root, inside the same repository, lists
+the package in `members` and does not exclude it. A member pattern ripr does not
+read, and a package that belongs only through a path dependency, keep the usual
+guidance.
+
 When the condition holds, the original proposal appended this advisory note
 after the findings loop, before any preview-language advisories
 (RIPR-SPEC-0082):
@@ -118,6 +138,21 @@ linked related test(s) across R matched related-test row(s)", where R is the
 packed row count for a single finding and "at least" the larger of the packed
 row count and T across several findings, so the note never presents a row
 count as a test count.
+
+When every retained related test carries the typed miss
+`RelatedTestMiss::NoCallPath` (a name or location match, which the finding's
+own `Related test` line already describes as having no established call path)
+and no row was packed away, the scope does not call those tests statically
+linked (#15051). It reads:
+
+```
+Scope analyzed: M changed Rust file(s), N changed expression(s), and T related test(s) with no established call path to the changed code.
+```
+
+This variant is fail-closed. One retained row without that typed miss, or one
+packed-away row whose miss cannot be read, keeps the "statically linked"
+wording above, and zero related tests keeps `0 statically linked related
+test(s)`. T is the same unique count by file, name, and line.
 
 The per-finding digest line uses the same unit: `Related test (1 of N matched
 rows)` (#6807). `N` is `related_tests_total()` (matched rows before packing).
@@ -168,7 +203,9 @@ finding, the note appends one sentence if the repository also contains Python
 test files (`test_*.py`, `*_test.py`, `tests.py`/`test.py`, or any `.py`
 under `tests/` or `test/`,
 excluding virtualenvs, tool caches and the default ignored directories). It
-names the count (`at least N` when the bounded walk hit its entry cap or could not read a directory), one
+counts only the files whose name says they are tests when there is at least one,
+because `tests/` can hold helpers and corpora (#22546); otherwise it counts every
+matching file. It names the count (`at least N` when the bounded walk hit its entry cap or could not read a directory), one
 example path, and says ripr does not link Python tests to Rust changes. It makes
 no claim about whether those tests would catch the change. The walk runs only for human-rendered output (`human`, `human-full`) and only
 when the note can fire: no finding is exposed, weakly exposed or reachable, every
@@ -195,6 +232,10 @@ This human-only value is not a stored baseline identity (#9791).
   Tests are counted uniquely by file, name, and line across all findings. This
   is a count of tests statically linked to the findings, not a full test
   inventory.
+
+- `CheckOutput.findings[].related_tests[].miss` and
+  `Finding::related_tests_total()` to choose the no-call-path scope wording
+  (#15051).
 
 ## Inputs
 
@@ -232,15 +273,15 @@ This human-only value is not a stored baseline identity (#9791).
 
 ## Test Mapping
 
-- `crates/ripr/src/output/human.rs::tests::render_emits_all_no_path_disclosure_when_all_findings_are_no_path`
-- `crates/ripr/src/output/human.rs::tests::render_emits_all_no_path_disclosure_for_infection_unknown_findings`
-- `crates/ripr/src/output/human.rs::tests::render_omits_all_no_path_disclosure_when_exposed_finding_exists`
-- `crates/ripr/src/output/human.rs::tests::render_omits_all_no_path_disclosure_when_weakly_exposed_finding_exists`
-- `crates/ripr/src/output/human.rs::tests::render_omits_all_no_path_disclosure_when_zero_findings`
-- `crates/ripr/src/output/human.rs::tests::render_all_no_path_disclosure_uses_finding_count_not_probe_count`
-- `crates/ripr/src/output/human.rs::tests::render_all_no_path_disclosure_uses_conservative_static_language`
-- `crates/ripr/src/output/human.rs::tests::render_all_no_path_disclosure_counts_linked_related_tests`
-- `crates/ripr/src/output/human.rs::tests::digest_related_test_line_names_matched_rows_not_tests`
+- `crates/ripr/src/output/human/tests.rs::render_emits_all_no_path_disclosure_when_all_findings_are_no_path`
+- `crates/ripr/src/output/human/tests.rs::render_emits_all_no_path_disclosure_for_infection_unknown_findings`
+- `crates/ripr/src/output/human/tests.rs::render_omits_all_no_path_disclosure_when_exposed_finding_exists`
+- `crates/ripr/src/output/human/tests.rs::render_omits_all_no_path_disclosure_when_weakly_exposed_finding_exists`
+- `crates/ripr/src/output/human/tests.rs::render_omits_all_no_path_disclosure_when_zero_findings`
+- `crates/ripr/src/output/human/tests.rs::render_all_no_path_disclosure_uses_finding_count_not_probe_count`
+- `crates/ripr/src/output/human/tests.rs::render_all_no_path_disclosure_uses_conservative_static_language`
+- `crates/ripr/src/output/human/tests.rs::render_all_no_path_disclosure_counts_linked_related_tests`
+- `crates/ripr/src/output/human/tests.rs::digest_related_test_line_names_matched_rows_not_tests`
 - `fixtures/all_no_path_disclosure` (golden fixture)
 
 ## Implementation Mapping

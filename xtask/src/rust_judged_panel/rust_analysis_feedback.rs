@@ -8,8 +8,8 @@
 use std::fs;
 use std::path::Path;
 
+use crate::corpus_identity::sha256_bytes;
 use serde::Deserialize;
-use sha2::{Digest, Sha256};
 
 use super::parse_json_without_duplicate_keys;
 use super::release_judgments::{RELEASE_JUDGMENTS_PATH, check_release_judgments_at};
@@ -285,10 +285,6 @@ fn take_value(args: &[String], index: &mut usize, flag: &str) -> Result<String, 
     })?;
     *index += 1;
     Ok(value.clone())
-}
-
-fn sha256_bytes(bytes: &[u8]) -> String {
-    format!("sha256:{:x}", Sha256::digest(bytes))
 }
 
 #[cfg(test)]

@@ -33,6 +33,15 @@ guidance document behind, and the second step then evaluates stale evidence.
    `--mode acknowledgeable` unless `--mode` is given, writing the usual
    `gate-decision.json` and `.md` reports.
 
+Default destinations follow `--root` (#15378): with `--root <dir>` and no
+`--guidance-out` / `--out`, the guidance lands at
+`<dir>/target/ripr/review/comments.json` and the decision at
+`<dir>/target/ripr/reports/gate-decision.{json,md}`, where
+`ripr reports ci-summary --root <dir>` and the report's own hints read them.
+`review-comments --root <dir>` and `gate evaluate --root <dir>` default the same
+way. Explicit relative destinations keep resolving against the invoking
+directory, and the implicit `.` root keeps the bare `target/ripr/...` spelling.
+
 The decision and exit come only from the shared gate evaluator and its exit
 mapping: `0` for pass, advisory or acknowledged, `3` for blocked, `2` for
 config_error. When review-comments fails, ripr prints the producer error to
@@ -43,6 +52,44 @@ before evaluating, because an errored run never feeds the gate. A guidance docum
 incomplete, partial, bounded or refused producer run is a config_error through
 the gate's existing checks.
 
+A run that ends before it decides, on a usage error or because an output could
+not be cleared, leaves no older decision behind (#21223): the gate command
+removes the `gate-decision.json` and `.md` of an earlier run at the
+destinations its arguments name and says so on stderr. It removes only files
+that are gate reports, and only when this run did not write them.
+
+A root inside the Cargo project that the change's Rust files belong to is
+refused (#21182). The rule applies when the root (`--root <dir>`, or the
+invoking directory) holds no `Cargo.toml` and a directory above it, up to
+the Git top level, holds one. Review-comments then reads
+that upper directory's own diff and stops before analysis, naming that
+directory as the `--root` to use, when the diff changes a Rust file the root
+does not read as package code:
+
+- a file outside the root (`--root docs`, `--root tests`, also when the root
+  holds an unrelated fixture or example crate): the root-relative diff does
+  not list it;
+- a file under the root that no `Cargo.toml` at or below the root owns
+  (`--root src`): it would be read as a loose `lib.rs`.
+
+Without the refusal the gate could read `pass` for a change the project root
+blocks. The refusal does not depend on what the project root would decide, so
+a test-only, rename-only or deletion-only Rust change from such a root is
+refused too. A project diff that cannot be read refuses the run with its own
+error. Gate check then exits `2` with a config_error report, like any other
+producer failure. A root that holds another project manifest of its own
+(`ripr.toml`, a Python or TypeScript project file) is a scope its caller
+chose: it is refused only for the second kind of file, so a Python project
+inside the repository is not refused because Rust changed elsewhere, while a
+`ripr.toml` in `src` does not lift the refusal. Not refused: a root that
+holds its own `Cargo.toml`; a root that holds packages below it (`--root
+crates`) while every changed Rust file of the project belongs to one of
+them; a root that is its own Git top level; a root with no manifest above
+it; and a change with no Rust file.
+
+When the guidance says it left changed preview-language files out, the decision
+carries that warning and is not `pass` (RIPR-SPEC-0014).
+
 All arguments are validated before analysis starts, including that the
 guidance JSON, its `.md` companion and the two gate reports are four distinct
 files (a guidance path ending in `.md` is refused). `--pr-guidance`,
@@ -50,7 +97,7 @@ files (a guidance path ending in `.md` is refused). `--pr-guidance`,
 gate check produces its own guidance. Waiver inputs (`--label`,
 `--labels-json`, `--acknowledgement-label`), `--exception-policy`,
 `--acknowledgements`, `--baseline`, `--root`, `--out` and `--out-md` mean the
-same as for `gate evaluate`. `--timeout-ms` goes to review-comments.
+same as for `gate evaluate`. `--timeout-ms` and `--suppression-policy` (#13895) go to review-comments.
 
 ## Required Evidence
 
@@ -70,6 +117,17 @@ same as for `gate evaluate`. `--timeout-ms` goes to review-comments.
 - An end-to-end test on a git fixture asserts that a weak boundary test
   blocks (exit `3`), the waiver label and visible-only mode exit `0`, and a
   boundary-discriminating test passes.
+- A plan test pins that `--suppression-policy` goes only to the
+  review-comments argv and that a bare flag is a usage error (#13895).
+- An end-to-end test runs gate check from `src`, `tests` (holding a fixture
+  crate) and `docs` and with `--root src` on a fixture that blocks at the
+  package root, and asserts exit `2`, a config_error report, the package
+  root as the `--root` named on stderr, no guidance document, and exit `2`
+  when the project diff cannot be read. A workspace control asserts `--root
+  crates` and the member root still block (exit `3`), the member's `src` is
+  refused, and a directory with its own `pyproject.toml` is not. Two more
+  tests assert the refusal for `review-comments` and that a repository with
+  no package is not refused and writes guidance (#21182).
 - Command metadata binds `cmd:gate.check` to the gate exit contract.
 
 ## Known Limits

@@ -1,0 +1,8 @@
+[[extend]]
+id = "RIPR-SPEC-0224"
+tests = [
+  "crates/ripr-contract/src/domain/typescript_preview_related_test/preview_row_selection_tests.rs::a_stronger_oracle_for_the_other_family_never_wins_the_preview",
+  "crates/ripr/tests/typescript_related_test_one_selection.rs::preview_and_summary_use_the_assertion_judged_for_the_change",
+  "crates/ripr/tests/typescript_related_test_one_selection.rs::equal_oracles_keep_the_first_listed_test_and_respect_packet_limits",
+  "crates/ripr/tests/typescript_related_test_one_selection.rs::bun_bridge_selection_keeps_the_configured_observer_advisory",
+]

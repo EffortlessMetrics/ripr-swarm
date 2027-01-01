@@ -352,9 +352,13 @@ pub(crate) fn build_report(
                 .map_err(|error| format!("read required spec {relative}: {error}"))?;
             let text = String::from_utf8(contents.clone())
                 .map_err(|error| format!("required spec {relative} is not UTF-8: {error}"))?;
+            // A review covers the spec and its addenda (docs/SPEC_FORMAT.md).
+            let contract = crate::spec_addenda::contract_bytes(&path, &contents)?;
             included.push(build_row(
-                root, &id, &relative, &contents, &text, as_of, history,
+                root, &id, &relative, &contract, &text, as_of, history,
             ));
+        } else if crate::spec_addenda::is_addendum_path(&path) {
+            // Counted through its spec's digest above, not as its own input.
         } else {
             omitted.push(OmittedInput {
                 path: relative,
@@ -1046,6 +1050,53 @@ mod tests {
         }
         if left.denominator.omitted.len() != 1 {
             return Err("unsupported input was not reported".to_string());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn an_addendum_moves_its_spec_digest_and_is_not_an_omitted_input() -> Result<(), String> {
+        let root = fixture_root()?;
+        fs::write(
+            root.join("docs/specs/RIPR-SPEC-9999-example.md"),
+            "# Example\n\nStatus: proposed\n",
+        )
+        .map_err(|error| error.to_string())?;
+        fs::write(root.join("docs/specs/README.md"), "index").map_err(|error| error.to_string())?;
+        let digest = |root: &Path| -> Result<(String, usize), String> {
+            let report = build_report(
+                root,
+                "2026-08-27",
+                &HistoryInput::default(),
+                &ReceiptInput::default(),
+            )?;
+            let row = report
+                .specs
+                .iter()
+                .find(|row| row.id == "RIPR-SPEC-9999")
+                .ok_or("spec row missing")?;
+            Ok((row.content_digest.clone(), report.denominator.omitted.len()))
+        };
+        let (alone, omitted_alone) = digest(&root)?;
+        let addenda = root.join("docs/specs/RIPR-SPEC-9999.d");
+        fs::create_dir_all(&addenda).map_err(|error| error.to_string())?;
+        fs::write(
+            addenda.join("1-case.md"),
+            "# RIPR-SPEC-9999 addendum: case\n\nfirst\n",
+        )
+        .map_err(|error| error.to_string())?;
+        let (with_addendum, omitted_with) = digest(&root)?;
+        fs::write(
+            addenda.join("1-case.md"),
+            "# RIPR-SPEC-9999 addendum: case\n\nedited\n",
+        )
+        .map_err(|error| error.to_string())?;
+        let (edited, _) = digest(&root)?;
+        if alone == with_addendum || with_addendum == edited {
+            return Err("an addendum change did not move the spec digest".to_string());
+        }
+        if omitted_alone != omitted_with {
+            return Err("an addendum was reported as an omitted input".to_string());
         }
         Ok(())
     }
@@ -2053,25 +2104,9 @@ Status: proposed
         if !text.contains("  workflow_dispatch:") {
             return Err("source-of-truth.yml is missing workflow_dispatch".to_string());
         }
-        // Trigger 3: PR execution only when spec-governance paths change.
-        for event in ["pull_request", "push"] {
-            let paths = workflow_event_paths(&text, event)?;
-            for required in [
-                ".allow/spec-system/**",
-                ".github/workflows/source-of-truth.yml",
-                ".ripr/traceability.toml",
-                ".ripr/traceability.d/**",
-                "docs/specs/**",
-                "docs/status/SUPPORT_TIERS.md",
-                "docs/templates/**",
-            ] {
-                if !paths.iter().any(|path| path == required) {
-                    return Err(format!(
-                        "{event} trigger is missing spec-governance path `{required}`: {paths:?}"
-                    ));
-                }
-            }
-        }
+        // Automatic development subscribers are retired; retain only the
+        // bounded schedule and explicit operator invocation.
+        source_of_truth_event_contract(&text)?;
 
         // The digest job stays advisory: a failed instrument is a failed
         // advisory observation, never a failed required gate.
@@ -2232,53 +2267,27 @@ Status: proposed
         })
     }
 
-    /// Collects the `paths:` entries of one `on:` event block. Deliberate
-    /// line-scanning: check-workflows reads workflows the same way and the
-    /// repo does not take a YAML dependency.
-    fn workflow_event_paths(text: &str, event: &str) -> Result<Vec<String>, String> {
-        let mut paths = Vec::new();
-        let mut in_event = false;
-        let mut in_paths = false;
-        for line in text.lines() {
-            let indent = line.len() - line.trim_start().len();
-            let trimmed = line.trim();
-            if indent == 0 {
-                if in_event {
-                    break;
-                }
-                if trimmed == "on:" {
-                    continue;
-                }
-            }
-            if indent == 2 {
-                if trimmed == format!("{event}:") {
-                    in_event = true;
-                    continue;
-                }
-                if in_event {
-                    break;
-                }
-            }
-            if !in_event {
-                continue;
-            }
-            if indent == 4 {
-                in_paths = trimmed == "paths:";
-                continue;
-            }
-            if in_paths
-                && indent > 4
-                && let Some(entry) = trimmed.strip_prefix("- ")
-            {
-                paths.push(entry.trim_matches('\'').trim_matches('"').to_string());
-            }
+    fn source_of_truth_event_contract(text: &str) -> Result<(), String> {
+        let events = repo_policy::workflow_lifecycle::event_declarations(text)?;
+        if events.keys().map(String::as_str).collect::<Vec<_>>()
+            != ["schedule", "workflow_dispatch"]
+        {
+            return Err(
+                "source-of-truth.yml must retain only schedule and workflow_dispatch".into(),
+            );
         }
-        if !in_event && paths.is_empty() {
-            return Err(format!(
-                "source-of-truth.yml has no `{event}` trigger block"
-            ));
+        Ok(())
+    }
+
+    #[test]
+    fn source_of_truth_rejects_retired_subscribers() -> Result<(), String> {
+        let source = "on:\n  schedule:\n    - cron: '37 6 * * 1'\n  workflow_dispatch:\n";
+        source_of_truth_event_contract(source)?;
+        for event in ["pull_request", "push"] {
+            let changed = format!("{source}  {event}:\n    paths: ['docs/specs/**']\n");
+            assert!(source_of_truth_event_contract(&changed).is_err(), "{event}");
         }
-        Ok(paths)
+        Ok(())
     }
 
     /// Returns the body of one top-level job block (two-space indented key).

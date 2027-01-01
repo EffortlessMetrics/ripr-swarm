@@ -19,7 +19,10 @@
 //! - the `lang-*` Cargo features, the registry's `required_feature` values and
 //!   the adapter directories under `analysis/language/` name the same
 //!   producer set, so a new adapter or feature cannot land without a
-//!   registered language (and so a cell);
+//!   registered language (and so a cell). One named exception (#6352): the
+//!   `lang-go` feature together with the `go/` directory is accepted while no
+//!   registry language claims either; the gate compares those names only and
+//!   does not inspect whether the parser is dormant;
 //! - every cell `proof_refs` entry resolves to a spec file;
 //! - adapter_compiled matches the selected Cargo language features, including
 //!   minimal and individual language builds (JavaScript shares TypeScript).
@@ -56,7 +59,8 @@ pub(super) struct Inventory {
     pub(super) enum_languages: BTreeSet<String>,
     /// `lang-*` feature names declared in `crates/ripr/Cargo.toml`.
     pub(super) lang_features: BTreeSet<String>,
-    /// Adapter directory names under `analysis/language/`.
+    /// Adapter directory names under `analysis/language/`, excluding
+    /// directories that hold only a module's out-of-line `tests.rs`.
     pub(super) adapter_dirs: BTreeSet<String>,
     /// `RIPR-SPEC-NNNN` ids that have a spec file.
     pub(super) spec_ids: BTreeSet<String>,
@@ -95,6 +99,7 @@ pub(crate) fn check_capability_producers(args: &[String]) -> Result<(), String> 
         intro: format!("{source_note}. Registry digest: `{digest}`. Expected compiled language features: `{enabled:?}`."),
         items: vec![
             "Enforced: LanguageId variants vs registry languages; cells per language; lang-* features vs required_feature vs adapter directories; proof_refs resolve to spec files; adapter_compiled matches selected Cargo language features.".to_string(),
+            "Exception (#6352): `lang-go` plus `analysis/language/go/` is accepted with no registered language. A lone half, or a registration naming either, fails. Dormancy of that parser is not checked here.".to_string(),
             "Not enforced here: cell states and tiers (in-crate tests), docs text (check-support-tiers and the drift test), framework-level producers (per-language disposition tests), metrics/capabilities.toml. Only the selected build is checked; other feature combinations require separate invocations.".to_string(),
             "The suggested rerun rebuilds the selected feature configuration. To replay offline input, also pass --registry-json with the original saved file; a rebuild does not reproduce saved bytes.".to_string(),
         ],
@@ -211,7 +216,8 @@ fn read_inventory(root: &Path) -> Result<Inventory, String> {
         .map_err(|err| format!("failed to read {ADAPTER_ROOT}: {err}"))?;
     for entry in entries {
         let entry = entry.map_err(|err| format!("failed to read {ADAPTER_ROOT} entry: {err}"))?;
-        if entry.path().is_dir() {
+        let path = entry.path();
+        if path.is_dir() && !is_owner_test_dir(&path)? {
             adapter_dirs.insert(entry.file_name().to_string_lossy().into_owned());
         }
     }
@@ -233,6 +239,20 @@ fn read_inventory(root: &Path) -> Result<Inventory, String> {
         adapter_dirs,
         spec_ids,
     })
+}
+
+/// A directory holding only `tests.rs` is a module's out-of-line test file
+/// (`<module>.rs` + `<module>/tests.rs`, #15193), not an adapter.
+fn is_owner_test_dir(dir: &Path) -> Result<bool, String> {
+    let entries =
+        std::fs::read_dir(dir).map_err(|err| format!("failed to read {}: {err}", dir.display()))?;
+    let mut names = Vec::new();
+    for entry in entries {
+        let entry =
+            entry.map_err(|err| format!("failed to read {} entry: {err}", dir.display()))?;
+        names.push(entry.file_name());
+    }
+    Ok(names.len() == 1 && names[0] == "tests.rs" && dir.join("tests.rs").is_file())
 }
 
 /// `RIPR-SPEC-0026-language-adapter-contract.md` -> `RIPR-SPEC-0026`.
@@ -385,26 +405,34 @@ pub(super) fn capability_violations(registry: &Value, inventory: &Inventory) -> 
         }
     }
 
-    let required_features: BTreeSet<String> = registered.values().cloned().collect();
-    for feature in inventory.lang_features.difference(&required_features) {
+    let mut expected_features: BTreeSet<String> = registered.values().cloned().collect();
+    // #6352 reserves exactly this feature-directory pair for parsing only.
+    // A lone half still fails the normal inventory checks below.
+    if inventory.lang_features.contains("lang-go") && inventory.adapter_dirs.contains("go") {
+        if registered.contains_key("go") || expected_features.contains("lang-go") {
+            violations.push("the dormant Go parser must have no capability registration".into());
+        }
+        expected_features.insert("lang-go".into());
+    }
+    for feature in inventory.lang_features.difference(&expected_features) {
         violations.push(format!(
             "Cargo feature `{feature}` ({RIPR_CARGO_TOML}) is not the `required_feature` of any registered language"
         ));
     }
-    for feature in required_features.difference(&inventory.lang_features) {
+    for feature in expected_features.difference(&inventory.lang_features) {
         violations.push(format!(
             "registry `required_feature` `{feature}` is not a Cargo feature in {RIPR_CARGO_TOML}"
         ));
     }
     for dir in &inventory.adapter_dirs {
         let feature = format!("lang-{dir}");
-        if !required_features.contains(&feature) {
+        if !expected_features.contains(&feature) {
             violations.push(format!(
                 "adapter directory `{ADAPTER_ROOT}/{dir}` has no registered language with `required_feature` `{feature}`"
             ));
         }
     }
-    for feature in &required_features {
+    for feature in &expected_features {
         let dir = feature.strip_prefix("lang-").unwrap_or(feature);
         if !inventory.adapter_dirs.contains(dir) {
             violations.push(format!(

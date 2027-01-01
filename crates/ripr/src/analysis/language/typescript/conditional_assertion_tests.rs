@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::typescript"))]
 //! Assertions under constant-falsy branches are withheld at collection, and
 //! assertions under unevaluated conditions keep their credit with an additive
 //! disclosure (#8714).
@@ -861,6 +862,7 @@ fn ts_credit_gap_that_cannot_be_attributed_keeps_the_whole_file() -> Result<(), 
             line: 2,
             condition: "ok".to_string(),
             enclosing_call_lines: vec![1],
+            withheld: false,
         }],
         ..gap.clone()
     };

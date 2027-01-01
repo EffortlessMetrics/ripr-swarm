@@ -36,7 +36,7 @@
         "intent": "Add one focused discriminator test.",
         "near_test": "below_threshold_has_no_discount",
         "recommended_file": "tests/pricing.rs",
-        "recommended_name": "discounted_total_boundary_discriminator"
+        "recommended_name": "discounted_total_boundary_test"
       }
     }
   ],

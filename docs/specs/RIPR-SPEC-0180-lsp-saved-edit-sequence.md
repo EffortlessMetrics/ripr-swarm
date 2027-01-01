@@ -114,7 +114,7 @@ story without matching complete-scope semantic output.
 
 ## Test Mapping
 
-- `crates/ripr/src/lsp/saved_edit_sequence.rs`: cheat-oracle unit tests and
+- `crates/ripr/src/lsp/saved_edit_sequence/tests.rs`: cheat-oracle unit tests and
   `saved_edit_sequence_fixture_harness`.
 - `xtask/src/reports/lsp_performance.rs`: identity overlay, proposed-envelope
   rejection, and markdown honesty.

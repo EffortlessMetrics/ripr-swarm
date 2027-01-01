@@ -33,6 +33,22 @@ client version ignores workspace results for buffers using document pull and
 does not refresh those buffers in response to `workspace/diagnostic/refresh`.
 [Neovim's upstream fix](https://github.com/neovim/neovim/commit/653f2092ce5545da3a10743e95aae435d0e0c182)
 addresses this behavior; it was absent from the tested release runtime.
+
+In one further check on 2026-10-31 (Linux, Neovim v0.12.6, the everyday
+snippet in [other-editors-lsp.md](other-editors-lsp.md#neovim), `ripr.refresh`
+through `exec_cmd`), the refreshed finding also did not appear within 60
+seconds; after analysis had finished, one manual `textDocument/diagnostic`
+request made the `weakly_exposed` finding available. Its transcript was not
+retained.
+
+**Server-side change (#1630).** Those runs were against a server that advertised
+`workspaceDiagnostics: true` to every pull client, which is what sends this
+client down its workspace-only refresh path. ripr now offers generic pull
+clients document pull only, so `workspace/diagnostic/refresh` makes Neovim
+re-pull each open buffer. Neovim now shows diagnostics for open buffers
+only, not for changed files that are not open. A rerun of this recipe in a Neovim binary is still
+needed before the limit is retired.
+
 The rehearsal supplied `baseRef = "main"`, `checkMode = "draft"` and
 `seamDiagnostics = true` through standard `workspace/configuration`; it did not
 qualify the configuration defaults below.
@@ -143,10 +159,11 @@ is a client presentation limit, not missing server evidence.
 
 Compare every executable command with
 `server_capabilities.executeCommandProvider.commands`. Zero unknown command IDs may be
-offered. Current RIPR lenses offer `ripr.refresh` and label the action "Refresh
-saved-workspace analysis" before the cached advisory. Invoke the real built-in lens action
-and record the resulting server request and response. This refresh does not execute tests
-or repair code.
+offered. For a finding with related tests, a client that advertises `window/showDocument` gets a
+lens that runs `ripr.showRelatedTest` (its title ends `open <test>`). A client without it
+gets `ripr.refresh` (the title ends `refresh saved workspace`). Invoke the real built-in
+lens action and record the resulting server request and response. Neither command executes
+tests or repairs code.
 
 The earlier measured rehearsal used informational lenses with an empty command ID and did
 not exercise clicking them; it does not establish the current executable lens journey. VS

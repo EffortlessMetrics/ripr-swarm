@@ -1,0 +1,9 @@
+diff --git a/deadctor/limit.py b/deadctor/limit.py
+--- a/deadctor/limit.py
++++ b/deadctor/limit.py
+@@ -2,4 +2,4 @@ class Limit:
+     def __init__(self, size=3):
+         self.size = size
+-        if self.size <= 0:
++        if self.size < 0:
+             raise ValueError("size must be positive")

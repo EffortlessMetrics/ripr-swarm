@@ -14,7 +14,11 @@
   "observed_classifications": [
     "propagation_unknown"
   ],
+  "stop_reasons": [
+    "propagation_evidence_unknown"
+  ],
   "outcome": "abstained",
+  "abstention_expected": true,
   "contradictions": [],
   "findings_scored": 1,
   "findings_contradicted": 0,

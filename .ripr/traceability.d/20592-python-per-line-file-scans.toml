@@ -1,0 +1,9 @@
+# Per-line readings that reuse per-file work (#20592).
+[[extend]]
+id = "RIPR-SPEC-0238"
+tests = [
+  "crates/ripr/src/analysis/language/python/owner_reentry_tests.rs::every_owner_of_one_file_shares_one_blanking_pass",
+  "crates/ripr/src/analysis/language/python/owner_reentry_tests.rs::a_different_source_is_never_answered_from_the_previous_one",
+  "crates/ripr/src/analysis/language/python/owner_reentry_tests.rs::a_line_that_spells_no_name_is_skipped_and_a_lambda_line_is_still_read",
+  "crates/ripr/src/analysis/language/python/later_raise/tests.rs::a_function_deep_in_a_long_file_reads_as_it_does_alone",
+]

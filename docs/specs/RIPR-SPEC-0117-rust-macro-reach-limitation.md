@@ -55,6 +55,15 @@ no_static_path + static_limit_kind: rust_macro_reach_unresolved
 When the only witness is an opaque property macro (`proptest!`, `quickcheck!`)
 that lexically mentions the owner, the class is `static_unknown` with the same
 `static_limit_kind` (#11544): unresolved macro reach is not ruled-out reach.
+A `macro_rules!` of the same file that hands its input to `proptest!` or
+`quickcheck!`, such as indexmap's `quickcheck_limit!`, is read the same way
+(#21352). The definition in scope at the invocation decides, by the arm the
+input matches; when more than one may match, each must hand the input on. An
+arm hands it on when every fragment it matches (`$n:ident` as much as
+`$($c:tt)*`) is used inside the property macro, and that macro is under no
+`cfg`, in no attribute and in no other macro's input, such as `stringify!`. An
+invocation that a `cfg` may remove from the test build is not read this way. It
+names the limit only; no test and no credit comes from it.
 
 ## Behavior
 
@@ -171,29 +180,64 @@ owner; the separate mixed weak-direct rule below can still name an independent
 unresolved macro path. The subprocess-binary and property-macro limits stay
 `no_static_path`-only.
 
+#### Which proximity-test macros leave reach undecided (#20861)
+
+Reach for an owner that only proximity tests relate to is `no` only when no
+proximity test invokes a macro that might expand to a call of the owner. The
+assertion, formatting and panic macros already listed are read as calling
+nothing. So are the compiler built-ins that expand to a literal (`cfg!`,
+`line!`, `column!`, `file!`, `module_path!`, `option_env!`,
+`include_bytes!`), but only as a bare name the workspace does not rebind. A
+user `macro_rules! cfg` may build the owner's call with `paste!`, and a
+path-qualified call (`my::cfg!`) may name a user macro; either keeps reach
+`weak`. The name and path come from rust-analyzer's lexer, not from the bytes
+before the `!`: `écfg!` and `a·cfg!` are other identifiers, `r#cfg!` is a raw
+name that matches no listed built-in, and a comment or an invisible mark after
+`::` still leaves the call path-qualified. Each keeps reach `weak` (#20997
+review). The other readers of test-body macros keep the shorter list, so they
+still treat the seven built-ins as unread.
+
+Known limit: the older names (`dbg!`, `env!`, `matches!` and the rest) are
+still read without the rebinding check. The shared rebinding scan counts
+`use alloc::{format, ..}` as a binding. Applying it to the older names moved
+six `no_std` bytesize verdict-corpus rows from `no_static_path` to
+`weakly_exposed`, with no user macro involved.
+
+A macro whose whole definition ripr can read also leaves reach at `no` when
+nothing in it can hide a call (#17339, #21279). The definition may be in the
+test's own file, or be the workspace's own macro in scope there through
+`#[macro_use]`, an earlier definition in a parent module, or a crate-path
+import. Its body may use only macros read as calling nothing and other macros
+closed in the same way. A macro that builds names, emits an attribute, takes a
+macro name as input, has two definitions, or is reached through a path keeps
+reach `weak`. A `#[cfg(..)]` definition in another file may be compiled out, so
+it counts only when no file from the test up to the crate root imports that
+name or a glob from another crate; `core`, `alloc` and `std` globs bring no
+user macro. A body that names the owner is a macro witness, as before.
+
 #### `infection_unknown` with an owner-named test (#11481)
 
 The same trigger also admits an `infection_unknown` finding with `weak` reach
 whose related tests are all proximity-only or `owner_named_test` (a test
-related only by naming the owner; it never has to call it). Only the
-`infection_unknown` class admits `owner_named_test`: a `weakly_exposed`
-finding related solely by `owner_named_test`, and any set that also holds a
-non-proximity relation (`import_path_affinity`, `fixture_owner_affinity`, a
-direct or helper owner call), stays unlimited. The `weakly_exposed` asymmetry is
-a decided, fail-closed boundary (#11481 follow-up), not a pending extension.
-Whether an owner-named test runs the owner is equally unknown for both classes.
-The difference is the claim at stake: `infection_unknown` makes no assertion
-claim, while `weakly_exposed` exists only because a related test carries a
-credited weak assertion and publishes a gap for it. The witness is repo-wide
-and not tied to that test, so limiting the finding would withdraw that gap and
-its next step on name evidence alone, a change to actionable output that no
-corpus case justifies. Soundness of the extension is therefore not established
-and the finding is left unchanged; a corpus case showing a mislabeled gap would
-reopen it. The pinned pair
-`a_weakly_exposed_owner_named_weak_assertion_keeps_its_gap_while_proximity_is_limited`
-shows the owner-named shape unlimited and the proximity-only twin limited. The
-witness walk is name-only, so a same-named function in another module can name
-the limit; the finding stays advisory.
+related only by naming the owner; it never has to call it). Any set that also
+holds a non-proximity relation (`import_path_affinity`,
+`fixture_owner_affinity`, a direct or helper owner call) stays unlimited.
+
+A `weakly_exposed` finding with an owner-named test is admitted too, but only a
+test that does not name the owner can be its witness. While only owner-named
+tests reach the owner, the gap is about their weak assertions and stays
+(`a_weakly_exposed_owner_named_weak_assertion_keeps_its_gap_while_proximity_is_limited`).
+Once another test reaches it, that test may already check the change, so the
+finding names the limit instead of a gap, whichever test sorts first
+(`the_reading_does_not_depend_on_which_reaching_test_sorts_first`). Often the
+owner-named test only shares a word with the owner (`read`, `walk`) and never
+runs it. Without a witness the finding is unchanged. A `reachable_unrevealed`
+finding with an owner-named test stays unlimited.
+
+This revises the earlier #11481 decision to admit no `weakly_exposed`
+owner-named test: ripr's own code supplied the mislabeled gaps that decision
+asked for (#14116). The witness walk is name-only, so a same-named function in
+another module can name the limit; the finding stays advisory.
 
 ### Weak direct test beside a macro witness (#7542)
 
@@ -277,6 +321,121 @@ otherwise indexes nothing for it:
   invocation as ambiguous), and the expansion carries no `cfg` other than
   `cfg(test)` and no `cfg_attr`.
 
+An indexed generated test borrows the name scopes of its invocation site
+unless it can rebind a name there. Besides a `use` or item in the expanded
+body, any attribute on the generated `fn` other than a built-in test harness
+or a body-preserving built-in (`ignore`, `should_panic`, `cfg`, lint levels,
+`doc`, `inline`, `track_caller`, `must_use`, `deprecated`, `rustfmt::skip`,
+rstest `case`, `serial`) may be an attribute macro that rewrites the body, so
+such a test borrows no invocation scopes (#12857). Only the attribute's path
+is read for this, so a `#[doc = "..."]` string with an unmatched `(` keeps
+the credit, while an attribute whose path cannot be read withholds it.
+
+An explicit import at the invocation site that binds the name of an exempt
+std expression macro (`use other::assert_eq;`) also withholds the scopes
+(#12852), except an import of std's own item: a `std::` path that ends in
+the bound name (`use std::panic;`, `use std::fmt::write;`). That exception
+holds only while `std` names the real crate, so a `no_std` attribute, a local
+module, rename, `extern crate .. as` or `use` leaf binding `std`, or a macro
+token `std` anywhere but as a path root (a macro argument can become a
+binding), anywhere in the file, or a glob import in the importing scope, keeps
+the refusal (#12876). `core` and `alloc` paths stay refused, because a Cargo
+dependency renamed to either can stand in for that path unseen, and a
+crate-root rebinding in another file is not seen.
+
+A call through a renaming import is the call of the imported function only
+when the alias names one item and its path settles on one indexed function
+(#14558). `use crate::pricing::owner as dt;` in the test or in the module
+(or file root) that directly holds the test, with a single binding of `dt`
+there and no local binding, item, block-scoped item or `cfg`-gated import of
+it anywhere in the test, makes each bare `dt(..)` read as
+`crate::pricing::owner(..)` when the index is built, provided call identity
+settles that spelled path on one function: the path names the module that
+declares a function of that name, from that function's own crate, through
+`crate::`, `self::`, `super::`, the package's own crate name, inline modules
+or file modules, no same-named definition ripr could not place competes
+for it, and every same-named free function of the package sits in that same
+crate target (a `main.rs` twin of a library function keeps the earlier
+reading). The call then observes the same input and oracle as the spelled
+path. A path that settles on nothing keeps the earlier reading, where a
+renaming import never becomes the owner: a re-export module (by glob or by
+name), a dependency's function, a module ripr does not index, and a flat bin
+root's sibling file, which call identity does not place. An unsettled
+spelled path is credited by name; the alias does not borrow that reading.
+Examples: `crate::pricing::owner as dt` credits a changed `pricing::owner`;
+`crate::other::owner as dt` does not, nor does a sibling inline module's
+same-named function, `crate::facade::owner as dt` through `pub use`, or
+`extdep::owner as dt`; `let dt = |x| ..;` in the test, or a second import of
+`dt`, keeps the earlier reading. A test is rewritten whole or not at all:
+when any alias it calls does not settle, every call in it keeps its
+spelling. Only a bare `dt(..)` is rewritten, never `x.dt(..)`, `m::dt(..)`,
+`dt!(..)` or a declaration `fn dt`, and a path whose first segment (other
+than `crate`, `self` or `super`) a local item, import or binding inside the
+test could capture is refused, because the rewritten path would resolve
+there differently from the import. Known limits: an alias imported at the
+file root and called from an inline test module is not read; an item or
+binding of the alias name that only a macro expansion introduces is not
+seen; evidence text quotes the rewritten call
+(`assert_eq!(crate::pricing::owner(100), 90)`) where the source spells
+`dt(100)`.
+
+A call `Alias::owner(..)` through a renaming import of the owner's type (#19634)
+is read the same way, positively and only for a plain `pub` inherent
+associated function that takes no `self`, in an `impl` that names its type
+without a path: `use demo::C as D;` in the test or in the module (or
+file root) that directly holds it makes `D::check(10)` the call of the
+spelled path `demo::C::check(10)`, credited when that spelling is, so
+it keeps the credit when the test file also declares a same-named `fn check`
+(a free function, a method of an unrelated type, or its own `impl C`). The
+path's last segment must be the owner's impl type and the rest must settle on
+the owner's module from the owner's crate, through the package's own crate
+name (or `crate::` from a unit test of the same crate target). Every call of
+the owner's name in the test must be such an alias call, so an assertion
+cannot pin a bare, method or other-path call that an alias call would lend
+reach to. The alias reads nothing when it is bound twice, or by a local item,
+module, `let`, generic parameter or block-scoped item; when the import sits in
+a nested block, a nested function, a macro argument or another function, has
+any attribute, or is a glob, `self` rename, `::`-led or alias-of-alias path;
+when a glob import, `mod`, item or import of the path's first segment is in
+scope; when a same-named twin impl of the type sits in the same module; when
+the type is reached through a `type` alias or a re-export the spelled path
+does not settle; or when the test file defines a macro, invokes an
+item-position macro or `include!`, or remaps a module with `#[path]`. A
+macro's expansion may rebind the alias unseen, so the test is read only when
+every macro call in it, parsed from its syntax tree (spacing or a comment
+before `!` included), is a bare single-segment call of an allow-list of std
+macros that declare nothing into the caller's scope (`assert`, `assert_eq`,
+`assert_ne`, the `debug_assert` family, `dbg`, `print`/`println`,
+`eprint`/`eprintln`, `format`, `matches`, `panic`, `todo`, `unimplemented`,
+`unreachable`, `vec`, `write`, `writeln`), its tokens hold no `use` or item
+keyword and no nested call of another macro, the body defines no macro (a
+doc example may), every attribute inside the test body is a lint level (attributes on the test function itself, such as
+`#[test]`, are not read), and no allow-listed name may be rebound where the
+test calls it: a macro definition or an import of that name, a macro called in item
+position (it may expand to such a definition), an attributed
+`extern crate`, or a glob import from a crate other than `std`, `core`,
+`alloc`, the crate itself or the alias's crate, in the test file or a
+non-integration-test file of the owner's or the test's package, withholds the
+credit. A private or restricted owner (invisible at the call, where a trait's
+same-named function in scope wins), an `impl crate::model::C` (whose block's
+module is not its type's), and an owner whose `fn`, `impl`, enclosing inline
+module or file carries a `cfg` or `cfg_attr` (outer or inner, such as
+`impl C { #![cfg(..)] .. }`; a raw `#[r#cfg(..)]` anywhere in the owner's
+package withholds too), or whose `impl` is not a
+module-level item (in a function body or a `const _` block), also read
+nothing: a build may compile that impl out, and a trait's same-named function
+then runs. The whole module chain from the owner's file up to its package's
+`src/lib.rs` is read: every `mod x;` declaration and enclosing inline module
+on the way must be the only module of its name in its parent and carry no
+`cfg`/`cfg_attr`, no file on the way may carry an inner `cfg`/`cfg_attr`, and
+a chain that cannot be followed uniquely (two `mod api` alternatives under
+opposite `cfg`s, a `#[path]` remap, a custom `[lib]` root or a binary module)
+withholds the credit. A trait
+impl or trait default owner, a method called with method syntax, a
+method taking `self`, a test that holds a nested function (an assertion in
+one is not credited by a direct call, so settling the call would only lower
+the reading) and a turbofish call keep the earlier reading.
+
 A generator that is a table, itoa's `test! { name(value, expected) ... }`
 (#6925), is the one repetition shape: the whole matcher is
 `$( row ) sep? *` (or `+`), where a row is `$name:ident`, `literal`, `tt`
@@ -285,7 +444,10 @@ comma-separated metavariables (an `expr` outside a group needs a `,`, `;` or
 `=>` after it, as rustc requires, or the row separator); the transcriber is exactly one
 separator-free `$( body )*` over those variables. The invocation must split
 into rows with nothing left over, and every fragment must fit as for a plain
-arm. Each row becomes one expansion of the body, so a table of ten rows
+arm. The repetition may be followed by one optional trailing separator,
+`$(,)?` or `$(;)?` (#20304): the invocation may then end in that one token.
+A token more than that, a different token, or another ending such as `$(,)*`
+index nothing. Each row becomes one expansion of the body, so a table of ten rows
 indexes ten tests, up to 512 rows and 128 KiB of expansion text per
 invocation; a larger table indexes nothing. A token tree keeps `=>` as two
 puncts, so it matches only an `=` immediately followed by `>` and not the tail
@@ -293,13 +455,49 @@ of a longer punct (`==>`, `..=>`), while a punct directly followed by another
 is never bound as one `tt` row element, and a literal `:` is never matched against half of a `::`, in the matcher or in
 the invocation (`::` is one token to rustc, so `:` and `: :` do not match it,
 and a matcher `::` is refused whole). An arrow-row table is indexed only when each substituted row (written in the transcriber or supplied by a bound `tt`) parses as exactly one top-level `#[test] fn`: no other attribute, generics, `where` clause, return type or parameters, and no sibling item such as a macro invocation beside it, and a body whose statements are all unqualified `assert!`, `assert_eq!`, `assert_ne!` or their `debug_` forms, with no macro call nested in an argument. A row that declares a `mod`, `use`, `let`, `static`, `const`, item keyword, `for`, `match`, a closure `|` or a second `fn` is refused too, because the registered test keeps
-no lexical scope and could call a different function of the same name (#9967). Full macro name resolution is not modeled. The existing context-ambiguity, generated-test refusal and macro-binding checks detect recognized rebinding of an admitted assertion name and withhold oracle credit; they do not establish complete macro resolution or remove the remaining legacy generated-test scope limits tracked in #9967. Any other
+no lexical scope and could call a different function of the same name (#9967). That scan skips the content of string, raw string, byte string and C string literals, which is data: `"ABCD!"` invokes no macro and `"let it"` binds nothing, so a row that passes such a string is still indexed, while a macro call, scope word or `|` beside the string is still refused (#18979). Full macro name resolution is not modeled. The existing context-ambiguity, generated-test refusal and macro-binding checks detect recognized rebinding of an admitted assertion name and withhold oracle credit; they do not establish complete macro resolution or remove the remaining legacy generated-test scope limits tracked in #9967. Any other
 row layout (`=>` as the repetition separator, nested repetition, a trailing
-separator, a leftover token, a group of the wrong arity) indexes nothing. A
-matcher that ends in a literal `,`, or an invocation that ends in one the
-matcher does not take, indexes nothing for
-that arm, because rustc would match a different arm. A row group is the same:
+separator the matcher does not take, a leftover token, a group of the wrong arity) indexes nothing. An
+invocation that ends in a `,` the matcher does not take, or lacks the one the
+matcher requires, indexes nothing, because rustc would match a different arm. A
+row group may not end in one:
 `edge(10,)` does not fit `($v:expr)`.
+
+A plain arm may put one literal label before a variable (#21249): axum's
+`test!(root, uri = "/", expected = Some(""),)` fits `($name:ident, uri =
+$uri:literal, expected = $expected:expr,)`. A label is one identifier followed
+by `=` or `:`. An argument with another label, or with none, does not fit the
+arm, and a comment beside the label or a joined sign (`==`, `=>`, `::`) indexes
+nothing. A comma that ends the matcher must then end the invocation, one the
+matcher does not end with must not, and `$(,)?` or `$(,)*` takes either.
+
+A generated body may hold a closure whose parameter it only calls methods on
+(#21380): `.map(|uri| uri.to_string())` hides no call. Any other name bound
+outside a `let` keeps the test from borrowing the names in scope at the
+invocation, so its calls relate by name alone, as before. A test whose every
+mention of the function is such a local (`for gate in ..`) does not call it, as
+in a hand-written test.
+
+A one-row matcher is the table row without the repetition (#18064), heck's
+`($t:ident : $s1:expr => $s2:expr)` invoked as `t!(test1: "CamelCase" =>
+"camel-case");`: `$name:fragment` variables with exactly one literal `,`, `;`,
+`:` or `=>` between each pair and at least one that is not a comma (a
+comma-only matcher is the plain arm above). It is read with the table row's
+rules, an `expr` directly followed by `:` is refused, and its last `expr` takes
+the rest of the invocation, which must be exactly that one row with no
+top-level `;` or `,` left in it. Its transcriber is the
+plain body, substituted once, and it keeps the arrow-row refusals: the
+expansion must be exactly one assertion-only `#[test] fn` that declares no
+scope word. A leading, trailing or doubled separator, a group, any other
+literal token, or an invocation that does not split exactly indexes nothing
+for the whole generator rather than trying a later arm.
+
+Every generated test is also refused when a non-test `fn` of the file (other
+than a file-root item) could shadow a name its expansion calls (#9967). An
+`impl` or `trait` member shadows only a path call of its name
+(`Probe::gate(..)`), because a bare-name call never resolves to one, and a
+method-call name (`$s1.shout()`) is not a call of a free `fn` at all
+(#18064).
 
 Each metavariable is replaced by its argument's source text and `$crate` by
 `crate`; an `expr` or `literal` argument of more than one element (`-1`) is
@@ -334,8 +532,9 @@ second definition of the same name anywhere in the file makes the name
 ambiguous and indexes nothing. A definition containing a token that spans
 lines (a multi-line string literal) is left out, a file that does not parse
 cleanly resolves nothing, and only a file that spells `name!` for a macro whose
-definition mentions `test` is resolved at all. `build.rs`, `main.rs` and
-`lib.rs` are crate roots. Parents are followed up to four modules, and
+definition mentions `test` is resolved at all. `build.rs`, `main.rs`,
+`lib.rs` and a file directly in `src/bin/` (including `src/bin/build.rs`, a
+binary under an explicit `[[bin]]` name rather than a build script) are crate roots (#10298). Parents are followed up to four modules, and
 `#[macro_use]` modules down to about four.
 
 A text precheck may avoid the generator-call parse only when it cannot hide
@@ -352,8 +551,10 @@ and distinguish absent names, incidental hits and real calls on identical inputs
 
 A module resolves only to one file: `name.rs` or `name/mod.rs` under the
 declaring file's anchor (a crate root, `mod.rs`, or a file directly in
-`tests`, `benches` or `examples` has its children beside it; any other file
-has them under `<stem>/`; a file in a root directory is tried under both).
+`tests`, `benches`, `examples` or `src/bin` has its children beside it; any other file
+has them under `<stem>/`; a file in a root directory is tried under both
+when some module declares it, and only beside itself when it is its own crate
+root).
 Nothing is resolved, and the invocation indexes nothing, when the
 declaration has a `#[path]` or any attribute other than `macro_use`,
 `cfg(test)`, `allow`, `warn`, `deny` or `doc`; when zero or several files
@@ -368,8 +569,12 @@ A third route names the generator by path (#10298). The file spells an
 attribute-free `use crate::name;` (or a group `use crate::{a, b};` of plain
 names, each resolved on its own) at the top level, and in the file's crate
 (the crate root its `mod` declarations lead up to: `lib.rs`, `main.rs`,
-`build.rs`, or a file directly in `tests`, `benches` or `examples` that no
-other module declares) exactly one macro of that name exists and it carries a
+`build.rs`, a file directly in `tests`, `benches`, `examples` or `src/bin`,
+or a target its package manifest names with `path`, that no other file declares, plainly or with an attribute, and that no
+`#[path]` value elsewhere names once its escapes are decoded (its last
+component after `/` or `\`, compared without ASCII case); a value that
+does not decode, or a macro fragment in its place, may name any file. Two
+declarers or a `#[path]` one, under any module name, leave the crate unknown) exactly one macro of that name exists and it carries a
 plain `#[macro_export]` (only `doc`, `allow`, `warn` or `deny` besides it).
 ripr hoists that definition like the others and blanks the `use` so the
 expander does not read the import as a second source of the name. In a group
@@ -579,6 +784,55 @@ and custom inequality refusals, and native original/wrong-owner, zero-cases,
 diagnostic-return and weak-check controls. Native runtime truth stays separate
 from static exposure.
 
+### Repository provider-failure evidence (#10864)
+
+A supported property invocation whose existing offline provider verification
+failed carries that source-bound failure into both full and compact repository
+seam evidence. The shared property-mention selector uses the same retained
+package authority and failure preference as the finding pipeline. It creates
+no new resolver or provider admission.
+
+When no independent owner path is established, the repository reach is opaque
+with `rust_macro_reach_unresolved`; activation, propagation, observation and
+discrimination remain unknown. No related test, observed value, missing
+boundary discriminator or proposed new test target may be borrowed from the
+unverified invocation or nearby tests. An established ordinary owner path keeps
+its existing evidence independently of the failed property registration.
+
+The full evidence record retains the sanitized operational diagnosis and exact
+recovery guidance produced by the existing provider-diagnostic owner. Its
+canonical item is a static limitation, rather than advice to add a missing
+test. The compact summary carries matching class/limitation aggregates; it does
+not expose per-seam diagnosis text. A metadata capture failure recommends
+repairing temporary-directory access, while an unsuccessful metadata exit keeps
+the same-root offline/locked inspection command. Neither guesses a package
+name from exit 101 or starts an online retry.
+
+Classified cache identity distinguishes these existing typed failure outcomes;
+unchanged source alone cannot retain the previous failure's recovery advice.
+A complete admitted provider identity continues using its existing validation
+digest. Both full and compact semantic cache generations change together.
+
+The classified key and evidence use the same completed verification of each
+eligible provider (Anyhow, serde_json, proptest and Bolero) in one analysis
+pass. A new pass verifies again before a warm lookup. The registry verifier's
+independent Cargo reads and input consistency checks still apply (#16445).
+
+Source-backed controls:
+
+- `registered_proptest_profile/provider_diagnostics.rs::classified_key_and_evidence_share_the_first_provider_outcome`
+  compares a one-shot failure with recovery and both warm results on unchanged input.
+- `facts/proptest/metadata_failure_tests.rs::repository_provider_failure_uses_the_same_source_bound_diagnosis`
+  covers both evidence paths, no borrowed evidence, full-record actionability,
+  changed-source refusal and the independent ordinary owner path.
+- `crates/ripr/src/analysis/seam_cache/tests.rs::property_cache_identity_separates_operational_failure_recovery`
+  distinguishes unsuccessful metadata, capture failure, refused eligibility and
+  verified identity.
+
+Installed healthy/withheld/repeat/restored qualification remains an execution
+requirement on the identified wheel and unchanged fixture/Cargo home/RIPR cache.
+Source tests and cache-key checks do not establish that installed journey.
+
 ### Original empty-string property (#10843)
 
 An additional closed profile reads the unchanged `empty_string` function in
@@ -646,6 +900,29 @@ repair and installed daily-use acceptance remain open under #6643 and its
 supporting issues. The original-workspace native witness and this static
 source-profile acceptance remain separate evidence planes.
 
+### Returned QuickCheck property is not an absent assertion (#6643)
+
+A `#[quickcheck]` or `#[quickcheck_macros::quickcheck]` function whose
+written return type is `bool` or `TestResult` fails through the value it
+returns; the harness checks it. With no assertion macro in its body, its
+related-test row used to read `has no assertion`, and the finding told the
+reader to add an assertion the property already has. Such a row now reads
+`assertion_admission_unproven`. The finding gains an evidence line that starts
+with "QuickCheck property returns its check:", names the property, and says
+ripr does not read its returned check. When every
+oracle-crediting related test is such a property (or a #9981 forwarded
+callback limit), the observe and discriminate summaries use the refused-context
+wording (`rust_assertion_context_unestablished`) instead of the no-assertion
+wording, which also replaces the add-an-assertion next step.
+
+This grants no oracle, strength or class: the returned expression stays
+unread, so the class is decided exactly as before. A property with no return
+value, a plain `#[test]`, and an attribute that merely ends in `quickcheck`
+(`#[my::quickcheck]`) keep their previous reading. A same-named local
+`quickcheck` attribute is not distinguished; that can only withdraw an absence
+claim, never add credit. Reading the returned relation as evidence remains the
+open model/relational acceptance of #6643.
+
 ## Wire Format
 
 | Field | Value when fires | Value when not fires |
@@ -666,7 +943,7 @@ source-profile acceptance remain separate evidence planes.
 
 ## Acceptance Examples
 
-1. **Macro-boundary limitation fires**: an integration test calls `outer()`;
+1. [abstain] **Macro-boundary limitation fires**: an integration test calls `outer()`;
    `outer()` invokes `call_inner!`; same-repo `macro_rules! call_inner` mentions
    changed owner `inner`. Result: `no_static_path` plus
    `static_limit_kind: rust_macro_reach_unresolved`.
@@ -675,26 +952,25 @@ source-profile acceptance remain separate evidence planes.
    `no_static_path`.
 3. **External macro**: `outer()` invokes a macro whose definition is not in the
    indexed repo source. Result: unchanged bare `no_static_path`.
-4. **Lexical transitive path exists**: the RIPR-SPEC-0114 witness fires first.
+4. [abstain] **Lexical transitive path exists**: the RIPR-SPEC-0114 witness fires first.
    Result remains a transitive/public-API limitation, not macro-reach. For
    integration-test witnesses, RIPR-SPEC-0118 refines the kind to
    `rust_integration_public_api_path_unresolved`; non-integration witnesses
    keep `rust_transitive_reach_unresolved`.
-5. **Proximity-only finding** (#7071): the only related test shares the
+5. [abstain] **Proximity-only finding** (#7071): the only related test shares the
    owner's file and calls `outer()`, which invokes `call_inner!`. Result:
    `weakly_exposed` plus `static_limit_kind: rust_macro_reach_unresolved` and a
    next step naming the witnessing test.
-6. **A recognized weak direct oracle also calls the owner** (#7542): same macro shape plus
+6. [abstain] **A recognized weak direct oracle also calls the owner** (#7542): same macro shape plus
    `assert!(inner(2) > 0)`, while the opaque `outer_triples` route asserts
    `outer(4) == 12`. Reach stays `yes` and classification stays `weakly_exposed`,
    but the finding names `rust_macro_reach_unresolved` and `outer_triples`.
    It does not advise writing an assertion before that route is inspected.
-   A direct confirmed discriminator gets no new limit, including when another
-   weak stage leaves its overall class `weakly_exposed`.
+   A direct confirmed discriminator is example 13.
    A direct call with no recognized oracle is outside this mixed gate. An
    unread assertion macro with the owner in its arguments remains governed by
    RIPR-SPEC-0120 (#7089), including when dependent reach exceeds its budget.
-7. **Owner handed to a local macro as an argument** (#6614): `doubled()`
+7. [abstain] **Owner handed to a local macro as an argument** (#6614): `doubled()`
    holds `twice!(inner)` and never calls `inner`; the only same-repo
    `macro_rules! twice` is unique and every source mentioning `macro_rules`
    parses. The chain records a macro-argument hop that forwards no result,
@@ -702,11 +978,8 @@ source-profile acceptance remain separate evidence planes.
    `doubled()` that holds an exact oracle in any operand shape
    (`assert_eq!(doubled(), 14)`, `let d = doubled(); assert_eq!(d, 14)`)
    reads `propagation_unknown` (`helper_result_not_forwarded`), neither
-   credit nor gap. A test whose oracles are all weak on their own terms
-   (`assert!(doubled() > 0)`, under the RIPR-SPEC-0159 weak-oracle rule,
-   #7549) keeps the prior evidence, and no edge forms
-   for an owner named only in a string literal, a caller that binds a local
-   or parameter of the owner's name, or a second invocation site.
+   credit nor gap. Weak-only tests and shapes that form no edge are
+   example 14.
 8. **Same-file test table** (#6925): a file defines `macro_rules! edge_table`
    with `$($name:ident($width:expr, $limit:expr, $want:expr))*` whose
    transcriber emits one `#[test] fn $name` asserting `fits_edge($width,
@@ -744,6 +1017,44 @@ source-profile acceptance remain separate evidence planes.
    invokes `grouped_table! { .. }`. The owner reads `exposed`, as in example 10,
    and the unrelated `NOTE` import stays valid. A renamed, nested or glob group
    member is not followed.
+13. **A direct confirmed discriminator beside the macro shape** (#7542, split
+    from example 6): the same macro shape, with a direct call to the owner
+    that a recognized exact oracle confirms, gets no new limit, including when
+    another weak stage leaves its overall class `weakly_exposed`.
+14. **Weak-only or edgeless macro-argument shapes** (#6614, #7549, split from
+    example 7): a test calling `doubled()` whose oracles are all weak on their
+    own terms (`assert!(doubled() > 0)`, under the RIPR-SPEC-0159 weak-oracle
+    rule) keeps the prior evidence, and no edge forms for an owner named only
+    in a string literal, a caller that binds a local or parameter of the
+    owner's name, or a second invocation site.
+15. **Flat bin module identity** (#19001): with `[[bin]] path =
+    "src/bin/cli.rs"` and `autobins = false`, `mod pricing; mod other;` in
+    `cli.rs` mount `src/bin/pricing.rs` and `src/bin/other.rs` as modules
+    `pricing` and `other` of the `cli` crate. A test in `cli.rs` calling
+    `crate::other::owner(100)` is not a direct owner call of the changed
+    `pricing::owner` and binds no input to it, as in the library crate; the
+    same test calling `crate::pricing::owner(100)` keeps `direct_owner_call`.
+    A file Cargo also roots as a bin target (`autobins` on, or a `[[bin]]`
+    named for it with an inferred path), named by another target, the
+    library or the build script, declared by several roots or remapped with
+    `#[path]` keeps the prior reading, as does any file whose root is not an
+    explicit `[[bin]] path` beside it. A nested module of a
+    mounted file (`src/bin/pricing/sub.rs`) keeps its prior placement, which
+    can only refuse credit.
+
+In examples 9 to 12 the bare owner call inside the generated test resolves
+through the owner's call identity at the invoking file. A `#[path = ".."]` in
+another integration-test file of the package (`tests/modules.rs` mounting
+`other/rows.rs`) does not switch that identity off when every such literal
+stays below its own directory: it only rearranges that test crate, so the
+owner's module path is unchanged (#12771). A `..` segment, an absolute, drive
+or backslash literal, a raw string, a `cfg_attr` carrier, a `#[path]` inside a
+macro body, a file that does not parse, any `#[path]` outside `tests/`, or an
+owner that itself lives under `tests/` keeps it off, and the owner reads
+unresolved rather than credited.
+A `path = ".."` argument of another attribute (`#[utoipa::path(get, path =
+"/pets")]`, `#[template(path = "x.html")]`) is no `#[path]`, whether or not a
+`cfg_attr` introduces that attribute, and moves no module (#23145).
 
 ## Required Evidence
 
@@ -763,72 +1074,79 @@ source-profile acceptance remain separate evidence planes.
 
 ## Test Mapping
 
-- `crates/ripr/src/analysis/probes/diff.rs::source_currentness_tests::macro_rules_definition_lines_seed_one_static_unknown_not_expression_probes`
-- `crates/ripr/src/analysis/probes/diff.rs::source_currentness_tests::removed_macro_rules_lines_do_not_seed_expression_probes`
-- `crates/ripr/src/analysis/probes/diff.rs::source_currentness_tests::same_named_macro_definitions_each_seed_their_own_unknown`
-- `crates/ripr/src/analysis/probes/diff.rs::source_currentness_tests::macro_inside_an_inline_test_module_seeds_no_probe`
-- `crates/ripr/src/analysis/probes/diff.rs::source_currentness_tests::attribute_only_edit_inside_a_macro_seeds_unknown_on_both_sides`
-- `crates/ripr/src/analysis/probes/diff.rs::source_currentness_tests::a_line_mixing_a_macro_definition_and_other_code_keeps_normal_seeding`
-- `crates/ripr/src/analysis/probes/macro_definition.rs::tests::extents_cover_matcher_and_transcriber_lines`
-- `crates/ripr/src/analysis/probes/macro_definition.rs::tests::prose_and_lookalikes_are_not_definitions`
-- `crates/ripr/src/analysis/probes/macro_definition.rs::tests::an_unclosed_definition_runs_to_the_end_of_the_file`
-- `crates/ripr/src/analysis/probes/macro_definition.rs::tests::an_unclosed_definition_with_trailing_non_ascii_does_not_panic`
-- `crates/ripr/src/analysis/probes/macro_definition.rs::tests::paren_and_bracket_delimiters_are_definitions`
-- `crates/ripr/src/analysis/probes/macro_definition.rs::tests::nested_braces_and_repetitions_close_at_the_outer_delimiter`
-- `crates/ripr/src/analysis/probes/macro_definition.rs::tests::a_brace_char_literal_does_not_unbalance_the_extent`
-- `crates/ripr/src/analysis/probes/macro_definition.rs::tests::spacing_around_the_bang_is_accepted`
-- `crates/ripr/src/analysis/probes/macro_definition.rs::tests::two_same_named_definitions_are_both_found`
-- `crates/ripr/src/analysis/probes/macro_definition.rs::tests::raw_identifier_macro_names_are_definitions`
-- `crates/ripr/src/analysis/probes/macro_definition.rs::tests::a_mixed_line_is_owned_by_no_definition`
-- `crates/ripr/src/analysis/classify/transitive_reach.rs::tests::given_entry_path_stops_at_owner_macro_then_macro_witness_is_captured`
-- `crates/ripr/src/analysis/classify/transitive_reach.rs::tests::given_macro_definition_does_not_name_owner_then_macro_witness_is_none`
-- `crates/ripr/src/analysis/classify/transitive_reach.rs::tests::given_test_invokes_owner_macro_directly_then_macro_witness_is_captured`
-- `crates/ripr/src/analysis/classify/transitive_reach.rs::tests::macro_witness_pointer_uses_may_language_and_no_coverage_claim`
-- `crates/ripr/src/analysis/classify/transitive_reach.rs::tests::macro_reach_limitation_detail_names_edges_route_and_non_claim`
-- `crates/ripr/src/output/human.rs::tests::human_output_surfaces_static_limitation_detail`
+- `crates/ripr/tests/flat_bin_module_identity.rs::flat_bin_sibling_module_call_is_not_a_direct_owner_call`
+- `crates/ripr/src/analysis/probes/diff/source_currentness_tests.rs::macro_rules_definition_lines_seed_one_static_unknown_not_expression_probes`
+- `crates/ripr/src/analysis/probes/diff/source_currentness_tests.rs::removed_macro_rules_lines_do_not_seed_expression_probes`
+- `crates/ripr/src/analysis/probes/diff/source_currentness_tests.rs::same_named_macro_definitions_each_seed_their_own_unknown`
+- `crates/ripr/src/analysis/probes/diff/source_currentness_tests.rs::macro_inside_an_inline_test_module_seeds_no_probe`
+- `crates/ripr/src/analysis/probes/diff/source_currentness_tests.rs::attribute_only_edit_inside_a_macro_seeds_unknown_on_both_sides`
+- `crates/ripr/src/analysis/probes/diff/source_currentness_tests.rs::a_line_mixing_a_macro_definition_and_other_code_keeps_normal_seeding`
+- `crates/ripr/src/analysis/probes/macro_definition/tests.rs::extents_cover_matcher_and_transcriber_lines`
+- `crates/ripr/src/analysis/probes/macro_definition/tests.rs::prose_and_lookalikes_are_not_definitions`
+- `crates/ripr/src/analysis/probes/macro_definition/tests.rs::an_unclosed_definition_runs_to_the_end_of_the_file`
+- `crates/ripr/src/analysis/probes/macro_definition/tests.rs::an_unclosed_definition_with_trailing_non_ascii_does_not_panic`
+- `crates/ripr/src/analysis/probes/macro_definition/tests.rs::paren_and_bracket_delimiters_are_definitions`
+- `crates/ripr/src/analysis/probes/macro_definition/tests.rs::nested_braces_and_repetitions_close_at_the_outer_delimiter`
+- `crates/ripr/src/analysis/probes/macro_definition/tests.rs::a_brace_char_literal_does_not_unbalance_the_extent`
+- `crates/ripr/src/analysis/probes/macro_definition/tests.rs::spacing_around_the_bang_is_accepted`
+- `crates/ripr/src/analysis/probes/macro_definition/tests.rs::two_same_named_definitions_are_both_found`
+- `crates/ripr/src/analysis/probes/macro_definition/tests.rs::raw_identifier_macro_names_are_definitions`
+- `crates/ripr/src/analysis/probes/macro_definition/tests.rs::a_mixed_line_is_owned_by_no_definition`
+- `crates/ripr/src/analysis/classify/transitive_reach/tests.rs::given_entry_path_stops_at_owner_macro_then_macro_witness_is_captured`
+- `crates/ripr/src/analysis/classify/transitive_reach/tests.rs::given_macro_definition_does_not_name_owner_then_macro_witness_is_none`
+- `crates/ripr/src/analysis/classify/transitive_reach/tests.rs::given_test_invokes_owner_macro_directly_then_macro_witness_is_captured`
+- `crates/ripr/src/analysis/classify/transitive_reach/tests.rs::macro_witness_pointer_uses_may_language_and_no_coverage_claim`
+- `crates/ripr/src/analysis/classify/transitive_reach/tests.rs::macro_reach_limitation_detail_names_edges_route_and_non_claim`
+- `crates/ripr/src/output/human/tests.rs::human_output_surfaces_static_limitation_detail`
 - `crates/ripr/src/analysis/language/rust/proximity_reach_tests.rs::proximity_only_reach_through_a_macro_names_the_macro_limit`
 - `crates/ripr/src/analysis/language/rust/proximity_reach_tests.rs::a_weak_direct_test_preserves_the_unresolved_macro_witness`
 - `crates/ripr/src/analysis/language/rust/proximity_reach_tests.rs::proximity_only_reach_without_a_witness_keeps_the_gap`
-- `crates/ripr/src/analysis/language/rust/proximity_reach_tests.rs::the_owner_named_admission_is_limited_to_infection_unknown_all_owner_named`
+- `crates/ripr/src/analysis/language/rust/proximity_reach_tests.rs::the_owner_named_admission_needs_every_row_and_excludes_reachable_unrevealed`
 - `crates/ripr/src/analysis/language/rust/proximity_reach_tests.rs::a_weakly_exposed_owner_named_weak_assertion_keeps_its_gap_while_proximity_is_limited`
+- `crates/ripr/src/analysis/language/rust/proximity_reach_tests.rs::an_infection_unknown_private_helper_behind_a_public_entry_names_the_limit`
+- `crates/ripr/src/analysis/language/rust/proximity_reach_tests.rs::a_test_that_only_shares_the_owner_name_does_not_hide_the_test_that_reaches_it`
+- `crates/ripr/src/analysis/language/rust/proximity_reach_tests.rs::a_shared_owner_name_without_any_reaching_test_keeps_its_gap`
+- `crates/ripr/src/analysis/language/rust/proximity_reach_tests.rs::the_reading_does_not_depend_on_which_reaching_test_sorts_first`
 - `crates/ripr/src/analysis/language/rust/proximity_reach_tests.rs::proximity_only_reach_through_a_helper_names_the_transitive_limit`
-- `crates/ripr/src/analysis/syntax/local_test_macros.rs::tests::expands_each_invocation_with_its_arguments_and_lines`
-- `crates/ripr/src/analysis/syntax/local_test_macros.rs::tests::repetition_shadowing_scope_and_order_refuse`
-- `crates/ripr/src/analysis/syntax/local_test_macros.rs::tests::arm_selection_follows_count_and_fragment_shape`
-- `crates/ripr/src/analysis/syntax/local_test_macros.rs::tests::a_table_invocation_expands_one_test_per_row`
-- `crates/ripr/src/analysis/syntax/local_test_macros.rs::tests::separators_groups_and_plus_repetition_expand`
-- `crates/ripr/src/analysis/syntax/local_test_macros.rs::tests::tables_the_expander_cannot_split_exactly_refuse`
-- `crates/ripr/src/analysis/syntax/local_test_macros.rs::tests::a_local_macro_in_a_table_row_or_body_refuses`
-- `crates/ripr/src/analysis/syntax/local_test_macros.rs::tests::a_table_arm_follows_simple_arms_that_do_not_fit`
-- `crates/ripr/src/analysis/syntax/local_test_macros.rs::tests::a_trailing_comma_must_agree_between_matcher_and_invocation`
-- `crates/ripr/src/analysis/syntax/local_test_macros.rs::tests::a_row_group_ending_in_a_comma_does_not_fit_a_group_without_one`
-- `crates/ripr/src/analysis/syntax/local_test_macros.rs::tests::row_and_expansion_size_are_bounded`
+- `crates/ripr/src/analysis/classify/call_identity/tests.rs::attribute_macro_on_a_generated_test_takes_no_invocation_scopes`
+- `crates/ripr/src/analysis/classify/call_identity/tests.rs::std_rooted_import_keeps_invocation_scopes_unless_the_root_is_shadowed`
+- `crates/ripr/src/analysis/syntax/local_test_macros/tests.rs::expands_each_invocation_with_its_arguments_and_lines`
+- `crates/ripr/src/analysis/syntax/local_test_macros/tests.rs::repetition_shadowing_scope_and_order_refuse`
+- `crates/ripr/src/analysis/syntax/local_test_macros/tests.rs::arm_selection_follows_count_and_fragment_shape`
+- `crates/ripr/src/analysis/syntax/local_test_macros/tests.rs::a_table_invocation_expands_one_test_per_row`
+- `crates/ripr/src/analysis/syntax/local_test_macros/tests.rs::separators_groups_and_plus_repetition_expand`
+- `crates/ripr/src/analysis/syntax/local_test_macros/tests.rs::tables_the_expander_cannot_split_exactly_refuse`
+- `crates/ripr/src/analysis/syntax/local_test_macros/tests.rs::a_local_macro_in_a_table_row_or_body_refuses`
+- `crates/ripr/src/analysis/syntax/local_test_macros/tests.rs::a_table_arm_follows_simple_arms_that_do_not_fit`
+- `crates/ripr/src/analysis/syntax/local_test_macros/tests.rs::a_trailing_comma_must_agree_between_matcher_and_invocation`
+- `crates/ripr/src/analysis/syntax/local_test_macros/tests.rs::a_row_group_ending_in_a_comma_does_not_fit_a_group_without_one`
+- `crates/ripr/src/analysis/syntax/local_test_macros/tests.rs::row_and_expansion_size_are_bounded`
 - `crates/ripr/tests/macro_generated_tests.rs::a_table_generated_test_reads_like_the_hand_written_test`
 - `crates/ripr/tests/macro_generated_tests.rs::a_table_the_expander_cannot_split_exactly_adds_no_test`
-- `crates/ripr/src/analysis/syntax/macro_scope.rs::tests::scope_lists_top_level_definitions_and_plain_module_declarations`
-- `crates/ripr/src/analysis/syntax/macro_scope.rs::tests::a_definition_with_a_multiline_token_is_not_flattened`
-- `crates/ripr/src/analysis/syntax/macro_scope.rs::tests::splicing_lands_after_inner_attributes_and_adds_one_line`
-- `crates/ripr/src/analysis/facts/macro_visibility.rs::tests::a_module_file_inherits_through_every_anchor_layout`
-- `crates/ripr/src/analysis/facts/macro_visibility.rs::tests::a_file_with_no_generator_call_resolves_nothing`
-- `crates/ripr/src/analysis/facts/macro_visibility.rs::tests::a_chain_deeper_than_the_limit_is_refused`
+- `crates/ripr/src/analysis/syntax/macro_scope/tests.rs::scope_lists_top_level_definitions_and_plain_module_declarations`
+- `crates/ripr/src/analysis/syntax/macro_scope/tests.rs::a_definition_with_a_multiline_token_is_not_flattened`
+- `crates/ripr/src/analysis/syntax/macro_scope/tests.rs::splicing_lands_after_inner_attributes_and_adds_one_line`
+- `crates/ripr/src/analysis/facts/macro_visibility/tests.rs::a_module_file_inherits_through_every_anchor_layout`
+- `crates/ripr/src/analysis/facts/macro_visibility/tests.rs::a_file_with_no_generator_call_resolves_nothing`
+- `crates/ripr/src/analysis/facts/macro_visibility/tests.rs::a_chain_deeper_than_the_limit_is_refused`
 - `crates/ripr/tests/macro_imported_tests.rs::a_table_from_a_macro_use_module_reads_like_the_hand_written_test`
 - `crates/ripr/tests/macro_imported_tests.rs::a_table_in_a_child_module_sees_the_macros_its_parent_defines_first`
 - `crates/ripr/tests/macro_imported_tests.rs::a_module_the_resolver_cannot_name_exactly_adds_no_test`
 - `crates/ripr/tests/macro_imported_tests.rs::an_exported_generator_called_by_crate_path_needs_no_import`
 - Verdict corpus cases `macro-table-boundary-rows`, `macro-table-semicolon-rows`, `macro-table-far-rows`, `macro-table-smoke-rows` and `macro-table-arrow-rows-refused`.
-- `crates/ripr/src/analysis/facts/macro_generated_tests.rs::tests::macro_generated_tests_are_indexed_at_their_invocations`
+- `crates/ripr/src/analysis/facts/macro_generated_tests/tests.rs::macro_generated_tests_are_indexed_at_their_invocations`
 - `crates/ripr/tests/macro_generated_tests.rs::a_macro_generated_test_reads_like_the_hand_written_test`
-- `crates/ripr/tests/macro_generated_tests.rs::refused_shapes_and_uninvoked_generators_add_no_test`
+- `crates/ripr/tests/macro_generated_tests.rs::an_uninvoked_generator_adds_no_test`
 - `crates/ripr/tests/macro_generated_tests.rs::a_deferred_assertion_in_a_generated_test_is_refused_like_a_hand_written_one`
-- `crates/ripr/src/analysis/syntax/passthrough_item_macros.rs::tests::literal_tests_in_an_identity_macro_are_expanded_to_their_own_text`
-- `crates/ripr/src/analysis/syntax/passthrough_item_macros.rs::tests::a_macro_that_is_not_the_identity_expands_nothing`
-- `crates/ripr/src/analysis/syntax/passthrough_item_macros.rs::tests::an_unseen_item_macro_between_definition_and_call_blocks_the_proof`
-- `crates/ripr/src/analysis/syntax/passthrough_item_macros.rs::tests::unknown_imported_duplicate_late_and_pathed_macros_expand_nothing`
-- `crates/ripr/src/analysis/syntax/passthrough_item_macros.rs::tests::rebinding_and_nested_module_variants_expand_nothing`
-- `crates/ripr/src/analysis/syntax/passthrough_item_macros.rs::tests::a_local_fn_in_the_invocations_module_blocks_the_proof`
-- `crates/ripr/src/analysis/syntax/passthrough_item_macros.rs::tests::binding_capable_tokens_keep_the_call_a_possible_binding_site`
-- `crates/ripr/src/analysis/syntax/passthrough_item_macros.rs::tests::invocation_tokens_that_could_generate_gate_or_rename_items_expand_nothing`
-- `crates/ripr/src/analysis/facts/macro_generated_tests.rs::tests::literal_tests_in_an_identity_macro_are_indexed_at_the_invocation`
+- `crates/ripr/src/analysis/syntax/passthrough_item_macros/tests.rs::literal_tests_in_an_identity_macro_are_expanded_to_their_own_text`
+- `crates/ripr/src/analysis/syntax/passthrough_item_macros/tests.rs::a_macro_that_is_not_the_identity_expands_nothing`
+- `crates/ripr/src/analysis/syntax/passthrough_item_macros/tests.rs::an_unseen_item_macro_between_definition_and_call_blocks_the_proof`
+- `crates/ripr/src/analysis/syntax/passthrough_item_macros/tests.rs::unknown_imported_duplicate_late_and_pathed_macros_expand_nothing`
+- `crates/ripr/src/analysis/syntax/passthrough_item_macros/tests.rs::rebinding_and_nested_module_variants_expand_nothing`
+- `crates/ripr/src/analysis/syntax/passthrough_item_macros/tests.rs::a_local_fn_in_the_invocations_module_blocks_the_proof`
+- `crates/ripr/src/analysis/syntax/passthrough_item_macros/tests.rs::binding_capable_tokens_keep_the_call_a_possible_binding_site`
+- `crates/ripr/src/analysis/syntax/passthrough_item_macros/tests.rs::invocation_tokens_that_could_generate_gate_or_rename_items_expand_nothing`
+- `crates/ripr/src/analysis/facts/macro_generated_tests/tests.rs::literal_tests_in_an_identity_macro_are_indexed_at_the_invocation`
 - `crates/ripr/tests/macro_generated_tests.rs::literal_tests_in_an_identity_macro_read_like_the_hand_written_tests`
 - `crates/ripr/tests/macro_generated_tests.rs::literal_tests_in_a_macro_that_is_not_the_identity_add_no_test`
 - `crates/ripr/tests/macro_generated_tests.rs::a_function_local_weak_alias_in_a_wrapped_test_is_never_stronger_than_by_hand`
@@ -841,7 +1159,9 @@ source-profile acceptance remain separate evidence planes.
 - Verdict corpus case `old-rate-macro-arg-no-mention`.
 - `fixtures/rust_macro_reach_limitation/expected/check.json`
 - `crates/ripr/src/analysis/language/rust/proximity_reach_tests.rs::mixed_macro_limit_preserves_confirmed_discrimination_and_examined_misses`
-- `crates/ripr/src/analysis/language/rust/mod.rs::tests::mixed_macro_witness_survives_dependent_scope_narrowing`
+- `crates/ripr/src/analysis/language/rust/tests.rs::mixed_macro_witness_survives_dependent_scope_narrowing`
+- `crates/ripr/tests/quickcheck_returned_property.rs` (returned QuickCheck
+  property, #6643)
 - `crates/ripr/tests/mixed_macro_reach.rs::weak_direct_oracle_preserves_the_macro_witness_in_ready_and_draft`
 - `crates/ripr/tests/mixed_macro_reach.rs::strong_direct_oracle_remains_credited_beside_the_macro`
 - `crates/ripr/tests/mixed_macro_reach.rs::weak_direct_without_a_test_macro_route_keeps_the_gap`
@@ -864,6 +1184,7 @@ source-profile acceptance remain separate evidence planes.
 | Pass-through item macro expansion | `crates/ripr/src/analysis/syntax/passthrough_item_macros.rs` |
 | Macro definition extents | `crates/ripr/src/analysis/probes/macro_definition.rs` |
 | Generated test assertion admission | `crates/ripr/src/analysis/classify/owner_pin.rs` |
+| Returned QuickCheck property miss | `crates/ripr/src/analysis/classify/refusal_miss.rs` (`is_returned_quickcheck_property`) |
 | Classifier export | `crates/ripr/src/analysis/classify/mod.rs` |
 | Diff/repo-mode wiring | `crates/ripr/src/analysis/language/rust/mod.rs` |
 | Human witness and limitation-detail projection | `crates/ripr/src/output/human/sections.rs` |

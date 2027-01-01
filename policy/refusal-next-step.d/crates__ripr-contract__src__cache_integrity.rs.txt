@@ -1,0 +1,2 @@
+crates/ripr-contract/src/cache_integrity.rs|encode checksummed cache body failed: {err}
+crates/ripr-contract/src/cache_integrity.rs|encode integrity body failed: {err}

@@ -1,0 +1,20 @@
+# Skip the changed throw on one-line exported owners by file line (#19522).
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/error_payload_guard/other_throw_sites/tests.rs::a_one_line_exported_owner_skips_the_changed_throw_by_file_line",
+  "crates/ripr/src/analysis/language/typescript/error_payload_guard/other_throw_sites/tests.rs::two_throws_on_the_changed_line_fail_closed_when_mapped_by_position",
+  "crates/ripr/src/analysis/language/typescript/error_payload_guard/other_throw_sites/tests.rs::another_line_still_carries_the_pinned_message",
+  "crates/ripr/src/analysis/language/typescript/error_payload_guard/other_throw_sites/tests.rs::unicode_throw_line_mapping_does_not_panic",
+  "crates/ripr/src/analysis/language/typescript/error_payload_guard/other_throw_sites/tests.rs::a_throw_continuing_past_the_changed_line_fails_closed_by_position",
+  "crates/ripr/src/analysis/language/typescript/error_payload_guard/tests.rs::a_one_line_exported_owner_lets_a_message_object_credit_the_changed_throw",
+  "crates/ripr/src/analysis/language/typescript/error_payload_guard/tests.rs::a_one_line_export_with_two_throws_on_the_changed_line_stays_uncredited",
+  "crates/ripr/tests/typescript_error_class_only_change.rs::one_line_export_message_change_reads_exposed_when_the_test_pins_new",
+  "crates/ripr/tests/typescript_error_class_only_change.rs::one_line_export_with_two_throws_on_the_line_stays_weak_for_pinned_old",
+]
+fixtures = ["fixtures/javascript_one_line_export_throw_message"]
+code = [
+  "crates/ripr/src/analysis/language/typescript/error_payload_guard/other_throw_sites.rs",
+  "crates/ripr/src/analysis/language/typescript/error_payload_guard.rs",
+  "crates/ripr/src/analysis/language/typescript/classifier.rs",
+]

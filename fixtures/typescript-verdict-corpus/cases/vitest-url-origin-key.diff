@@ -1,0 +1,9 @@
+diff --git a/src/url.ts b/src/url.ts
+--- a/src/url.ts
++++ b/src/url.ts
+@@ -4,4 +4,4 @@
+   get origin(): string {
+-    return "https://" + this.host.toLowerCase();
++    return "https://" + this.host;
+   }
+ }

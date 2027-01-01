@@ -104,7 +104,15 @@ crate sources (`src/`, `Cargo.toml`, `build.rs`) or the repository-root
 Cargo inputs (`Cargo.toml`, `Cargo.lock`, `.cargo/`) differed from it. A packaged
 crate (crates.io, `cargo install ripr`, an unpacked `.crate`) takes the commit
 from the `.cargo_vcs_info.json` that `cargo package` records; a build from a Git
-checkout takes it from that checkout. A build with neither prints the bare
+checkout takes it from that checkout. A release-profile build always names the
+checkout's current commit. A clean dev or test build names the commit it was built at, and
+is re-stamped only when Cargo rebuilds it, for example because one of those
+inputs changed on disk (#19433). After commits that change none of them it
+still names the earlier commit, whose inputs are the same. After an amend or a
+rebase that commit may no longer be on any branch. `touch crates/ripr/build.rs`
+re-stamps the build at the current commit.
+
+A build that is neither a packaged crate nor a Git checkout prints the bare
 `ripr <package version>`, so a candidate with no commit is visibly
 unidentified rather than guessed. `ripr doctor` reports the same line together
 with the running executable and the first `ripr` on PATH, and warns when that
@@ -163,7 +171,7 @@ Run these before publishing:
 
 ```bash
 cargo package -p ripr --list
-cargo publish -p ripr --dry-run
+cargo xtask publish-dry-run   # packages from the publish stage (docs/RELEASE.md, Crate tarball contents)
 ```
 
 The authoritative packaged-crate install proof is produced by
@@ -201,7 +209,7 @@ predate the RIPR producer envelope, so `ripr outcome` reads them (with a
 warning) but `ripr agent verify` rejects them as non-canonical. Exercise
 `agent verify` and `agent receipt` through the real loop instead: run
 `ripr agent repair --phase before` on a pilot seam, add the focused test,
-then run the `--phase after` command it prints. Both artifacts must live under
+then run the `ripr continue ... --attempt` command it prints. Both artifacts must live under
 `--root`; two identical snapshots exit 3 (no repository movement) by design.
 
 Run the generator self-pin smoke with the binary built from the release commit
@@ -216,20 +224,24 @@ assertions as the `init-generator-self-pin` check on the release commit.
 version=0.11.0
 smoke=target/ripr/install-smoke-path/init-pin
 rm -rf "$smoke" && mkdir -p "$smoke" && git init -q "$smoke"
+printf '[package]\nname = "init-self-pin"\nversion = "0.0.0"\nedition = "2024"\n' > "$smoke/Cargo.toml"
 target/ripr/install-smoke-path/bin/ripr init --ci github --dry-run \
   --root "$smoke" > "$smoke/stdout.txt" 2> "$smoke/stderr.txt" &&
   test ! -s "$smoke/stderr.txt" &&
   ! grep -q 'is unreleased' "$smoke/stdout.txt" &&
-  grep -q "cargo install ripr --version $version --locked" "$smoke/stdout.txt" &&
+  grep -q "ripr/.github/actions/ripr-check@v$version\$" "$smoke/stdout.txt" &&
+  grep -q "^          version: $version\$" "$smoke/stdout.txt" &&
   echo "init self-pin smoke: pass" || { echo "init self-pin smoke: FAIL" >&2; false; }
 ```
 
 The step passes only when the dry run exits 0, prints no unreleased-generator
 warning on stderr, and pins `$version` in the rendered workflow. On a binary
 whose constant was not bumped it fails at the stderr check, because the warning
-is non-empty. To disprove the check, build a scratch binary from the release
-commit with `LATEST_RELEASED_VERSION` reverted to the previous release and
-confirm the step fails; do not commit that revert. This step applies to the
+is non-empty. The `Cargo.toml` matters: `init` also warns about a root with
+nothing to analyze, which would fail the same check on a correct binary. To
+disprove the check, build a scratch binary from the release commit with
+`LATEST_RELEASED_VERSION` reverted to the previous release and confirm the step
+fails; do not commit that revert. This step applies to the
 release commit only: a development build is expected to fail it.
 
 Also confirm the generated CI and editor first-run front doors before release:
@@ -239,7 +251,7 @@ cargo xtask release-readiness --version 0.11.0
 ```
 
 The readiness report must show that generated GitHub CI includes `#### First-run
-status`, `missing_start_here`, `start-here.md` in the `ripr-reports` artifact, and
+status`, `missing_start_here`, `ripr/reports/start-here.md` in the `ripr-reports` artifact, and
 the `ripr first-pr` safe next action; it must also verify that the VS Code manifest contributes `ripr: Start Current Repair`.
 
 ## Public Cargo Install Proof
@@ -279,7 +291,11 @@ ripr-server-v<VERSION>-x86_64-unknown-linux-gnu.tar.gz
 ripr-server-v<VERSION>-aarch64-unknown-linux-gnu.tar.gz
 ripr-server-v<VERSION>-x86_64-apple-darwin.tar.gz
 ripr-server-v<VERSION>-aarch64-apple-darwin.tar.gz
+ripr-server-v<VERSION>-<target>.(zip|tar.gz).sha256   (one bare-digest sidecar per archive)
 ```
+
+Releases up to `v0.10.0` name the combined checksum file `checksums.txt`
+instead of `SHA256SUMS`.
 
 Then download the archive for the current platform, verify the SHA-256 from the
 manifest or sidecar checksum, extract it, and run:
@@ -311,7 +327,7 @@ available. The extension resolves the server in this order:
 ripr.server.path
 bundled server binary, if present
 downloaded cached server binary
-ripr on PATH, when ripr.server.version is empty and not older than the expected version
+ripr on PATH, when ripr.server.version is empty, autoDownload is on and it is not older than the expected version
 verified first-run download from GitHub Releases
 ripr on PATH, as the fallback when the download fails or a version is pinned
 actionable error

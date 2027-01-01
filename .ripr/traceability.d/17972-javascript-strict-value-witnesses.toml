@@ -1,0 +1,26 @@
+[[extend]]
+id = "RIPR-SPEC-0243"
+code = [
+  "crates/ripr/src/analysis/language/typescript/static_require_binding.rs",
+  "crates/ripr/src/analysis/language/typescript/classifier.rs",
+]
+tests = ["crates/ripr/tests/javascript_strict_value_witnesses.rs"]
+
+[[extend]]
+id = "RIPR-SPEC-0246"
+tests = ["crates/ripr/tests/javascript_strict_value_witnesses.rs"]
+fixtures = [
+  "fixtures/javascript_commonjs_strict_json_valid_input",
+  "fixtures/javascript_commonjs_strict_json_invalid_input_exposed",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0248"
+tests = ["crates/ripr/tests/javascript_strict_value_witnesses.rs"]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/javascript_commonjs_strict_json_valid_input",
+  "fixtures/javascript_commonjs_strict_json_invalid_input_exposed",
+]

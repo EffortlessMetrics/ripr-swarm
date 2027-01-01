@@ -1,0 +1,12 @@
+diff --git a/src/lib.rs b/src/lib.rs
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -6,7 +6,7 @@ impl Meta {
+     }
+ 
+     pub fn discount(&self, price: u32) -> u32 {
+-        if price > 100 {
++        if price >= 100 {
+             price - 9
+         } else {
+             price

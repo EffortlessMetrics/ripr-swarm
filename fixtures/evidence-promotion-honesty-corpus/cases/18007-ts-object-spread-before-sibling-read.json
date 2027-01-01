@@ -1,0 +1,24 @@
+{
+  "id": "typescript_object_spread_before_sibling_read",
+  "language": "typescript",
+  "tier": "pure",
+  "source_fixture": "fixtures/typescript_object_spread_before_sibling_read",
+  "vector": "a_read_of_a_field_after_a_new_spread_does_not_witness_the_spread",
+  "probe_family": "field_construction",
+  "assertions": [
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "weakly_exposed"
+    }
+  ]
+}

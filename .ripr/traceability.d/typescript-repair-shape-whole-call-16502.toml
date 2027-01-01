@@ -1,0 +1,17 @@
+[[extend]]
+id = "RIPR-SPEC-0087"
+tests = [
+  "crates/ripr/src/output/typescript_packet_projection/observed_value_tests.rs::the_owner_call_and_its_value_preserving_forms_stay_as_written",
+  "crates/ripr/src/output/typescript_packet_projection/observed_value_tests.rs::an_operator_around_the_owner_call_gives_the_owner_call",
+  "crates/ripr/src/output/typescript_packet_projection/observed_value_tests.rs::comments_are_never_kept",
+  "crates/ripr/src/output/typescript_packet_projection/observed_value_tests.rs::other_values_that_call_the_owner_are_refused",
+  "crates/ripr/src/output/typescript_packet_projection/observed_value_tests.rs::without_an_owner_name_only_comments_are_removed",
+  "crates/ripr/src/output/typescript_packet_projection/observed_value_tests.rs::projected_shape::a_compared_call_at_the_boundary_projects_the_call_alone",
+  "crates/ripr/src/output/typescript_packet_projection/observed_value_tests.rs::projected_shape::a_commented_call_off_the_boundary_fails_closed_without_the_comment",
+  "crates/ripr/src/output/typescript_packet_projection/observed_value_tests.rs::projected_shape::a_value_that_is_not_the_owner_result_offers_no_concrete_shape",
+  "fixtures/typescript_vitest_compared_owner_call_boundary",
+]
+code = [
+  "crates/ripr/src/output/typescript_packet_projection.rs",
+  "crates/ripr/src/output/typescript_packet_projection/observed_value.rs",
+]

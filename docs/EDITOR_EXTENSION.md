@@ -24,7 +24,7 @@ remain available under [Package and server details](#package-and-server-details)
    workspace state, not unsaved editor buffers.
 3. Run `ripr: Show Status`. It names the selected workspace root, server source,
    analysis state, enabled languages, and the next safe action.
-4. Let analysis refresh, or run `ripr: Refresh Diagnostics`. Use
+4. Let analysis refresh, or run `ripr: Refresh Full Analysis`. Use
    `ripr: Restart Server` after changing server or startup settings.
 5. Open Problems and hover a RIPR diagnostic to inspect the changed behavior,
    related test, missing discriminator, or static limitation.
@@ -54,6 +54,19 @@ They do not grant source-edit authority, execute a copied command, run mutants,
 establish runtime test adequacy, choose a gate result, or approve a merge.
 TypeScript, JavaScript, and Python remain preview surfaces within their
 published limits; an installed adapter does not imply Rust parity.
+
+VS Code Workspace Trust is enforced by the extension, not by the server. In an
+untrusted workspace the extension does not resolve, download or start a server.
+`ripr: Restart Server` and the automatic restart after a crash meet the same
+check, so no server is running to analyze the workspace or offer a command. The
+server itself has no trust input: `ripr lsp` serves any client that starts it,
+and another editor's client has to apply its own trust rule before it does. The
+extension's `untrusted start and restart perform zero resolver, process,
+watcher, or client work` test
+([workspace_trust_runtime.test.ts](../editors/vscode/test/suite/workspace_trust_runtime.test.ts))
+and `a crash retry starts no server once the workspace is not trusted` test
+([crash_recovery.test.ts](../editors/vscode/test/suite/crash_recovery.test.ts))
+check this.
 
 For the shortest install-to-first-PR walkthrough, see
 [Editor install to first PR](EDITOR_INSTALL_TO_FIRST_PR.md). For the local
@@ -88,6 +101,48 @@ Open VSX extension:
 The extension is a universal VSIX preview client. It does not yet publish
 platform-specific VSIXs with bundled native binaries.
 
+### Activation
+
+The extension starts when a Rust, TypeScript, JavaScript or Python file opens,
+when one of its commands runs, or when a workspace folder root holds a project
+marker it can analyze: `Cargo.toml`, `ripr.toml`, a Python marker
+(`pyproject.toml`, `setup.py`, `setup.cfg`, `requirements.txt`, `pytest.ini`,
+`tox.ini`, `noxfile.py`), or a TypeScript marker (`tsconfig.json`,
+`jsconfig.json`, `deno.json`, `deno.jsonc`). The activation list and the
+markers the extension checks at a folder root before starting analysis are the
+same set.
+
+A project below the root also starts analysis when one of its files opens:
+`Cargo.toml`, `pyproject.toml`, `setup.py`, `setup.cfg`, `pytest.ini`,
+`tsconfig.json`, `jsconfig.json`, `deno.json` or `deno.jsonc` up to three
+folders down (for example `backend/Cargo.toml` or `packages/app/tsconfig.json`).
+Hidden folders and `target`, `node_modules`, `vendor`, `dist`, `build`, `venv`,
+`env`, `site-packages` and `__pycache__` are not searched, and the search stops
+after 512 folders read. With no marker at either level the extension stays idle:
+the status bar reads `ripr: no project found`, and clicking it starts the server
+anyway. `ripr: Show Status` and `ripr: Diagnose Setup` name the open folder and
+the markers looked for. A `package.json` alone does not start the server
+automatically (#20403).
+The server enables TypeScript by default for such a project only one folder
+down, or two folders down under a workspace container such as `packages/`; for a
+deeper one, set `languages.enabled` in `ripr.toml` (#16340).
+
+Starting the server and enabling TypeScript are separate decisions. Without
+a root `ripr.toml`, a TypeScript project marker (`tsconfig.json`,
+`jsconfig.json`, `deno.json` or `deno.jsonc`) alone can enable TypeScript at
+the root, in a direct child, or in an eligible package directly under the
+root's `packages/`, `apps/`, `libs/` or `libraries/`. For example,
+`packages/api/tsconfig.json` or `services/deno.json` can enable TypeScript. A
+deeper marker such as `services/api/tsconfig.json` still starts the server.
+When such a marker triggers startup, the ripr output channel explains the
+marker depth limit. TypeScript source under `services/src/`, for example, can
+independently enable analysis. Check **ripr: Show Status** for the enabled
+languages. If TypeScript is missing, add `"typescript"` to `[languages] enabled`
+in the root `ripr.toml` and run **ripr: Restart Server**.
+
+When `ripr.server.version` is empty, the expected server version is the
+extension's own version from its manifest.
+
 ### Server Resolution
 
 On activation, the extension resolves the server in this order and records the
@@ -97,9 +152,9 @@ selected source in the `ripr` output channel:
 1. ripr.server.path
 2. bundled server binary, if present
 3. downloaded cached server binary
-4. ripr on PATH, when ripr.server.version is empty and its version is not older than the expected server version (before any download)
+4. ripr on PATH, when ripr.server.version is empty, automatic download is enabled, and its version is not older than the expected server version (before any download)
 5. verified first-run download from GitHub Releases
-6. ripr on PATH, when ripr.server.version is set or the download failed
+6. ripr on PATH, when ripr.server.version is set, automatic download is off, or the download failed
 7. actionable error
 ```
 
@@ -128,12 +183,18 @@ editors/vscode/
 This directory is intentionally outside the Cargo workspace. It is a Node/VS
 Code extension package, not a Rust package.
 
-For a local VSIX smoke, `cd editors/vscode` and run `npm ci` and
-`npm run compile` before `npm run package`, then install
-`editors/vscode/dist/ripr-VERSION.vsix`, replacing `VERSION` with the package
-version. `npm run package` does not compile the extension; in a fresh
-checkout it stops with `Extension entrypoint(s) missing` until
-`npm run compile` has built `out/`.
+For a local VSIX smoke, use Node 24 or later and npm 11 or later. These are
+source-build tools, not the extension-host runtime compatibility declared by
+`engines.vscode`. The package manifest pins `npm@11.21.3` through
+`packageManager`, and `editors/vscode/.npmrc` makes unsupported Node/npm
+versions fail as engine errors; run `corepack enable npm` once so plain
+`npm ci` uses the pinned npm.
+
+Then `cd editors/vscode` and run `npm ci` and `npm run compile` before
+`npm run package`, then install `editors/vscode/dist/ripr-VERSION.vsix`,
+replacing `VERSION` with the package version. `npm run package` does not
+compile the extension; in a fresh checkout it stops with
+`Extension entrypoint(s) missing` until `npm run compile` has built `out/`.
 
 ### Managed Download Integrity
 
@@ -152,6 +213,12 @@ separate supply-chain boundary.
 ## Settings
 
 - `ripr.server.path`: explicit path to the `ripr` executable. Empty by default.
+  Use the full path; a leading `~` means your home directory (for example
+  `~/.cargo/bin/ripr`). A relative path such as `./target/debug/ripr` is
+  refused, because it would not be resolved against the workspace folder. On
+  Windows the full path starts with a drive letter, a colon and a separator,
+  or with a UNC root; `C:ripr.exe` and `\tools\ripr.exe` are refused the same way. A
+  bare command name is looked up on `PATH`.
 - `ripr.enabled`: enables saved-workspace diagnostics, hovers, status, and code
   actions. Defaults to `true`; set it to `false` to hide the main status-bar
   item and skip starting the language server. `ripr: Show Status` still names
@@ -160,23 +227,34 @@ separate supply-chain boundary.
   `["lsp", "--stdio"]`.
 - `ripr.server.autoDownload`: automatically download a matching server when
   needed. Defaults to `true`.
-- `ripr.server.version`: pinned server version. Empty means match the extension
-  version.
-- `ripr.server.downloadBaseUrl`: override the manifest base URL for internal
-  mirrors.
+- `ripr.server.version`: pinned server version, in full, such as `0.11.0`. Empty
+  means match the extension version. Any other value (`latest`, `0.11`) starts no
+  managed server; ripr names the setting and says how to fix it.
+- `ripr.server.downloadBaseUrl`: the `https://` address of the folder that
+  holds the ripr release files, for an internal mirror. Give the folder, not
+  the manifest file. Empty uses GitHub Releases. A value that is not a plain
+  `https://` folder address skips the managed download, and the
+  unavailable-server message names the setting and what is wrong with it.
 - `ripr.check.mode`: preferred editor check mode for LSP diagnostics and
-  context commands. Defaults to `draft`.
+  context commands. Defaults to `inherit`, which uses `ripr.toml`
+  `analysis.mode`, or `draft` when it sets none.
 - `ripr.baseRef`: Git base ref used by LSP diagnostics and context commands.
   Empty by default, which resolves the repository's default branch like
   `ripr check`: `origin/HEAD`, then `origin/main`, `origin/master`, `main`,
   `master`. If none resolves, the status bar asks you to set this to the branch
   to compare against.
 - `ripr.includeUnchangedTests`: include unchanged tests as static evidence.
-  Defaults to `true`.
+  Defaults to `inherit`, which uses `ripr.toml`
+  `analysis.include_unchanged_tests`, or on when it sets none.
 - `ripr.seamDiagnostics`: publish repository seam diagnostics in addition to
-  diff-derived findings. Defaults to `true`.
-- `ripr.diagnosticProfile`: `actionable` (default) publishes only
-  producer-backed bounded routes; `full` keeps audit and debug visibility.
+  diff-derived findings. Defaults to `inherit`, which uses `ripr.toml`
+  `lsp.seam_diagnostics`, or on when it sets none. Takes effect only with
+  `ripr.diagnosticProfile` set to `full`, and runs on
+  `ripr: Refresh Full Analysis` rather than on open or save (#17338).
+- `ripr.diagnosticProfile`: `actionable` publishes only producer-backed
+  bounded routes; `full` keeps audit and debug visibility. Defaults to
+  `inherit`, which uses `ripr.toml` `lsp.diagnostic_profile`, or `actionable`
+  when it sets none.
 - `ripr.gitTimeoutMs`: deadline for each git invocation in the server's refresh
   path. Defaults to `30000`.
 - `ripr.refreshDeadlineMs`: deadline for one whole refresh attempt; an attempt
@@ -187,11 +265,16 @@ The extension passes `ripr.baseRef`, `ripr.check.mode`,
 `ripr.includeUnchangedTests`, `ripr.seamDiagnostics`, and
 `ripr.diagnosticProfile` to the language server as initialization options, and
 serves those five plus `ripr.gitTimeoutMs` and `ripr.refreshDeadlineMs` through
-`workspace/configuration`. `ripr.seamDiagnostics` and `ripr.diagnosticProfile` are
-forwarded only when a user, workspace or folder setting sets them, so
-`ripr.toml` `[lsp]` values apply when they are unset. Changing
+`workspace/configuration`. `ripr.check.mode`, `ripr.includeUnchangedTests`,
+`ripr.seamDiagnostics` and `ripr.diagnosticProfile` are forwarded only when a
+user, workspace or folder setting sets them to a value other than `inherit`,
+so `ripr.toml` `[analysis]` and `[lsp]` values apply otherwise. Changing
 `ripr.enabled`, `ripr.server.*`, `ripr.check.mode`, or `ripr.baseRef` restarts
-the client so the next diagnostic refresh uses the new configuration.
+the client so the next diagnostic refresh uses the new configuration. A change
+made while such a restart is still starting the server is followed by one more
+restart, so the last value saved is the one in use. A window that is idle
+because it holds no project stays idle when one of these settings changes, or
+when a folder without a project is added to it.
 `ripr.trace.server` applies live. The server re-reads the other keys without a
 restart.
 
@@ -208,6 +291,7 @@ place to check when no diagnostics appear.
 - disabled by `ripr.enabled = false` (main status-bar item hidden; `ripr: Show Status` still names it)
 - workspace unresolved (main status-bar item stays visible as `ripr: open workspace`)
 - server unavailable (main status-bar item stays visible as `ripr: server missing`; clicking it runs `ripr: Show Status`)
+- server found but unable to serve (`ripr: server failed`; the tooltip says why)
 - analysis queued
 - analysis running
 - analysis complete (ripr-flagged changes present)
@@ -297,13 +381,30 @@ quieter.
 
 ## Commands
 
+The `ripr: Get Started` walkthrough (Command Palette, `Welcome: Open
+Walkthrough...`) covers trusting the workspace, opening a Rust file, checking
+that the server started with `ripr: Diagnose Setup`, reading the first
+finding, and acting on it.
+
+The Command Palette lists only Restart Server, Refresh Full Analysis, Select
+Workspace Root, Show Output, Show Status, Diagnose Setup, Start or Continue
+Repair, Copy Repair Packet at Cursor, Open Settings and Show Main Analysis
+Limit. The other titles below are contributed commands hidden from the
+palette. The agent-command, suggested-assertion, test-brief and
+open-related-test commands need a diagnostic's payload: run them from its code
+actions (Quick Fix), not from a key. The other hidden commands, such as the
+queue and First PR commands, can be assigned a key in Keyboard Shortcuts (Copy
+Top Repair Packet already has `Ctrl+Alt+P`).
+
 - `ripr: Restart Server`
-- `ripr: Refresh Diagnostics`
+- `ripr: Refresh Full Analysis`
 - `ripr: Select Workspace Root`
 - `ripr: Show Output`
 - `ripr: Show Status`
+- `ripr: Show Repair Attempt Status`
 - `ripr: Diagnose Setup`
 - `ripr: Start Current Repair`
+- `ripr: Start or Continue Repair`
 - `ripr: Copy Current Repair Packet`
 - `ripr: Copy Repo Gap Map`
 - `ripr: First PR - Open Packet`
@@ -319,6 +420,7 @@ quieter.
 - `ripr: Start Repair - Copy Repair Command`
 - `ripr: Agent Handoff - Copy Packet Command`
 - `ripr: Agent Handoff - Copy Brief Command`
+- `ripr: Verify After Test - Copy Before Snapshot Command`
 - `ripr: Verify After Test - Copy After Snapshot Command`
 - `ripr: Verify After Test - Copy Verify Command`
 - `ripr: Review Result - Copy Result Record Command`
@@ -330,7 +432,6 @@ quieter.
 - `ripr: Open Report`
 - `ripr: Show Main Analysis Limit`
 - `ripr: Show Result Record Status`
-- `ripr: Show Repair Attempt Status`
 - `ripr: Copy Result Record Command (Result Record Status)`
 - `ripr: Open Repair Attempt History`
 - `ripr: Show Repair Route Summary`
@@ -343,16 +444,31 @@ server via `workspace/executeCommand` with `ripr.collectContext`. If the server
 has a matching analysis snapshot, it returns a JSON context packet directly.
 If the LSP command is unavailable or returns no result, the extension falls
 back to shelling out to the `ripr` CLI (`ripr context --at <selector> --json`).
+When the cursor line has no finding, the command says so and names the lines of
+the file that have one; this is not reported as a failure.
 
-The code action `Inspect finding: copy context packet` includes `finding_id` and
+The diagnostic-scoped commands (targeted test, agent handoff, verify and
+related-test navigation) normally run from a diagnostic's Quick Fix. Run from
+the Command Palette, each takes what the cursor line's Quick Fix offers (Open
+Best Related Test also accepts the line's CodeLens), asks which one when there
+are several, and says so when there is none.
+
+The code action `Inspect finding: copy details as JSON` includes `finding_id` and
 `probe_id` from the diagnostic data so the server can resolve the finding
 without re-running workspace analysis.
 
 ### Start Current Repair
 
+In the Command Palette, run `ripr: Start or Continue Repair`. When no repair
+attempt is live and the nearest Rust gap has an enabled repair start, it runs
+`ripr agent repair ... --phase before`, which records an attempt under
+`target/ripr/`, and opens the related test if there is one; otherwise it does
+what this section describes. When the attempt it selects is live, it runs the
+after phase for that attempt instead. It does not run your test.
+
 The `ripr: Start Current Repair` command is editor-side orchestration over the
-current projected gap. It selects the current or nearest `ripr` gap diagnostic,
-asks the LSP for the existing code actions at that diagnostic range, and runs
+current projected gap. It selects the `ripr` gap or seam diagnostic that
+contains the cursor, or else the nearest one, asks the LSP for the existing code actions at that diagnostic range, and runs
 one of those already-bounded actions. It does not read report files, parse hover
 text, rerun hidden analysis, generate tests, edit source, or change gate
 authority.
@@ -360,8 +476,36 @@ authority.
 When a current repair is available, the command offers the same actions exposed
 on the diagnostic: copy the first repair packet, copy the gap repair packet,
 open the best related test, copy the verify command, copy the receipt command,
-or copy a static-limit note. If only refresh/setup actions are available, the
-command reports that no current bounded repair action is available.
+or copy a static-limit note. On a TypeScript/JavaScript or Python finding that
+is ready for repair, it copies the repair instructions for an AI agent instead.
+For an enabled repair start it runs the before
+phase instead of only copying the command. When the server lists the start (or the repair
+packet) disabled, the command shows the server's reason instead. For example,
+while the production change is uncommitted it names the commit step to run
+first (#13636). With `ripr.diagnosticProfile` set to `full` and spot
+diagnostics on, a save runs the quick analysis, which skips repair spots
+until a full refresh, so a gap finding has no start yet; the command then
+says to run **ripr: Refresh Full Analysis** instead of reporting that no
+gap is near the selection. Under the default `actionable` profile (or with
+spot diagnostics off) no repair spots are built at all. When the cursor is
+on the finding's line and its diagnostic names a fix-site test (its "Fix
+site: related test" row), the command opens that test, then runs that
+finding's copy-context action, and says in one line that a guided repair
+start needs `ripr.diagnosticProfile` `full` with `ripr.seamDiagnostics` on
+(#21633). Both steps are bound to that one finding, not to a code lens or
+another finding on the line. It runs no repair command and edits nothing.
+When the nearest finding is on another line, has no fix-site test, or the
+test cannot be opened, nothing is copied and the command names the setting
+instead: set `ripr.diagnosticProfile` to
+`full` (with `ripr.seamDiagnostics` on), then run
+**ripr: Refresh Full Analysis**. If only refresh/setup actions are available and the
+server names no reason, the command reports that no current bounded repair
+action is available.
+
+When a saved test makes a gap `exposed`, its diagnostic stops being shown. The
+extension then shows one message naming the gap as now exposed (static
+evidence: a test appears to observe the changed behavior) and lists it in the
+status detail, so the diagnostic does not just vanish (#13636).
 
 ### Actionable Gap Queue Actions
 
@@ -390,21 +534,30 @@ eligibility.
 
 ### Seam Code Actions
 
-When seam diagnostics are enabled and a diagnostic carries `seam_id`, the LSP
-server can provide seam-aware code actions:
+With default settings a diagnostic offers copy-context (for findings) and
+refresh, plus a repair start listed disabled with the setting to change. The
+actions below need `ripr.diagnosticProfile` set to `full` and a
+**ripr: Refresh Full Analysis**. When seam diagnostics are enabled and a
+diagnostic carries `seam_id`, the LSP server can provide seam-aware code
+actions:
 
 - `Inspect Test Gap - Copy Context`: copies the server-owned agent seam packet
   for the selected test gap through `ripr.collectContext`.
 - `Write targeted test: copy brief`: copies a plain-language work order for
   adding one focused test from the same seam packet guidance.
 - `Start repair: copy repair command`: copies
-  `ripr agent repair --root . --seam-id <id> --phase before` through
+  `ripr agent repair --root <workspace-root> --seam-id <id> --phase before` through
   `ripr.copyAgentRepairCommand`, the start of a retained repair attempt for
   the selected seam. It leads the agent-loop actions.
 - `Agent handoff: copy packet command`: copies the `ripr agent packet` command
   for the selected seam.
 - `Agent handoff: copy brief command`: copies the `ripr agent brief --seam-id`
   command for the selected seam.
+- `Before adding the test: copy before-snapshot command`: copies the
+  `ripr pilot` command that writes `target/ripr/pilot/repo-exposure.json`, the
+  before snapshot the verify command reads. Run it before editing the test. On
+  a workspace past pilot's size limits, verify refuses the cut snapshot and
+  names how to regenerate it.
 - `Verify after test: copy after-snapshot command`: copies the
   `ripr check --format repo-exposure-json` after-snapshot command for the
   current mode.
@@ -412,6 +565,7 @@ server can provide seam-aware code actions:
   command that compares the pilot before snapshot to the after snapshot.
 - `Review result: copy receipt command`: copies the `ripr agent receipt`
   command for the selected seam.
+- `Agent handoff: copy repair card`: copies the seam's repair card as JSON.
 - `Write targeted test: copy suggested assertion`: copies a concrete assertion
   suggestion from the seam packet.
 - `Write targeted test: open best related test`: opens the strongest related
@@ -422,7 +576,9 @@ server can provide seam-aware code actions:
 
 The repair-start, targeted-test, assertion, and related-test actions are
 conditional. `Start repair: copy repair command` is shown only when
-`ripr agent repair` would accept the seam: it passes the fail-closed
+`ripr agent repair` would accept the seam (while tracked source files are
+uncommitted it is listed disabled with the commit command to run first,
+#13636): it passes the fail-closed
 repair-packet flip (RIPR-SPEC-0087 §8) and its recommended test file is a test
 surface, or is the seam's own source file with exactly one governed inline
 `#[cfg(test)]` module that the repair is confined to. Any other seam (for
@@ -437,14 +593,24 @@ a concrete assertion suggestion, and `Write targeted test: open best related
 test` is shown only when the current analysis snapshot can resolve a related
 test location. Refresh remains available even when no diagnostic is selected.
 
-The agent-loop copy commands are workspace-relative by contract. They use
-`--root .` and the same `target/ripr/pilot` plus `target/ripr/agent` artifact
-paths used by the operator cockpit and generated CI workflow, so paste them in a
-terminal rooted at the open workspace. This keeps command text stable across
-Windows and Unix workspace path separators, including workspace roots with
-spaces, without needing shell-specific quoting for absolute workspace paths. If
+The agent-loop copy commands name the selected workspace root. They use
+`--root <workspace-root>` (the absolute path, shell-quoted when it needs it)
+instead of the portable `--root .`, and a stdout redirect is anchored under
+that root, so a pasted command reads and writes the open workspace from any
+terminal directory. The server process directory is never used as the root.
+Relative `--before`, `--after` and `--verify-json` paths are resolved
+under `--root`; they are the same `target/ripr/pilot` and `target/ripr/agent`
+artifact paths the operator cockpit and generated CI workflow use. If
 a diagnostic is stale and its `seam_id` no longer maps to the current analysis
 snapshot, the LSP does not emit agent-loop copy actions; refresh analysis first.
+
+To run the copied chain by hand, run the copied before-snapshot command before
+you edit the test. It writes `target/ripr/pilot/repo-exposure.json` and creates
+the directory the after-snapshot command writes into. Both snapshots must be
+taken with the same `--base`; `agent verify` rejects snapshots with different
+bases as incomparable, including a `ripr pilot` snapshot compared with a
+`--base` snapshot. The repair start (`ripr agent repair ... --phase before`,
+then `ripr continue`) takes both snapshots itself.
 
 ### Gap Cockpit Actions
 
@@ -457,7 +623,9 @@ not parse prose to decide what is safe.
 Gap cockpit actions remain conditional:
 
 - `Write targeted test: open best related test` appears only for a
-  workspace-local related test in the current language.
+  workspace-local related test in the current language. With the TypeScript
+  preview enabled, VS Code can open related tests in `.ts`, `.tsx`, `.mts`,
+  `.cts`, `.js`, `.jsx`, `.mjs`, and `.cjs` files.
 - `ripr: Start Current Repair` only dispatches to the repair actions already
   produced for the current or nearest gap diagnostic.
 - `Inspect Test Gap - Copy Context` and repair-packet actions appear only when
@@ -523,7 +691,8 @@ guidance instead of `cargo install ripr`.
 
 When the download never reached its host (no DNS answer, a refused or dropped
 connection, or the 30-second fetch timeout), the message says so and names the
-offline route: check the network connection or proxy and retry, or set
+offline route: check the network connection and retry (behind a proxy, set VS Code
+`http.proxy` and keep `http.proxySupport` on), or set
 `ripr.server.path` to a `ripr` binary already on the machine
 (`ripr.server.downloadBaseUrl` for a mirror).
 
@@ -548,10 +717,21 @@ manifest failures: `cargo install ripr` does not repair those. A resolved
 binary that fails to start is a separate `ripr: server failed` status and
 uses Show Output (#8587).
 
+The same status covers a server file that was found but failed its checks
+before launch: it is not executable, could not start, exited, did not respond,
+is not a ripr language server, or is not LSP compatible. When it passed
+`--version` with a different release than the extension expects, the message
+names both versions. `ripr: Show Output` includes the first 2,000 characters
+the server wrote to stderr. `ripr: server missing` means no server was found.
+
 The extension does not auto-install Rust or Cargo. It only downloads verified
 release archives when `ripr.server.autoDownload` is enabled.
 
 ## Local Gates
+
+Use the source-build toolchain above (Node 24 or later, npm 11 or later;
+`corepack enable npm` selects the pinned npm). The `compile`, `package` and
+`test:e2e` scripts run `cargo xtask`, so the Rust toolchain is also needed:
 
 ```bash
 cd editors/vscode
@@ -596,6 +776,15 @@ the refresh duration, total diagnostic count, finding count, seam diagnostic
 count, published file count, and cleared file count. If a newer refresh
 supersedes an older one, the older result is not published.
 
+On Linux, the server rereads a file on a network or FUSE mount (NFS, SMB/CIFS,
+sshfs and similar) every time it compares the file with the saved disk copy,
+because that file's timestamps come from another machine's clock and can't
+show a change reliably (#12170). Windows always rereads the file, so nothing
+there can lag. On macOS and BSD the server can't yet tell a network mount from
+a local disk, so it uses the same local-clock check for both. If a workspace
+on a network mount there is edited from another machine, a diagnostic can lag
+until the file is saved again or `ripr.refresh` runs.
+
 Refresh failures clear previously published diagnostics and log a warning with
 the failure reason. Normal refreshes and one-off failures do not show user-facing
 popups; the output stream is the intended place to inspect refresh state.
@@ -607,8 +796,8 @@ LSP diagnostics include a stable JSON `data` payload for editor commands:
 ```json
 {
   "schema_version": "0.1",
-  "finding_id": "probe:src/pricing.rs:88:predicate",
-  "probe_id": "probe:src/pricing.rs:88:predicate",
+  "finding_id": "probe:src_pricing.rs:predicate:76d6a745",
+  "probe_id": "probe:src_pricing.rs:predicate:76d6a745",
   "classification": "weakly_exposed",
   "probe_family": "predicate",
   "confidence": 0.75,
@@ -620,44 +809,71 @@ LSP diagnostics include a stable JSON `data` payload for editor commands:
 }
 ```
 
-Diagnostics remain advisory. `exposed` and weak or missing exposure
-findings render as warnings; `propagation_unknown` and `static_unknown`
-are informational.
+This is a subset: the payload also carries fields such as `canonical_gap_id`
+and `diagnostic_id`. Treat the ids as opaque strings.
+
+Diagnostics remain advisory. By default (`[severity.findings]`),
+`weakly_exposed`, `reachable_unrevealed`, `no_static_path` and
+`infection_unknown` findings render as warnings; `exposed`,
+`propagation_unknown` and `static_unknown` are informational. A warning is
+lowered to information when the analysis run is not `full` (for example a
+limited or deferred run), and for preview-language findings and findings that
+carry a static limit.
 
 ## Hover Content
 
 When the cursor is on a diagnostic range and a matching analysis snapshot is
-available, the hover renders evidence-rich finding content:
+available, the hover renders evidence-rich finding content. This is the hover
+for the weak boundary finding in `examples/rust-discount-threshold`:
 
 ```text
-**ripr** `weakly_exposed`
+**ripr** finding: weak
 
-Add an exact boundary assertion.
+Missing check: `subtotal == DISCOUNT_THRESHOLD`. Add boundary tests for below, equal, and above the changed threshold with exact assertions.
 
 ## RIPR Evidence
+* reach yes: Related tests appear to reach discounted_total: above_threshold_is_discounted, below_threshold_is_unchanged
+* infection weak: Related tests contain input values, but the equality-boundary check is missing
+* propagation yes: Changed behavior appears to influence returned value: subtotal - 500
+* observation yes: A related test observes a value or effect near the changed behavior
+* missing check: `subtotal == DISCOUNT_THRESHOLD`; related oracle: Strong oracle found: exact value or pattern assertion
 
-* reach yes: related tests found
-* infection yes: predicate can alter branch behavior
-* propagation yes: branch influences return value
-* observation weak: return value asserted
-* discriminator weak: boundary value missing
+## Gap ID
+ID: `gap:rust:src/lib.rs:discounted_total:predicate_boundary:predicate:subtotal==discount_threshold`
+
+## Missing check details
+- kind: `static_discriminator_gap`
+- probe family: `predicate`
+- changed expression: `subtotal >= DISCOUNT_THRESHOLD`
+- before: `subtotal > DISCOUNT_THRESHOLD`
+- after: `subtotal >= DISCOUNT_THRESHOLD`
+- expected sink: `return_value`
+- missing value or check: `subtotal == DISCOUNT_THRESHOLD` — No related test call uses subtotal equal to DISCOUNT_THRESHOLD; observed subtotal values: 10_001, 9_999; target DISCOUNT_THRESHOLD value: 10_000
+- fix site: `tests/pricing.rs:9` `above_threshold_is_discounted`
+- current oracle: `assert_eq!(discounted_total(10_001), 9_501);` (exact_value/strong)
+- explain: `ripr explain --root <root> --worktree probe:src_lib.rs:predicate:76d6a745`
+- confidence: 0.92 (static_only)
+- limitation: `oracle_source_location_unavailable` — The producer did not provide an exact assertion source location.
+- limitation: `suggested_assertion_unavailable` — No producer-owned symbol-resolved assertion template is available.
+
+**Fix instruction:** test location found — open the related test and check what it asserts
 
 ## Related Tests
-
-- `tests/pricing.rs:12` `discount_boundary_is_exact` — strong exact_value oracle: assert_eq!(total, expected)
+- `tests/pricing.rs:9` `above_threshold_is_discounted` — strong exact value oracle: `assert_eq!(discounted_total(10_001), 9_501)`; misses: no test input reaches `subtotal == DISCOUNT_THRESHOLD`
+- `tests/pricing.rs:4` `below_threshold_is_unchanged` — strong exact value oracle: `assert_eq!(discounted_total(9_999), 9_999)`; misses: no test input reaches `subtotal == DISCOUNT_THRESHOLD`
 
 ## Weakness
-
-- no equality-boundary case was found
+- Missing check value: subtotal == DISCOUNT_THRESHOLD
 
 ---
-Analysis snapshot: generated 2 seconds ago; last refresh took 138 ms.
+Analysis snapshot: generated 20 seconds ago; last refresh took 79 ms.
 ```
 
 Fallback behavior preserves three levels:
 
 1. **Snapshot + matching finding** — evidence-rich hover with RIPR stage
-   summaries, related tests, weakness notes, and snapshot age.
+   summaries, the gap ID and missing-check details when a gap record matches,
+   related tests, weakness notes, and snapshot age.
 2. **Diagnostic without matching finding** — diagnostic-only hover showing the
    classification, message, and finding or probe identifiers.
 3. **No diagnostic at position** — generic guidance hover.
@@ -671,38 +887,51 @@ static classification legible:
 the tests found check this loosely, or a specific value or check is missing.
 
 Strong evidence:
-- reach yes: related tests reach discounted_total
-- observation yes: exact value assertion exists
+- reach yes: Related tests appear to reach `src/lib.rs::discounted_total`: above_threshold_is_discounted, below_threshold_is_unchanged
+- observation yes: Observation evidence is `yes`
 
 Weak / missing evidence:
-- discrimination weak: equality boundary missing
-- missing value or check `discount_threshold (equality boundary)`: observed values do not include the equality-boundary case
+- missing value or check `DISCOUNT_THRESHOLD (equality boundary)`: observed values do not include the equality-boundary case for this predicate (DISCOUNT_THRESHOLD = 10_000)
+
+Recommended next move: Add an exact-value assertion for the equality boundary.
 
 ## Suggested test shape
 - file: `tests/pricing.rs`
-- name: `discounted_total_boundary_discriminator`
-- assertion shape: assert_eq!(discounted_total(/* discount_threshold (equality boundary) */), /* expected */)
+- name: `discounted_total_boundary_test`
+- candidate value: `DISCOUNT_THRESHOLD (equality boundary)`
+- assertion shape: assert_eq!(discounted_total(/* boundary input where subtotal >= DISCOUNT_THRESHOLD */), /* expected */)
+  (replace each /* ... */ comment with a real value from your test before using it; the expected value is what the change is meant to produce; if the code produces something else, report it instead of asserting it)
 
 ## First useful action
 - status: `actionable`
 - action: `write_focused_test`
 - title: Add equality-boundary discriminator test
 - target: `tests/pricing.rs`
-- verify: `ripr agent verify --root . --json`
-- receipt: `ripr agent receipt --root . --json`
+- verify: `ripr agent verify --root <root> --json`
+- receipt: `ripr agent receipt --root <root> --json`
 
 ## Handoff, verify, and receipt commands
-- packet: `ripr agent packet --root . --seam-id <seam-id> --json > target/ripr/agent/agent-packet.json`
-- brief: `ripr agent brief --root . --seam-id <seam-id> --json > target/ripr/agent/agent-brief.json`
-- after snapshot: `ripr check --root . --base <base-ref> --mode <mode> --format repo-exposure-json > target/ripr/pilot/after.repo-exposure.json`
-- verify: `ripr agent verify --root . --before target/ripr/pilot/repo-exposure.json --after target/ripr/pilot/after.repo-exposure.json --json > target/ripr/agent/agent-verify.json`
-- receipt: `ripr agent receipt --root . --verify-json target/ripr/agent/agent-verify.json --seam-id <seam-id> --json --out target/ripr/agent/agent-receipt.json`
+- packet: `ripr agent packet --root <root> --seam-id <seam-id> --json --out target/ripr/agent/agent-packet.json`
+- brief: `ripr agent brief --root <root> --seam-id <seam-id> --json --out target/ripr/agent/agent-brief.json`
+- before snapshot (run before adding the test): `ripr pilot --root <root> --mode <mode>`
+- after snapshot: `ripr check --root <root> --mode <mode> --format repo-exposure-json > <root>/target/ripr/pilot/after.repo-exposure.json`
+- verify: `ripr agent verify --root <root> --before target/ripr/pilot/repo-exposure.json --after target/ripr/pilot/after.repo-exposure.json --json --out target/ripr/agent/agent-verify.json`
+- receipt: `ripr agent receipt --root <root> --verify-json target/ripr/agent/agent-verify.json --seam-id <seam-id> --json --out target/ripr/agent/agent-receipt.json`
 
 ## Limits
 - Static evidence only; this hover does not run mutation testing or prove runtime adequacy.
+- Suggested assertions are work-order guidance, not generated tests or source edits.
 
-Recommended next move: Add an exact-value assertion for the equality boundary.
+## Next step
+Add an exact-value assertion for the equality boundary.
 ```
+
+The block above is abridged: the hover also has `changed behavior`, `How well
+tests check this`, `Evidence`, `Observed values`, `Missing value or check`,
+`Related tests` and `Repair card` sections, and some evidence lines. The command
+list starts with a `repair (start here)` line that runs `ripr agent repair ...
+--phase before`; while source files are uncommitted, it is replaced by the
+commit command to run first.
 
 The first-useful-action block appears only when
 `target/ripr/reports/first-useful-action.json` exists, matches the current
@@ -713,7 +942,8 @@ document text has been analyzed.
 
 ## VS Code Extension Tests
 
-Smoke tests run inside a real VS Code instance via `@vscode/test-electron`:
+Smoke tests run inside a real VS Code instance via `@vscode/test-electron`,
+under the source-build toolchain above:
 
 ```bash
 cd editors/vscode

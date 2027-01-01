@@ -21,6 +21,7 @@ Linked plan:
 Linked issues:
 
 - #8727 (`ripr agent stub` never names the repair journey it feeds)
+- #13383 (`--at --kind` must reuse classified placement and guard behavior)
 
 Linked PRs:
 
@@ -35,7 +36,7 @@ Support-tier impact:
 Policy impact:
 
 - The `next_repair` block was added in schema `0.3`, additive on `0.2`.
-  Current `rust_test_stub` documents use `0.4`; its language-refusal addition
+  Current `rust_test_stub` documents use `0.5`; its language-refusal addition
   is governed by [RIPR-SPEC-0122](RIPR-SPEC-0122-bounded-human-check-output.md).
   `docs/OUTPUT_SCHEMA.md`, `docs/EXIT_CODES.md`, `docs/AGENT_WORKFLOWS.md`,
   and the `ripr agent stub --help` text carry the current literal.
@@ -69,7 +70,7 @@ surface) with a message that never mentions the stub.
 ### `next_repair` on the ready document (#8727)
 
 The `next_repair` block was introduced in schema `0.3` and is retained in
-current schema `0.4`: the ready document may carry that block, and refused
+current schema `0.5`: the ready document may carry that block, and refused
 envelopes keep the `0.2` field set. The block states, for the same seam:
 
 - `start_command`: the documented repair transaction start,
@@ -91,16 +92,33 @@ The block is present only when the classified seam that produced the stub
 also establishes the repair route: the same fail-closed flip the pilot's
 offered repair start uses (`repair_packet_eligibility(entry).eligible()`
 plus `recommended_test_is_repair_edit_target(entry)`). When the flip does
-not hold, or the resolution carries no classified entry at all (a
-`--at --kind` file-parse selection), the `next_repair` key stays absent
-rather than inventing a route. The projection is computed from the
+not hold, or no classified entry is found for a selected shape, the
+`next_repair` key stays absent rather than inventing a route. The key is
+also absent once the stub is in its file, after `--write` or when an earlier
+write is found (#20912): the repair starts from the committed test file and
+adds the test itself, so its start would refuse that file as uncommitted, and
+after a commit the suggested test is already there. When the production code
+or the start's test file has uncommitted changes, `uncommitted_files` names
+them, because the start refuses them until they are committed (#20912); the
+key is absent otherwise. The projection
+is computed from the
 classified entry the resolver already loaded; no second inventory pass is
-made and no packet file is read.
+made and no packet file is read. For explicit `--at --kind`, the existing
+post-selection inventory lookup supplies that entry: shape selection,
+ambiguity and unsupported refusals remain first, then the exact selected
+headline entry supplies the same placement and guard as `--seam-id` and
+unkinded `--at`. Strongly-gripped optional scaffolds retain their disclosure
+behavior and classified test placement, so replay finds an earlier write.
+This placement does not admit a repair route for a non-gap. Missing
+classification grants no repair authority.
 
 ### Human output (#8727)
 
 After the existing `Write it:` / `Run it:` lines, the human output prints
-`Next repair: <start_command>`. When the placements diverge, a warning
+`Next repair: <start_command>`, after a `Commit ... first` line when
+`uncommitted_files` is present. Once the stub is in its file it prints
+`Then: fill it in, run it, and rerun` with the `ripr check` command instead
+(#20912). When the placements diverge, a warning
 line follows, naming both files and stating the consequence: writing the
 stub where the stub says makes the repair's before phase refuse the edit;
 the test belongs in the packet's admitted surface.
@@ -129,37 +147,55 @@ refusal is the honest resolution.
   or a `--at --kind` file-parse selection with no classified entry), the
   ready document omits `next_repair` and the human output prints no
   repair line; no route is invented.
+- A `--seam-id` stub resolves a seam past the workspace seam cap (#14369),
+  but `ripr agent repair --phase before` reads the capped inventory and
+  refuses that seam. Such a stub stands and omits `next_repair`; a seam
+  inside the cap keeps its pointer, and the pointed-to start runs. An
+  `--at FILE:LINE` stub of the same seam follows the same rule (#14377):
+  the seam is placed by the uncapped seam walk, and a seam past the cap,
+  or one the walk cannot place, keeps its stub without `next_repair`.
 - `agent stub --write` on a seam whose placement diverges from the packet
   surface refuses before writing, names both files and the supported
   route, and leaves the tree untouched.
-- The schema version is `0.4` on every ready and refused
+- The schema version is `0.5` on every ready and refused
   `rust_test_stub` document, and the docs/help literals agree.
+- For a seam with an admitted integration test target, the command emitted
+  by `check`, with `--write`, leaves production source bytes unchanged and
+  creates only that test target. The retained
+  `continue` path records a compliant cage verdict for that target. A stub
+  with an unfinished placeholder still fails its native test; compliant
+  placement is not a complete repair transaction.
 
 ## Test Mapping
 
-- `crates/ripr/src/app/test_stub.rs::tests::next_repair_names_the_start_and_the_agreeing_surface`
-- `crates/ripr/src/app/test_stub.rs::tests::next_repair_warns_when_the_stub_lands_outside_the_packet_surface`
-- `crates/ripr/src/app/test_stub.rs::tests::next_repair_stays_silent_when_the_repair_route_is_not_eligible`
-- `crates/ripr/src/app/test_stub.rs::tests::next_repair_stays_silent_when_the_class_is_configured_off`
+- `crates/ripr/src/app/test_stub/tests.rs::next_repair_names_the_start_and_the_agreeing_surface`
+- `crates/ripr/src/app/test_stub/tests.rs::next_repair_warns_when_the_stub_lands_outside_the_packet_surface`
+- `crates/ripr/src/app/test_stub/tests.rs::next_repair_stays_silent_when_the_repair_route_is_not_eligible`
+- `crates/ripr/src/app/test_stub/tests.rs::next_repair_stays_silent_when_the_class_is_configured_off`
   (a policy-omitted seam gets no start command, in both human output and JSON)
-- `crates/ripr/src/app/test_stub.rs::tests::next_repair_start_preserves_a_literal_backslash_unix_root`
+- `crates/ripr/src/app/test_stub/tests.rs::next_repair_start_preserves_a_literal_backslash_unix_root`
   (the quoted root renders exactly as the filesystem spells it)
-- `crates/ripr/src/app/test_stub.rs::tests::at_kind_stub_on_an_open_gap_is_not_strongly_gripped`
+- `crates/ripr/src/app/test_stub/tests.rs::at_kind_stub_on_an_open_gap_is_not_strongly_gripped`
   (extended: a `--at --kind` resolution carries no invented route)
-- `crates/ripr/src/cli/commands/agent_stub.rs::tests::next_repair_block_carries_the_start_command_and_surface`
+- `crates/ripr/src/cli/commands/agent_stub_tests.rs::next_repair_block_carries_the_start_command_and_surface`
   (extended: an agreeing placement omits `placement_divergence` entirely)
-- `crates/ripr/src/cli/commands/agent_stub.rs::tests::divergence_warning_names_both_files_and_the_consequence`
-- `crates/ripr/src/cli/commands/agent_stub.rs::tests::divergent_write_refuses_before_writing_with_actionable_guidance`
+- `crates/ripr/src/cli/commands/agent_stub_tests.rs::divergence_warning_names_both_files_and_the_consequence`
+- `crates/ripr/src/cli/commands/agent_stub_tests.rs::divergent_write_refuses_before_writing_with_actionable_guidance`
+- `crates/ripr/tests/agent_stub_compiles.rs::seam_id_stub_names_a_repair_start_only_when_the_capped_before_phase_finds_it`
+  (past the cap the stub omits the pointer the capped before phase would refuse; in cap it runs)
+- `crates/ripr/tests/agent_stub_compiles.rs::a_stub_in_its_file_names_no_repair_start`
+- `crates/ripr/tests/proposal_only_repair_start.rs::printed_kind_stub_stays_inside_the_retained_repair_cage`
+- `crates/ripr/tests/agent_stub_compiles.rs::written_integration_stub_compiles_under_cargo_test_and_stops_at_its_own_todo`
 
 ## Acceptance Examples
 
-Ready document, schema `0.4`, for a seam whose producer target selection
+Ready document, schema `0.5`, for a seam whose producer target selection
 proposes `tests/clamp_tests.rs` while the stub lands inline in
 `src/clamp.rs`:
 
 ```json
 {
-  "schema_version": "0.4",
+  "schema_version": "0.5",
   "kind": "rust_test_stub",
   "state": "ready",
   "next_repair": {
@@ -182,8 +218,10 @@ Next repair: ripr agent repair --root . --seam-id 8f7fa8644fd12280 --phase befor
 Warning: this stub lands in src/clamp.rs, but the repair packet admits only tests/clamp_tests.rs as its edit surface. Write the test in tests/clamp_tests.rs instead, then run the repair; writing the stub to src/clamp.rs makes the repair's before phase refuse the edit.
 ```
 
-A `--at --kind` file-parse ready document carries schema `0.4` with no
-`next_repair` key, and its human output stops after the `Run it:` line.
+A `--at --kind` ready document carries schema `0.5` and gains `next_repair`
+when the exact classified entry establishes the route. Without that entry
+or an eligible route, the key stays absent and human output stops after
+the `Run it:` line.
 
 ## Non-Goals
 
@@ -207,7 +245,7 @@ A `--at --kind` file-parse ready document carries schema `0.4` with no
   is the file the before-phase cage actually admits.
 - `crates/ripr/src/cli/commands/agent_stub.rs` renders the conditional
   `next_repair` JSON block in the ready `rust_test_stub` document (schema
-  `0.4`) and the `Next repair:` / divergence warning lines on
+  `0.5`) and the `Next repair:` / divergence warning lines on
   the human surface; `RUST_TEST_STUB_SCHEMA_VERSION` feeds both paths.
 - `crates/ripr/src/cli/help/agent.rs` documents the block and the
   omission rule beside the existing strongly_gripped guidance;

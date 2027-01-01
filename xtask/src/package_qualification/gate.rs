@@ -26,6 +26,27 @@ pub(crate) fn evaluate(input: &GateInput<'_>) -> PackageQualificationGate {
     );
     push_mismatch(
         &mut failures,
+        "release_identity.version",
+        input.expected.version.as_deref(),
+        &receipt.release_identity.version,
+        "mismatched release version",
+    );
+    push_mismatch(
+        &mut failures,
+        "payload.target",
+        input.expected.target.as_deref(),
+        &receipt.payload.target,
+        "mismatched payload target",
+    );
+    push_mismatch(
+        &mut failures,
+        "package.name",
+        input.expected.package_name.as_deref(),
+        &receipt.package.name,
+        "mismatched package name",
+    );
+    push_mismatch(
+        &mut failures,
         "package.hash",
         input.expected.package_hash.as_deref(),
         &receipt.package.hash,

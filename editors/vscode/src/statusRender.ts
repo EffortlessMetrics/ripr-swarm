@@ -12,6 +12,7 @@ import * as vscode from 'vscode';
 export type RiprStatusKind =
   | 'disabled'
   | 'noWorkspace'
+  | 'noProject'
   | 'workspaceUntrusted'
   | 'workspaceAmbiguous'
   | 'resolvingServer'
@@ -23,7 +24,11 @@ export type RiprStatusKind =
   | 'ready'
   | 'analysisRunning'
   | 'analysisReady'
+  | 'analysisNothingToCheck'
+  | 'analysisFiltered'
   | 'analysisLimited'
+  | 'analysisDeferred'
+  | 'analysisStaticLimit'
   | 'languageNotEnabled'
   | 'gapActionable'
   | 'gapNoAction'
@@ -82,7 +87,19 @@ export interface FirstUsefulActionStatus {
  *   the run but withheld evidence, #4326), the workspace is untrusted or
  *   ambiguous, or the gap-artifact validation flagged something. These are
  *   degraded-but-not-failed states. Unsaved-buffer `stale` uses the default
- *   colour (#5319).
+ *   colour (#5319). `analysisDeferred` (interactive save deferred the spot
+ *   inventory, `seams_deferred`) also uses the default colour: it is the
+ *   normal state after every save, so a warning there would be the steady
+ *   state (#17414 finding 7). The text names what the save did check; the
+ *   icon, tooltip and Show Status disclose the deferred part.
+ *   `analysisFiltered` uses the default colour for the same reason: a full
+ *   refresh of a project whose only findings are hidden preview findings ends
+ *   there every time, and its text already says findings are hidden.
+ *   `analysisStaticLimit` (a `limited` run whose components all completed,
+ *   so the limit comes from findings that name a static analysis limit) also
+ *   uses the default colour: a refresh re-derives the same limit, so on such a
+ *   workspace a warning would be the steady state (#19689 finding 1). Its
+ *   `$(info)` icon and text still disclose it.
  * - default: transient (analysisRunning/starting/analysisQueued), idle
  *   (ready/analysisReady/gapActionable/...), and the initial `stopped`
  *   state. Setting a colour here would cry wolf; the codicon + text already
@@ -116,7 +133,9 @@ export function shouldShowMainStatusBar(kind: RiprStatusKind): boolean {
 
 /**
  * `analysisLimited` is intentionally not projectable (#4326): the run withheld
- * evidence, so the first-useful-action report must not be projected over the
+ * evidence, `analysisDeferred` likewise lacks spot and gap evidence, and
+ * `analysisStaticLimit` has findings ripr could not trace, so the
+ * first-useful-action report must not be projected over the
  * degraded warning, and the `stale`-kind "editor evidence is stale" branch does
  * not apply to it either.
  */
@@ -138,6 +157,12 @@ export function shouldInlineFirstUsefulAction(kind: RiprStatusKind): boolean {
     && kind !== 'gapNoAction';
 }
 
+/**
+ * Status-bar text. Every state has its own words: the icon and the theme
+ * background repeat the meaning, they never carry it alone (#17835), so the
+ * state reads the same for a screen reader, a color-blind user and a theme
+ * that draws the icons differently.
+ */
 export function statusText(kind: RiprStatusKind, firstAction?: FirstUsefulActionStatus): string {
   if (firstAction && shouldInlineFirstUsefulAction(kind)) {
     if (
@@ -145,7 +170,7 @@ export function statusText(kind: RiprStatusKind, firstAction?: FirstUsefulAction
       firstAction.status === 'missing_required_artifact' ||
       firstAction.status === 'unchanged_after_attempt'
     ) {
-      return '$(warning) ripr: first action';
+      return '$(warning) ripr: first action needs attention';
     }
     if (
       firstAction.status === 'already_improved' ||
@@ -155,15 +180,17 @@ export function statusText(kind: RiprStatusKind, firstAction?: FirstUsefulAction
       firstAction.status === 'acknowledged' ||
       firstAction.status === 'waived'
     ) {
-      return '$(pass) ripr: first action';
+      return '$(pass) ripr: no repair needed';
     }
-    return '$(lightbulb) ripr: first action';
+    return '$(lightbulb) ripr: first action ready';
   }
   switch (kind) {
     case 'disabled':
       return '$(circle-slash) ripr: disabled';
     case 'noWorkspace':
       return '$(folder) ripr: open workspace';
+    case 'noProject':
+      return '$(debug-start) ripr: no project found';
     case 'workspaceUntrusted':
       return '$(shield) ripr: untrusted workspace';
     case 'workspaceAmbiguous':
@@ -175,7 +202,7 @@ export function statusText(kind: RiprStatusKind, firstAction?: FirstUsefulAction
     case 'serverFailed':
       return '$(warning) ripr: server failed';
     case 'circuitOpen':
-      return '$(error) ripr: circuit open';
+      return '$(error) ripr: server stopped';
     case 'starting':
       return '$(sync~spin) ripr: starting';
     case 'ready':
@@ -186,8 +213,16 @@ export function statusText(kind: RiprStatusKind, firstAction?: FirstUsefulAction
       return '$(sync~spin) ripr: analyzing';
     case 'analysisReady':
       return '$(check) ripr: diagnostics';
+    case 'analysisNothingToCheck':
+      return '$(dash) ripr: nothing to check';
+    case 'analysisFiltered':
+      return '$(filter) ripr: findings hidden';
     case 'analysisLimited':
       return '$(warning) ripr: limited';
+    case 'analysisDeferred':
+      return '$(history) ripr: changes checked';
+    case 'analysisStaticLimit':
+      return '$(info) ripr: static limit';
     case 'languageNotEnabled':
       return '$(warning) ripr: language off';
     case 'gapActionable':
@@ -218,6 +253,13 @@ export function statusSummary(status: RiprStatusState, firstAction?: FirstUseful
 }
 
 /**
+ * The server's `continuation_or_inspect_route` names a protocol request, which
+ * a VS Code user cannot send, so the status names the terminal command (#21107).
+ */
+const READ_EVERY_FINDING_STEP =
+  'run `ripr check --format human-full` in a terminal to read every finding. A smaller diff leaves fewer out.';
+
+/**
  * Lines derived from `ripr.collectWorkspaceStatus` when the stored delivery
  * budget overflowed. This surfaces the same omission record the server JSON
  * carries (#2596 machine-status parity); it does not restate Problems entries.
@@ -233,10 +275,6 @@ export function workspaceStatusDeliveryBudgetLines(
   if (record['overflowed'] !== true) {
     return [];
   }
-  const route =
-    typeof record['continuation_or_inspect_route'] === 'string'
-      ? record['continuation_or_inspect_route']
-      : 'ripr/listActionableItems';
   const deliveryOmitted = deliveryOmittedCount(record);
   const reasons = overflowReasonNames(record);
   const byteOverflow = reasons.includes('serialized_byte_limit');
@@ -248,14 +286,14 @@ export function workspaceStatusDeliveryBudgetLines(
     const eligibleText = typeof eligible === 'number' ? String(eligible) : '?';
     return [
       `ripr diagnostic delivery budget: ${selectedText} selected, ${deliveryOmitted} omitted (${eligibleText} eligible items); displayed diagnostics are a bounded subset and the result is incomplete.`,
-      `Next safe action: narrow the diff or profile, or retrieve current details through ${route}.`,
+      `Next safe action: ${READ_EVERY_FINDING_STEP}`,
     ];
   }
 
   if (byteOverflow) {
     return [
       'ripr diagnostic delivery budget: serialized diagnostic payload exceeds the byte cap; delivery is incomplete.',
-      `Next safe action: narrow inline detail or retrieve current details through ${route}.`,
+      `Next safe action: ${READ_EVERY_FINDING_STEP}`,
     ];
   }
 
