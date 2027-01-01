@@ -1333,7 +1333,8 @@ versions.
 Rule, for `ProbeFamily::ReturnValue` and `ProbeFamily::ErrorPath`. A token
 match is judged only when all three hold:
 
-- the assertion is an equality (`assert_eq!`, `assert_ne!`, `assert!(a == b)`);
+- the assertion is an equality (`assert_eq!`, `assert!(a == b)`, or the
+  equivalent `if a != b { return Err(..) }` guard);
 - the changed line is part of a `return` of the owner itself, not of a closure
   or `async` block inside it;
 - every name the assertion shares with the line is also spelled on another line
