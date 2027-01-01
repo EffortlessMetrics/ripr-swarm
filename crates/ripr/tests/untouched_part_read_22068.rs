@@ -335,13 +335,14 @@ fn add(a: u64, b: u64) -> u64 { a + b }";
         (both, "add(x, x * 2)", "first(x, x * 3)"),
         (FIRST, "first(1, x * 2)", "first(x, x * 3)"),
         ("", "[x, x * 2][1]", "[x, x * 3][0]"),
+        // The selected x looks identical, but losing the binding changes it.
+        (FIRST, "let x = 5; first(x, x * 2)", "first(x, x * 3)"),
+        ("", "let x = 5; [x, x * 2][0]", "[x, x * 3][0]"),
     ] {
-        // The pin sees 12, 1 or 8 before, and 4 after.
-        assert_eq!(
-            wrapper_edit(callee, after, 4, 4, (before, after))?.class,
-            ExposureClass::Exposed,
-            "{before}"
-        );
+        // The pin sees 12, 1, 8 or 5 before, and 4 after.
+        let finding = wrapper_edit(callee, after, 4, 4, (before, after))?;
+        assert_eq!(finding.ripr.propagate.state, StageState::Yes, "{before}");
+        assert_eq!(finding.class, ExposureClass::Exposed, "{before}");
     }
     Ok(())
 }

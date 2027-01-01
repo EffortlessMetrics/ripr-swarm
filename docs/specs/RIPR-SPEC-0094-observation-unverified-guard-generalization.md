@@ -945,10 +945,12 @@ credit.
 
 This reading requires a single paired edit in a free function's tail,
 one changed position, and a plain primitive integer expression on both
-sides. A sum or product must meet the small-input limits above, because a
-test can notice overflow during evaluation. A call in the edited argument,
-a shadowed or generic callee, a callee with statements or a computed index
-keeps the earlier reading.
+sides. Replacing that expression alone must recover the old line of code.
+For example, removing `let x = 5;` before the call on the same line can
+also change the selected `x`. A sum or product must meet the small-input
+limits above because a test can notice overflow during evaluation.
+A call in the edited argument, a shadowed or generic callee, a callee
+with statements or a computed index keeps the earlier reading.
 Proof: `wrapper_pin_misses_positions_the_tail_discards`,
 `wrapper_pin_catches_positions_the_tail_consumes`,
 `a_generic_callee_or_one_with_statements_keeps_its_reading`,

@@ -270,9 +270,29 @@ pub(in crate::analysis) fn discarded_return_position(
     let index = context.index;
     let parts = direct_parts(&value)?;
     let selected = parts.get(selected)?;
-    let changed = changed_parts(index, &value, &parts, line, before, body, |argument| {
-        super::offset_core_is_primitive_integer(argument, owner, index)
-    })?;
+    // The old tail alone can hide another edit. Removing `let x = 5;`
+    // before `first(x, x * 2)` can change the selected argument too.
+    // Replacing the one position must recover the whole old line.
+    let before = without_line_comment(before).trim();
+    let old_in_place = |part: TextRange| {
+        let prefix = body.get(usize::from(line.start())..usize::from(part.start()))?;
+        let suffix = body.get(usize::from(part.end())..usize::from(line.end()))?;
+        before.strip_prefix(prefix)?.strip_suffix(suffix)
+    };
+    let changed = changed_parts(
+        index,
+        &value,
+        &parts,
+        line,
+        before,
+        body,
+        |range, new, old| {
+            old_in_place(range) == Some(old)
+                && [new, old]
+                    .into_iter()
+                    .all(|argument| super::offset_core_is_primitive_integer(argument, owner, index))
+        },
+    )?;
     if changed.len() != 1 || changed.contains(&selected.name) {
         return None;
     }
@@ -281,7 +301,6 @@ pub(in crate::analysis) fn discarded_return_position(
     // plain integer on both sides, and keep the existing small-input bound
     // for a sum or product, including calls through the wrapper.
     let after = body.get(usize::from(line.start())..usize::from(line.end()))?;
-    let before = without_line_comment(before).trim();
     let workspace = PartReadWorkspace::of(index);
     if workspace.runs_unseen || workspace.has_unusual_names {
         return None;
@@ -388,7 +407,7 @@ impl<'a> ReturnedParts<'a> {
                     && is_returned(value.syntax(), function.syntax())
             })?;
         let parts = direct_parts(&value)?;
-        let changed = changed_parts(index, &value, &parts, line, before, body, |_| true)?;
+        let changed = changed_parts(index, &value, &parts, line, before, body, |_, _, _| true)?;
         if changed.is_empty() {
             return None;
         }
@@ -1325,8 +1344,7 @@ fn inside_closure(node: &SyntaxNode, function: &SyntaxNode) -> bool {
         })
 }
 
-/// The parts written in `value`: named fields, or positions of a tuple or of
-/// the call's arguments.
+/// Named fields or the positions in a tuple, array literal or call.
 fn direct_parts(value: &ast::Expr) -> Option<Vec<Part>> {
     let positional = |values: Vec<ast::Expr>| {
         values
@@ -1391,7 +1409,7 @@ fn changed_parts(
     line: TextRange,
     before: &str,
     body: &str,
-    accepts: impl Fn(&str) -> bool,
+    accepts: impl Fn(TextRange, &str, &str) -> bool,
 ) -> Option<BTreeSet<String>> {
     let text = |range: TextRange| body.get(usize::from(range.start())..usize::from(range.end()));
     let whole = value.syntax().text_range();
@@ -1451,13 +1469,13 @@ fn changed_parts(
             return None;
         }
         let old_text = source.get(usize::from(old.range.start())..usize::from(old.range.end()))?;
-        if text(new.range)? == old_text {
+        let new_text = text(new.range)?;
+        if new_text == old_text {
             continue;
         }
         if !part_is_plain(index, value, new)
             || !part_is_plain(index, &old_value, old)
-            || !accepts(text(new.range)?)
-            || !accepts(old_text)
+            || !accepts(new.range, new_text, old_text)
         {
             return None;
         }
