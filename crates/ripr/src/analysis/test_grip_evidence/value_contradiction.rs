@@ -6522,10 +6522,18 @@ pub(in crate::analysis) fn compared_owner_call_arguments(
     qualified_owner_path: Option<&str>,
     test: &TestSummary,
 ) -> Option<Vec<String>> {
-    match spell_owner_bare(owner, oracle_text, qualified_owner_path, test) {
-        Some((oracle, body)) => single_compared_owner_call_in(owner, &oracle, &body, false),
-        None => single_compared_owner_call_in(owner, oracle_text, test.body.as_str(), false),
+    let (mut oracle, mut body) = spell_owner_bare(owner, oracle_text, qualified_owner_path, test)
+        .unwrap_or_else(|| (oracle_text.to_string(), test.body.as_str().to_string()));
+    // #23808: a free function is also written `super::f(..)`, `crate::f(..)`
+    // or `self::f(..)` by its own crate's tests.
+    if owner.impl_context == crate::analysis::facts::FunctionImplContext::Free {
+        for prefix in ["super", "crate", "self"] {
+            let path = format!("{prefix}::{}", owner.name);
+            oracle = spell_path_bare(&oracle, &path, &owner.name).unwrap_or(oracle);
+            body = spell_path_bare(&body, &path, &owner.name).unwrap_or(body);
+        }
     }
+    single_compared_owner_call_in(owner, &oracle, &body, false)
 }
 
 /// `qualified_owner_path` is the one path the caller established as the

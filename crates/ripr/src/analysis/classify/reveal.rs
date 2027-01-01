@@ -100,6 +100,9 @@ pub(in crate::analysis) struct ReturnOracleAdmission<'a> {
     /// the branch whose tail returns the changed expression, so the pinned
     /// value is that expression's value (`base * 2` under `if express`).
     pub(in crate::analysis) reached_tail_pin: &'a dyn Fn(&TestSummary, &OracleFact) -> bool,
+    /// #23808: a name shared with the changed line may confirm this assertion:
+    /// the line runs on every call, or the assertion's call is shown to run it.
+    pub(in crate::analysis) token_match_shows_line: &'a dyn Fn(&TestSummary, &OracleFact) -> bool,
     /// #20277: the assertion's owner call is shown to leave the owner before
     /// the probe's line runs, so its pin cannot observe a changed value on
     /// that line.
@@ -359,6 +362,7 @@ fn reveal_evidence_closed_constant(
             wrapper_return_pin: &|_, _| false,
             reached_tail_pin: &|_, _| false,
             call_leaves_before_probe: &|_, _| false,
+            token_match_shows_line: &|_, _| true,
             assertion_admitted: &|_, _| true,
             assertion_has_known_implicit_observer: &|_, _| None,
             sibling_exclusion_admitted: &|_, _| true,
@@ -435,6 +439,7 @@ fn reveal_evidence_with_exit(
             wrapper_return_pin: &|_, _| false,
             reached_tail_pin: &|_, _| false,
             call_leaves_before_probe: &|_, _| false,
+            token_match_shows_line: &|_, _| true,
             assertion_admitted: &|_, _| true,
             sibling_exclusion_admitted: &|_, _| true,
             equality_twin: &|_, _| None,
@@ -529,6 +534,7 @@ fn reveal_evidence_proximity_reach_pinning(
             wrapper_return_pin: &|_, _| false,
             reached_tail_pin: &|_, _| false,
             call_leaves_before_probe: &|_, _| false,
+            token_match_shows_line: &|_, _| true,
             assertion_admitted: &|_, _| true,
             assertion_has_known_implicit_observer: &|_, _| None,
             sibling_exclusion_admitted: &|_, _| true,
@@ -6560,7 +6566,12 @@ fn analyze_related_assertions(
                                 )
                                 || (direct_collection_mutation_receiver(&probe.expression)
                                     .is_none()
-                                    && ((has_token_match && field_write.is_none())
+                                    && ((has_token_match
+                                        && field_write.is_none()
+                                        && (owner_pinned
+                                            || (return_admission.token_match_shows_line)(
+                                                test, assertion,
+                                            )))
                                         || wrapper_pinned
                                         || (!match_context.owner_shadowed
                                             && !import_defeats_owner

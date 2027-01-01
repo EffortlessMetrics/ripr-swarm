@@ -2071,32 +2071,73 @@ fn use_binds(tree: &ast::UseTree) -> Option<String> {
     Some(unraw(&outer).to_string())
 }
 
+/// Whether `node` itself can hand control out of the code around it.
+fn is_exit(node: &SyntaxNode) -> bool {
+    match node.kind() {
+        SyntaxKind::RETURN_EXPR
+        | SyntaxKind::TRY_EXPR
+        | SyntaxKind::BREAK_EXPR
+        | SyntaxKind::CONTINUE_EXPR
+        | SyntaxKind::LET_ELSE => true,
+        SyntaxKind::MACRO_CALL => !falls_through(node),
+        _ => false,
+    }
+}
+
+/// Whether what `node` holds stays inside it: a closure, nested `fn` or
+/// `async` block.
+fn is_confining(node: &SyntaxNode) -> bool {
+    match node.kind() {
+        SyntaxKind::CLOSURE_EXPR | SyntaxKind::FN => true,
+        SyntaxKind::BLOCK_EXPR => ast::BlockExpr::cast(node.clone())
+            .is_some_and(|block| matches!(block.modifier(), Some(ast::BlockModifier::Async(_)))),
+        _ => false,
+    }
+}
+
+/// #23808: whether every call of `owner` that returns has run the code that
+/// starts on `line`: it sits under no condition ([`LineGate::Clear`]), no
+/// exit ends before it, and no `?` leaves on the line itself.
+pub(super) fn line_is_unconditional(owner: &FunctionSummary, line: usize) -> bool {
+    let read = || -> Option<bool> {
+        let offset = line.checked_sub(owner.start_line)?;
+        let text = owner.body.as_str();
+        let start: usize = text.split_inclusive('\n').take(offset).map(str::len).sum();
+        let end = start + text.split_inclusive('\n').nth(offset)?.trim_end().len();
+        let (start, end) = (
+            TextSize::try_from(start).ok()?,
+            TextSize::try_from(end).ok()?,
+        );
+        let file = parse_clean_source_file_memoized(text)?.tree();
+        let function = file.syntax().descendants().find_map(ast::Fn::cast)?;
+        let body = function.body()?;
+        Some(!body.syntax().descendants().any(|node| {
+            let until = if node.kind() == SyntaxKind::TRY_EXPR {
+                end
+            } else {
+                start
+            };
+            node.text_range().end() <= until
+                && is_exit(&node)
+                && !node
+                    .ancestors()
+                    .take_while(|outer| outer != body.syntax())
+                    .any(|outer| is_confining(&outer))
+        }))
+    };
+    line_gate(owner, line) == LineGate::Clear && read() == Some(true)
+}
+
 /// Whether `node` holds anything that can hand control out of the code
 /// around it: `return`, `?`, `break`, `continue`, a `let ... else`, or a
 /// macro not known to fall through.
 fn may_leave(node: &SyntaxNode) -> bool {
-    // What a closure, nested `fn` or `async` block holds stays inside it.
-    let confined = |inner: &SyntaxNode| match inner.kind() {
-        SyntaxKind::CLOSURE_EXPR | SyntaxKind::FN => true,
-        SyntaxKind::BLOCK_EXPR => ast::BlockExpr::cast(inner.clone())
-            .is_some_and(|block| matches!(block.modifier(), Some(ast::BlockModifier::Async(_)))),
-        _ => false,
-    };
     node.descendants().any(|inner| {
-        let leaves = match inner.kind() {
-            SyntaxKind::RETURN_EXPR
-            | SyntaxKind::TRY_EXPR
-            | SyntaxKind::BREAK_EXPR
-            | SyntaxKind::CONTINUE_EXPR
-            | SyntaxKind::LET_ELSE => true,
-            SyntaxKind::MACRO_CALL => !falls_through(&inner),
-            _ => false,
-        };
-        leaves
+        is_exit(&inner)
             && !inner
                 .ancestors()
                 .take_while(|outer| outer != node)
-                .any(|outer| confined(&outer))
+                .any(|outer| is_confining(&outer))
     })
 }
 

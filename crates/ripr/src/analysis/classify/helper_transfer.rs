@@ -3931,9 +3931,8 @@ fn chain_entry_call_runs_line(
     index: &RustIndex,
 ) -> bool {
     use super::LineReach;
-    let Some(entry) = chain.hops.last().map(|hop| &hop.caller) else {
-        return false;
-    };
+    // With no hop the assertion calls the owner itself.
+    let entry = chain.hops.last().map_or(owner, |hop| &hop.caller);
     let gate = super::owner_line_gate(owner, line);
     if gate == super::LineGate::Attributed || owner_macro_may_be_rebound(owner, index) {
         return false;
@@ -3960,11 +3959,29 @@ fn chain_entry_call_runs_line(
     if reach == LineReach::Always || (reach == LineReach::UnlessEmpty && filled()) {
         return true;
     }
+    let arguments = crate::analysis::test_grip_evidence::compared_owner_call_arguments(
+        entry,
+        assertion_text,
+        qualified_entry_path,
+        test,
+    );
+    // A literal an assertion pins says nothing unless the compared value is
+    // the call's own result.
+    let compares_the_call = arguments.is_some()
+        || (entry.impl_context != crate::analysis::facts::FunctionImplContext::Free
+            && super::reveal::equality_operands(assertion_text).is_some_and(|operands| {
+                let method = format!(".{}(", entry.name);
+                operands
+                    .iter()
+                    .any(|operand| operand.contains(&method) && operand.trim_end().ends_with(')'))
+            }));
     let pinned_literal_names_the_line = || {
-        chain.hops.iter().enumerate().all(|(step, hop)| {
-            hop_callee(chain, &owner.name, step)
-                .is_some_and(|callee| body_is_the_call(&hop.caller.body, callee))
-        }) && !assertion_text.trim_start().starts_with("assert_ne")
+        compares_the_call
+            && chain.hops.iter().enumerate().all(|(step, hop)| {
+                hop_callee(chain, &owner.name, step)
+                    .is_some_and(|callee| body_is_the_call(&hop.caller.body, callee))
+            })
+            && !assertion_text.trim_start().starts_with("assert_ne")
             && super::reveal::equality_operands(assertion_text).is_some_and(|operands| {
                 operands
                     .iter()
@@ -3974,14 +3991,42 @@ fn chain_entry_call_runs_line(
     if pinned_literal_names_the_line() {
         return true;
     }
-    let arguments = crate::analysis::test_grip_evidence::compared_owner_call_arguments(
-        entry,
-        assertion_text,
-        qualified_entry_path,
-        test,
-    );
     let arguments = forwarded_arguments(&owner.name, chain, arguments.unwrap_or_default());
     super::owner_call_surely_reaches_line(owner, line, test, &arguments, index)
+}
+
+/// #23808: whether a name `assertion_text` shares with the changed line may
+/// confirm that the assertion observes the line: every returning call of the
+/// owner runs it, or the assertion's call of the owner, or of a wrapper on the
+/// chain, is shown to run it ([`chain_entry_call_runs_line`]).
+pub(in crate::analysis) fn token_match_shows_line(
+    owner: &FunctionSummary,
+    line: usize,
+    chain: Option<&HelperChain>,
+    (test, assertion_text): (&crate::analysis::facts::TestSummary, &str),
+    index: &RustIndex,
+) -> bool {
+    if super::owner_line_is_unconditional(owner, line) && !owner_macro_may_be_rebound(owner, index)
+    {
+        return true;
+    }
+    let hops = chain.map_or(&[][..], |chain| chain.hops.as_slice());
+    (0..=hops.len()).any(|length| {
+        let chain = HelperChain {
+            hops: hops[..length].to_vec(),
+            stop_above: None,
+        };
+        let entry = chain.hops.last().map_or(owner, |hop| &hop.caller);
+        let qualified = super::own_crate_qualified_owner_path(index, test, entry);
+        chain_entry_call_runs_line(
+            owner,
+            line,
+            &chain,
+            (test, assertion_text),
+            qualified.as_deref(),
+            index,
+        )
+    })
 }
 
 /// Whether the owner invokes a macro this reading takes to fall through but

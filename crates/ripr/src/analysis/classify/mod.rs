@@ -147,8 +147,8 @@ pub(in crate::analysis) use activation::prime_rebound_scans;
 pub(in crate::analysis) use activation::sort_value_facts;
 use activation::{
     LineGate, file_rebinds_crate_name, file_renames_extern_crate, is_falls_through_macro_name,
-    owner_call_surely_reaches_line, owner_invoked_macros, owner_line_gate, owner_module_binding,
-    owner_result_comes_from_line,
+    owner_call_surely_reaches_line, owner_invoked_macros, owner_line_gate,
+    owner_line_is_unconditional, owner_module_binding, owner_result_comes_from_line,
 };
 pub(in crate::analysis) use activation::{
     LocalBoundary, MovedThreshold, TestValueFacts, UnselectedArm, activation_and_boundary_input,
@@ -273,6 +273,7 @@ pub(in crate::analysis) use helper_transfer::{
     helper_only_reach, hop_reach_keeps_weak_oracle_gap, resolve_chain_for,
     resolve_chain_noting_private_rule, resolve_chain_without_private_rule, returned_ledger,
     returned_ledger_caller_is_observed, selected_inherent_calls, single_tuple_field_type,
+    token_match_shows_line,
 };
 pub(in crate::analysis) use hop_polling::{PolledHops, related_through_polled_hops};
 pub(in crate::analysis) use implicit_call::{

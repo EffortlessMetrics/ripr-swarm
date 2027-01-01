@@ -25,8 +25,8 @@ use crate::analysis::classify::{
     removed_exit_guard, returned_array_construction_plain, returned_comparison_view,
     returned_tuple_holding_predicate, reveal_outcome, same_test_pairing_missing_summary,
     setter_plainly_writes, signature_parameters, threshold_move_oracle_pairs,
-    unconditional_owner_insert_field, unexercised_mask_bits, use_may_rebind_owner,
-    wrapper_return_boundary_pinned,
+    token_match_shows_line, unconditional_owner_insert_field, unexercised_mask_bits,
+    use_may_rebind_owner, wrapper_return_boundary_pinned,
 };
 use crate::analysis::extract::{
     PlaceholderScope, assertion_reads_placeholder, mask_comments_and_strings,
@@ -2849,6 +2849,20 @@ impl ClassifiedProbeEvidence {
                             })
                 },
                 reached_tail_pin: &reached_tail_pin,
+                token_match_shows_line: &|test, assertion| {
+                    !matches!(
+                        context.probe.family,
+                        ProbeFamily::ReturnValue | ProbeFamily::ErrorPath
+                    ) || context.owner_fn.is_none_or(|owner| {
+                        token_match_shows_line(
+                            owner,
+                            context.probe.location.line,
+                            context.helper_chain.as_ref(),
+                            (test, &assertion.text),
+                            context.index,
+                        )
+                    })
+                },
                 call_leaves_before_probe: &|test, assertion| {
                     context.owner_fn.is_some_and(|owner| {
                         let leaves = |test: &TestSummary, text: &str| {

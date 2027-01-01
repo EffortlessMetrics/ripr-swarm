@@ -336,6 +336,14 @@ pub(in crate::analysis) fn owner_invoked_macros(
     earlier_exit::invoked_macros(text)
 }
 
+/// #23808: whether every returning call of `owner` runs the code on `line`.
+pub(in crate::analysis) fn owner_line_is_unconditional(
+    owner: &FunctionSummary,
+    line: usize,
+) -> bool {
+    earlier_exit::line_is_unconditional(owner, line)
+}
+
 /// #23587: whether `source` renames an `extern crate` to `name`.
 pub(in crate::analysis) fn file_renames_extern_crate(source: &str, name: &str) -> bool {
     earlier_exit::renames_extern_crate(source, name)
