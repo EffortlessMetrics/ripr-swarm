@@ -475,7 +475,7 @@ the entry must pass every identity gate a direct or imported owner call does.
 The relation is `helper_owner_call` with `medium` confidence and is admitted
 only when no owner-call, import-call, receiver, class-method, module-observer,
 or re-export relation exists, so it never mixes with a relation that calls the
-owner. Reach only through entries is never `exposed`. When the strongest
+owner. Reach only through entries is never `exposed`, with one exception below. When the strongest
 related oracle is exact, the entry's own code may or may not carry the owner's
 effect to the assertion, so the finding is `static_unknown` (reach `yes`,
 stop reason `propagation_evidence_unknown`, no repair packet) rather than an
@@ -485,6 +485,18 @@ names the entries the related tests call (#9290). An entry exported as
 default is recorded under the name `default` only, so the line names it by the
 file that exports it ("the default export of `src/v3.ts`"), or as the module's default
 export when it is in the owner's own module (#18993).
+
+The exception (#20531) is an edit of the literal in `const NAME = <literal>;`
+read by an exported synchronous function or arrow of the same module whose body
+is one returned expression over plain required parameters and `NAME`. That
+expression is evaluated on the literal call arguments with the old and with the
+new value. When an exact assertion on the whole result holds for exactly one of
+the two, the finding is `exposed`. When every strong assertion of every related
+test is evaluated this way and none tells the values apart, the finding is
+`weakly_exposed` and asks for an input that does. A mock in the test file, a
+default or destructured parameter, another module value in the expression, a
+non-literal argument or expected value, or a shadowed import keeps
+`static_unknown`.
 
 A test is related to an owner only when the test references the owner. When
 no owner-call, import-call, receiver, class-method, module-observer, or
@@ -584,10 +596,8 @@ properties, `async`/generator, export shape, and body or initializer text. A
 line with a decorator, a constructor line, and a method line in a file that
 uses decorators keep their probe: under `emitDecoratorMetadata` decorated
 parameter and return types are emitted as runtime metadata. Return types, parameter and variable annotations, optional
-markers, generic parameter lists, and `this` parameters are ignored. Type
-syntax inside an expression (`as`, `satisfies`, generic call arguments) and
-multi-line signature fragments are not compared this way and keep their probe,
-except as the next paragraph says.
+markers, generic parameter lists, and `this` parameters are ignored. The next
+two paragraphs cover lines that are only part of a signature or a type.
 
 The same holds for a line inside a type that is wrapped over several lines
 (`Omit<`, the key list, `>`), when the whole line belongs to an erased type both
@@ -596,6 +606,20 @@ version does not parse, keep the finding. The finding also stays when code in th
 top-level statement changed on a line that gets no finding: when
 `} = { k: 4 },` becomes `},`, the default is gone and the type's line is the
 only one that can say so.
+
+A changed block of a TypeScript file whose old and new lines differ only in
+erased type syntax produces no probe either, whatever number of lines the
+signature or type takes (#20445). The old and the new file are both parsed
+whole, and type annotations, the `?` of an optional parameter, type parameter
+declarations, and `as`, `satisfies` and `!` on an expression are dropped. The
+code left on the block's lines must then be equal, so a union member on its
+own line counts and a default value beside a changed type does not. Inside a
+function's signature the line breaks and the trailing comma may also differ,
+because a longer type makes a formatter wrap it. Every probe is kept in a
+statement where other code changed without a finding of its own, in a
+JavaScript file, in a file with a decorator on either side, when a side does
+not parse, and when only the type arguments of a call changed
+(`make<A>()` to `make<B>()`): compiler plugins turn those into runtime values.
 
 The opening line of a new function, method, or arrow owner (an added line with
 no removed counterpart, starting an owner whose span holds another added,
@@ -688,6 +712,10 @@ name nor the callee of a call, and no `eval` or `super` appears. A `then` or
 a related test that reads a stored key (a `.key` member, a quoted key, a
 renaming destructure) keep the recursive reading. An owner that hands `this` to
 another function also keeps it, because that function is not followed.
+Two mentions run nothing and do not count: the name of a function declared inside
+the owner (`return function bodyLimit(c, next) { .. }`), and the only argument of
+`assertInInjectionContext(..)` imported from `@angular/core`, which reads the name
+for its error text (#20486).
 Returned-ternary arm edits retain their sole condition boundary only when the
 condition tokens are unchanged.
 
@@ -1316,7 +1344,8 @@ boundary without changing the guards (#4104 E):
   when all of these hold, and otherwise the line keeps its previous reading.
   - Both throws are `throw new X("...")` or `throw X("...")` with exactly one
     string literal and no other argument.
-  - `X` on both sides is one of `Error`, `TypeError`, `RangeError`,
+  - `X` on both sides is the project's own class whose message ripr can work
+    out (RIPR-SPEC-0243, #23134), or one of `Error`, `TypeError`, `RangeError`,
     `SyntaxError`, `ReferenceError`, `EvalError`, `URIError`, the built-ins
     whose first argument is the message. Neither the owner's module nor the
     test file declares, imports or assigns that name anywhere, and the owner's
@@ -1325,8 +1354,9 @@ boundary without changing the guards (#4104 E):
     semicolon, spacing, parenthesis, escape or `new`-only respelling, a
     `cause` or other argument edit, and an edit of both message and class give
     no credit.
-  - The owner is a declared function or a block-bodied arrow function, neither
-    `async` nor a generator, every parameter is a plain identifier (no
+  - The owner is a declared function, a block-bodied arrow function, or a
+    method or constructor of a top-level class (#23159), not a
+    generator, every parameter is a plain identifier (no
     destructuring, default, rest or `this`), and no function declaration in
     the body reuses a parameter name.
   - The `if` is a direct statement of the body. Before it there are only
@@ -1342,7 +1372,10 @@ boundary without changing the guards (#4104 E):
   - One related exact error assertion calls the owner, and nothing else, with
     literal arguments that provably make the changed condition hold and take
     no earlier exit. The call is wrapped in `() => ...`, or in an `async`
-    arrow for a rejection matcher.
+    arrow for a rejection matcher. An `async` owner rejects and never throws at
+    the call, so only a rejection matcher counts for it, on the call itself or
+    on an arrow that returns it (`expect(load(-1)).rejects`,
+    `assert.rejects(() => load(-1), ...)`), not on a block body.
   - That same assertion passes on exactly one of the old and new errors:
     - a string payload is a substring of the message;
     - a class payload names one of the built-ins above and is read as
@@ -1362,8 +1395,16 @@ boundary without changing the guards (#4104 E):
   refuses, and neither `typescript_error_message_pin` nor
   `typescript_error_class_pin`. A line that keeps its previous reading carries
   no such fact and gets no packet, as before.
-  Receiver calls, methods, `const` function expressions and variable arguments
-  are not read. A comment naming the owner does not count as a second use in
+  A method is called on an object the test builds from the class, in the check
+  or before it, or on the class when it is `static`. Three things refuse it:
+  the class is decorated or assigns the method itself (`this.add = ..`); the
+  test hands the object to a function other than `expect`; or the object is
+  built inside the checked call and that could throw too, because of a base
+  class, a field or constructor that does more than store values, a setter, or
+  an argument that is no literal. A changed constructor is called as
+  `new C(..)`, and the fields of its class only store values.
+  Object-literal methods, getters, setters, `const` function expressions and
+  variable arguments are not read. A comment naming the owner does not count as a second use in
   the guard-entry rule, for either spelling.
   `crates/ripr/tests/typescript_inline_guard_throw.rs` checks these rules.
 - **Unreadable changed `if` withholds** (#10776): the dead-expectation check

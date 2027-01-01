@@ -1,0 +1,11 @@
+# No needless parse for plain case bases; marked files parsed on every core (#20592).
+[[extend]]
+id = "RIPR-SPEC-0238"
+tests = [
+  "crates/ripr/src/analysis/language/python/plain_case_bases/tests.rs::a_pass_that_can_drop_nothing_parses_nothing",
+  "crates/ripr/src/analysis/language/python/test_activation/imported_marks/tests.rs::marked_files_are_parsed_once_each_and_off_the_calling_thread",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/plain_case_bases.rs",
+  "crates/ripr/src/analysis/language/python/test_activation/imported_marks.rs",
+]

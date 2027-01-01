@@ -169,7 +169,9 @@ an expression).
 
 An equal-sized replacement with no retained long identifier token does not
 seed a second historical finding when an emitted candidate probe of the same
-family already represents that exact old line (#7807). Pairing uses the Git
+family already represents that exact old line (#7807). A number is not an
+identifier token however many digits it has, so `n >= 100` moved to `n >= 200`
+is one finding (#23132). Pairing uses the Git
 block's old/new coordinates and requires faithful `before`/`after` evidence:
 the candidate covers the whole added line, or a byte-aligned cut of the old
 line equals its `before`. A whole old line attached to a smaller constructor
@@ -946,8 +948,12 @@ call facts is a location, not a limit of one input. A nested call's input is
 separate from its result: reading the inner literal does not evaluate the outer
 call argument. Same-named methods, sibling owners, shadowed names, strings and
 comments cannot supply the changed free owner's input; unresolved identity keeps
-the existing conservative reading.
-On a multi-call free-owner line, boundary pairing selects the call occurrence
+the existing conservative reading. A changed method reads the further calls of a
+line only on the receiver of the first one (`(l.over(50), l.over(10))`, #22962).
+A receiver that is no plain variable or field, or that the line binds again,
+leaves the first call as the only input. So does a further call whose result is
+only stored (`let _b = l.over(10);`): nothing shows that a test looks at it.
+On a multi-call owner line, boundary pairing selects the call occurrence
 whose return is actually observed. It does not borrow an inner call from a call
 argument, arithmetic, a message or an unsupported wrapper/operator. A readable
 inner input remains evidence; a missing observer association is not a missing

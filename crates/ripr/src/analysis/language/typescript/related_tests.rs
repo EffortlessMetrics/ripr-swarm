@@ -1399,6 +1399,40 @@ impl ReExportIndex {
         module.to_string()
     }
 
+    /// The locals under which a named import of the test file takes `owner`,
+    /// from its own module or through re-exports (#23101).
+    pub(super) fn named_import_locals(
+        &self,
+        test: &TypeScriptTest,
+        owner: &TypeScriptOwner,
+        alias_map: Option<&TsAliasMap>,
+        workspace_root: Option<&Path>,
+    ) -> Vec<String> {
+        let owner_module = normalized_module_path(&owner.file);
+        let imports = test
+            .imports_in_file
+            .iter()
+            .filter(|import| !import.namespace);
+        imports
+            .filter(|import| {
+                let module = normalized_relative_import_module(
+                    &test.file,
+                    &import.source,
+                    alias_map,
+                    workspace_root,
+                );
+                let found = module
+                    .zip(import.imported.as_deref())
+                    .map(|(module, name)| {
+                        self.resolve_export(&module, name, 0, &mut Vec::new(), &|_| false)
+                    });
+                matches!(found, Some(ExportResolution::Found(file, name))
+                    if file == owner_module && name == owner.name)
+            })
+            .map(|import| import.local.clone())
+            .collect()
+    }
+
     /// Resolve `name` as exported by `module` through the bounded re-export
     /// graph. `stack` holds the `(module, name)` pairs being resolved on the
     /// current path (cycle guard).
@@ -3415,6 +3449,13 @@ impl<'r> OwnerPackageScope<'r> {
             owner_package: package_root_for_file_path(owner_file, workspace_root),
             package_by_dir: std::cell::RefCell::default(),
         }
+    }
+
+    /// Whether the owner and `test_file` stand in one known package. Unlike
+    /// [`Self::contains`], a file outside every package is in none.
+    pub(crate) fn known_to_contain(&self, test_file: &Path) -> bool {
+        self.owner_package.is_some()
+            && package_root_for_file_path(test_file, self.workspace_root) == self.owner_package
     }
 
     /// `same_package_root(owner_file, test_file, workspace_root)`.
@@ -6753,7 +6794,7 @@ fn inheriting_constructor_names(
 }
 
 /// The names the test constructs the owner's OWN class under.
-fn own_constructor_names_for_method_owner(
+pub(crate) fn own_constructor_names_for_method_owner(
     test: &TypeScriptTest,
     owner: &TypeScriptOwner,
     alias_map: Option<&TsAliasMap>,

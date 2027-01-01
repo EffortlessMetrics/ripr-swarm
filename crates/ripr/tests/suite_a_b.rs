@@ -14,6 +14,8 @@ mod actix_async_test_attribute;
 mod added_field_read_owner;
 #[path = "added_module_owner.rs"]
 mod added_module_owner;
+#[path = "after_phase_check_reading.rs"]
+mod after_phase_check_reading;
 #[path = "agent_command_journey.rs"]
 mod agent_command_journey;
 #[path = "agent_compact_navigation.rs"]
@@ -80,10 +82,14 @@ mod backslash_file_name_repair_route;
 mod badge_json_schema;
 #[path = "base_owner_cfg_gates.rs"]
 mod base_owner_cfg_gates;
+#[path = "baseline_edited_by_change.rs"]
+mod baseline_edited_by_change;
 #[path = "baseline_owner_opt_out.rs"]
 mod baseline_owner_opt_out;
 #[path = "baseline_update_config_error.rs"]
 mod baseline_update_config_error;
+#[path = "binary_main_next_step.rs"]
+mod binary_main_next_step;
 #[path = "bitflags_trait_receiver.rs"]
 mod bitflags_trait_receiver;
 #[path = "bitwise_or_return_pin.rs"]

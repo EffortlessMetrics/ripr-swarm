@@ -4283,10 +4283,8 @@ fn repair_route_lookup(
             // preview authority's own reason names the finding's static
             // limit; a named advisory blocker is a different cause (#17693).
             return CheckRepairRoute::Refused(RepairRouteRefusal::PreviewPacketNotComplete {
-                missed_input: crate::output::typescript_preview_card::unactivated_typescript_input(
-                    finding,
-                )
-                .is_some(),
+                input_step: crate::output::typescript_preview_card::typescript_input_gap(finding)
+                    .map(|input| input.repair_refusal_step()),
                 language: language.display_name().to_string(),
                 reason: crate::output::human::plain_internal_wording(&reason),
                 production_side_limit: from_static_limit
@@ -4313,7 +4311,7 @@ fn repair_route_lookup(
             && let Some(reason) = crate::output::human::python_no_repair_packet_reason(finding)
         {
             return CheckRepairRoute::Refused(RepairRouteRefusal::PreviewPacketNotComplete {
-                missed_input: false,
+                input_step: None,
                 language: crate::domain::LanguageId::Python.display_name().to_string(),
                 reason: crate::output::human::plain_internal_wording(&reason),
                 production_side_limit: false,
@@ -4333,7 +4331,7 @@ fn repair_route_lookup(
         && let Some(reason) = crate::output::human::python_no_repair_packet_reason(finding)
     {
         return CheckRepairRoute::Refused(RepairRouteRefusal::PreviewPacketNotComplete {
-            missed_input: false,
+            input_step: None,
             language: crate::domain::LanguageId::Python.display_name().to_string(),
             reason: crate::output::human::plain_internal_wording(&reason),
             production_side_limit: false,
@@ -4356,7 +4354,7 @@ fn repair_route_lookup(
         {
             // An unplaced test input is a test-side limit, not production.
             return CheckRepairRoute::Refused(RepairRouteRefusal::PreviewPacketNotComplete {
-                missed_input: false,
+                input_step: None,
                 language: language.to_string(),
                 reason,
                 production_side_limit: false,
@@ -4542,6 +4540,15 @@ fn repair_route_lookup(
         // same screen is the whole story and no advisory is added.
         return CheckRepairRoute::Silent;
     }
+    // #22981: the seam is read from the new line alone, so for a moved limit
+    // it asks for the new limit, which may not tell the two versions apart.
+    if matches!(
+        entry.seam.required_discriminator(),
+        crate::analysis::seams::RequiredDiscriminator::BoundaryValue { .. }
+    ) && let Some(values) = moved_limit(root, &gap_file, &output.findings, finding)
+    {
+        return CheckRepairRoute::Refused(RepairRouteRefusal::MovedLimit(values));
+    }
     // `ripr repair` confines a production-file target to its inline test
     // module and starts only from the committed file. Ask the edit cage's own
     // predicate so the check screen never offers a start the attempt refuses.
@@ -4594,6 +4601,26 @@ fn repair_route_lookup(
         uncommitted_target,
         uncommitted_files,
     })
+}
+
+/// [`crate::analysis::moved_limit_values`] of `finding`, read from the changed
+/// file `file` below `root`.
+fn moved_limit(
+    root: &Path,
+    file: &Path,
+    findings: &[crate::domain::Finding],
+    finding: &crate::domain::Finding,
+) -> Option<crate::analysis::MovedLimitValues> {
+    let bytes = std::fs::read(root.join(file)).ok();
+    let source = bytes
+        .as_deref()
+        .map(|bytes| crate::analysis::rust_source_text(bytes).text);
+    let only_change = !findings.iter().any(|other| {
+        other.id != finding.id
+            && other.probe.owner == finding.probe.owner
+            && other.probe.location.file == finding.probe.location.file
+    });
+    crate::analysis::moved_limit_values(finding, source.as_deref(), only_change)
 }
 
 /// The refusal for a commit step that would not record `uncommitted_files`

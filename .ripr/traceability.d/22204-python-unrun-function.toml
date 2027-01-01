@@ -1,0 +1,16 @@
+# Registers the tests and fixtures for a Python test-file function that
+# nothing runs (#22204) under the Python preview static facts spec.
+[[extend]]
+id = "RIPR-SPEC-0028"
+tests = [
+  "crates/ripr/tests/python_unrun_function.rs::a_function_nothing_runs_passes_no_input",
+  "crates/ripr/tests/python_unrun_function.rs::a_function_something_may_run_keeps_credit",
+  "crates/ripr/tests/python_unrun_function.rs::a_function_run_from_outside_the_file_keeps_credit",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/helper_inline.rs",
+]
+fixtures = [
+  "fixtures/python_unrun_function_names_owner",
+  "fixtures/python_unrun_function_names_owner_control",
+]

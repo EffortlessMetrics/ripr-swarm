@@ -49,10 +49,10 @@ use super::related_tests::{
 };
 use super::source_utils::SourceText;
 use super::{PythonOwner, PythonTest};
+use crate::analysis::language::python::rustpython_substrate::{Mode, Tok, lexer::lex, parse};
 use crate::domain::OwnerKind;
 use rustpython_parser::ast::{self, Expr, Mod, Ranged, Stmt};
 use rustpython_parser::text_size::{TextRange, TextSize};
-use rustpython_parser::{Mode, Tok, lexer::lex, parse};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
@@ -541,7 +541,9 @@ fn paths_enumerated(
     // `import src.lib` gives `src.lib.months`. Those imports are accepted,
     // and the body scan holds every bare alias to the owner's own rule.
     let imports_closed = |test: &PythonTest, callees: &[String], read: bool| {
-        test.bare_sibling_modules.is_empty()
+        test.bare_sibling_modules
+            .iter()
+            .all(|module| owner.file.starts_with(module))
             && !runs_unread_code(test, read)
             && test.imports.iter().all(|import| {
                 let from_import = !import.source_module.is_empty();

@@ -58,6 +58,7 @@ impl HookCalls {
             statement_call: None,
             record_calls: false,
             collecting_region: false,
+            region_collected: false,
         };
         // A helper declared later can be called earlier. Do not assign its
         // body an execution time from its lexical offset.
@@ -109,6 +110,8 @@ struct Scan<'s> {
     statement_call: Option<u32>,
     record_calls: bool,
     collecting_region: bool,
+    /// The writes of the region being walked are already in `active_writes`.
+    region_collected: bool,
 }
 
 impl Scan<'_> {
@@ -453,9 +456,11 @@ impl<'a> Visit<'a> for Scan<'_> {
 
     fn visit_statement(&mut self, statement: &Statement<'a>) {
         let previous = self.statement_call;
+        let region_collected = self.region_collected;
         self.statement_call = statement_call(statement).map(|call| call.span.start);
         if self.record_calls
             && !self.collecting_region
+            && !self.region_collected
             && matches!(
                 statement,
                 Statement::IfStatement(_)
@@ -469,13 +474,17 @@ impl<'a> Visit<'a> for Scan<'_> {
             )
         {
             // A later write in a repeated/uncertain body may precede another
-            // registration in that body. Discover affected bindings first.
+            // registration in that body. Discover affected bindings first. That
+            // walk covers the regions nested in this one, which are not read
+            // again: a chain of nested `if`s would cost the square of its depth.
             let mut possible = self.clone();
             possible.collecting_region = true;
             walk::walk_statement(&mut possible, statement);
             self.active_writes.extend(possible.active_writes);
+            self.region_collected = true;
         }
         walk::walk_statement(self, statement);
+        self.region_collected = region_collected;
         self.statement_call = previous;
     }
 

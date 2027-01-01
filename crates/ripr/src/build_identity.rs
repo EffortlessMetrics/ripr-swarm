@@ -60,12 +60,17 @@ fn with_linked_languages(mut identity: String, available: [bool; 5]) -> String {
 pub(crate) fn cache_identity() -> &'static str {
     static IDENTITY: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     IDENTITY.get_or_init(|| {
-        let source_identity = render_cache_identity(
+        let mut source_identity = render_cache_identity(
             env!("CARGO_PKG_VERSION"),
             commit(),
             commit_dirty(),
             (!SOURCE_DIGEST.is_empty()).then_some(SOURCE_DIGEST),
         );
+        // #6352: a build that links the Go parser must not share persisted
+        // facts with an identity-only build, even while the parser is dormant.
+        if cfg!(feature = "lang-go") {
+            source_identity.push_str("+parser:go");
+        }
         with_analysis_features(
             with_linked_languages(
                 source_identity,

@@ -41,6 +41,7 @@ mod tuple_return;
 pub(super) use raise_arguments::same_class_raise_argument_edit;
 mod route_json;
 use route_json::{ResponseRead, json_equivalent_keys, reads_response_json};
+mod stranger_method;
 /// The visible read-out of the sink-alignment decision. `ripr`'s value over
 /// coverage is that a strong oracle credits `exposed` only when it *observes the
 /// changed sink*, not merely reaches the owner. This carries which token
@@ -1173,6 +1174,8 @@ pub(super) struct AlignmentSite<'a> {
     /// carries them (#19495 item 2); empty otherwise. A bound-receiver
     /// assertion observes the store only when it reads one of them.
     pub(super) self_returned_fields: &'a [String],
+    /// The owner's file, where the caller has it.
+    pub(super) owner_source: Option<&'a str>,
     /// The result fields a changed constructor argument leaves alone (#21283).
     pub(super) fields_apart: Option<&'a FieldsApart>,
     /// The changed line stores a value that the owner's result cannot carry
@@ -1642,6 +1645,7 @@ pub(super) fn sink_alignment_and_rows(
         feeds_return,
         unreturned_field_store,
         self_returned_fields,
+        owner_source,
         fields_apart,
         unread_store,
         unread_members,
@@ -2660,6 +2664,12 @@ pub(super) fn sink_alignment_and_rows(
                     && change_only_credit_ok(unit)
                     // A stand-in can return the changed text too (#22176).
                     && !replaced_in_setup(unit)
+                    // The same-named method of another class made the value (#23094).
+                    && !(is_method_owner
+                        && !unit.helper_origin.is_helper()
+                        && unit.test.zip(owner_source).is_some_and(|(test, source)| {
+                            stranger_method::reads_only_a_stranger(test, owner, source, &unit.text)
+                        }))
                     // A changed token in an assertion reads the channel only
                     // through the effect branch below (#17962).
                     && !unread_by_test(unit)
@@ -3224,6 +3234,9 @@ mod list_subscript_tests;
 
 #[cfg(test)]
 mod row_sink_alignment_tests;
+
+#[cfg(test)]
+mod stranger_method_tests;
 
 #[cfg(test)]
 mod tuple_return_tests;

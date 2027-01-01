@@ -51,6 +51,7 @@ pub(crate) enum Product {
     InvokedCallbackParams,
     ReceiverLetBindings,
     MacroSites,
+    ClosedLocalMacros,
     DeclaredValueNames,
     IncludeDirectives,
     EmbedFileScan,
@@ -91,6 +92,9 @@ pub(crate) enum Product {
     /// Not a syntax product: the workspace `cargo metadata` probe, keyed by
     /// the workspace root (#18102).
     CargoMetadataProbe,
+    /// Workspace discovery walk-prune rules (`git status` ignored prefixes),
+    /// keyed by the workspace root (#20757).
+    WalkPruneRules,
 }
 
 impl Product {
@@ -109,6 +113,7 @@ impl Product {
             Self::InvokedCallbackParams => "invoked_callback_params",
             Self::ReceiverLetBindings => "receiver_let_bindings",
             Self::MacroSites => "macro_sites",
+            Self::ClosedLocalMacros => "closed_local_macros",
             Self::DeclaredValueNames => "declared_value_names",
             Self::IncludeDirectives => "include_directives",
             Self::EmbedFileScan => "embed_file_scan",
@@ -138,6 +143,7 @@ impl Product {
             Self::LibraryModulePaths => "library_module_paths",
             Self::SourceMaySpliceItems => "source_may_splice_items",
             Self::CargoMetadataProbe => "cargo_metadata_probe",
+            Self::WalkPruneRules => "walk_prune_rules",
         }
     }
 }
@@ -359,6 +365,11 @@ pub(crate) fn enter() -> RunMemoScope {
     RunMemoScope(())
 }
 
+/// Whether the current thread is inside at least one [`enter`] scope.
+pub(crate) fn scope_active() -> bool {
+    MEMO.with(|memo| memo.borrow().depth > 0)
+}
+
 impl Drop for RunMemoScope {
     fn drop(&mut self) {
         MEMO.with(|memo| {
@@ -368,6 +379,10 @@ impl Drop for RunMemoScope {
                 memo.end_outermost_scope(kept_entry_limit());
             }
         });
+        if !scope_active() {
+            crate::analysis::committed_source::clear_ignored_directory_prefix_command_cache();
+            crate::analysis::workspace::clear_command_walk_prune_cache();
+        }
     }
 }
 

@@ -2479,7 +2479,7 @@ fn owner_called_inside_lambda(body_text: &str, owner: &PythonOwner) -> bool {
 /// oracle observes the owner (it then reads `weakly_exposed`); otherwise the
 /// limit stands.
 pub(super) fn integer_literal_swap(old: &str, new: &str) -> bool {
-    use rustpython_parser::{Mode, Tok, lexer::lex};
+    use crate::analysis::language::python::rustpython_substrate::{Mode, Tok, lexer::lex};
     let indent = |text: &str| text.len() - text.trim_start().len();
     // Re-indenting moves the statement under or out of a block, which changes
     // which inputs reach it.
@@ -2718,6 +2718,25 @@ pub(super) fn reached_through_caller_limit(
                 .replace('\\', "/"),
             running.caller,
             owner.name
+        ),
+    })
+}
+
+/// [`reached_through_caller_limit`] for a function that no test relates to and
+/// that other code of a test file uses: a helper of a base class, `setUp`
+/// (#23080).
+pub(super) fn reached_in_test_file_limit(owner: &PythonOwner) -> Option<PythonStaticLimit> {
+    let reach = owner.test_file_reach.as_ref()?;
+    let file = reach.file.display().to_string().replace('\\', "/");
+    Some(PythonStaticLimit {
+        kind: StaticLimitKind::PythonTransitiveReachUnresolved,
+        evidence: format!(
+            "static_limit python_transitive_reach_unresolved: `{file}` reaches `{}` only through `{}`",
+            owner.name, reach.through
+        ),
+        missing: format!(
+            "Static limit `python_transitive_reach_unresolved`: No test calls `{}` directly, but `{file}` uses `{}`, whose code leads to it. ripr cannot tell whether that test would notice this change. Check its assertions, or call `{}` directly in a test with an exact-value assertion.",
+            owner.name, reach.through, owner.name
         ),
     })
 }
@@ -3012,10 +3031,15 @@ pub(super) fn heuristic_only_relation_limit(
             .join(" "),
         });
     }
+    // A test that may not run (`skipif`, `xfail`) says nothing about how the
+    // tests that do run reach the dunder (#21980).
+    let mut running = related_candidates
+        .iter()
+        .filter(|candidate| super::test_activation::activation_control(candidate.test).is_none())
+        .peekable();
     if let Some(class) = dunder_method_class(owner)
-        && related_candidates
-            .iter()
-            .all(|candidate| candidate.relation == PythonRelationKind::DunderProtocol)
+        && running.peek().is_some()
+        && running.all(|candidate| candidate.relation == PythonRelationKind::DunderProtocol)
     {
         return Some(PythonStaticLimit {
             kind: StaticLimitKind::DynamicDispatch,

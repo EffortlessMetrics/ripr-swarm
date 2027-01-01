@@ -138,6 +138,7 @@ mod comparison_edit_guard;
 mod computed_module_loads;
 mod constant_key_guard;
 mod constructor_message;
+mod credited_constant;
 mod custom_matcher_guard;
 mod declaration_bindings;
 mod decorated_entries;
@@ -169,6 +170,7 @@ mod fast_check_tests;
 mod handed_object_writes;
 mod named_object_calls;
 mod one_value_check;
+mod owner_load_paths;
 mod parameter_stored_field_witness;
 mod passed_closure_guard;
 mod pending_promise_guard;
@@ -188,6 +190,9 @@ mod unseen_write;
 pub(crate) use fact_store::TypeScriptFileFactStore;
 mod bodiless_signatures;
 mod comment_whitespace_only;
+mod erased_type_lines;
+#[cfg(test)]
+mod erased_type_lines_tests;
 mod throw_reach;
 mod uvu_suites;
 type MultilineRanges = (Vec<(usize, usize)>, Vec<(usize, usize)>);
@@ -259,6 +264,7 @@ mod method_replacement_guard;
 mod mock_payload_guard;
 mod mock_scope;
 mod module_class_nodes;
+mod module_constant_witness;
 mod module_entries;
 mod module_load_reach;
 mod module_value_reads;
@@ -685,9 +691,12 @@ fn changed_owner_line_context<'a>(
             });
     }
     if context.untraced_reach.is_none() && context.related_candidates.is_empty() {
-        context.untraced_reach = unread_components
-            .reach(owner, reexport_index)
-            .map(|reach| classifier::UntracedReach::Component(reach.missing));
+        context.untraced_reach = unread_components.reach(owner, reexport_index).map(|reach| {
+            classifier::UntracedReach::Component {
+                own_test: reach.own_test,
+                missing: reach.missing,
+            }
+        });
     }
     // #21293: read only for an owner that would say "no test found".
     if context.related_candidates.is_empty() {
@@ -1917,7 +1926,10 @@ impl TypeScriptAdapter {
         // module that component imports.
         let unread_components = unread_components::UnreadComponents::new(
             &module_graph,
-            all_tests.iter().map(|test| test.file.as_path()),
+            all_tests.iter().map(|test| {
+                let mocks = test.mocks_in_file.iter().map(|mock| mock.specifier());
+                (test.file.as_path(), mocks.collect())
+            }),
         );
 
         // #15924: a changed ordinary method or getter is also reached on an
@@ -2362,6 +2374,15 @@ impl TypeScriptAdapter {
                     .iter()
                     .all(|(line, removed)| *line == removed.line);
             let mut old_file: Option<Option<old_owner::OldFile>> = None;
+            let changed_line_runs =
+                std::rc::Rc::new(classifier::entry_differential::ChangedLineRuns {
+                    added: changed.added_lines.iter().map(|added| added.line).collect(),
+                    removed: changed
+                        .removed_lines
+                        .iter()
+                        .map(|removed| (removed.new_side_line, removed.text.clone()))
+                        .collect(),
+                });
             let mut multiline_lines: Option<Option<MultilineRanges>> = None;
             let mut type_lines: Option<Option<type_only_lines::TypeOnlyLines>> = None;
             // #11250: one facts lookup and one line-table build per
@@ -2449,7 +2470,53 @@ impl TypeScriptAdapter {
                     bodiless_signatures::added_bodiless_lines(changed, &counterparts, source)
                 })
                 .unwrap_or_default();
+            // #20445: lines that differ from the old file only in type syntax
+            // TypeScript erases, in a signature of any number of lines.
+            let mut erased_types = source_by_normalized
+                .get(&changed_norm)
+                .map(|source| erased_type_lines::erased_type_lines(changed, source))
+                .unwrap_or_default();
+            let read_type_lines = |erased: &erased_type_lines::ErasedTypeLines| {
+                let source = source_by_normalized.get(&changed_norm)?;
+                let is_private =
+                    |line: usize| inside_private_member_boundary(&private_boundaries, line);
+                type_only_lines::TypeOnlyLines::read(
+                    changed,
+                    source,
+                    &counterparts,
+                    |line| {
+                        erased.added.contains(&line.line)
+                            || !is_private(line.line)
+                                && is_probe_candidate(line.line, &line.text)
+                                && (enum_member_lines.contains_key(&line.line)
+                                    || owner_plan.owner_index_and_ref_for_line(line.line).is_some())
+                    },
+                    || {
+                        let mut recorded = deleted_lines::recorded_removed_lines(
+                            changed,
+                            &counterparts,
+                            Some(source.as_str()),
+                            &all_owners,
+                            is_private,
+                        );
+                        recorded.extend(&erased.removed);
+                        recorded
+                    },
+                )
+            };
+            // The type's line may be the only trace of code that went away
+            // beside it (`} = { k: 4 },`), as for a wrapped type below.
+            if erased_types != Default::default() {
+                let lines = read_type_lines(&erased_types);
+                if let Some(lines) = &lines {
+                    lines.keep_lines_beside_unrecorded_code(&mut erased_types);
+                }
+                type_lines = Some(lines);
+            }
             for added in &changed.added_lines {
+                if erased_types.added.contains(&added.line) {
+                    continue;
+                }
                 if inside_private_member_boundary(&private_boundaries, added.line)
                     || bodiless_lines.contains(&added.line)
                     || separator_lines.contains(&added.line)
@@ -2511,34 +2578,7 @@ impl TypeScriptAdapter {
                 // several lines, read from both versions of the file (#21212).
                 if counterparts.get(&added.line).is_some_and(|removed| {
                     type_lines
-                        .get_or_insert_with(|| {
-                            let source = source_by_normalized.get(&changed_norm)?;
-                            let is_private = |line: usize| {
-                                inside_private_member_boundary(&private_boundaries, line)
-                            };
-                            type_only_lines::TypeOnlyLines::read(
-                                changed,
-                                source,
-                                &counterparts,
-                                |line| {
-                                    !is_private(line.line)
-                                        && is_probe_candidate(line.line, &line.text)
-                                        && (enum_member_lines.contains_key(&line.line)
-                                            || owner_plan
-                                                .owner_index_and_ref_for_line(line.line)
-                                                .is_some())
-                                },
-                                || {
-                                    deleted_lines::recorded_removed_lines(
-                                        changed,
-                                        &counterparts,
-                                        Some(source.as_str()),
-                                        &all_owners,
-                                        is_private,
-                                    )
-                                },
-                            )
-                        })
+                        .get_or_insert_with(|| read_type_lines(&erased_types))
                         .as_ref()
                         .is_some_and(|lines| lines.only_a_type_changed(removed.line, added.line))
                 }) {
@@ -2651,6 +2691,8 @@ impl TypeScriptAdapter {
                                     .take(2)
                                     .count()
                                     == 1;
+                            context.changed_line_runs =
+                                Some(std::rc::Rc::clone(&changed_line_runs));
                             context.owner_brace_structure_changed = changed
                                 .added_lines
                                 .iter()
@@ -3007,6 +3049,7 @@ impl TypeScriptAdapter {
             let deleted = deleted_lines::deleted_line_findings(
                 changed,
                 &counterparts,
+                &erased_types.removed,
                 source_by_normalized
                     .get(&normalized_path(&changed.path))
                     .map(|source| source.as_str()),

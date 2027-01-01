@@ -99,6 +99,9 @@ pub(super) enum PythonRelationKind {
     ConstructCall,
     ConstructorCall,
     LocalBinding,
+    /// The test invokes a nested function the enclosing factory returned, by
+    /// calling through the factory result inline (`optional(int)("")`, #21866).
+    InlineFactoryReturn,
     /// The test reads a plain builtin `@property` owner as an attribute of a
     /// construction of its class, or of a local bound once to one
     /// (`property_read.rs`, #15490). Oracle-eligible, but only the strong
@@ -156,6 +159,7 @@ impl PythonRelationKind {
             Self::ConstructCall => 4,
             Self::ConstructorCall => 4,
             Self::LocalBinding => 4,
+            Self::InlineFactoryReturn => 4,
             Self::PropertyRead => 4,
             Self::DunderProtocol => 3,
             Self::ProtocolEntryCall => 4,
@@ -182,6 +186,7 @@ impl PythonRelationKind {
                 | Self::ConstructCall
                 | Self::ConstructorCall
                 | Self::LocalBinding
+                | Self::InlineFactoryReturn
                 | Self::PropertyRead
                 | Self::ProtocolEntryCall
                 | Self::ModuleValueCall
@@ -203,6 +208,7 @@ impl PythonRelationKind {
             Self::ConstructCall => "construct_call",
             Self::ConstructorCall => "constructor_call",
             Self::LocalBinding => "local_binding",
+            Self::InlineFactoryReturn => "inline_factory_return",
             Self::PropertyRead => "property_read",
             Self::DunderProtocol => "dunder_protocol",
             Self::ProtocolEntryCall => "protocol_entry_call",
@@ -258,6 +264,8 @@ pub(super) struct PythonRepairPlacement {
 #[derive(Default)]
 pub(super) struct RelatedCandidateMemo<'a> {
     by_owner: HashMap<OwnerKey, Vec<PythonRelatedCandidate<'a>>>,
+    /// The analysis root, to tell the projects of a monorepo apart.
+    root: Option<PathBuf>,
     membership: HashMap<PathBuf, Rc<super::membership_activation::MembershipSites>>,
     helpers: HashMap<OwnerKey, Vec<HelperOwnerCallCandidate<'a>>>,
     dunder_index: Option<Rc<DunderOwnerIndex>>,
@@ -287,6 +295,21 @@ fn owner_key(owner: &PythonOwner) -> OwnerKey {
 }
 
 impl<'a> RelatedCandidateMemo<'a> {
+    /// Names the analysis root, so tests of other projects can be told apart.
+    pub(super) fn tell_projects_apart_below(&mut self, root: &Path) {
+        self.root = Some(root.to_path_buf());
+    }
+
+    /// Whether `owner_file` lies in the Python project of `test_file` (#23116).
+    /// Tests at the root cover every project below it. Without a root nothing
+    /// tells projects apart.
+    pub(super) fn tested_project_holds(&self, test_file: &Path, owner_file: &Path) -> bool {
+        self.root.as_deref().is_none_or(|root| {
+            super::verify_interpreter::nested_project_dir(root, &normalized_path(test_file))
+                .is_none_or(|project| owner_file.starts_with(project))
+        })
+    }
+
     /// The run's table-reader memo (#16975).
     pub(super) fn table_readers(&mut self) -> &mut super::table_readers::TableReaderMemo {
         &mut self.table_readers
@@ -2612,6 +2635,7 @@ fn related_test_relation_with(
     if let Some(name) = name_anchor(owner)
         && !mentions(name)
         && !nested_reach_root(owner).is_some_and(|root| mentions(root.name))
+        && !enclosing_factory_return_root(owner).is_some_and(|root| mentions(root.name))
         && !owner
             .cli_subcommand
             .as_ref()
@@ -2875,6 +2899,9 @@ fn related_test_relation_by_name(
     }
     if local_binding_calls_owner(test, owner) {
         return Some(PythonRelationKind::LocalBinding);
+    }
+    if inline_factory_return_calls_owner(test, owner) {
+        return Some(PythonRelationKind::InlineFactoryReturn);
     }
     if super::property_read::property_read_relation(test, owner) {
         return Some(PythonRelationKind::PropertyRead);
@@ -4128,6 +4155,21 @@ pub(super) struct NestedReachRoot<'a> {
 /// `Box.render._name`. `None` when the owner is no nested function, the chain
 /// has an uncalled def, or a class path the qualified name does not follow
 /// (a def nested under a class nested in a function) leaves the root unknown.
+/// The enclosing factory a test calls to reach a nested owner the factory
+/// returns (`optional` for `optional.conv`, #21866).
+pub(super) fn enclosing_factory_return_root(owner: &PythonOwner) -> Option<NestedReachRoot<'_>> {
+    if !owner.nested_returned_by_parent
+        || owner.owner_kind != Some(OwnerKind::Function)
+        || !owner.class_path.is_empty()
+        || owner.qualified_name == owner.name
+    {
+        return None;
+    }
+    let (parent_path, _) = owner.qualified_name.rsplit_once('.')?;
+    let name = nested_parent_bare_name(owner, parent_path)?;
+    Some(NestedReachRoot { name, class: None })
+}
+
 pub(super) fn nested_reach_root(owner: &PythonOwner) -> Option<NestedReachRoot<'_>> {
     if owner.owner_kind != Some(OwnerKind::Function)
         || owner.qualified_name == owner.name
@@ -4333,6 +4375,90 @@ pub(super) fn local_binding_calls_owner(test: &PythonTest, owner: &PythonOwner) 
     };
     // Guard E: the bound local is called, and assigned exactly once.
     contains_call_name(body, &local_var) && assignment_count(body, &local_var) == 1
+}
+
+/// Detects `factory(...)(...)` (or `module.factory(...)(...)`) that invokes a
+/// nested function the factory returns by bare name, matching the reach of
+/// `conv = factory(...); conv(...)` when the local shares the nested name
+/// (#21866). Strictly gated so a bare factory call without a chained call on
+/// the result, or a sibling nested function the factory does not return, never
+/// links.
+pub(super) fn inline_factory_return_calls_owner(test: &PythonTest, owner: &PythonOwner) -> bool {
+    if !owner.nested_returned_by_parent
+        || owner.owner_kind != Some(OwnerKind::Function)
+        || !owner.class_path.is_empty()
+    {
+        return false;
+    }
+    let Some((parent_path, _)) = owner.qualified_name.rsplit_once('.') else {
+        return false;
+    };
+    let Some(factory) = nested_parent_bare_name(owner, parent_path) else {
+        return false;
+    };
+    let mut callees = module_callees_named(test, owner, factory, true);
+    if callees.is_empty() && bare_name_is_the_owner_modules(test, owner, factory) {
+        callees.push(factory.to_string());
+    }
+    callees.into_iter().any(|callee| {
+        if let Some((receiver, factory_name)) = callee.rsplit_once('.') {
+            factory_name == factory
+                && body_has_inline_chained_factory_call(
+                    &test.body_text,
+                    Some(receiver),
+                    factory_name,
+                )
+        } else {
+            body_has_inline_chained_factory_call(&test.body_text, None, &callee)
+        }
+    })
+}
+
+/// Whether the bare `name` in the test is the one the owner's module defines:
+/// the test sits in that module, or a star import or an import of the name
+/// brings it from that module or a package above it. A `make` from another
+/// module, one the test file defines, or one nothing imports is another
+/// function (#21866).
+fn bare_name_is_the_owner_modules(test: &PythonTest, owner: &PythonOwner, name: &str) -> bool {
+    // Not `PythonTestRebinding::rebinds`: a star import alone makes that one
+    // answer yes for every name.
+    let rebinding = &test.constant_rebinding;
+    if test_binds_local(test, name)
+        || rebinding.names.iter().any(|bound| bound == name)
+        || rebinding.module_rebinds(name)
+    {
+        return false;
+    }
+    if test.file == owner.file {
+        return true;
+    }
+    test.imports.iter().any(|import| {
+        module_contains_owner(&import.source_module, owner)
+            && if import.imported == "*" {
+                !test.imports.iter().any(|other| {
+                    other.alias == name
+                        || (other.imported == "*" && other.source_module != import.source_module)
+                }) && !rebinding.module_bound.iter().any(|bound| bound == name)
+            } else {
+                import.imported == name
+                    && import.alias == name
+                    && !another_import_binds(test, import)
+            }
+    })
+}
+
+fn body_has_inline_chained_factory_call(body: &str, receiver: Option<&str>, factory: &str) -> bool {
+    let needle = match receiver {
+        None => format!("{factory}("),
+        Some(recv) => format!("{recv}.{factory}("),
+    };
+    body.match_indices(&needle).any(|(idx, _)| {
+        let open_paren = idx + needle.len() - 1;
+        (receiver.is_none() && is_bare_call_site(body, idx)
+            || receiver.is_some() && python_callee_start_has_boundary(body, idx))
+            && !line_prefix_looks_like_comment_or_string(body, idx)
+            && construct_result_is_called(body, open_paren)
+    })
 }
 
 /// Given the byte index of a `Class(` construction, returns the single local
@@ -6375,6 +6501,43 @@ pub(super) fn owner_class_locals(
             if !test_rebinds_import_alias(test, &import.alias) && !locals.contains(&qualified) {
                 locals.push(qualified);
             }
+        }
+    }
+    locals
+}
+
+/// Local names of `class`, another top-level class of the owner's file, in
+/// `test` (#23094): those of [`owner_class_locals`], and the class through a
+/// package that re-exports the owner's class (`from click import FileError`,
+/// `click.FileError`), which is where it hands on the rest of that file.
+pub(super) fn sibling_class_locals(
+    test: &PythonTest,
+    owner: &PythonOwner,
+    class: &str,
+) -> Vec<String> {
+    let mut locals = owner_class_locals(test, owner, class);
+    let rebinding = &test.constant_rebinding;
+    if rebinding.may_replace_class(class) {
+        return locals;
+    }
+    for import in &test.imports {
+        if another_import_binds(test, import)
+            || rebinding.may_replace_class(&import.alias)
+            || test_rebinds_import_alias(test, &import.alias)
+        {
+            continue;
+        }
+        if import.imported == class
+            && !import.alias.is_empty()
+            && owner.class_reexport_modules.contains(&import.source_module)
+            && module_name_identifies_owner_for(owner, &import.source_module, &test.file)
+        {
+            locals.push(import.alias.clone());
+        }
+        if let Some(receiver) =
+            class_reexport_receiver(import, owner, &owner.class_path, &test.file)
+        {
+            locals.push(format!("{receiver}.{class}"));
         }
     }
     locals

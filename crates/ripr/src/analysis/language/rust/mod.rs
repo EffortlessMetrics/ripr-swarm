@@ -27,6 +27,7 @@ pub(in crate::analysis) use partial_test_tier::is_test_support_path;
 mod probe_shape;
 mod probe_tasks;
 pub(crate) mod probes;
+mod program_entry;
 mod program_tests;
 mod proof_harness;
 mod repo;
@@ -561,9 +562,52 @@ fn unreached_test_files<B: AsRef<[u8]> + Sync>(
             }
         }
     }
+    // A trybuild pass file is loaded by no target, yet its runner builds and
+    // runs it (#23047): the word `test` in it (`let latest`, a comment) is no
+    // reason to drop it. One that spells a test attribute stays dropped,
+    // because trybuild runs its `main` alone. A dropped runner runs nothing.
+    if orphans.iter().any(|path| path.contains("tests/ui/")) {
+        let kept = loaded_files
+            .iter()
+            .filter(|(path, _)| !orphans.contains(&workspace::normalize_path(path)));
+        let candidates = loaded_files.iter().filter(|(path, bytes)| {
+            let bytes: &[u8] = bytes.as_ref();
+            orphans.contains(&workspace::normalize_path(path))
+                && !spells_test_registration(bytes, &needles)
+        });
+        let files = kept
+            .chain(candidates)
+            .map(|(path, bytes)| {
+                let bytes: &[u8] = bytes.as_ref();
+                (path.as_path(), bytes)
+            })
+            .collect::<Vec<_>>();
+        for path in crate::analysis::facts::trybuild_pass::runner_selected_pass_files(root, &files)
+        {
+            orphans.remove(&workspace::normalize_path(&path));
+        }
+    }
     // The mentions above scanned every loaded file.
     workspace::keep_module_tree_scans(root);
     orphans
+}
+
+/// Whether `bytes` has one of `needles` inside an attribute or in front of a
+/// macro's `!`, the two ways to register a test (`#[test]`, `proptest!`). A
+/// commented one counts too: the answer only ever keeps a file dropped.
+fn spells_test_registration(bytes: &[u8], needles: &[&[u8]]) -> bool {
+    let spells = |text: &[u8]| needles.iter().any(|needle| contains_bytes(text, needle));
+    let attribute = bytes
+        .split(|byte| *byte == b'#')
+        .skip(1)
+        .any(|rest| spells(rest.split(|byte| *byte == b']').next().unwrap_or_default()));
+    attribute
+        || bytes.split(|byte| *byte == b'!').any(|before| {
+            let name = before
+                .rsplit(|byte| !byte.is_ascii_alphanumeric() && *byte != b'_')
+                .next();
+            name.is_some_and(spells)
+        })
 }
 
 /// Test-holding files that a declared `[[test]]` target keeps out of
@@ -4816,7 +4860,7 @@ impl RustAdapter {
                 // base-owner identity. #14952: also every file that may hold
                 // a gated `use`, an `include!` or a module-emitting macro.
                 .with_module_declarations(
-                    crate::analysis::diff::ModuleDeclarations::read_with_omitted(
+                    crate::analysis::diff::ModuleDeclarations::read_with_omitted_stored(
                         index
                             .files()
                             .iter()
@@ -4841,6 +4885,7 @@ impl RustAdapter {
                             )
                         }),
                         &omitted_gates,
+                        &options.root,
                     )
                     .with_renames(&diff_coverage.renames, |path| {
                         crate::analysis::rust_index::find_file_facts(&index, path)
@@ -5426,6 +5471,7 @@ impl RustAdapter {
                     };
                     finding.recommended_next_step = Some(next_step.to_string());
                 }
+                program_entry::name_the_program_step(&mut finding, &changed.path);
                 findings.push(finding);
             }
         }

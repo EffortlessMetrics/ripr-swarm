@@ -184,7 +184,20 @@ The same holds wherever a finding, repair or pilot report quotes a path or a
 test title (#17514): the printed line stays one row. The fragment that prints a
 finding's location, owner, related test, test title or source-value row spells
 it there, so a title changes no row but its own. An evidence entry that quotes
-multi-line source keeps its lines. The `check` notices on standard
+multi-line source keeps its lines. A Python preview repair card spells the
+file names its fields quote, on the `check`, `explain` and `pilot` reports and
+in the written pilot summary. The TypeScript preview card does so for its
+owner, changed-behavior and related-test rows, and the TypeScript raw-evidence
+and limitation rows and the safe next action that quotes a limitation spell
+the file name or import specifier they quote. These rows are covered also when
+nothing precedes a name's first line break, as are the Python reason for a
+module-level change and the `pilot` lists of Rust files that do not parse or
+were declined. Where a Python preview verify command in `pilot`, or a
+TypeScript preview card's verify command, would hold a line break or other
+control character, no command is printed and the report says there is no
+verified command; a command that spells such a character as a shell escape is
+printed. JSON
+documents keep the raw value. The `check` notices on standard
 error do the same for each name they list: the `--verbose` verdict and file
 listing, the deleted-file sentence and the changed-elsewhere sentence. A control
 character or line separator from a path is percent-encoded inside finding and
@@ -300,9 +313,12 @@ remainder that does not exist:
   print one row per file and class, with every line and no kind or reason:
   `./src/set.rs:972, 999, 1001 (weak)`. Past 12 separate runs of lines, a row
   gives their span and count instead. At most five rows print, best first in
-  the shared check-JSON priority order. Below the rows, one line says that
-  the `explain` command above, with `FILE:LINE` in place of the finding id,
-  gives the reason; it repeats no flag, so the analyzed range cannot be lost. The `Not listed:` line then counts
+  the shared check-JSON priority order. Below the rows, one line says that the
+  `explain` command above, with `FILE:LINE` in place of the finding id, gives
+  the reason behind a row. When another finding shares that line, the row
+  stands alone and ends with `id: <finding id>`, so `explain` with that id
+  works in one step (#22376). The line repeats no flag, so the analyzed range
+  cannot be lost. The `Not listed:` line then counts
   everything else by kind: possible gaps past the fifth row, changes ripr
   could not judge, changes the tests appear to notice, old code, and changes
   ripr could not tie to current code. Every finding in the count line
@@ -1524,7 +1540,14 @@ N spots, names up to three of them (`and N more` beyond that), says ripr will no
 pick one, and sends the reader to the Next step above, instead of claiming no
 spot could be tied to the line (#15157). When the test advice above names
 one changed comparison, the refusal explains that multiple spots still
-share the line and points to that test (#22054). Several binding seams
+share the line and points to that test (#22054). A finding whose
+changed line moved a limit (`total >= 100` to `total >= 200`) gets no start
+when a test at the new limit would not tell the two versions apart, because
+`ripr repair` reads only the new line and would ask for that limit: the refusal
+names both values and says which one to test, or says that no input can tell the
+versions apart (#22981). An input where both branches return the same value is
+never named. An edit of the operator alone, and a move whose new limit does tell
+the versions apart (`total >= 100` to `total > 200`), keep the start. Several binding seams
 say `ripr repair` needs the ID of
 the chosen seam without promising a listing; a repair route that is not ready
 says ripr cannot build a repair packet for the finding yet, lists the
@@ -2361,6 +2384,12 @@ owner and nothing else; it adds no verdict.
 - `crates/ripr/src/output/human/triage/possible_gaps/tests.rs::gaps_past_the_fifth_row_are_counted`
 - `crates/ripr/src/output/human/triage/possible_gaps/tests.rs::old_code_alone_and_a_row_with_a_command_id_keep_their_rows`
 - `crates/ripr/src/output/human/triage/possible_gaps/tests.rs::a_row_with_many_separate_lines_gives_the_span_and_the_count`
+- `crates/ripr/src/output/human/triage/possible_gaps/tests.rs::unique_line_hidden_row_stays_file_line_only`
+- `crates/ripr/src/output/human/triage/possible_gaps/tests.rs::shared_line_hidden_row_prints_finding_id`
+- `crates/ripr/src/output/human/triage/possible_gaps/tests.rs::multiple_hidden_rows_on_the_same_line_each_print_an_id`
+- `crates/ripr/src/output/human/triage/possible_gaps/tests.rs::hidden_row_sharing_a_line_with_a_visible_finding_prints_id`
+- `crates/ripr/tests/hidden_explain_shared_line.rs::hidden_row_id_reaches_explain_in_one_step`
+- `crates/ripr/src/output/human/triage/possible_gaps/tests.rs::five_row_cap_applies_after_ambiguous_rows_split`
 - `crates/ripr/src/output/human/triage/tests.rs::check_adapter_alternates_follow_the_shared_priority_not_report_order`
 - `crates/ripr/src/output/human/triage/tests.rs::start_here_does_not_rank_an_unprintable_route_as_a_repair_route`
 - `crates/ripr/src/output/human/triage/tests.rs::start_here_leads_with_an_unexplained_no_path_line` (#21212)

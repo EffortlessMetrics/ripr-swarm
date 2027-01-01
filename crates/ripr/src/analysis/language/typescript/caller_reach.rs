@@ -37,6 +37,9 @@ const MAX_PLACES: usize = 4_000;
 const MAX_MODULES: usize = 1_500;
 /// Declarations followed for all changed functions of a run.
 const MAX_WORK: usize = 200_000;
+/// Places that pass a tested export on, followed to find the suite of the
+/// owner's own module once another test is found (#23121).
+const MAX_PASSED_ON: usize = 8;
 
 /// The test and the name it uses.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -305,8 +308,9 @@ const CONSTRUCTOR: &str = "constructor";
 /// The reading for one run. Nothing is read before the first owner asks.
 pub(crate) struct CallerReachIndex<'a> {
     graph: ModuleGraph<'a>,
-    /// Test files with a test that asserts something, and the modules each
-    /// one mocks.
+    /// Test files with a test that asserts something, or that may do so
+    /// through a helper ([`may_check_through_a_helper`]), and the modules
+    /// each one mocks.
     asserting: HashMap<String, Vec<String>>,
     /// Module path to the files that name it in a specifier.
     importers: OnceCell<HashMap<String, Vec<&'a PathBuf>>>,
@@ -319,19 +323,40 @@ pub(crate) struct CallerReachIndex<'a> {
 
 impl<'a> CallerReachIndex<'a> {
     pub(crate) fn for_tests(inputs: &'a ModuleGraphInputs<'a>, tests: &[TypeScriptTest]) -> Self {
+        let graph = ModuleGraph::new(inputs);
         let mut asserting: HashMap<String, Vec<String>> = HashMap::new();
+        let mocks = |test: &TypeScriptTest| {
+            let mocks = test.mocks_in_file.iter();
+            mocks.map(|mock| mock.specifier().to_string()).collect()
+        };
         for test in tests.iter().filter(|test| !test.assertions.is_empty()) {
             asserting
                 .entry(normalized_path(&test.file))
-                .or_insert_with(|| {
-                    test.mocks_in_file
-                        .iter()
-                        .map(|mock| mock.specifier().to_string())
-                        .collect()
-                });
+                .or_insert_with(|| mocks(test));
+        }
+        // The text ripr read as the tests of each file without an assertion.
+        let mut bodies: HashMap<String, BTreeSet<&str>> = HashMap::new();
+        for test in tests {
+            let file = normalized_path(&test.file);
+            if !asserting.contains_key(&file) {
+                bodies.entry(file).or_default().insert(&test.body_text);
+            }
+        }
+        let mut silent = BTreeSet::new();
+        for test in tests {
+            let file = normalized_path(&test.file);
+            if asserting.contains_key(&file) || silent.contains(&file) {
+                continue;
+            }
+            let read = bodies.remove(&file).unwrap_or_default();
+            if may_check_through_a_helper(&graph, &test.file, &read) {
+                asserting.insert(file, mocks(test));
+            } else {
+                silent.insert(file);
+            }
         }
         Self {
-            graph: ModuleGraph::new(inputs),
+            graph,
             asserting,
             importers: OnceCell::new(),
             modules: RefCell::default(),
@@ -530,13 +555,29 @@ impl<'a> CallerReachIndex<'a> {
         let mut queue = VecDeque::from([start]);
         let stem = file_stem(&owner.file);
         let mut used = false;
+        // The first test found. The suite of the owner's own module may take
+        // the same export through the package, and says more (#23121).
+        let mut nearest: Option<CallerReach> = None;
+        let mut passed_on = 0;
         while let Some(place) = queue.pop_front() {
+            if nearest.is_some() {
+                if !place.exported {
+                    continue;
+                }
+                passed_on += 1;
+                if passed_on > MAX_PASSED_ON {
+                    break;
+                }
+            }
             self.work.set(self.work.get() + 1);
             if self.work.get() > MAX_WORK {
-                return None;
+                return nearest;
             }
             let mut tests = Vec::new();
-            for next in self.users(&place)? {
+            let Some(users) = self.users(&place) else {
+                return nearest;
+            };
+            for next in users {
                 match next {
                     // A test that names the owner itself is the related-test
                     // graph's to read.
@@ -552,7 +593,8 @@ impl<'a> CallerReachIndex<'a> {
                     }
                     User::Setup(test_file) => {
                         used = true;
-                        if !self.replaces(&test_file, &place, &seen)
+                        if nearest.is_none()
+                            && !self.replaces(&test_file, &place, &seen)
                             && !self.supplies(&test_file, &place, &seen, owner)
                         {
                             return Some(CallerReach {
@@ -565,7 +607,7 @@ impl<'a> CallerReachIndex<'a> {
                     User::Place(next) => {
                         if !seen.contains_key(&next) && !self.unused.borrow().contains(&next) {
                             if seen.len() > MAX_PLACES {
-                                return None;
+                                return nearest;
                             }
                             seen.insert(next.clone(), Some(place.clone()));
                             queue.push_back(next);
@@ -583,14 +625,21 @@ impl<'a> CallerReachIndex<'a> {
                         .iter()
                         .position(|(file, _)| file_stem(file).starts_with(&stem))
                 });
-            if !tests.is_empty() {
+            if named.is_some() || nearest.is_none() && !tests.is_empty() {
                 let (test_file, through) = tests.swap_remove(named.unwrap_or(0));
-                return Some(CallerReach {
+                let found = CallerReach {
                     caller: through.unwrap_or_else(|| shown(&place)),
                     test_file,
                     setup: false,
-                });
+                };
+                if named.is_some() {
+                    return Some(found);
+                }
+                nearest = Some(found);
             }
+        }
+        if nearest.is_some() {
+            return nearest;
         }
         // A mock hides a test from this function only.
         if !used {
@@ -930,6 +979,30 @@ impl<'a> CallerReachIndex<'a> {
                 .map(|(name, _)| exported(name, &member)),
         );
     }
+}
+
+/// Whether a test file whose tests hold no assertion ripr reads has one all
+/// the same (#23070): in a function of its own, `function check(..) {
+/// expect(..) }`, or in a project module it imports. Which test runs it is
+/// decided for each use ([`ModuleNames::tests_use`]). An `expect(` in `read`,
+/// the bodies of those tests, is no such function: ripr read it and found that
+/// it does not run.
+fn may_check_through_a_helper(graph: &ModuleGraph<'_>, file: &Path, read: &BTreeSet<&str>) -> bool {
+    let Some(source) = graph.sources.get(&normalized_path(file)) else {
+        return false;
+    };
+    let checks = |text: &str| text.matches("expect(").count();
+    let outside_tests = checks(source) > read.iter().map(|body| checks(body)).sum::<usize>();
+    outside_tests
+        || source.contains("assert")
+        || import_specifiers(source).iter().any(|specifier| {
+            let Edge::Module(module) = graph.resolve(file, specifier) else {
+                return false;
+            };
+            let helper = graph.files.get(&module);
+            let helper = helper.and_then(|file| graph.sources.get(&normalized_path(file)));
+            helper.is_some_and(|source| source.contains("expect("))
+        })
 }
 
 fn file_stem(file: &Path) -> String {
