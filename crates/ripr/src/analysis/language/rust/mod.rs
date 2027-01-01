@@ -373,6 +373,7 @@ fn unreached_test_files<B: AsRef<[u8]> + Sync>(
             .filter(|segment| !segment.is_empty())
             .map(str::as_bytes),
     );
+    let needles = needles_no_other_implies(needles);
     let holds_tests = |bytes: &[u8]| needles.iter().any(|needle| contains_bytes(bytes, needle));
     let changed = changed_rust_paths
         .iter()
@@ -678,14 +679,47 @@ fn cargo_skipped_test_files<B: AsRef<[u8]> + Sync>(
     skipped
 }
 
-fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
-    // `windows(0)` panics; every haystack contains the empty needle.
-    if needle.is_empty() {
-        return true;
+/// `needles` without repeats and without any needle that contains another:
+/// a text holding `rstest` holds `test`, so "holds any of them" has the same
+/// answer for the shorter list (#21685). The built-in markers end in `test`
+/// a dozen times over, and every file holding none was searched once per
+/// entry.
+fn needles_no_other_implies(needles: Vec<&[u8]>) -> Vec<&[u8]> {
+    let mut kept: Vec<&[u8]> = Vec::new();
+    for needle in &needles {
+        let implied = needles
+            .iter()
+            .any(|other| other.len() < needle.len() && contains_bytes(needle, other));
+        if !implied && !kept.contains(needle) {
+            kept.push(needle);
+        }
     }
-    haystack
-        .windows(needle.len())
-        .any(|window| window == needle)
+    kept
+}
+
+fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
+    // Every haystack contains the empty needle.
+    let Some((first, rest)) = needle.split_first() else {
+        return true;
+    };
+    // Step from one occurrence of the first byte to the next; comparing
+    // the needle at every offset made this the largest single-thread cost
+    // of a large workspace's test-file pass (#21685).
+    let mut from = 0;
+    while let Some(at) = haystack
+        .get(from..)
+        .and_then(|tail| tail.iter().position(|byte| byte == first))
+    {
+        let after = from + at + 1;
+        if haystack
+            .get(after..)
+            .is_some_and(|tail| tail.starts_with(rest))
+        {
+            return true;
+        }
+        from = after;
+    }
+    false
 }
 
 /// The module names the loaded files mention: `mod <name>` declarations,
