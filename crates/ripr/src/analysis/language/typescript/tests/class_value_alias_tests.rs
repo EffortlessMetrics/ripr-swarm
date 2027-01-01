@@ -737,7 +737,8 @@ fn a_spy_on_a_static_through_an_alias_stays_unrelated() -> Result<(), String> {
     let loaded = format!("import '../src/patch';\n{test}");
     let spy = "vi.spyOn(Box, 'twice').mockReturnValue(4);";
     let patch = format!("import {{ vi }} from 'vitest';\nimport {{ Box }} from './box';\n{spy}\n");
-    let setup = format!("import {{ vi }} from 'vitest';\nimport {{ Box }} from '../src/box';\n{spy}\n");
+    let setup =
+        format!("import {{ vi }} from 'vitest';\nimport {{ Box }} from '../src/box';\n{spy}\n");
     let config = "export default { test: { setupFiles: ['./test/setup.ts'] } };\n";
     for (form, exports) in [
         ("const", "export const Box = BoxImpl;\n"),
