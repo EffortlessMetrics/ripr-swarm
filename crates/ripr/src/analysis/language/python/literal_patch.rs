@@ -11,7 +11,9 @@
 //! changed line with control flow, and an owner that is itself patched.
 
 use super::approx_band::parse_expression;
-use super::related_tests::{is_python_identifier_char, owner_module_paths};
+use super::related_tests::{
+    is_python_identifier_char, module_name_identifies_owner_for, owner_defining_modules_for,
+};
 use super::source_facts::parse_module_result;
 use super::{PythonImport, PythonOwner, PythonTest, expr_full_name};
 use rustpython_parser::ast::{self, Expr, Mod, Stmt};
@@ -64,10 +66,14 @@ pub(super) fn literal_patch_calls(
         // `PythonImport.source_module` is empty for `import time`, so the
         // owner file's module paths are the source-module fact this check can
         // use without new parser fields.
+        // The prefix must also identify the owner's module for this test: a
+        // test-local module of that name (#13706) or a rival project's module
+        // (#4566) is what `patch` would import instead (#14035).
         let prefix = segments[..segments.len() - 2].join(".");
-        if !owner_module_paths(&owner.file)
+        if !owner_defining_modules_for(owner, &test.file)
             .iter()
             .any(|module| module.as_str() == prefix)
+            || !module_name_identifies_owner_for(owner, &prefix, &test.file)
         {
             return None;
         }
@@ -201,7 +207,7 @@ pub(super) fn without_calls(line: &str, spellings: &[String]) -> String {
             let idx = from + found;
             let before = rest[..idx].chars().next_back();
             if before.is_some_and(|ch| is_python_identifier_char(ch) || ch == '.') {
-                from = idx + 1;
+                from = idx + needle.chars().next().map_or(1, char::len_utf8);
                 continue;
             }
             rest.replace_range(idx..idx + needle.len(), "0");

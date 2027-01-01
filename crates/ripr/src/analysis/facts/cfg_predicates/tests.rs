@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::facts"))]
 use super::*;
 
 #[test]
@@ -331,6 +332,40 @@ fn cfg_attr_introduced_path_attributes_are_detected() {
     ]));
 }
 
+#[test]
+fn a_test_build_is_not_a_miri_run() {
+    for (text, expected) in [
+        ("#[cfg(miri)]", Some(false)),
+        ("#[cfg(not(miri))]", Some(true)),
+        ("#[cfg(all(test, not(miri)))]", Some(true)),
+        ("#[cfg(any(miri, unix))]", None),
+        ("#[cfg_attr(miri, cfg(any()))]", Some(true)),
+        // Another name keeps its doubt, and so does a value under this one.
+        ("#[cfg(miri_native)]", None),
+        ("#[cfg(miri = \"1\")]", None),
+    ] {
+        assert_eq!(attribute_test_build_availability(text), expected, "{text}");
+    }
+    assert!(!attribute_may_introduce(
+        "#[cfg_attr(miri, ignore)]",
+        "ignore"
+    ));
+    assert!(attribute_may_introduce(
+        "#[cfg_attr(not(miri), ignore)]",
+        "ignore"
+    ));
+    assert!(attribute_may_introduce(
+        "#[cfg_attr(windows, ignore)]",
+        "ignore"
+    ));
+    assert!(attribute_introduces_bare(
+        "#[cfg_attr(not(miri), ignore)]",
+        "ignore"
+    ));
+    // Some build does satisfy it.
+    assert!(!attribute_disables_every_build("#[cfg(miri)]"));
+}
+
 /// Controls: cfg_attr without a `path` introduction, direct `#[path]`,
 /// cfg key-value predicates whose strings mention path, and other
 /// attributes must not be read as conditional module paths.
@@ -472,6 +507,32 @@ fn deeply_nested_predicates_fail_closed_instead_of_overflowing() {
 }
 
 #[test]
+fn chained_not_predicates_classify_in_linear_work() {
+    // Each `not` used to classify its operand twice, so the work doubled per
+    // level: 34 levels ran for minutes and this depth would never return.
+    let chained = format!("#[cfg({}unix{})]", "not(".repeat(60), ")".repeat(60));
+    assert_eq!(
+        super::classify_attribute(&chained),
+        CfgTestRequirement::IndependentOfTest,
+        "a readable chain inside the nesting bound keeps its reading"
+    );
+    for (text, expected) in [
+        ("#[cfg(not(test))]", CfgTestRequirement::IndependentOfTest),
+        (
+            "#[cfg(not(not(test)))]",
+            CfgTestRequirement::IndependentOfTest,
+        ),
+        ("#[cfg(not(bogus(unix)))]", CfgTestRequirement::Unknown),
+        ("#[cfg(not())]", CfgTestRequirement::Unknown),
+        ("#[cfg(not(test,))]", CfgTestRequirement::Unknown),
+        ("#[cfg(not(test, unix))]", CfgTestRequirement::Unknown),
+        ("#[cfg(not(,test))]", CfgTestRequirement::Unknown),
+    ] {
+        assert_eq!(super::classify_attribute(text), expected, "{text}");
+    }
+}
+
+#[test]
 fn split_handles_leading_whitespace_and_trailing_non_ascii() {
     let text = "   #[ cfg(test) ] mod m {";
     assert_eq!(
@@ -516,6 +577,66 @@ fn test_build_availability_preserves_unknown_and_boolean_identity() {
         ("#[cfg_attr(test,)]", None),
     ] {
         assert_eq!(attribute_test_build_availability(text), expected, "{text}");
+    }
+}
+
+#[test]
+fn module_gate_unestablished_cfg_reads_cfg_attr_expansions() {
+    for (text, expected) in [
+        ("#[cfg(feature = \"lang-python\")]", Some(true)),
+        (
+            "#[cfg_attr(all(), cfg(feature = \"lang-python\"))]",
+            Some(true),
+        ),
+        ("#[cfg_attr(not(any()), cfg(feature = \"x\"))]", Some(true)),
+        ("#[cfg_attr(all(), cfg(any()))]", None),
+        ("#[cfg(any())]", None),
+        ("#[cfg_attr(any(), cfg(feature = \"x\"))]", Some(false)),
+        ("#[cfg_attr(unix, cfg(feature = \"x\"))]", None),
+        ("#[cfg_attr(all(), inline)]", Some(false)),
+        ("#[cfg_attr(all(), doc = \"x\")]", Some(false)),
+        ("#[cfg(test)]", Some(false)),
+        ("#[warn(dead_code)]", None),
+    ] {
+        assert_eq!(
+            attribute_carries_unestablished_cfg_gate(text),
+            expected,
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn every_build_disable_needs_a_predicate_false_without_any_atom() {
+    for (text, expected) in [
+        ("#[cfg(any())]", true),
+        ("#[cfg( any ( ) )]", true),
+        ("#[cfg(not(all()))]", true),
+        ("#[cfg(all(unix, any()))]", true),
+        ("#[cfg(all(test, not(all())))]", true),
+        ("#[cfg(any(any(), not(all())))]", true),
+        // rustc takes one predicate with an optional trailing comma.
+        ("#[cfg(any(),)]", true),
+        ("#[cfg(any(),,)]", false),
+        ("#[cfg(any(), any())]", false),
+        ("#[cfg(,)]", false),
+        // `test` is a build atom here, not a test-build fact.
+        ("#[cfg(not(test))]", false),
+        ("#[cfg(test)]", false),
+        ("#[cfg(any(unix, any()))]", false),
+        ("#[cfg(feature = \"never\")]", false),
+        ("#[cfg(all())]", false),
+        ("#[cfg(not(any()))]", false),
+        // Conditional, inner, malformed and raw spellings never disable.
+        ("#[cfg_attr(all(), cfg(any()))]", false),
+        ("#![cfg(any())]", false),
+        ("#[cfg(any(,))]", false),
+        ("#[cfg(not())]", false),
+        ("#[r#cfg(any())]", false),
+        ("#[cfg(r#any())]", false),
+        ("#[doc = \"cfg(any())\"]", false),
+    ] {
+        assert_eq!(attribute_disables_every_build(text), expected, "{text}");
     }
 }
 
@@ -672,5 +793,152 @@ fn cfg_attr_introduces_a_bare_sibling_only_under_a_predicate_known_true() {
         ("#[ignore]", "ignore", false),
     ] {
         assert_eq!(attribute_introduces_bare(text, word), expected, "{text}");
+    }
+}
+
+/// #17464: only a feature outside the possibly-enabled set settles a gate;
+/// `test`, target atoms, features that may be on and `cfg_attr` stay open.
+#[test]
+fn features_that_cannot_be_on_settle_a_gate() {
+    let enabled: std::collections::BTreeSet<String> = ["default", "fast"]
+        .iter()
+        .map(|name| (*name).to_string())
+        .collect();
+    for (text, expected) in [
+        ("#[cfg(feature = \"extra\")]", Some(false)),
+        ("#[cfg(not(feature = \"extra\"))]", Some(true)),
+        ("#[cfg(not(feature = r\"extra\"))]", Some(true)),
+        ("#![cfg(not(feature = \"extra\"))]", Some(true)),
+        ("#[cfg(all(feature = \"extra\", unix))]", Some(false)),
+        ("#[cfg(not(all(feature = \"extra\", unix)))]", Some(true)),
+        ("#[cfg(any(feature = \"extra\", unix))]", None),
+        ("#[cfg(not(any(feature = \"extra\", unix)))]", None),
+        ("#[cfg(feature = \"fast\")]", None),
+        ("#[cfg(not(feature = \"fast\"))]", None),
+        ("#[cfg(test)]", None),
+        ("#[cfg(not(test))]", None),
+        ("#[cfg_attr(feature = \"extra\", cfg(any()))]", None),
+        ("#[cfg(feature = \"extra\"", None),
+        ("#[inline]", Some(true)),
+    ] {
+        assert_eq!(
+            attribute_availability_with_features_off(text, &enabled),
+            expected,
+            "{text}"
+        );
+    }
+}
+
+/// #19134: the inherent-entry guards accept attributes that cannot add,
+/// remove, rename or replace items, and keep refusing everything else. The
+/// shared narrower list is unchanged for every other consumer.
+#[test]
+fn entry_attributes_accept_only_item_preserving_builtins() {
+    for spelling in [
+        "#[derive(Clone)]",
+        "#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]",
+        "#[derive(std::clone::Clone, core::fmt::Debug, Hash)]",
+        "#[derive(core::hash::Hash, std::cmp::PartialEq)]",
+        "#[non_exhaustive]",
+        "#[track_caller]",
+        "#[repr(C)]",
+        "#[repr(u8)]",
+        "#[repr(C, align(8))]",
+        "#[inline]",
+        "#[inline(always)]",
+        "#[cold]",
+        "#[must_use]",
+        "#[must_use = \"use it\"]",
+        "#[automatically_derived]",
+        "#[doc = \"text\"]",
+        "#[deprecated]",
+        "#[warn(unused)]",
+        "#[cfg_attr(feature = \"x\", derive(Clone))]",
+        "#![cfg_attr(docsrs, feature(doc_cfg))]",
+        "#![cfg_attr(not(feature = \"std\"), no_std)]",
+    ] {
+        assert!(attribute_preserves_entry_items(spelling), "{spelling}");
+    }
+    for spelling in [
+        "#[derive(Serialize)]",
+        "#[derive(Clone, Serialize)]",
+        "#[derive(serde::Serialize)]",
+        "#[derive(foo::Clone)]",
+        "#[derive(std::Clone)]",
+        "#[derive(std::fmt::Clone)]",
+        "#[derive()]",
+        "#[derive]",
+        "#[my_attr]",
+        "#[tokio::test]",
+        "#[cfg(feature = \"x\")]",
+        "#[cfg_attr(feature = \"x\", derive(Custom))]",
+        "#[cfg_attr(feature = \"x\", my_attr)]",
+        "#[repr(C, other = \"x\")]",
+        "#[non_exhaustive = 1 + 2]",
+    ] {
+        assert!(!attribute_preserves_entry_items(spelling), "{spelling}");
+    }
+    // The shared list other consumers read does not learn these builtins.
+    for spelling in ["#[derive(Clone)]", "#[non_exhaustive]", "#[track_caller]"] {
+        assert!(!attribute_preserves_source_items(spelling), "{spelling}");
+    }
+}
+
+#[test]
+fn a_cfg_attr_ancestor_cannot_gate_an_item_only_when_it_introduces_inert_attributes() {
+    for spelling in [
+        "#![cfg_attr(docsrs, feature(doc_cfg))]",
+        "#![cfg_attr(not(feature = \"std\"), no_std)]",
+        "#![cfg_attr(docsrs, warn(unused))]",
+        "#[cfg_attr(feature = \"x\", derive(Clone), non_exhaustive)]",
+    ] {
+        assert!(cfg_attr_cannot_gate_item(spelling), "{spelling}");
+    }
+    for spelling in [
+        "#![cfg(docsrs)]",
+        "#[cfg(feature = \"x\")]",
+        "#[derive(Clone)]",
+        "#[cfg_attr(feature = \"x\", path = \"other.rs\")]",
+        "#[cfg_attr(feature = \"x\", macro_use)]",
+        "#[cfg_attr(any(), path = \"other.rs\")]",
+        "#[cfg_attr(feature = \"x\", cfg_attr(unix, path = \"other.rs\"))]",
+        "#[cfg_attr(feature = \"x\", derive(Custom))]",
+        "#[cfg_attr(feature = \"x\", my_attr)]",
+        "#![cfg_attr(feature = \"x\", crate_name = \"other\")]",
+    ] {
+        assert!(!cfg_attr_cannot_gate_item(spelling), "{spelling}");
+    }
+}
+
+/// #20309: the files a `cfg_attr` path can load, read for a caller that asks
+/// which files may be compiled.
+#[test]
+fn conditional_path_literals_name_every_file_a_build_may_load() {
+    for (attribute, expected) in [
+        (
+            r#"#[cfg_attr(windows, path = "windows.rs")]"#,
+            Some(vec!["windows.rs"]),
+        ),
+        (
+            r##"#[cfg_attr(all(unix, not(docsrs)), r#path = r"sys/unix.rs")]"##,
+            Some(vec!["sys/unix.rs"]),
+        ),
+        (
+            r#"#[cfg_attr(unix, cfg_attr(docsrs, path = "docs.rs"), path = "unix.rs")]"#,
+            Some(vec!["docs.rs", "unix.rs"]),
+        ),
+        (r#"#[cfg_attr(any(), path = "never.rs")]"#, Some(vec![])),
+        (
+            r#"#[cfg_attr(unix, path = concat!("orphan", ".rs"))]"#,
+            None,
+        ),
+        (r#"#[cfg_attr(unix, path)]"#, None),
+        (r#"#[cfg_attr(feature = 'a', path = "a.rs")]"#, None),
+    ] {
+        assert_eq!(
+            super::conditional_path_literals(attribute),
+            expected.map(|names| names.into_iter().map(String::from).collect::<Vec<_>>()),
+            "{attribute}"
+        );
     }
 }

@@ -1,0 +1,16 @@
+# No repair target for a method replaced where its module or package is imported (#19942).
+[[extend]]
+id = "RIPR-SPEC-0238"
+tests = [
+  "crates/ripr/src/analysis/language/python/bool_oracle/replaced_owner_tests.rs::a_plain_class_is_not_replaced",
+  "crates/ripr/src/analysis/language/python/bool_oracle/replaced_owner_tests.rs::a_write_in_the_owner_module_replaces_the_method",
+  "crates/ripr/src/analysis/language/python/bool_oracle/replaced_owner_tests.rs::a_package_initializer_can_replace_the_method",
+  "crates/ripr/src/analysis/language/python/bool_oracle/replaced_owner_tests.rs::a_class_built_by_the_modules_own_code_is_replaced",
+  "crates/ripr/src/analysis/language/python/bool_oracle/replaced_owner_tests.rs::only_owners_in_scope_are_read",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/bool_oracle/method.rs",
+]
+fixtures = [
+  "fixtures/python_bool_method_unsettled_receiver_weak",
+]

@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::classify::helper_transfer"))]
 //! The asserting entry of a method-hop chain (#9329, RIPR-SPEC-0158).
 
 use super::*;

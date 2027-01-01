@@ -1,0 +1,17 @@
+# Registers the one-line function returned-comparison probe tests and fixtures (#17361) under RIPR-SPEC-0027 and the honesty corpus (RIPR-SPEC-0108).
+[[extend]]
+id = "RIPR-SPEC-0027"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/tests.rs::a_one_line_function_returned_comparison_is_its_boundary_like_its_own_line",
+]
+fixtures = [
+  "fixtures/typescript_one_line_function_boundary_unreached",
+  "fixtures/typescript_one_line_function_boundary_reached",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/typescript_one_line_function_boundary_unreached",
+  "fixtures/typescript_one_line_function_boundary_reached",
+]

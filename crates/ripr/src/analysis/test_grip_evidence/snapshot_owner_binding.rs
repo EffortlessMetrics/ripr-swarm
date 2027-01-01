@@ -9,6 +9,9 @@
 
 use super::call_text_contains_named_call;
 use super::related_tests::strip_comments_and_strings;
+use crate::analysis::extract::{
+    complete_macro_arguments, group_end, mask_comments_and_strings, rust_identity_spans,
+};
 use crate::analysis::facts::{OracleFact, TestSummary};
 
 /// Whether `oracle` (a snapshot) observes the result of `owner_name`.
@@ -20,6 +23,32 @@ pub(super) fn snapshot_observes_owner_result(
     if owner_name.is_empty() {
         return false;
     }
+    if let Some((path, _)) = mask_comments_and_strings(&oracle.text).split_once('!') {
+        let path = path.split_whitespace().collect::<String>();
+        if matches!(
+            path.rsplit("::").next(),
+            Some("assert_json_snapshot" | "assert_compact_json_snapshot")
+        ) {
+            let Some(args) = complete_macro_arguments(&oracle.text, &format!("{path}!")) else {
+                return false;
+            };
+            let Some(operand) = json_snapshot_operand(&args) else {
+                return false;
+            };
+            // String literals keep their quotes, so a `"label"` element
+            // reads as a literal instead of vanishing.
+            let masked = mask_keeping_string_quotes(operand);
+            return whole_json_value(&masked, owner_name, &|name| {
+                name_is_direct_owner_result(
+                    name,
+                    owner_name,
+                    oracle,
+                    test,
+                    BindingReach::WholeOwnerCall,
+                )
+            });
+        }
+    }
     let snapshot = squash_whitespace(&strip_oracle_text(&oracle.text));
     if call_text_contains_named_call(&snapshot, owner_name) {
         return true;
@@ -30,8 +59,279 @@ pub(super) fn snapshot_observes_owner_result(
         !binds_by_pattern(&snapshot, name)
             && !borrows_mutably(&snapshot, name)
             && !assigns_name(&snapshot, name)
-            && name_is_direct_owner_result(name, owner_name, oracle, test)
+            && name_is_direct_owner_result(
+                name,
+                owner_name,
+                oracle,
+                test,
+                BindingReach::DirectOwnerCall,
+            )
     })
+}
+
+// Insta 1.49 rewrites an inline expectation into the name slot. The
+// following optional debug expression describes the value without comparing it.
+fn json_snapshot_operand(args: &[String]) -> Option<&str> {
+    let inline = |arg: &str| mask_comments_and_strings(arg).trim_start().starts_with('@');
+    let args = match args {
+        [rest @ .., last] if only_comments(last) => rest,
+        _ => args,
+    };
+    match args {
+        [value] => Some(value),
+        [value, expected] if inline(expected) => Some(value),
+        [value, debug, expected] if inline(expected) && !json_redaction_map(debug) => Some(value),
+        [_, value] => Some(value),
+        [_, value, debug] if !inline(debug) && !json_redaction_map(debug) => Some(value),
+        _ => None,
+    }
+}
+
+// A comment after a trailing comma is not an argument. A string or character
+// literal also masks to blanks, but it is one.
+fn only_comments(arg: &str) -> bool {
+    mask_comments_and_strings(arg).trim().is_empty()
+        && rust_identity_spans(arg).literal_ranges.is_empty()
+}
+
+// Serialized snapshots accept a map of selector => replacement entries,
+// optionally prefixed with `match ..`. A block expression is also a valid
+// debug description, so a brace by itself does not identify a redaction.
+fn json_redaction_map(arg: &str) -> bool {
+    let (masked, quotes) = crate::analysis::extract::mask_with_string_delimiter_quotes(arg);
+    let Some((prefix, block)) = masked.split_once('{') else {
+        return false;
+    };
+    let prefix = prefix.trim();
+    if !prefix.is_empty()
+        && prefix
+            .strip_prefix("match")
+            .is_none_or(|rest| rest.trim() != "..")
+    {
+        return false;
+    }
+    let Some(body) = block.trim_end().strip_suffix('}') else {
+        return false;
+    };
+    if quotes == 0 && body.trim().is_empty() {
+        return true;
+    }
+    let mut depth = 0usize;
+    for (at, ch) in body.char_indices() {
+        match ch {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth = depth.saturating_sub(1),
+            '=' if depth == 0 && body[at..].starts_with("=>") => return true,
+            _ => {}
+        }
+    }
+    false
+}
+
+// References and grouping preserve JSON serialization of the underlying value.
+fn json_value_expression(mut text: &str) -> &str {
+    loop {
+        text = text.trim();
+        if let Some(value) = text.strip_prefix('&') {
+            text = value;
+        } else if text.starts_with('(') && group_end(text, 0) == Some(text.len() - 1) {
+            text = &text[1..text.len() - 1];
+        } else {
+            return text;
+        }
+    }
+}
+
+/// Whether the JSON operand `masked` serializes the owner's whole result
+/// (#8121 review): the owner call or a name bound to it, after any `?`,
+/// `.unwrap()`, `.clone()` or `.await` ending, or a `vec![..]`, array or
+/// tuple whose elements are such values or literals, with at least one
+/// owner value. A projection such as `% 2` or `.len()` stays unread.
+fn whole_json_value(masked: &str, owner: &str, bound: &dyn Fn(&str) -> bool) -> bool {
+    let value = whole_operand(masked);
+    if whole_owner_call(value, owner) || (plain_identifier(value) && bound(value)) {
+        return true;
+    }
+    let Some(elements) = collection_elements(value) else {
+        return false;
+    };
+    let mut owner_seen = false;
+    for element in &elements {
+        if whole_json_value(element, owner, bound) {
+            owner_seen = true;
+        } else if !plain_literal(element) {
+            return false;
+        }
+    }
+    owner_seen
+}
+
+/// `text` without grouping, value endings and field reads. A field read of the
+/// result (`record.items`) keeps the credit it had before the projection rule:
+/// which field changed is decided on the field's own seam.
+fn whole_operand(text: &str) -> &str {
+    let mut text = whole_value(text, CloneEnding::Read);
+    while let Some((base, field)) = text.rsplit_once('.') {
+        let field = field.trim();
+        let index = !field.is_empty() && field.bytes().all(|b| b.is_ascii_digit());
+        if base.trim().is_empty() || !(index || plain_identifier(field)) {
+            break;
+        }
+        text = whole_value(base, CloneEnding::Read);
+    }
+    text
+}
+
+/// Whether a trailing `.clone()` is read as the whole value.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CloneEnding {
+    Read,
+    /// `.clone()` on a type without `Clone` copies what it derefs to, so a
+    /// local bound to it may hold only part of the result (#20672 review).
+    Refuse,
+}
+
+/// `text` without grouping and value endings, in any nesting:
+/// `(own(2).unwrap()).clone()` reads as `own(2)`.
+fn whole_value(mut text: &str, clone: CloneEnding) -> &str {
+    loop {
+        let next = strip_value_endings(json_value_expression(text), clone);
+        if next.len() == text.len() {
+            return next;
+        }
+        text = next;
+    }
+}
+
+/// `text` masked, with each terminated string's delimiter quotes restored.
+fn mask_keeping_string_quotes(text: &str) -> String {
+    let mut masked = mask_comments_and_strings(text).into_bytes();
+    for (open, close, _) in crate::analysis::extract::string_literal_spans(text) {
+        for at in [open, close] {
+            if let Some(byte) = masked.get_mut(at) {
+                *byte = b'"';
+            }
+        }
+    }
+    String::from_utf8(masked).unwrap_or_default()
+}
+
+/// The elements of a `vec![..]`, an array literal, or a tuple whose
+/// grouping parentheses [`json_value_expression`] already removed. The comma
+/// left at the end of `(value,)` tells a one-element tuple from a group.
+fn collection_elements(value: &str) -> Option<Vec<String>> {
+    let inner = if let Some(rest) = value.strip_prefix("vec!") {
+        let rest = rest.trim_start();
+        (rest.starts_with(['[', '(', '{']) && group_end(rest, 0) == Some(rest.len() - 1))
+            .then(|| &rest[1..rest.len() - 1])?
+    } else if value.starts_with('[') && group_end(value, 0) == Some(value.len() - 1) {
+        &value[1..value.len() - 1]
+    } else {
+        value
+    };
+    let elements: Vec<String> = super::split_top_level_commas(inner)
+        .into_iter()
+        .map(|element| element.trim().to_string())
+        .filter(|element| !element.is_empty())
+        .collect();
+    let listed = !std::ptr::eq(inner, value);
+    (listed || elements.len() > 1 || value.ends_with(',')).then_some(elements)
+}
+
+/// A numeric, boolean or string literal element (contents masked, quotes kept).
+fn plain_literal(text: &str) -> bool {
+    let text = text.trim();
+    matches!(text, "true" | "false")
+        || (text.len() >= 2 && text.starts_with('"') && text.ends_with('"'))
+        || (text.as_bytes().first().is_some_and(u8::is_ascii_digit)
+            && text
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'.'))
+}
+
+/// `text` without trailing `?`, `.unwrap()`, `.expect(..)`, `.await` or, when
+/// `clone` reads it, `.clone()` endings, which pass the owner's whole value on
+/// (#8121 review).
+fn strip_value_endings(mut text: &str, clone: CloneEnding) -> &str {
+    loop {
+        let trimmed = text.trim_end();
+        let next = trimmed
+            .strip_suffix('?')
+            .or_else(|| strip_method_ending(trimmed, "unwrap"))
+            .or_else(|| strip_expect_ending(trimmed))
+            .or_else(|| {
+                (clone == CloneEnding::Read)
+                    .then(|| strip_method_ending(trimmed, "clone"))
+                    .flatten()
+            })
+            .or_else(|| {
+                trimmed
+                    .strip_suffix("await")
+                    .and_then(|rest| rest.trim_end().strip_suffix('.'))
+            });
+        match next {
+            Some(rest) => text = rest,
+            None => return trimmed,
+        }
+    }
+}
+
+/// `text` without a trailing `.expect(<message>)`: one argument, which
+/// `.unwrap()`'s reading treats like the empty call (#20672 review).
+fn strip_expect_ending(text: &str) -> Option<&str> {
+    let open = text.rfind("expect")? + "expect".len();
+    let after = text[open..].trim_start();
+    let paren = text.len() - after.len();
+    if !after.starts_with('(') || group_end(text, paren) != Some(text.len() - 1) {
+        return None;
+    }
+    // The text may have its strings blanked or stripped, so the message can
+    // read as blanks or nothing; only a second argument refuses.
+    let message = &text[paren + 1..text.len() - 1];
+    if super::split_top_level_commas(message).len() > 1 {
+        return None;
+    }
+    text[..open - "expect".len()].trim_end().strip_suffix('.')
+}
+
+fn strip_method_ending<'a>(text: &'a str, method: &str) -> Option<&'a str> {
+    let rest = text
+        .strip_suffix(')')?
+        .trim_end()
+        .strip_suffix('(')?
+        .trim_end();
+    rest.strip_suffix(method)?.trim_end().strip_suffix('.')
+}
+
+fn plain_identifier(text: &str) -> bool {
+    text.as_bytes()
+        .first()
+        .is_some_and(|&b| is_identifier_start(b))
+        && text.bytes().all(is_identifier_byte)
+}
+
+fn whole_owner_call(text: &str, owner: &str) -> bool {
+    let text = json_value_expression(text.trim_end_matches(';'));
+    let Some((callee, _)) = text.split_once('(') else {
+        return false;
+    };
+    let callee_path = callee.trim().trim_start_matches("::");
+    let path = match callee_path.find("::<") {
+        Some(at)
+            if crate::analysis::extract::turbofish_len(&callee_path[at..])
+                == callee_path.len() - at =>
+        {
+            &callee_path[..at]
+        }
+        _ => callee_path,
+    };
+    let segments = path
+        .split("::")
+        .flat_map(|part| part.split('.'))
+        .map(str::trim);
+    segments.clone().all(plain_identifier)
+        && segments.last() == Some(owner)
+        && group_end(text, callee.len()) == Some(text.len() - 1)
 }
 
 fn strip_oracle_text(text: &str) -> String {
@@ -82,12 +382,33 @@ fn is_identifier_byte(byte: u8) -> bool {
 /// How strictly a `let` initializer must name the owner call.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum BindingReach {
-    /// The initializer is the owner call itself, with an optional `?` or
-    /// `.unwrap()`; a `mut` binding withdraws the credit.
+    /// The initializer is the owner call itself, with an optional `?`,
+    /// `.unwrap()` or `.expect(..)`; a `mut` binding withdraws the credit.
     DirectOwnerCall,
+    /// A local serialized as a whole JSON operand: the owner call, with
+    /// optional `?`, `.unwrap()`, `.expect(..)` or `.await` endings and no
+    /// other projection. `.clone()` is refused: it can copy a deref target.
+    WholeOwnerCall,
+    /// An unqualified owner call with no projection or receiver.
+    BareOwnerCall,
     /// The initializer contains an owner call anywhere and the binding may be
     /// `mut`; an assignment, shadow or pattern binder still withdraws it.
     OwnerCallInInitializer,
+}
+
+impl BindingReach {
+    pub(crate) fn matches_initializer(self, initializer: &str, owner: &str) -> bool {
+        match self {
+            Self::WholeOwnerCall => whole_owner_call(
+                whole_value(initializer.trim_end_matches(';'), CloneEnding::Refuse),
+                owner,
+            ),
+            Self::OwnerCallInInitializer => text_calls(initializer, owner),
+            Self::DirectOwnerCall | Self::BareOwnerCall => {
+                initializer_is_owner_call(initializer, owner, self)
+            }
+        }
+    }
 }
 
 /// The latest statement before `oracle_line` that introduces or reassigns
@@ -99,6 +420,7 @@ fn name_is_direct_owner_result(
     owner_name: &str,
     oracle: &OracleFact,
     test: &TestSummary,
+    reach: BindingReach,
 ) -> bool {
     let oracle_line = oracle.line;
     // The assertion's own line is read up to the assertion macro, so a
@@ -121,13 +443,7 @@ fn name_is_direct_owner_result(
             }
         })
         .collect();
-    walk_bindings(
-        &before.join("\n"),
-        name,
-        owner_name,
-        BindingReach::DirectOwnerCall,
-        true,
-    )
+    walk_bindings(&before.join("\n"), name, owner_name, reach, true)
 }
 
 /// Whether the live binding of `name` at the end of `code` is bound to the
@@ -154,7 +470,7 @@ fn macro_argument_names(code: &str, name: &str) -> bool {
     // glob-import or re-root a macro (`use foo::bump as dbg;`, `use foo as
     // std;`, `use foo::*;`), so the allowlist is off for the whole body.
     let reads_only = !code
-        .split(|ch: char| !(ch.is_alphanumeric() || ch == '_' || ch == '#'))
+        .split(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_' || ch == '#'))
         .any(|word| word == "use" || word == "extern");
     for (bang, _) in code.match_indices('!') {
         if bytes.get(bang + 1) == Some(&b'=') {
@@ -199,7 +515,7 @@ fn macro_argument_names(code: &str, name: &str) -> bool {
 /// The full macro path ending at the end of `head`, whitespace around `::`
 /// ignored (`my :: dbg` reads as `my::dbg`), so a qualifier is never dropped.
 fn macro_path_before(head: &str) -> String {
-    let is_word = |ch: char| ch.is_alphanumeric() || matches!(ch, '_' | '#');
+    let is_word = |ch: char| crate::analysis::is_name_letter(ch) || matches!(ch, '_' | '#');
     let mut rest = head.trim_end();
     let mut segments: Vec<String> = Vec::new();
     let mut leading = false;
@@ -318,13 +634,13 @@ fn squash_whitespace(text: &str) -> String {
     let mut out = String::with_capacity(squashed.len() + 8);
     let mut at = 0;
     while at < chars.len() {
-        if !(chars[at].is_alphanumeric() || chars[at] == '_') {
+        if !(crate::analysis::is_name_letter(chars[at]) || chars[at] == '_') {
             out.push(chars[at]);
             at += 1;
             continue;
         }
         let start = at;
-        while at < chars.len() && (chars[at].is_alphanumeric() || chars[at] == '_') {
+        while at < chars.len() && (crate::analysis::is_name_letter(chars[at]) || chars[at] == '_') {
             at += 1;
         }
         let word: String = chars[start..at].iter().collect();
@@ -620,7 +936,7 @@ fn blank_literals_and_comments(text: &str) -> String {
             continue;
         }
         let word_start =
-            at == 0 || !(chars[at - 1].is_ascii_alphanumeric() || chars[at - 1] == '_');
+            at == 0 || !(crate::analysis::is_name_letter(chars[at - 1]) || chars[at - 1] == '_');
         // `r"`, `br"` and `cr"` raw strings: a `b`/`c` prefix must not leave
         // the raw content to the escape-aware plain-string branch.
         let raw_at = if (ch == 'b' || ch == 'c') && next == Some('r') {
@@ -735,7 +1051,9 @@ fn statement_binding_verdict(
             .split_once(':')
             .map_or(pattern, |(pattern, _)| pattern.trim());
         let plain = match reach {
-            BindingReach::DirectOwnerCall => bound == name,
+            BindingReach::DirectOwnerCall
+            | BindingReach::WholeOwnerCall
+            | BindingReach::BareOwnerCall => bound == name,
             BindingReach::OwnerCallInInitializer => {
                 bound == name
                     || bound
@@ -745,12 +1063,8 @@ fn statement_binding_verdict(
         };
         return Some(BindingVerdict::Scoped(
             plain
-                && initializer.is_some_and(|initializer| match reach {
-                    BindingReach::DirectOwnerCall => {
-                        initializer_is_owner_call(initializer, owner_name)
-                    }
-                    BindingReach::OwnerCallInInitializer => text_calls(initializer, owner_name),
-                }),
+                && initializer
+                    .is_some_and(|initializer| reach.matches_initializer(initializer, owner_name)),
         ));
     }
     if binds_by_pattern(trimmed, name) || borrows_mutably(trimmed, name) {
@@ -776,7 +1090,7 @@ fn binds_by_pattern(statement: &str, name: &str) -> bool {
                 !statement[..at]
                     .chars()
                     .next_back()
-                    .is_some_and(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+                    .is_some_and(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
             })
         })
     {
@@ -793,7 +1107,7 @@ fn binds_by_pattern(statement: &str, name: &str) -> bool {
         !body[..at]
             .chars()
             .next_back()
-            .is_some_and(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+            .is_some_and(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
     }) {
         return true;
     }
@@ -880,7 +1194,7 @@ fn header_binds(skeleton: &str, name: &str) -> bool {
 fn struct_like_statement(skeleton: &str) -> bool {
     let trimmed = without_attributes(skeleton.trim());
     let first = trimmed
-        .split(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_'))
+        .split(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))
         .next()
         .unwrap_or("");
     !matches!(
@@ -962,14 +1276,12 @@ fn ends_with_type_like_name(statement: &str) -> bool {
         .trim_end()
         .chars()
         .rev()
-        .take_while(|ch| ch.is_ascii_alphanumeric() || *ch == '_')
+        .take_while(|ch| crate::analysis::is_name_letter(ch) || *ch == '_')
         .collect::<Vec<_>>()
         .into_iter()
         .rev()
         .collect();
-    word.chars()
-        .next()
-        .is_some_and(|ch| ch.is_ascii_uppercase())
+    word.chars().next().is_some_and(char::is_uppercase)
 }
 
 /// The statement is inside the pattern of an `if let`, `while let` or `for`
@@ -984,7 +1296,7 @@ fn in_pattern_position(statement: &str) -> bool {
                     !statement[..*at]
                         .chars()
                         .next_back()
-                        .is_some_and(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+                        .is_some_and(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
                 })
                 .last()
                 .map(|(at, _)| (at, *keyword))
@@ -1003,19 +1315,22 @@ fn in_pattern_position(statement: &str) -> bool {
 /// The initializer's top-level expression is the owner call itself, with an
 /// optional `?` / `.unwrap()`: `make_count(2)`, `svc.make_count(2)?`. A call
 /// wrapped in another call, comparison or method chain is another value.
-fn initializer_is_owner_call(initializer: &str, owner_name: &str) -> bool {
+fn initializer_is_owner_call(initializer: &str, owner_name: &str, reach: BindingReach) -> bool {
     let text = initializer.trim().trim_end_matches(';').trim();
     let mut search = 0;
     while let Some(found) = text[search..].find(owner_name) {
         let start = search + found;
         search = start + owner_name.len();
+        if reach == BindingReach::BareOwnerCall && start != 0 {
+            return false;
+        }
         let before_ok = text[..start]
             .chars()
-            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | ':' | '.' | '&'));
+            .all(|ch| crate::analysis::is_name_letter(ch) || matches!(ch, '_' | ':' | '.' | '&'));
         let boundary_ok = !text[..start]
             .chars()
             .next_back()
-            .is_some_and(|ch| ch.is_ascii_alphanumeric() || ch == '_');
+            .is_some_and(|ch| crate::analysis::is_name_letter(ch) || ch == '_');
         if !before_ok || !boundary_ok || !text[search..].trim_start().starts_with('(') {
             continue;
         }
@@ -1028,7 +1343,10 @@ fn initializer_is_owner_call(initializer: &str, owner_name: &str) -> bool {
                     depth -= 1;
                     if depth == 0 {
                         let rest = args[at + 1..].trim();
-                        return matches!(rest, "" | "?" | ".unwrap()");
+                        return rest.is_empty()
+                            || (reach == BindingReach::DirectOwnerCall
+                                && (matches!(rest, "?" | ".unwrap()")
+                                    || strip_expect_ending(rest) == Some("")));
                     }
                 }
                 _ => {}
@@ -1139,14 +1457,14 @@ fn borrows_mutably(statement: &str, name: &str) -> bool {
         let Some(rest) = rest.strip_prefix("mut") else {
             return false;
         };
-        if rest.starts_with(|ch: char| ch.is_ascii_alphanumeric() || ch == '_') {
+        if rest.starts_with(|ch: char| crate::analysis::is_name_letter(ch) || ch == '_') {
             return false;
         }
         let rest =
             rest.trim_start_matches(|ch: char| ch.is_whitespace() || matches!(ch, '(' | '*' | '&'));
         let rest = rest.strip_prefix("r#").unwrap_or(rest);
         rest.strip_prefix(name).is_some_and(|after| {
-            !after.starts_with(|ch: char| ch.is_ascii_alphanumeric() || ch == '_')
+            !after.starts_with(|ch: char| crate::analysis::is_name_letter(ch) || ch == '_')
         })
     }) || statement.match_indices("addr_of_mut").any(|(at, _)| {
         let rest = statement[at + "addr_of_mut".len()..].trim_start_matches(|ch: char| {
@@ -1154,7 +1472,7 @@ fn borrows_mutably(statement: &str, name: &str) -> bool {
         });
         let rest = rest.strip_prefix("r#").unwrap_or(rest);
         rest.strip_prefix(name).is_some_and(|after| {
-            !after.starts_with(|ch: char| ch.is_ascii_alphanumeric() || ch == '_')
+            !after.starts_with(|ch: char| crate::analysis::is_name_letter(ch) || ch == '_')
         })
     })
 }
@@ -1166,7 +1484,7 @@ pub(crate) fn text_calls(text: &str, name: &str) -> bool {
             !text[..at]
                 .chars()
                 .next_back()
-                .is_some_and(|ch| ch.is_alphanumeric() || ch == '_')
+                .is_some_and(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
                 && text[at + name.len()..].trim_start().starts_with('(')
         })
 }
@@ -1175,788 +1493,10 @@ fn contains_word(text: &str, word: &str) -> bool {
     text.match_indices(word).any(|(start, _)| {
         let before = text[..start].chars().next_back();
         let after = text[start + word.len()..].chars().next();
-        !before.is_some_and(|ch| ch.is_ascii_alphanumeric() || ch == '_')
-            && !after.is_some_and(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+        !before.is_some_and(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
+            && !after.is_some_and(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
     })
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{
-        assignment_targets, blank_literals_and_comments, initializer_is_owner_call,
-        statement_binding_verdict,
-    };
-
-    #[test]
-    fn reads_and_comparisons_are_not_assignments() {
-        for read in [
-            "if count == 0 {",
-            "debug_assert!(count == 3);",
-            "while count >= 1 {",
-            "if count <= 1 {",
-            "assert!(count != 4);",
-            "match count { 1 => {",
-        ] {
-            assert!(assignment_targets(read).is_empty(), "{read}");
-            assert!(
-                statement_binding_verdict(
-                    read,
-                    read,
-                    "count",
-                    "make_count",
-                    super::BindingReach::DirectOwnerCall
-                )
-                .is_none(),
-                "{read}"
-            );
-        }
-    }
-
-    #[test]
-    fn plain_and_compound_assignments_are_assignments() {
-        for (write, target) in [
-            ("count = 5;", "count"),
-            ("count += 1;", "count"),
-            ("count <<= 1;", "count"),
-            ("*count = 2;", "*count"),
-            ("record.count -= 1;", "record.count"),
-        ] {
-            assert_eq!(assignment_targets(write), [target], "{write}");
-        }
-        assert!(matches!(
-            statement_binding_verdict(
-                "count = 5;",
-                "count = 5;",
-                "count",
-                "make_count",
-                super::BindingReach::DirectOwnerCall
-            ),
-            Some(super::BindingVerdict::Withdrawn)
-        ));
-    }
-
-    #[test]
-    fn pattern_binders_withdraw_and_wrapped_calls_are_not_the_owner_result() {
-        for binder in [
-            "if let Some(count) = pick() {",
-            "for count in items {",
-            "Some(count) => {",
-            "let f = |count| count + 1;",
-        ] {
-            let verdict = statement_binding_verdict(
-                binder,
-                binder,
-                "count",
-                "make_count",
-                super::BindingReach::DirectOwnerCall,
-            );
-            assert!(
-                matches!(
-                    verdict,
-                    Some(super::BindingVerdict::Withdrawn | super::BindingVerdict::Scoped(false))
-                ),
-                "{binder}"
-            );
-        }
-        assert!(initializer_is_owner_call(" make_count(2);", "make_count"));
-        assert!(initializer_is_owner_call(
-            " svc.make_count(2)?;",
-            "make_count"
-        ));
-        for other in [
-            " make_count(2) == 3;",
-            " unrelated(make_count(2));",
-            " make_count(2).to_string();",
-        ] {
-            assert!(!initializer_is_owner_call(other, "make_count"), "{other}");
-        }
-    }
-
-    #[test]
-    fn escaped_quote_char_literal_is_consumed_whole() {
-        for source in [
-            "f('\\'','a'); keep();",
-            "f('\\'', 'a'); keep();",
-            "f('\\n','a'); keep();",
-        ] {
-            let blanked = blank_literals_and_comments(source);
-            assert!(!blanked.contains('\''), "{source} -> {blanked}");
-            assert!(blanked.contains("keep();"), "{source} -> {blanked}");
-        }
-    }
-
-    #[test]
-    fn literals_and_comments_are_blanked_across_lines_keeping_newlines() {
-        let source =
-            "a;\nlet n = \"x\n}\n\";\nlet r = r#\"{\n}\"#; // \"q\nlet c = '\"'; /* {\n} */ b;";
-        let blanked = blank_literals_and_comments(source);
-        assert_eq!(blanked.matches('\n').count(), source.matches('\n').count());
-        assert!(
-            !blanked.contains('{') && !blanked.contains('}'),
-            "{blanked}"
-        );
-        assert!(
-            blanked.contains("let n =") && blanked.contains("let c =") && blanked.contains("b;")
-        );
-    }
-
-    #[test]
-    fn prefixed_raw_strings_and_nested_comments_are_blanked() {
-        for source in [
-            "let s = br\"\\\"; let count = other(); keep(); let t = br\"x\";",
-            "let s = cr\"\\\"; let count = other(); keep(); let t = cr\"x\";",
-            "let s = br#\"\\\"#; let count = other(); keep(); let t = br#\"x\"#;",
-        ] {
-            let blanked = blank_literals_and_comments(source);
-            assert!(
-                blanked.contains("let count = other();"),
-                "{source} -> {blanked}"
-            );
-            assert!(blanked.contains("keep();"), "{source} -> {blanked}");
-        }
-        let blanked = blank_literals_and_comments("a; /* x /* y */ let count = z; */ b;");
-        assert!(!blanked.contains("let count"), "{blanked}");
-        assert!(
-            blanked.contains("a;") && blanked.contains("b;"),
-            "{blanked}"
-        );
-    }
-
-    fn test_with(body: &str) -> crate::analysis::facts::TestSummary {
-        crate::analysis::facts::TestSummary {
-            name: "t".into(),
-            file: std::path::PathBuf::from("t.rs"),
-            start_line: 1,
-            end_line: 1 + body.lines().count(),
-            body: body.into(),
-            calls: crate::analysis::facts::SharedFactSlice::empty(),
-            assertions: Vec::new(),
-            literals: crate::analysis::facts::SharedFactSlice::empty(),
-            attrs: crate::analysis::facts::SharedFactSlice::empty(),
-            nested_fn_names: crate::analysis::facts::SharedFactSlice::empty(),
-            let_bindings: crate::analysis::facts::SharedFactSlice::empty(),
-            generated: None,
-        }
-    }
-
-    /// The strict snapshot grader on `setup` followed by a snapshot of `x` on
-    /// its own last line.
-    fn strict(setup: &str) -> bool {
-        let body = format!("{setup}\ninsta::assert_snapshot!(x);");
-        let test = test_with(&body);
-        let line = test.start_line + body.lines().count() - 1;
-        let oracle = super::OracleFact {
-            line,
-            text: "insta::assert_snapshot!(x)".to_string(),
-            kind: crate::domain::OracleKind::Snapshot,
-            strength: crate::domain::OracleStrength::Medium,
-            observed_tokens: Vec::new(),
-            ok_value_observed: None,
-        };
-        super::name_is_direct_owner_result("x", "own", &oracle, &test)
-    }
-
-    /// The same, with the assertion sharing its line with `prefix`.
-    fn strict_same_line(setup: &str, prefix: &str) -> bool {
-        let body = format!("{setup}\n{prefix}insta::assert_snapshot!(x);");
-        let test = test_with(&body);
-        let line = test.start_line + body.lines().count() - 1;
-        let oracle = super::OracleFact {
-            line,
-            text: "insta::assert_snapshot!(x)".to_string(),
-            kind: crate::domain::OracleKind::Snapshot,
-            strength: crate::domain::OracleStrength::Medium,
-            observed_tokens: Vec::new(),
-            ok_value_observed: None,
-        };
-        super::name_is_direct_owner_result("x", "own", &oracle, &test)
-    }
-
-    #[test]
-    fn a_shadow_or_parameter_earlier_on_the_assertion_line_is_judged() {
-        assert!(!strict_same_line("let x = own(2);", "let x = 7; "));
-        assert!(!strict_same_line("let x = own(2);", "run(|x: usize| { "));
-        assert!(!strict_same_line(
-            "let x = own(2);",
-            "if let Some(x) = p { "
-        ));
-        assert!(strict_same_line("let x = own(2);", ""));
-        assert!(strict_same_line("let x = own(2);", "let y = 7; "));
-        assert!(strict_same_line("let x = own(2);", "run(|y: usize| { "));
-    }
-
-    #[test]
-    fn a_shadow_in_a_callback_or_closure_body_is_judged_where_the_assertion_sits() {
-        // The assertion is inside the block that rebinds the local.
-        for shadowed in [
-            "let x = own(2);\napply(|| {\n    let x = 2usize;",
-            "let x = own(2);\nlet f = || {\n    let x = 2usize;",
-            "let x = own(2);\nstd::thread::spawn(move || {\n    let x = 2usize;",
-            "let x = own(2);\nlet fut = async {\n    let x = 2usize;",
-            "let x = own(2);\nfoo({\n    let x = 2usize;",
-            "let x = own(2);\nlet s = S { a: {\n    let x = 2usize;",
-            "let x = own(2);\napply(|| {\n    if c {\n        let x = 2usize;",
-            "let x = own(2);\napply(|| { let x = 2usize;",
-            // An attribute does not hide the shadowing `let`.
-            "let x = own(2);\n#[inline]\nlet x = 2usize;",
-            // A closure or `if let` binder of the same name shadows inside the body.
-            "let x = own(2);\nrun(|x| {",
-            "let x = own(2);\nrun(a, |x| {\n    foo();",
-            "let x = own(2);\nlet g = |x| {",
-            "let x = own(2);\nitems.iter().for_each(|x| {",
-            "let x = own(2);\nitems.iter().for_each(|(i, x)| {",
-            "let x = own(2); run(|x| {",
-            "let x = own(2);\nfoo(if let Some(x) = p {",
-            "let x = own(2);\nlet r = if let Some(x) = p {",
-            // `||` earlier in the header does not hide a later parameter list.
-            "let x = own(2);\nrun(|| 1, |x| {",
-            "let x = own(2);\nrun(a || b, |x| {",
-            "let x = own(2);\nrun(move || (), |x| {",
-            "let x = own(2);\nrun(|| {\n    foo();\n}, |x| {",
-            "let x = own(2);\nrun(|| {\n    a || b;\n}, |x| {",
-            "let x = own(2);\nlet r = foo(a || b, |x| {",
-            "let x = own(2);\nrun(a, b || c,\n    |x|\n    {",
-            // A bitwise or earlier in the header does not split the real `|x|`.
-            "let x = own(2);\nrun(a | b, |x| {",
-            "let x = own(2);\nrun(FLAG | M, move |x| {",
-            "let x = own(2);\nlet r = foo(a | b, |x| -> u8 {",
-            "let x = own(2);\nrun(|a| a | 1, |x| {",
-            "let x = own(2);\nrun(a & b | c, |x| {",
-            "let x = own(2);\nrun(a ^ b | c, |x| {",
-            "let x = own(2);\nrun(f(a | b), |x| {",
-            "let x = own(2);\nrun([a | b], |x| {",
-            "let x = own(2);\nrun(a || b | c, |x| {",
-            "let x = own(2);\nrun(a | b || c, |x| {",
-            "let x = own(2);\nrun(a | b, c | d, e | f, |x| {",
-            "let x = own(2);\nfoo(a, b | c,\n |x|\n {",
-            // Struct patterns bind inside braces.
-            "let x = own(2);\nif let Foo { x, .. } = foo() {",
-            "let x = own(2);\nif let Foo { x } = foo() {",
-            "let x = own(2);\nif let Some(Foo { x }) = foo() {",
-            "let x = own(2);\nmatch p {\n    Foo { x } =>",
-            "let x = own(2);\nmatch p {\n    Some(Foo { x }) => {",
-            "let x = own(2);\nmatch p {\n    A => 1,\n    Foo { x } => {",
-            "let x = own(2);\nfor Foo { x } in v {",
-            "let x = own(2);\nrun(|Foo { x }| {",
-            "let x = own(2);\nlet g = |Foo { x }| 1;",
-            // The enclosing `let` binds the same name as the header binder.
-            "let x = own(2);\nlet x = |x: usize| {",
-            "let x = own(2);\nlet x = if let Some(x) = Some(2usize) {",
-            // A statement still open at the assertion is judged too.
-            "let x = own(2);\nrun(|x|",
-            "let x = own(2);\nmatch p {\n    Some(x) =>",
-            // A closure body or a borrow that rewrites the binding.
-            "let mut x = own(2);\napply(|| { x = 2usize; });",
-        ] {
-            assert!(!strict(shadowed), "{shadowed}");
-        }
-        // Controls: the callback is closed before the snapshot, or binds
-        // something else, so the owner binding is still the live `x`.
-        for live in [
-            "let x = own(2);\napply(|| {\n    let x = 2usize;\n});",
-            "let x = own(2);\nlet f = || {\n    let x = 2usize;\n};",
-            "let x = own(2);\napply(|| {\n    let y = 2usize;\n});",
-            // A parameter of another name leaves the owner binding visible.
-            "let x = own(2);\nrun(|y| {",
-            "let x = own(2);\nrun(a, |y| {\n    foo();",
-            "let x = own(2);\nfoo(if let Some(y) = p {",
-            "let x = own(2);\nrun(|| 1, |y| {",
-            "let x = own(2);\nlet z = |y: usize| {",
-            // An unfinished `let x =` has not rebound `x` where its initializer runs.
-            "let x = own(2);\nlet x =",
-            "let x = own(2);\nlet x = foo(",
-            "let x = own(2);\nif let Foo { y } = foo() {",
-            "let x = own(2);\nmatch p {\n    Foo { y } => {",
-            "let x = own(2);\nrun(a | b, |y| {",
-            "let x = own(2);\nif FLAG {\n    foo();\n}\nlet y = 1;",
-            "let x = own(2);\nrun(a || b, || {",
-            "let x = own(2);\nrun(|| {\n    foo(x);\n});",
-            "let x = own(2);\napply(|| {\n    if c {\n        let x = 2usize;\n    }\n});",
-            "let x = own(2);",
-        ] {
-            assert!(strict(live), "{live}");
-        }
-    }
-
-    #[test]
-    fn a_mutable_borrow_or_attribute_prefixed_shadow_withdraws_the_binding() {
-        assert!(matches!(
-            statement_binding_verdict(
-                "std::mem::swap(&mut count, &mut other);",
-                "std::mem::swap(&mut count, &mut other);",
-                "count",
-                "make_count",
-                super::BindingReach::OwnerCallInInitializer
-            ),
-            Some(super::BindingVerdict::Withdrawn)
-        ));
-        for text in [
-            "#[inline] let count = 1;",
-            "#[inline]\n#[cfg(test)] let count = 1;",
-        ] {
-            assert!(
-                matches!(
-                    statement_binding_verdict(
-                        text,
-                        text,
-                        "count",
-                        "make_count",
-                        super::BindingReach::DirectOwnerCall
-                    ),
-                    Some(super::BindingVerdict::Scoped(false))
-                ),
-                "{text}"
-            );
-        }
-    }
-
-    /// Every binder shape of the local, in every placement, in both modes:
-    /// the cut falls where the binder is live, so the owner credit must go.
-    /// The same shapes over a fresh name keep it.
-    #[test]
-    fn a_generated_sweep_of_binder_shapes_and_placements_withholds_credit() {
-        let shapes: &[&str] = &[
-            "let {n} = |{n}|\n",
-            "let {n} = (std::mem::replace(&mut {n}, 1),\n",
-            "let {n} = |Foo::<u8> { {n} }| {\n",
-            "let f = |Foo::<u8> { {n} }| {\n",
-            "run(|Foo::<u8> { {n} }| {\n",
-            "run(|module::Foo::<fn() -> u8> { {n} }| {\n",
-            "run(|{n}| {\n",
-            "run(a, |{n}| {\n",
-            "run(a | b, |{n}| {\n",
-            "run(|(i, {n})| {\n",
-            "let g = |{n}| {\n",
-            "let {n} = |{n}: usize| {\n",
-            "let {n} = if let Some({n}) = p {\n",
-            "foo(if let Some({n}) = p {\n",
-            "if let Some({n}) = foo() {\n",
-            "if let Foo { {n}, .. } = foo() {\n",
-            "while let Some({n}) = it.next() {\n",
-            "for {n} in v {\n",
-            "for Foo { {n} } in v {\n",
-            "match p {\n ({n}, y) => {\n",
-            "match p {\n ({n}, y) =>\n",
-            "match p {\n A => 1,\n ({n}, y) => {\n",
-            "match (a, b) {\n ({n}, y) => {\n",
-            "match p {\n ({n}, y)\n => {\n",
-            "match p {\n ({n}, _) if c => {\n",
-            "match p {\n (1, {n}) if f(1, 2) => {\n",
-            "match p {\n Some(({n}, y)) => {\n",
-            "match p {\n Foo({n}, y) => {\n",
-            "match p {\n [{n}, y] => {\n",
-            "match p {\n Foo { {n}, y } => {\n",
-            "match p {\n Foo { {n}, .. } => {\n",
-            "match p {\n Foo { {n}, y, } => {\n",
-            "match p {\n Foo { ref {n}, .. } => {\n",
-            "match p {\n Foo {\n a,\n {n},\n } => {\n",
-            "match p {\n Foo {\n a,\n {n},\n } =>\n",
-            "match p {\n Foo { {n} } if matches!({n}, 1) => {\n",
-            "if c && let Some({n}) = foo() {\n",
-            "if c && let Foo { {n} } = foo() {\n",
-            "while c && let Some({n}) = it.next() {\n",
-            "if c {\n} else if c && let Some({n}) = foo() {\n",
-            "if c && let Some(a) = f() && let Some({n}) = g() {\n",
-            "if let Some(a) = f() && let Foo { {n} } = g() {\n",
-            "Foo { {n}, y } = foo();\n",
-            "Foo { {n}: {n}, .. } = foo();\n",
-            "Foo { y: {n}, .. } = foo();\n",
-            "Foo({n}, y) = foo();\n",
-            "Foo({n}, _) = foo();\n",
-            "Some({n}) = foo();\n",
-            "({n}, y) = foo();\n",
-            "[{n}, y] = foo();\n",
-            "{n} = 5;\n",
-            "{n} += 5;\n",
-            "{n}[0] = 5;\n",
-            "{n}[0] += 5;\n",
-            "{n}.f[0] = 5;\n",
-            "(*{n}).y = 5;\n",
-            "let t = std::mem::take(&mut {n});\n",
-            "y = {n} = 5;\n",
-            "y = ({n} += 1);\n",
-            "y = foo({n} = 5);\n",
-            "y = {n} += 1;\n",
-            "y.f = {n} = 5;\n",
-            "*y = {n} = 5;\n",
-            "foo(y = 2, {n} = 5);\n",
-            "bar(a == 1, y = 2, {n} = 5);\n",
-            "let z = foo(y = 2, {n} = 5);\n",
-            "let z = (y = 2, {n} = 5);\n",
-            "let z = [y = 2, {n} = 5];\n",
-            "let z = y = {n} = 5;\n",
-            "let c = || y = {n} = 5;\n",
-            "let c = || (y = 2, {n} = 5);\n",
-            "addr_of_mut![{n}];\n",
-            "addr_of_mut!{{n}};\n",
-            "ptr::addr_of_mut!{{n}};\n",
-            "for {n} in v {\n",
-            "'a: for {n} in v {\n",
-            "for (a, {n}) in v {\n",
-            "let c = &mut {n};\n",
-            "rebind!({n});\n",
-            "crate::rebind!({n});\n",
-            "rebind!{{n}}\n",
-            "rebind![{n}];\n",
-            "mylib::set!({n}, 5);\n",
-            "foo(rebind!({n}));\n",
-            "rebind ! ({n});\n",
-            "assert_rebind!({n});\n",
-            "my::assert_reset!({n});\n",
-            "my::dbg!({n});\n",
-            "r#dbg!({n});\n",
-            "use foo::bump as dbg;\ndbg!({n});\n",
-            "my ::dbg!({n});\n",
-            "my::\ndbg!({n});\n",
-            "my:: dbg!({n});\n",
-            "my::/**/dbg!({n});\n",
-            "my ::std::dbg!({n});\n",
-            "use foo::bump as r#dbg;\ndbg!({n});\n",
-            "use foo as std;\nstd::dbg!({n});\n",
-            "use foo as insta;\ninsta::assert_snapshot!({n});\n",
-            "use foo as expect_test;\nexpect_test::assert_snapshot!({n});\n",
-            "extern crate foo as std;\nstd::dbg!({n});\n",
-            "use foo as crate;\ndbg!({n});\n",
-            "use foo as self;\ndbg!({n});\n",
-            "use foo::*;\ndbg!({n});\n",
-            "use foo::dbg;\ndbg!({n});\n",
-            "expect!({n});\n",
-            "crate::assert_eq!({n}, 1);\n",
-            "for({n}) in v {\n",
-            "for({n})in v {\n",
-            "for(a, {n}) in v {\n",
-            "for(a, {n})in v {\n",
-            "for[{n}] in v {\n",
-            "for&{n} in v {\n",
-            "for &{n} in v {\n",
-            "run(move |{n}| {\n",
-            "run(move|{n}| {\n",
-            "if(c) && let Some({n}) = foo() {\n",
-            "while(c) && let Some({n}) = it.next() {\n",
-            "match(p) {\n ({n}, y) => {\n",
-            "let(a, {n}) = foo();\n",
-            "let[a, {n}] = foo();\n",
-            "fn f({n}: u8) {\n",
-            "let (a, {n}) = foo();\n",
-            "fn inner({n}: u8) {\n",
-            "fn f({n}: u8) { ",
-            "pub fn f<T>({n}: T) {\n",
-            "async fn f({n}: u8) {\n",
-            "unsafe fn f({n}: u8) {\n",
-            "const fn f({n}: u8) {\n",
-            "impl Foo {\n fn m({n}: u8) {\n",
-            "trait T {\n fn m({n}: u8) {\n",
-            "mod m {\n fn f({n}: u8) {\n",
-            "fn f(({n}, y): (u8, u8)) {\n",
-            "fn f(Foo { {n} }: Foo) {\n",
-            "fn f(\n a: u8,\n {n}: u8,\n) {\n",
-            "let mut inc = || {n} += 1;\n",
-            "let c = || {n} = 5;\n",
-            "let _r = || {n} = 5;\n",
-            "let c = || *{n} = 5;\n",
-            "let c = || {n}.f = 5;\n",
-            "let y = ({n} += 1);\n",
-            "let y = {n} = 5;\n",
-            "let _ = c.then(|| {n} = 5);\n",
-            "let y = foo({n} = 5,\n",
-            "f(&mut r#{n});\n",
-            "addr_of_mut!({n});\n",
-            "my_macro! { let {n} = 5; }\n",
-            "my_macro! { let {n} = 5;\n",
-            "f(&mut ({n}));\n",
-            "f(& mut {n});\n",
-            "f(&raw mut {n});\n",
-            "swap(&mut *{n}, &mut y);\n",
-        ];
-        let placements: &[&str] = &[
-            "",
-            "{\n",
-            "if c {\n",
-            "run(|| {\n",
-            "let r = {\n",
-            "unsafe {\n",
-            "match p {\n _ => {\n",
-        ];
-        let modes: &[(&str, super::BindingReach)] = &[
-            ("let x = own(2);\n", super::BindingReach::DirectOwnerCall),
-            (
-                "let mut x = own(2);\n",
-                super::BindingReach::OwnerCallInInitializer,
-            ),
-        ];
-        let mut cases = 0;
-        // Every space may be a newline, a tab, a CRLF or an empty comment.
-        let spacings: [Option<&str>; 6] = [
-            None,
-            Some("\n"),
-            Some("\t"),
-            Some("\r\n"),
-            Some("/**/"),
-            // Tight: no space between a keyword and the punctuation after it.
-            Some(""),
-        ];
-        for (setup, reach) in modes {
-            for placement in placements {
-                for shape in shapes {
-                    for spacing in spacings {
-                        let build = |name: &str| {
-                            let text = format!("{setup}{placement}{}", shape.replace("{n}", name));
-                            let text = match spacing {
-                                Some("") => {
-                                    let mut tight = text;
-                                    for keyword in
-                                        ["for", "let", "if", "while", "match", "fn", "move", "in"]
-                                    {
-                                        for next in ['(', '[', '&', '|'] {
-                                            tight = tight.replace(
-                                                &format!("{keyword} {next}"),
-                                                &format!("{keyword}{next}"),
-                                            );
-                                        }
-                                    }
-                                    tight
-                                }
-                                Some(space) => text.replace(' ', space),
-                                None => text,
-                            };
-                            match reach {
-                                super::BindingReach::DirectOwnerCall => {
-                                    blank_literals_and_comments(&text)
-                                }
-                                super::BindingReach::OwnerCallInInitializer => {
-                                    crate::analysis::extract::mask_comments_and_strings(&text)
-                                }
-                            }
-                        };
-                        let hit = build("x");
-                        assert!(
-                            !super::local_is_owner_result_before(&hit, "x", "own", *reach),
-                            "binder must withdraw credit: {hit:?}"
-                        );
-                        let miss = build("q");
-                        assert!(
-                            super::local_is_owner_result_before(&miss, "x", "own", *reach),
-                            "other name must keep credit: {miss:?}"
-                        );
-                        cases += 1;
-                    }
-                }
-            }
-        }
-        assert!(cases > 100, "{cases}");
-    }
-
-    #[test]
-    fn an_open_plain_let_keeps_the_previous_binding_but_not_a_binder_in_its_initializer() {
-        for reach in [
-            super::BindingReach::DirectOwnerCall,
-            super::BindingReach::OwnerCallInInitializer,
-        ] {
-            assert!(super::local_is_owner_result_before(
-                "let x = own(2);\nlet x =\n",
-                "x",
-                "own",
-                reach
-            ));
-            assert!(!super::local_is_owner_result_before(
-                "let x = own(2);\nlet x = |x|\n",
-                "x",
-                "own",
-                reach
-            ));
-            for kept in [
-                "let x = own(2);\nlet x = |Foo::<u8> { y }| {\n",
-                "let x = own(2);\n#[inline]\nlet x =\n",
-                "let x = own(2);\n#[inline] let x =\n",
-                "let x = own(2);\n#[inline]\nlet x = {\n",
-            ] {
-                assert!(
-                    super::local_is_owner_result_before(kept, "x", "own", reach),
-                    "{kept:?}"
-                );
-            }
-            assert!(!super::local_is_owner_result_before(
-                "let x = own(2);\n#[inline]\nlet x = 5;\n",
-                "x",
-                "own",
-                reach
-            ));
-        }
-    }
-
-    #[test]
-    fn a_binder_in_the_assertion_arguments_or_a_repeated_assertion_is_judged() {
-        let strict_args = |args: &str| {
-            let body = format!("let x = own(2);\ninsta::assert_snapshot!({args});");
-            let test = test_with(&body);
-            let oracle = super::OracleFact {
-                line: test.start_line + 1,
-                text: format!("insta::assert_snapshot!({args})"),
-                kind: crate::domain::OracleKind::Snapshot,
-                strength: crate::domain::OracleStrength::Medium,
-                observed_tokens: Vec::new(),
-                ok_value_observed: None,
-            };
-            super::snapshot_observes_owner_result("own", &oracle, &test)
-        };
-        assert!(strict_args("x"));
-        assert!(strict_args("x, 1"));
-        for args in [
-            "{ let x = 7; x }",
-            "match o { Some(x) => x, None => 0 }",
-            "if let Some(x) = o { x } else { 0 }",
-            "run(|x| x + 1)",
-            "items.iter().map(|x| x * 2).sum::<u8>()",
-            "{ x = 3; x }",
-            "{ let\nx = 7; x }",
-            "{ let/**/x = 7; x }",
-            "{ y = x = 3; x }",
-        ] {
-            assert!(!strict_args(args), "{args}");
-        }
-        assert!(!strict_same_line(
-            "let x = own(2);",
-            "insta::assert_snapshot!(x); let x = 7; "
-        ));
-        assert!(!strict_same_line(
-            "let x = own(2);",
-            "insta::assert_snapshot!(x); run(|x| { "
-        ));
-        assert!(!strict_same_line(
-            "let x = own(2);",
-            "insta::assert_snapshot!(x); for x in v { "
-        ));
-        assert!(strict_same_line(
-            "let x = own(2);",
-            "insta::assert_snapshot!(x); let y = 7; "
-        ));
-        assert!(!strict_same_line("let x = own(2);", "fn f(x: u8) { "));
-        // A macro defined elsewhere can rebind the local it is handed.
-        assert!(!strict("let x = own(2);\nrebind!(x);"));
-        assert!(!strict("let x = own(2);\nassert_rebind!(x);"));
-        assert!(!strict("let x = own(2);\nmy::dbg!(x);"));
-        assert!(!strict("let x = own(2);\nmy ::dbg!(x);"));
-        assert!(!strict("let x = own(2);\nmy::\ndbg!(x);"));
-        assert!(!strict("let x = own(2);\nmy:: dbg!(x);"));
-        assert!(!strict("let x = own(2);\nmy::/**/dbg!(x);"));
-        assert!(!strict("let x = own(2);\nmy ::std::dbg!(x);"));
-        assert!(!strict(
-            "let x = own(2);\nuse foo::bump as r#dbg;\ndbg!(x);"
-        ));
-        assert!(!strict("let x = own(2);\nuse foo as std;\nstd::dbg!(x);"));
-        assert!(!strict(
-            "let x = own(2);\nuse foo as insta;\ninsta::assert_snapshot!(x);"
-        ));
-        assert!(!strict(
-            "let x = own(2);\nuse foo as expect_test;\nexpect_test::assert_snapshot!(x);"
-        ));
-        assert!(!strict(
-            "let x = own(2);\nextern crate foo as std;\nstd::dbg!(x);"
-        ));
-        assert!(!strict("let x = own(2);\nuse foo as crate;\ndbg!(x);"));
-        assert!(!strict("let x = own(2);\nuse foo as self;\ndbg!(x);"));
-        assert!(!strict("let x = own(2);\nuse foo::*;\ndbg!(x);"));
-        assert!(!strict("let x = own(2);\nuse foo::dbg;\ndbg!(x);"));
-        assert!(strict("let x = own(2);\ninsta :: assert_snapshot!(x);"));
-        assert!(strict("let x = own(2);\n::std::dbg!(x);"));
-        assert!(strict("let x = own(2);\ncore::dbg!(x);"));
-        assert!(strict(
-            "let x = own(2);\nlet k = 3 as u8;\nassert_eq!(x, k);"
-        ));
-        assert!(strict("let x = own(2);\nassert_yaml_snapshot!(x);"));
-        assert!(!strict("let x = own(2);\ncrate::rebind!{x}"));
-        assert!(strict("let x = own(2);\nassert_eq!(x.len(), 1);"));
-        assert!(strict("let x = own(2);\nrebind!(y);"));
-    }
-
-    #[test]
-    fn non_ascii_neighbours_do_not_make_another_identifier_the_local() {
-        assert_eq!(super::free_identifiers("xé + éx + x"), ["xé", "éx", "x"]);
-    }
-
-    #[test]
-    fn a_macro_defined_in_the_test_withholds_credit() {
-        for reach in [
-            super::BindingReach::DirectOwnerCall,
-            super::BindingReach::OwnerCallInInitializer,
-        ] {
-            let code =
-                "let x = own(2);\nmacro_rules! m { ($n:ident) => { let $n = 5; }; }\nm!(x);\n";
-            assert!(!super::local_is_owner_result_before(
-                code, "x", "own", reach
-            ));
-            assert!(!super::local_is_owner_result_before(
-                "let x = own(2);\nm!(x);\n",
-                "x",
-                "own",
-                reach
-            ));
-            for read in [
-                "let x = own(2);\ninsta::assert_snapshot!(x);\n",
-                "let x = own(2);\nassert_yaml_snapshot!(x);\n",
-                "let x = own(2);\ninsta :: assert_snapshot!(x);\n",
-                "let x = own(2);\n::std::dbg!(x);\n",
-                "let x = own(2);\ncore::dbg!(x);\n",
-                "let x = own(2);\nlet k = 3 as u8;\nassert_eq!(x, k);\n",
-                "let x = own(2);\nassert_debug_snapshot!(x);\n",
-                "let x = own(2);\nstd::println!(\"{}\", x);\n",
-                "let x = own(2);\n::std::dbg!(x);\n",
-                "let x = own(2);\nexpect![[\"1\"]].assert_eq(&x);\n",
-                "let x = own(2);\ninsta::with_settings!({description => \"d\"}, { let y = 1; });\n",
-                "let x = own(2);\nassert_eq!(x, 1);\n",
-                "let x = own(2);\nprintln!(\"{}\", x);\n",
-                "let x = own(2);\nlet n = format!(\"{}\", x.len());\n",
-                "let x = own(2);\nassert!(matches!(x, 1));\n",
-                "let x = own(2);\ninsta::with_settings!({description => \"d\"}, {\n",
-                "let x = own(2);\nrebind!(y);\n",
-                "let x = own(2);\nlet ok = x != 3;\n",
-            ] {
-                assert!(
-                    super::local_is_owner_result_before(read, "x", "own", reach),
-                    "{read:?}"
-                );
-            }
-            for rebind in [
-                "let x = own(2);\nassert_rebind!(x);\n",
-                "let x = own(2);\nmy::assert_reset!(x);\n",
-                "let x = own(2);\nmy::dbg!(x);\n",
-                "let x = own(2);\nr#dbg!(x);\n",
-                "let x = own(2);\nuse foo::bump as dbg;\ndbg!(x);\n",
-                "let x = own(2);\nmy ::dbg!(x);\n",
-                "let x = own(2);\nmy::\ndbg!(x);\n",
-                "let x = own(2);\nmy:: dbg!(x);\n",
-                "let x = own(2);\nmy ::std::dbg!(x);\n",
-                "let x = own(2);\nuse foo::bump as r#dbg;\ndbg!(x);\n",
-                "let x = own(2);\nuse foo as std;\nstd::dbg!(x);\n",
-                "let x = own(2);\nuse foo as insta;\ninsta::assert_snapshot!(x);\n",
-                "let x = own(2);\nuse foo as expect_test;\nexpect_test::assert_snapshot!(x);\n",
-                "let x = own(2);\nextern crate foo as std;\nstd::dbg!(x);\n",
-                "let x = own(2);\nuse foo as crate;\ndbg!(x);\n",
-                "let x = own(2);\nuse foo as self;\ndbg!(x);\n",
-                "let x = own(2);\nuse foo::*;\ndbg!(x);\n",
-                "let x = own(2);\nuse foo::dbg;\ndbg!(x);\n",
-                "let x = own(2);\nexpect!(x);\n",
-                "let x = own(2);\ncrate::assert_eq!(x, 1);\n",
-                "let x = own(2);\nassert_yaml_snapshotx!(x);\n",
-                "let x = own(2);\nrebind!(x);\n",
-                "let x = own(2);\ncrate::rebind!(x);\n",
-                "let x = own(2);\nrebind!{x}\n",
-                "let x = own(2);\nrebind![x];\n",
-                "let x = own(2);\nmylib::set!(x, 5);\n",
-                "let x = own(2);\nfoo(rebind!(x));\n",
-                "let x = own(2);\nrebind ! (x);\n",
-                "let x = own(2);\nmacro m($n:ident) { let $n = 5; }\n",
-            ] {
-                assert!(
-                    !super::local_is_owner_result_before(rebind, "x", "own", reach),
-                    "{rebind:?}"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn lifetimes_and_numeric_suffixes_are_not_locals() {
-        assert_eq!(super::free_identifiers("f::<'x>(0xFF, 1e5, x)"), ["x"]);
-    }
-}
+mod tests;

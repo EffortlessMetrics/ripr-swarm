@@ -1,0 +1,8 @@
+# Registers the instruction-first preview action line (#20589) under RIPR-SPEC-0122.
+[[extend]]
+id = "RIPR-SPEC-0122"
+tests = [
+  "crates/ripr/src/output/human/triage/preview_action/tests.rs::the_instruction_comes_before_the_reason_and_the_refusing_commands",
+  "crates/ripr/src/output/human/triage/preview_action/tests.rs::an_uncalled_python_owner_gets_one_instruction_that_keeps_owner_and_assertion",
+  "crates/ripr/src/output/human/triage/preview_action/tests.rs::any_other_finding_or_wording_keeps_its_next_step",
+]

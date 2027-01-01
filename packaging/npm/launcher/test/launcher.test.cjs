@@ -11,6 +11,9 @@ const { createRequire } = require("node:module");
 
 const launcher = require("../lib/launcher.cjs");
 const manifest = require("../package.json");
+const OTHER_VERSION = manifest.version === "0.0.0" ? "0.0.1" : "0.0.0";
+const CPU_HINT = process.platform === "win32" && process.arch === "arm64" ? "--cpu=x64 and " : "";
+const REINSTALL = `reinstall ${manifest.name}@${manifest.version} with ${CPU_HINT}optional dependencies enabled`;
 
 function fixtureRoot(name) {
   return fs.mkdtempSync(path.join(os.tmpdir(), `ripr-npm-${name}-`));
@@ -25,47 +28,56 @@ function launcherManifest(overrides = {}) {
   return { ...structuredClone(manifest), ...overrides };
 }
 
-function platformRow(packageName = "@effortlessmetrics/ripr-linux-x64-gnu") {
+function platformRow(
+  packageName = process.platform === "win32"
+    ? "@effortlessmetrics/ripr-win32-x64-msvc"
+    : "@effortlessmetrics/ripr-linux-x64-gnu",
+) {
   return manifest.ripr.platforms.find((entry) => entry.package === packageName);
 }
 
 function nativeFixture(options = {}) {
   const root = fixtureRoot("native");
-  const launcherRoot = path.join(root, "launcher");
-  const selected = options.selected || platformRow();
-  writeJson(path.join(launcherRoot, "package.json"), manifest);
-  fs.mkdirSync(path.join(launcherRoot, "bin"), { recursive: true });
-  fs.mkdirSync(path.join(launcherRoot, "lib"), { recursive: true });
-  fs.copyFileSync(path.join(__dirname, "..", "bin", "ripr.cjs"), path.join(launcherRoot, "bin", "ripr.cjs"));
-  fs.copyFileSync(path.join(__dirname, "..", "lib", "launcher.cjs"), path.join(launcherRoot, "lib", "launcher.cjs"));
-  fs.chmodSync(path.join(launcherRoot, "bin", "ripr.cjs"), 0o755);
-  const packageRoot = path.join(launcherRoot, "node_modules", ...selected.package.split("/"));
-  const executableRelative = options.executable || selected.executable;
-  writeJson(path.join(packageRoot, "package.json"), {
-    name: options.name || selected.package,
-    version: options.version || manifest.version,
-    riprNative: {
-      schemaVersion: 1,
-      product: "ripr",
-      target: options.target || selected.rustTarget,
-      executable: executableRelative,
-    },
-  });
-  if (options.createExecutable !== false) {
-    const executablePath = path.join(packageRoot, ...executableRelative.split("/"));
-    fs.mkdirSync(path.dirname(executablePath), { recursive: true });
-    if (options.executableKind === "directory") {
-      fs.mkdirSync(executablePath);
-    } else if (options.executableKind === "symlink") {
-      const target = path.join(root, "outside");
-      fs.writeFileSync(target, "outside");
-      fs.symlinkSync(target, executablePath);
-    } else {
-      fs.copyFileSync(process.execPath, executablePath);
-      fs.chmodSync(executablePath, options.mode === undefined ? 0o755 : options.mode);
+  try {
+    const launcherRoot = path.join(root, "launcher");
+    const selected = options.selected || platformRow();
+    writeJson(path.join(launcherRoot, "package.json"), manifest);
+    fs.mkdirSync(path.join(launcherRoot, "bin"), { recursive: true });
+    fs.mkdirSync(path.join(launcherRoot, "lib"), { recursive: true });
+    fs.copyFileSync(path.join(__dirname, "..", "bin", "ripr.cjs"), path.join(launcherRoot, "bin", "ripr.cjs"));
+    fs.copyFileSync(path.join(__dirname, "..", "lib", "launcher.cjs"), path.join(launcherRoot, "lib", "launcher.cjs"));
+    fs.chmodSync(path.join(launcherRoot, "bin", "ripr.cjs"), 0o755);
+    const packageRoot = path.join(launcherRoot, "node_modules", ...selected.package.split("/"));
+    const executableRelative = options.executable || selected.executable;
+    writeJson(path.join(packageRoot, "package.json"), {
+      name: options.name || selected.package,
+      version: options.version || manifest.version,
+      riprNative: {
+        schemaVersion: 1,
+        product: "ripr",
+        target: options.target || selected.rustTarget,
+        executable: executableRelative,
+      },
+    });
+    if (options.createExecutable !== false) {
+      const executablePath = path.join(packageRoot, ...executableRelative.split("/"));
+      fs.mkdirSync(path.dirname(executablePath), { recursive: true });
+      if (options.executableKind === "directory") {
+        fs.mkdirSync(executablePath);
+      } else if (options.executableKind === "symlink") {
+        const target = path.join(root, "outside");
+        fs.writeFileSync(target, "outside");
+        fs.symlinkSync(target, executablePath);
+      } else {
+        fs.copyFileSync(process.execPath, executablePath);
+        fs.chmodSync(executablePath, options.mode === undefined ? 0o755 : options.mode);
+      }
     }
+    return { root, launcherRoot, selected, packageRoot };
+  } catch (error) {
+    cleanup(root);
+    throw error;
   }
-  return { root, launcherRoot, selected, packageRoot };
 }
 
 function cleanup(root) {
@@ -113,10 +125,11 @@ function waitForExit(child, timeoutMilliseconds = 10000) {
 }
 
 function signalProbe(root, signalName) {
+  // Publish the PID by rename so a polling parent never reads an empty file.
   const script = path.join(root, `${signalName}-signal-probe.cjs`);
   fs.writeFileSync(
     script,
-    `"use strict";\nconst fs = require("node:fs");\nconst signal = process.env.RIPR_SIGNAL_NAME;\nconst ready = process.env.RIPR_SIGNAL_READY;\nconst receipt = process.env.RIPR_SIGNAL_RECEIPT;\nlet count = 0;\nprocess.on(signal, () => {\n  count += 1;\n  fs.writeFileSync(receipt, JSON.stringify({ signal, count, pid: process.pid }));\n  if (count === 1) {\n    setTimeout(() => process.exit(0), 150);\n  }\n});\nfs.writeFileSync(ready, String(process.pid));\nsetInterval(() => {}, 1000);\n`,
+    `"use strict";\nconst fs = require("node:fs");\nconst signal = process.env.RIPR_SIGNAL_NAME;\nconst ready = process.env.RIPR_SIGNAL_READY;\nconst receipt = process.env.RIPR_SIGNAL_RECEIPT;\nlet count = 0;\nprocess.on(signal, () => {\n  count += 1;\n  fs.writeFileSync(receipt, JSON.stringify({ signal, count, pid: process.pid }));\n  if (count === 1) {\n    setTimeout(() => process.exit(0), 150);\n  }\n});\nfs.writeFileSync(ready + ".tmp", String(process.pid));\nfs.renameSync(ready + ".tmp", ready);\nsetInterval(() => {}, 1000);\n`,
   );
   return script;
 }
@@ -176,14 +189,16 @@ function hostPlatformOrSkip(t) {
 
 test("validates the exact five-target contract", () => {
   const contract = launcher.validateLauncherManifest(manifest);
-  assert.equal(contract.version, "0.11.0");
+  // check-release-targets owns workspace alignment. These checks follow the
+  // launcher version selected by bump-version, including prereleases.
+  assert.equal(contract.version, manifest.version);
   assert.deepEqual(
     contract.platforms.map((entry) => launcher.platformKey(entry.nodePlatform, entry.nodeArch, entry.libc)),
     ["darwin/arm64/none", "darwin/x64/none", "linux/arm64/glibc", "linux/x64/glibc", "win32/x64/none"],
   );
   assert.deepEqual(
-    Object.keys(manifest.optionalDependencies).sort(),
-    contract.platforms.map((entry) => entry.package).sort(),
+    manifest.optionalDependencies,
+    Object.fromEntries(contract.platforms.map((entry) => [entry.package, manifest.version])),
   );
 });
 
@@ -204,10 +219,12 @@ test("rejects lifecycle scripts, version ranges, and dependency drift", () => {
     });
   }
 
-  const ranged = launcherManifest({
-    optionalDependencies: { ...manifest.optionalDependencies, [platformRow().package]: "^0.11.0" },
-  });
-  assert.throws(() => launcher.validateLauncherManifest(ranged), { code: "native_dependency_version_mismatch" });
+  for (const pin of [`^${manifest.version}`, OTHER_VERSION]) {
+    const drift = launcherManifest({
+      optionalDependencies: { ...manifest.optionalDependencies, [platformRow().package]: pin },
+    });
+    assert.throws(() => launcher.validateLauncherManifest(drift), { code: "native_dependency_version_mismatch" });
+  }
 
   const extra = launcherManifest({
     optionalDependencies: { ...manifest.optionalDependencies, "@effortlessmetrics/ripr-extra": manifest.version },
@@ -225,6 +242,30 @@ test("detects glibc and rejects musl or unknown Linux libc", () => {
     launcher.selectPlatform(contract.platforms, { platform: "linux", arch: "x64", libc: "glibc" }).rustTarget,
     "x86_64-unknown-linux-gnu",
   );
+  assert.equal(
+    launcher.selectPlatform(contract.platforms, { platform: "win32", arch: "arm64" }).rustTarget,
+    "x86_64-pc-windows-msvc",
+  );
+  const missingFixture = nativeFixture({ createExecutable: false });
+  try {
+    assert.throws(
+      () =>
+        launcher.resolveNativeExecutable({
+          launcherRoot: missingFixture.launcherRoot,
+          platformOptions: { platform: "win32", arch: "arm64" },
+          resolver: {
+            resolve: () => {
+              throw Object.assign(new Error("Cannot find module"), { code: "MODULE_NOT_FOUND" });
+            },
+          },
+        }),
+      (error) =>
+        error.code === "native_package_missing" &&
+        error.message.includes("with --cpu=x64 and optional dependencies enabled"),
+    );
+  } finally {
+    cleanup(missingFixture.root);
+  }
   assert.throws(() => launcher.selectPlatform(contract.platforms, { platform: "linux", arch: "x64", libc: "musl" }), {
     code: "platform_unsupported",
   });
@@ -316,7 +357,7 @@ test("public bin retains missing-manifest and missing-exports reasons without cl
       if (variant === "missing exported target") {
         assert.ok(result.stderr.includes("missing-manifest.json"));
       }
-      assert.ok(result.stderr.includes(`reinstall ${manifest.name}@${manifest.version} with optional dependencies enabled`), variant);
+      assert.ok(result.stderr.includes(REINSTALL), variant);
       assert.doesNotMatch(result.stderr, /is missing;|PATH-FALLBACK/, variant);
     }
   } finally {
@@ -391,13 +432,21 @@ test("rejects missing, wrong-version, wrong-target, traversal, symlink, director
   }
 
   for (const [name, options, code] of [
-    ["version", { version: "0.11.1" }, "native_package_version_mismatch"],
+    ["version", { version: OTHER_VERSION }, "native_package_version_mismatch"],
     ["target", { target: "aarch64-unknown-linux-gnu" }, "native_target_mismatch"],
     ["traversal", { executable: "../ripr" }, "native_executable_mismatch"],
     ["symlink", { executableKind: "symlink" }, "native_executable_symlink"],
     ["directory", { executableKind: "directory" }, "native_executable_not_file"],
   ]) {
-    const fixture = nativeFixture(options);
+    let fixture;
+    try {
+      fixture = nativeFixture(options);
+    } catch (error) {
+      if (name === "symlink" && process.platform === "win32" && error && error.code === "EPERM") {
+        continue;
+      }
+      throw error;
+    }
     try {
       assert.throws(
         () => launcher.resolveNativeExecutable({ launcherRoot: fixture.launcherRoot, selectedPlatform: fixture.selected }),
@@ -486,8 +535,16 @@ test("public bin missing-native failure gives exact recovery after a directory m
         `ripr npm launcher: native package ${selected.package}@${version} does not contain ${selected.executable}; restore ${selected.executable} from the matching native package tarball, or reinstall ${manifest.name}@${version} in its owning npm environment with optional dependencies enabled\n`);
       assert.doesNotMatch(missing.stderr, /PATH-FALLBACK|9\.9\.9|latest|node:internal/);
 
-      // Node bytes exercise recovery/transport only, not a qualified RIPR payload.
       fs.mkdirSync(path.dirname(executable), { recursive: true });
+      fs.writeFileSync(executable, "", { mode: 0o755 });
+      const empty = spawnSync(process.execPath, [bin, "--version"], options);
+      assert.ifError(empty.error);
+      assert.equal(empty.status, 1);
+      assert.equal(empty.stdout, "");
+      assert.equal(empty.stderr,
+        `ripr npm launcher: native package ${selected.package}@${version} contains an empty executable: ${selected.executable}; restore it from the matching native package tarball or reinstall ${manifest.name}@${version} with optional dependencies enabled\n`);
+
+      // Node bytes exercise recovery/transport only, not a qualified RIPR payload.
       fs.copyFileSync(process.execPath, executable);
       fs.chmodSync(executable, 0o755);
       const restored = spawnSync(process.execPath, [bin, "-e", "process.exit(23)"], options);
@@ -511,7 +568,7 @@ test("public bin simulated unsupported platforms fail without reinstall advice o
       ["linux", "x64", { sharedObjects: ["/lib/ld-musl-x86_64.so.1"] }, "unsupported Linux libc musl; this release provides glibc payloads only"],
       ["linux", "x64", { header: {}, sharedObjects: [] }, "unsupported Linux libc unknown; this release provides glibc payloads only"],
       ["freebsd", "x64", {}, "unsupported platform freebsd/x64/none"],
-      ["win32", "arm64", {}, "unsupported platform win32/arm64/none"],
+      ["win32", "ia32", {}, "unsupported platform win32/ia32/none"],
       ["linux", "riscv64", { header: { glibcVersionRuntime: "2.36" } }, "unsupported platform linux/riscv64/glibc"],
     ]) {
       fs.writeFileSync(preload,
@@ -737,7 +794,8 @@ test("runs a real synthetic executable and preserves argv, cwd, env, stdout, std
 });
 
 test("source bin missing-package failure never falls back to PATH or writes stdout", (t) => {
-  if (!hostPlatformOrSkip(t)) {
+  const selected = hostPlatformOrSkip(t);
+  if (!selected) {
     return;
   }
   const fakePath = fixtureRoot("path-fallback");
@@ -755,8 +813,8 @@ test("source bin missing-package failure never falls back to PATH or writes stdo
     assert.equal(result.status, 1);
     assert.equal(result.stdout, "");
     assert.doesNotMatch(result.stdout + result.stderr, /PATH-FALLBACK/);
-    assert.match(result.stderr, /cannot resolve required native package .*@0\.11\.0: Cannot find module/);
-    assert.match(result.stderr, /reinstall .*@0\.11\.0 with optional dependencies enabled/);
+    assert.ok(result.stderr.includes(`cannot resolve required native package ${selected.package}@${manifest.version}: Cannot find module`), result.stderr);
+    assert.ok(result.stderr.includes(REINSTALL), result.stderr);
   } finally {
     cleanup(fakePath);
     cleanup(foreignCwd);
@@ -795,14 +853,14 @@ test("public bin missing-library failure gives exact recovery after a directory 
       assert.match(result.stderr, /^ripr npm launcher: cannot resolve packaged launcher library lib\/launcher\.cjs:/);
       assert.match(result.stderr, /Cannot find module '\.\.\/lib\/launcher\.cjs'/);
       assert.match(result.stderr, /restore lib\/launcher\.cjs from the matching package tarball/);
-      assert.match(result.stderr, /reinstall @effortlessmetrics\/ripr@0\.11\.0 in its owning npm environment/);
+      assert.ok(result.stderr.includes(`reinstall ${manifest.name}@${manifest.version} in its owning npm environment`), result.stderr);
       assert.doesNotMatch(result.stderr, /node:internal|PATH-FALLBACK|foreign-package|9\.9\.9/);
       fs.writeFileSync(library, libraryBytes);
       assert.deepEqual(fs.readFileSync(library), libraryBytes);
       const restored = spawnSync(process.execPath, [bin, "--version"], options);
       assert.equal(restored.status, 1);
       assert.equal(restored.stdout, "");
-      assert.match(restored.stderr, /^ripr npm launcher: native package .*@0\.11\.0 does not contain bin\/ripr/);
+      assert.ok(restored.stderr.startsWith(`ripr npm launcher: native package ${selected.package}@${manifest.version} does not contain ${selected.executable};`), restored.stderr);
       assert.doesNotMatch(restored.stderr, /packaged launcher library|PATH-FALLBACK/);
     }
   } finally {

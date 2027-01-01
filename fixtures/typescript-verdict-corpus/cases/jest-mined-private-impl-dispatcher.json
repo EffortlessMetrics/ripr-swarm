@@ -14,21 +14,21 @@
     "state": "discriminated",
     "method": "runtime_mutant_kill",
     "test_command": "npx jest --ci --runInBand",
-    "toolchain": "node 22.22.0; jest 30.5.2, ts-jest 29.4.14, typescript 5.9; @stryker-mutator/core 10.0.0 (jest runner, mutate restricted to the anchor line)",
+    "toolchain": "node 24.22.1; jest 30.5.2, ts-jest 29.4.14, typescript 5.9.3; the full subject was run before and after each edit",
     "mutants": [
       {
-        "replacement": "const state = {};",
-        "mutated_line": "const state = {};",
+        "replacement": "const state = { value: 0, bump: () => (state.value += 3) };",
+        "mutated_line": "const state = { value: 0, bump: () => (state.value += 3) };",
         "outcome": "tests_failed",
         "failing_test": "bump adds three",
-        "equivalence_review": "not equivalent: the failing test observes the difference"
+        "equivalence_review": "The store ignores the initial value 1. The first bump returns 3, and the test expects 4."
       },
       {
-        "replacement": "const state = { value: initial, bump: () => undefined };",
-        "mutated_line": "const state = { value: initial, bump: () => undefined };",
+        "replacement": "const state = { value: initial, bump: () => state.value };",
+        "mutated_line": "const state = { value: initial, bump: () => state.value };",
         "outcome": "tests_failed",
         "failing_test": "bump adds three",
-        "equivalence_review": "not equivalent: the failing test observes the difference"
+        "equivalence_review": "The unchanged value returned by bump is 1, and the test expects 4."
       },
       {
         "replacement": "const state = { value: initial, bump: () => (state.value = state.value - 3) };",

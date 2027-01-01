@@ -1,0 +1,7 @@
+# Registers the AVA `test.serial` registration controls (#20187).
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/tests/typescript_ava_serial_registration.rs::an_ava_serial_test_reads_like_the_bare_registration",
+  "crates/ripr/tests/typescript_ava_serial_registration.rs::a_skipped_serial_test_or_a_non_ava_serial_member_stays_unindexed",
+]

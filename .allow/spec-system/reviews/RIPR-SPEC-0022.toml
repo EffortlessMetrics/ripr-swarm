@@ -1,0 +1,16 @@
+schema_version = "1"
+producer = "xtask specs close"
+spec_id = "RIPR-SPEC-0022"
+spec_path = "docs/specs/RIPR-SPEC-0022-assistant-loop-health-report.md"
+content_digest = "sha256:be0e5555d1fe960ecaf82e7c4129f0626ae0f3b67efb7d47c09a82c1656b833b"
+status_observed = "proposed"
+observed_at = "2026-12-09"
+reviewed_by = "OpenAI Codex review for #2708 (verified by landing PR review)"
+disposition = "acceptance_candidate"
+disposition_detail = "The assistant-loop health producer reads supplied proof reports. Its seven-case corpus covers improved, missing, unchanged, regressed, warning and multi-proof states. Current module tests also classify malformed and unsupported proofs and retain repair commands. The capability is alpha."
+reasons_inspected = []
+evidence_refs = []
+limitations = []
+receipt_id = "sha256:c2496cbecfa440e4986655e213e50a93608cf7022ab6dcbb44ad7e0c2e019e64"
+claim_boundary = "An asserted, content-bound record that this exact spec content was observed by the named reviewer and reached the labeled advisory maintenance disposition; the PR review that lands the receipt is the verification act."
+non_claims = ["specification correctness or completeness", "normative document status, requirement lifecycle, implementation, evidence, or support state", "acceptance, deprecation, supersession, migration, merge eligibility, or branch protection"]

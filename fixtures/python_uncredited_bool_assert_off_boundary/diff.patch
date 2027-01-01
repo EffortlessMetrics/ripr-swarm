@@ -1,0 +1,15 @@
+diff --git a/src/sequences.py b/src/sequences.py
+index 0000000..1111111 100644
+--- a/src/sequences.py
++++ b/src/sequences.py
+@@ -1,9 +1,9 @@
+ def exactly_n(iterable, n, predicate=bool):
+     iterator = filter(predicate, iterable)
+     if n <= 0:
+-        if n < 0:
++        if n < -1:
+             return False
+         for _ in iterator:
+             return False
+         return True
+     return sum(1 for _ in iterator) == n

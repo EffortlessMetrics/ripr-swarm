@@ -179,6 +179,16 @@ fn repo_with_test(
     test_source: &str,
     edit: impl FnOnce(&Path) -> Result<(), String>,
 ) -> Result<(), String> {
+    init_repo_with_test(root, test_source)?;
+    git(root, &["add", "-A"])?;
+    git(root, &["commit", "-q", "-m", "base"])?;
+    git(root, &["checkout", "-q", "-b", "feat"])?;
+    edit(root)?;
+    git(root, &["add", "-A"])?;
+    git(root, &["commit", "-q", "-m", "change"])
+}
+
+fn init_repo_with_test(root: &Path, test_source: &str) -> Result<(), String> {
     let w = |rel: &str, body: &str| -> Result<(), String> {
         let path = root.join(rel);
         if let Some(parent) = path.parent() {
@@ -190,13 +200,7 @@ fn repo_with_test(
     git(root, &["init", "-q", "-b", "main"])?;
     w("Cargo.toml", MANIFEST)?;
     w("src/lib.rs", BASE_LIB)?;
-    w("tests/t.rs", test_source)?;
-    git(root, &["add", "-A"])?;
-    git(root, &["commit", "-q", "-m", "base"])?;
-    git(root, &["checkout", "-q", "-b", "feat"])?;
-    edit(root)?;
-    git(root, &["add", "-A"])?;
-    git(root, &["commit", "-q", "-m", "change"])
+    w("tests/t.rs", test_source)
 }
 
 fn change_lib(root: &Path) -> Result<(), String> {
@@ -275,6 +279,140 @@ fn shell_metacharacter_root_name_does_not_execute() -> Result<(), String> {
     for dir in [&root, &scratch.path, &std::env::temp_dir()] {
         if dir.join(marker).exists() {
             return Err(format!("{} was created by command injection", marker));
+        }
+    }
+    Ok(())
+}
+
+/// #17514: ripr starts `git`, `cargo` and `rustc` inside the checkout, so a
+/// relative or empty `PATH` entry ahead of the real ones resolved to programs
+/// the repository committed. The change must be found with the user's own git
+/// and no planted program may run.
+#[cfg(unix)]
+#[test]
+fn relative_path_entries_do_not_run_committed_programs() -> Result<(), String> {
+    let scratch = Scratch::new("relative-path")?;
+    let root = scratch.path.join("r");
+    let marker = scratch.path.join("planted-program-ran");
+    repo(&root, change_lib)?;
+    for name in ["git", "cargo", "rustc"] {
+        write_program(
+            &root.join(name),
+            &format!("echo {name} >> '{}'\nexit 1\n", marker.display()),
+        )?;
+    }
+    let user_path = std::env::var("PATH").map_err(|e| format!("PATH: {e}"))?;
+    for path in [format!(".:{user_path}"), format!(":{user_path}")] {
+        let envs = [("PATH", path.as_str())];
+        assert_found_change(&ripr(&root, &["check"], &envs)?, "check")?;
+        assert_no_panic(&ripr(&root, &["doctor"], &envs)?, "doctor")?;
+        if let Ok(ran) = fs::read_to_string(&marker) {
+            return Err(format!("PATH={path}: planted programs ran:\n{ran}"));
+        }
+    }
+    // A PATH that is set but empty also names the working directory. No git is
+    // left to run, so ripr has to say that instead of finding the change.
+    let envs = [("PATH", "")];
+    let check = ripr(&root, &["check"], &envs)?;
+    let doctor = ripr(&root, &["doctor"], &envs)?;
+    if let Ok(ran) = fs::read_to_string(&marker) {
+        return Err(format!("empty PATH: planted programs ran:\n{ran}"));
+    }
+    assert_no_panic(&doctor, "doctor with an empty PATH")?;
+    if check.code == Some(0) || !check.stderr.contains("git was not found on PATH") {
+        return Err(format!(
+            "check with an empty PATH must name the missing git, got {:?}:\n{}",
+            check.code, check.stderr
+        ));
+    }
+    Ok(())
+}
+
+/// #17514: the Perl fact exporter is the user's own program, but ripr starts
+/// it inside the checkout, so a program it starts by name (its interpreter,
+/// for `#!/usr/bin/env perl`) resolved to one the repository committed.
+#[cfg(unix)]
+#[test]
+fn the_perl_exporter_does_not_run_a_committed_interpreter() -> Result<(), String> {
+    let scratch = Scratch::new("exporter-interpreter")?;
+    let root = scratch.path.join("r");
+    let planted = scratch.path.join("planted-perl-ran");
+    let started = scratch.path.join("exporter-started");
+    repo(&root, change_lib)?;
+    fs::write(
+        root.join("ripr.toml"),
+        "[perl]\nproducer = \"perl-ripr-facts\"\n",
+    )
+    .map_err(|e| format!("write ripr.toml failed: {e}"))?;
+    fs::write(root.join("Total.pm"), "package Total;\n1;\n")
+        .map_err(|e| format!("write Total.pm failed: {e}"))?;
+    write_program(
+        &root.join("perl"),
+        &format!("echo planted >> '{}'\nexit 1\n", planted.display()),
+    )?;
+    let bin = scratch.path.join("bin");
+    fs::create_dir(&bin).map_err(|e| format!("mkdir bin failed: {e}"))?;
+    // The exporter records its own start, so a run that never reached it
+    // cannot pass as one where the planted interpreter was not found.
+    write_program(
+        &bin.join("perl-ripr-facts"),
+        &format!(
+            "echo started >> '{}'\nperl -e 1\nexit 1\n",
+            started.display()
+        ),
+    )?;
+    let user_path = std::env::var("PATH").map_err(|e| format!("PATH: {e}"))?;
+    for path in [
+        format!(".:{}:{user_path}", bin.display()),
+        format!("{}::{user_path}", bin.display()),
+    ] {
+        for command in ["check", "doctor"] {
+            let ran = ripr(&root, &[command], &[("PATH", path.as_str())])?;
+            assert_no_panic(&ran, command)?;
+            if fs::remove_file(&started).is_err() {
+                return Err(format!(
+                    "PATH={path}: {command} did not start the exporter\n{}{}",
+                    ran.stdout, ran.stderr
+                ));
+            }
+            if planted.exists() {
+                return Err(format!("PATH={path}: {command} ran the committed perl"));
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn write_program(path: &Path, body: &str) -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt;
+    fs::write(path, format!("#!/bin/sh\n{body}"))
+        .map_err(|e| format!("write {} failed: {e}", path.display()))?;
+    fs::set_permissions(path, fs::Permissions::from_mode(0o755))
+        .map_err(|e| format!("chmod {} failed: {e}", path.display()))
+}
+
+/// #17514: `cargo` and `rustc` read a toolchain file or Cargo configuration
+/// linked to `/dev/zero` until memory ran out. Doctor names the file instead
+/// of starting them.
+#[cfg(unix)]
+#[test]
+fn device_linked_toolchain_files_are_named_instead_of_read() -> Result<(), String> {
+    let scratch = Scratch::new("device-toolchain")?;
+    for name in ["rust-toolchain.toml", ".cargo/config.toml"] {
+        let root = scratch.path.join(name.replace(['/', '.'], "-"));
+        repo(&root, change_lib)?;
+        let file = root.join(name);
+        fs::create_dir_all(root.join(".cargo")).map_err(|e| format!("mkdir failed: {e}"))?;
+        std::os::unix::fs::symlink("/dev/zero", &file)
+            .map_err(|e| format!("link {name} failed: {e}"))?;
+        let ran = ripr(&root, &["doctor"], &[("RUSTUP_TOOLCHAIN", "")])?;
+        assert_no_panic(&ran, name)?;
+        if !format!("{}{}", ran.stdout, ran.stderr).contains("is a device, FIFO or socket") {
+            return Err(format!(
+                "{name}: doctor did not name the file\n{}",
+                ran.stdout
+            ));
         }
     }
     Ok(())
@@ -409,10 +547,11 @@ fn awkward_file_names_each_produce_a_probe() -> Result<(), String> {
         reported_paths.push(path.strip_prefix("./").unwrap_or(path).to_owned());
     }
     // The renderer writes every path with forward slashes (and a leading
-    // `./`), so a literal backslash in a file name is reported as a separator.
+    // `./`). A literal backslash is a file-name byte on Unix and is spelled
+    // `%5C`, never reported as a separator (#15908).
     let mut expected_paths: Vec<String> = names
         .iter()
-        .map(|name| format!("src/{}", name.replace('\\', "/")))
+        .map(|name| format!("src/{}", name.replace('\\', "%5C")))
         .collect();
     expected_paths.sort();
     reported_paths.sort();
@@ -694,6 +833,189 @@ fn oversized_config_is_a_typed_refusal_not_an_allocation_abort() -> Result<(), S
     Ok(())
 }
 
+/// Plant a FIFO at `path` and prove it is one, so a test cannot pass on a
+/// fixture that silently fell back to a regular file or nothing.
+#[cfg(unix)]
+fn plant_fifo(path: &Path) -> Result<(), String> {
+    use std::os::unix::fs::FileTypeExt;
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("mkdir failed: {e}"))?;
+    }
+    let made = Command::new("mkfifo")
+        .arg(path)
+        .status()
+        .map_err(|e| format!("spawn mkfifo failed: {e}"))?;
+    if !made.success() {
+        return Err(format!("mkfifo {} failed", path.display()));
+    }
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_fifo() => Ok(()),
+        other => Err(format!("{} is not a FIFO: {other:?}", path.display())),
+    }
+}
+
+/// #17443: a FIFO named like a Rust source or test file, a member
+/// `Cargo.toml`, or a `.cargo/config.toml` blocked `open` forever in the
+/// module-graph scan, the workspace manifest scan and the drop-in config read.
+/// Python and TypeScript FIFOs ride along in the same tree. Each run must
+/// finish and still report the real change; a FIFO is not source to read.
+#[cfg(unix)]
+#[test]
+fn fifo_source_and_member_files_do_not_block_the_run() -> Result<(), String> {
+    let scratch = Scratch::new("fifo-source")?;
+    let cases: [(&str, &[&str]); 5] = [
+        ("source", &["src/fifo.rs"]),
+        ("test", &["tests/fifo.rs"]),
+        ("member-manifest", &["member/Cargo.toml"]),
+        ("cargo-config", &[".cargo/config.toml"]),
+        (
+            "preview-languages",
+            &[
+                "src/fifo.py",
+                "tests/test_fifo.py",
+                "src/fifo.ts",
+                "test/fifo.test.ts",
+            ],
+        ),
+    ];
+    for (label, fifos) in cases {
+        let root = scratch.path.join(label);
+        repo(&root, change_lib)?;
+        if label == "member-manifest" {
+            fs::create_dir_all(root.join("member/src"))
+                .map_err(|e| format!("mkdir failed: {e}"))?;
+            fs::write(root.join("member/src/lib.rs"), "pub fn m() {}\n")
+                .map_err(|e| format!("write failed: {e}"))?;
+        }
+        if label == "preview-languages" {
+            let mut enabled = vec!["\"rust\""];
+            if cfg!(feature = "lang-python") {
+                enabled.push("\"python\"");
+            }
+            if cfg!(feature = "lang-typescript") {
+                enabled.push("\"typescript\"");
+            }
+            let config = format!("[languages]\nenabled = [{}]\n", enabled.join(", "));
+            fs::write(root.join("ripr.toml"), config).map_err(|e| format!("write failed: {e}"))?;
+        }
+        for fifo in fifos {
+            plant_fifo(&root.join(fifo))?;
+        }
+        assert_found_change(&ripr(&root, &["check"], &[])?, &format!("FIFO {label}"))?;
+    }
+    Ok(())
+}
+
+/// #18168: a FIFO named by `include!`, `include_str!`,
+/// `include_bytes!` or a crate-level `#![doc = include_str!(..)]` blocked
+/// `open` forever in the unindexed-fragment and resource-identity reads. The
+/// directive sits in both commits so the change stays one behavior; the FIFO
+/// is planted untracked after the change is committed.
+#[cfg(unix)]
+#[test]
+fn fifo_include_targets_do_not_block_the_run() -> Result<(), String> {
+    let scratch = Scratch::new("fifo-include")?;
+    let cases = [
+        (
+            "include",
+            "mod hidden { include!(\"frag.rs\"); }\n",
+            "src/frag.rs",
+        ),
+        (
+            "include-str",
+            "pub const S: &str = include_str!(\"data.txt\");\n",
+            "src/data.txt",
+        ),
+        (
+            "include-bytes",
+            "pub const B: &[u8] = include_bytes!(\"data.bin\");\n",
+            "src/data.bin",
+        ),
+        (
+            "crate-doc",
+            "#![doc = include_str!(\"../README.md\")]\n",
+            "README.md",
+        ),
+    ];
+    for (label, directive, fifo) in cases {
+        let root = scratch.path.join(label);
+        init_repo_with_test(&root, TEST)?;
+        let lib = |body: &str| {
+            fs::write(root.join("src/lib.rs"), format!("{directive}{body}"))
+                .map_err(|e| format!("write failed: {e}"))
+        };
+        lib(BASE_LIB)?;
+        git(&root, &["add", "-A"])?;
+        git(&root, &["commit", "-q", "-m", "base"])?;
+        git(&root, &["checkout", "-q", "-b", "feat"])?;
+        lib(CHANGED_LIB)?;
+        git(&root, &["commit", "-q", "-am", "change"])?;
+        plant_fifo(&root.join(fifo))?;
+        assert_found_change(&ripr(&root, &["check"], &[])?, &format!("FIFO {label}"))?;
+    }
+    Ok(())
+}
+
+/// #19017: `ripr init --mcp` read an existing `.mcp.json`,
+/// `.cursor/mcp.json` or `.codex/config.toml` behind only a symlink check, so
+/// a FIFO there blocked `open` forever. Each run must refuse it by name and
+/// write nothing.
+#[cfg(unix)]
+#[test]
+fn fifo_mcp_configs_are_refused_by_init() -> Result<(), String> {
+    let scratch = Scratch::new("fifo-init-mcp")?;
+    let cases: [(&str, &[&str]); 3] = [
+        (".mcp.json", &["init", "--mcp", "--root", "."]),
+        (
+            ".cursor/mcp.json",
+            &["init", "--mcp", "--agents", "cursor", "--root", "."],
+        ),
+        (
+            ".codex/config.toml",
+            &["init", "--mcp", "--agents", "codex", "--root", "."],
+        ),
+    ];
+    for (index, (config, args)) in cases.into_iter().enumerate() {
+        let root = scratch.path.join(format!("r{index}"));
+        let fifo = root.join(config);
+        if let Some(parent) = fifo.parent() {
+            fs::create_dir_all(parent).map_err(|e| format!("mkdir failed: {e}"))?;
+        }
+        plant_fifo(&fifo)?;
+        let ran = ripr(&root, args, &[])?;
+        assert_no_panic(&ran, &format!("init --mcp with a FIFO {config}"))?;
+        if ran.code == Some(0) || !ran.stderr.contains("is not a regular file") {
+            return Err(format!(
+                "expected a named refusal for a FIFO {config}\n{:?}\n{}",
+                ran.code, ran.stderr
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// A tracked source file replaced by a FIFO in the working tree is never
+/// opened under `--committed`: the run answers for the committed bytes
+/// (#21936), and must not report a clean zero.
+#[cfg(unix)]
+#[test]
+fn fifo_replacing_a_tracked_source_keeps_the_committed_findings() -> Result<(), String> {
+    let scratch = Scratch::new("fifo-tracked")?;
+    let root = scratch.path.join("r");
+    repo(&root, change_lib)?;
+    fs::remove_file(root.join("src/lib.rs")).map_err(|e| format!("remove failed: {e}"))?;
+    plant_fifo(&root.join("src/lib.rs"))?;
+    let ran = ripr(&root, &["check", "--committed", "--base", "main"], &[])?;
+    assert_sane(&ran, "FIFO tracked lib.rs")?;
+    if ran.code != Some(0) || !ran.stdout.contains("Summary: 1 changed behavior checked") {
+        return Err(format!(
+            "expected the findings of the committed bytes\n{:?}\n{}\n{}",
+            ran.code, ran.stdout, ran.stderr
+        ));
+    }
+    Ok(())
+}
+
 /// #11563: a FIFO named `ripr.toml` or `Cargo.toml` blocked `open` forever.
 #[cfg(unix)]
 #[test]
@@ -704,15 +1026,7 @@ fn fifo_metadata_files_are_refused_instead_of_blocking() -> Result<(), String> {
     let fifo = |name: &str| -> Result<(), String> {
         let path = root.join(name);
         let _ = fs::remove_file(&path);
-        let made = Command::new("mkfifo")
-            .arg(&path)
-            .status()
-            .map_err(|e| format!("mkfifo failed: {e}"))?;
-        if made.success() {
-            Ok(())
-        } else {
-            Err(format!("mkfifo {name} failed"))
-        }
+        plant_fifo(&path)
     };
     fifo("ripr.toml")?;
     let ran = ripr(&root, &["check"], &[])?;
@@ -728,6 +1042,175 @@ fn fifo_metadata_files_are_refused_instead_of_blocking() -> Result<(), String> {
     fifo("Cargo.toml")?;
     let ran = ripr(&root, &["check"], &[])?;
     assert_no_panic(&ran, "fifo Cargo.toml")
+}
+
+/// #19025: `ripr first-pr` read the checkout's `xtask/src/command.rs` and
+/// `target/ripr/reports/repo-exposure-latency.json`, and `ripr doctor` read
+/// `target/ripr/reports/start-here.json`, with plain opens, so a FIFO at any
+/// of them blocked the run forever. Each run must now finish.
+#[cfg(unix)]
+#[test]
+fn fifo_first_pr_and_start_here_inputs_do_not_block() -> Result<(), String> {
+    let scratch = Scratch::new("fifo-first-pr")?;
+    let root = scratch.path.join("r");
+    repo(&root, change_lib)?;
+    let reports = root.join("target/ripr/reports");
+    fs::create_dir_all(root.join("xtask/src")).map_err(|e| format!("mkdir failed: {e}"))?;
+    fs::create_dir_all(&reports).map_err(|e| format!("mkdir failed: {e}"))?;
+    plant_fifo(&root.join("xtask/src/command.rs"))?;
+    plant_fifo(&reports.join("repo-exposure-latency.json"))?;
+    let ran = ripr(&root, &["first-pr", "--root", "."], &[])?;
+    assert_no_panic(&ran, "first-pr with FIFO checkout inputs")?;
+
+    let _ = fs::remove_file(reports.join("start-here.json"));
+    fs::write(reports.join("start-here.md"), "# Start here\n")
+        .map_err(|e| format!("write start-here.md failed: {e}"))?;
+    plant_fifo(&reports.join("start-here.json"))?;
+    let ran = ripr(&root, &["doctor"], &[])?;
+    assert_no_panic(&ran, "doctor with a FIFO start-here.json")
+}
+
+/// #18897: a FIFO at `t/*.t` or `t2/*.t` blocked `ripr doctor` forever while
+/// scanning Perl test frameworks. Doctor must finish promptly and still name
+/// frameworks read from regular `.t` siblings.
+#[cfg(unix)]
+#[test]
+fn fifo_perl_test_files_do_not_block_doctor() -> Result<(), String> {
+    let scratch = Scratch::new("fifo-perl-t")?;
+    let root = scratch.path.join("perl");
+    fs::create_dir_all(root.join("lib/Acme")).map_err(|e| format!("mkdir failed: {e}"))?;
+    fs::write(root.join("lib/Acme/Calc.pm"), "package Acme::Calc;\n1;\n")
+        .map_err(|e| format!("write Calc.pm failed: {e}"))?;
+    for dir in ["t", "t2"] {
+        fs::create_dir_all(root.join(dir)).map_err(|e| format!("mkdir {dir} failed: {e}"))?;
+        plant_fifo(&root.join(dir).join("x.t"))?;
+    }
+    fs::write(
+        root.join("t/real.t"),
+        "use Test::More;\nok(1);\ndone_testing;\n",
+    )
+    .map_err(|e| format!("write t/real.t failed: {e}"))?;
+    fs::write(
+        root.join("t2/other.t"),
+        "use Test2::V0;\nok(1);\ndone_testing;\n",
+    )
+    .map_err(|e| format!("write t2/other.t failed: {e}"))?;
+    let root_arg = root
+        .to_str()
+        .ok_or_else(|| format!("non-UTF8 root path {}", root.display()))?;
+    let ran = ripr(&root, &["doctor", "--root", root_arg, "--json"], &[])?;
+    assert_no_panic(&ran, "doctor with FIFO Perl .t files")?;
+    let doc: serde_json::Value = serde_json::from_str(ran.stdout.trim())
+        .map_err(|e| format!("doctor --json stdout is not JSON: {e}\n{}", ran.stdout))?;
+    let frameworks = doc
+        .pointer("/perl_preview/frameworks")
+        .and_then(serde_json::Value::as_array)
+        .ok_or_else(|| format!("missing perl_preview.frameworks in:\n{}", ran.stdout))?;
+    let names: Vec<&str> = frameworks
+        .iter()
+        .filter_map(|value| value.as_str())
+        .collect();
+    if !names.contains(&"Test::More") {
+        return Err(format!(
+            "expected Test::More among perl frameworks, got {names:?}\n{}",
+            ran.stdout
+        ));
+    }
+    if !names.contains(&"Test2::V0") {
+        return Err(format!(
+            "expected Test2::V0 among perl frameworks, got {names:?}\n{}",
+            ran.stdout
+        ));
+    }
+    Ok(())
+}
+
+/// #17514: a workspace member whose `Cargo.toml` is a FIFO (or a link to one)
+/// must not block `ripr check` forever. Every reader that walks member
+/// manifests (module graph ancestors, package identity, facade and owner-pin
+/// manifests) refuses a non-regular file instead of opening it. The run must
+/// complete within the deadline and still report the root crate's change.
+#[cfg(unix)]
+#[test]
+fn fifo_member_manifest_does_not_hang_check() -> Result<(), String> {
+    let scratch = Scratch::new("fifo-member-manifest")?;
+    let root = scratch.path.join("repo");
+    repo(&root, |root| {
+        change_lib(root)?;
+        fs::create_dir_all(root.join("sub/src")).map_err(|e| format!("mkdir failed: {e}"))?;
+        fs::write(root.join("sub/src/lib.rs"), "pub fn z() -> u32 { 1 }\n")
+            .map_err(|e| format!("write sub failed: {e}"))
+    })?;
+    let fifo = root.join("sub/Cargo.toml");
+    nix::unistd::mkfifo(&fifo, nix::sys::stat::Mode::S_IRWXU)
+        .map_err(|e| format!("mkfifo failed: {e}"))?;
+    // Fixture premise: the member manifest really is a FIFO.
+    let kind = fs::symlink_metadata(&fifo)
+        .map_err(|e| format!("stat fifo failed: {e}"))?
+        .file_type();
+    assert!(std::os::unix::fs::FileTypeExt::is_fifo(&kind));
+
+    let ran = ripr(&root, &["check", "--base", "main"], &[])?;
+    assert_sane(&ran, "check with a FIFO member manifest")?;
+    assert!(
+        ran.stdout.contains("src/lib.rs"),
+        "the root crate's change must still be reported:\n{}\n{}",
+        ran.stdout,
+        ran.stderr
+    );
+    Ok(())
+}
+
+/// #17514 review row: a member whose test imports `pretty_assertions::assert_eq`
+/// sends the macro-root check through the drop-in manifest walk
+/// (`facts/drop_in.rs`), which read ancestor manifests and `.cargo/config`
+/// with a plain `read_to_string`. With the committed member `Cargo.toml`
+/// replaced by a FIFO in the work tree, `check --committed` blocked there.
+#[cfg(unix)]
+#[test]
+fn fifo_member_manifest_under_a_drop_in_macro_import_does_not_hang() -> Result<(), String> {
+    let scratch = Scratch::new("fifo-drop-in-manifest")?;
+    let root = scratch.path.join("repo");
+    let w = |rel: &str, body: &str| -> Result<(), String> {
+        let path = root.join(rel);
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).map_err(|e| format!("mkdir failed: {e}"))?;
+        }
+        fs::write(path, body).map_err(|e| format!("write {rel} failed: {e}"))
+    };
+    fs::create_dir_all(&root).map_err(|e| format!("mkdir root failed: {e}"))?;
+    git(&root, &["init", "-q", "-b", "main"])?;
+    w(
+        "Cargo.toml",
+        "[workspace]\nmembers = [\"sub\"]\nresolver = \"2\"\n",
+    )?;
+    w(
+        "sub/Cargo.toml",
+        "[package]\nname = \"sub\"\nversion = \"0.0.0\"\nedition = \"2021\"\n\n[dev-dependencies]\npretty_assertions = \"1\"\n",
+    )?;
+    w("sub/src/lib.rs", BASE_LIB)?;
+    w(
+        "sub/tests/t.rs",
+        "use pretty_assertions::assert_eq;\nuse sub::total;\n#[test]\nfn t() { assert_eq!(total(1), 3); }\n",
+    )?;
+    git(&root, &["add", "-A"])?;
+    git(&root, &["commit", "-q", "-m", "base"])?;
+    git(&root, &["checkout", "-q", "-b", "feat"])?;
+    w("sub/src/lib.rs", CHANGED_LIB)?;
+    git(&root, &["add", "-A"])?;
+    git(&root, &["commit", "-q", "-m", "change"])?;
+    let fifo = root.join("sub/Cargo.toml");
+    fs::remove_file(&fifo).map_err(|e| format!("remove manifest failed: {e}"))?;
+    nix::unistd::mkfifo(&fifo, nix::sys::stat::Mode::S_IRWXU)
+        .map_err(|e| format!("mkfifo failed: {e}"))?;
+    // Fixture premise: the committed member manifest is a FIFO in the work tree.
+    let kind = fs::symlink_metadata(&fifo)
+        .map_err(|e| format!("stat fifo failed: {e}"))?
+        .file_type();
+    assert!(std::os::unix::fs::FileTypeExt::is_fifo(&kind));
+
+    let ran = ripr(&root, &["check", "--base", "main", "--committed"], &[])?;
+    assert_sane(&ran, "check --committed with a FIFO member manifest")
 }
 
 #[test]
@@ -764,46 +1247,230 @@ fn oversized_file_is_left_out_of_a_partial_scope_with_a_repair_route() -> Result
     Ok(())
 }
 
-/// A changed package larger than the 1,200-file narrowing threshold runs at
-/// default settings: that threshold bounds time, and only the higher
-/// `RIPR_MAX_DIFF_INDEX_FILES` memory guard refuses. Before the split, the
-/// same 1,200 bounded both and this run was refused. The control lowers the
-/// hard limit back to 1,200 and must refuse, so the fixture really selects
-/// more files than the threshold.
+/// #15484: a diff larger than the analysis-cost limit cannot be selected
+/// whole by any budget raise, so the partial disclosure names the route that
+/// completes (a PATH argument or a nearer base). Control: with the limit
+/// raised so the whole diff fits, only the raise is named.
+#[test]
+fn partial_scope_over_the_analysis_limit_names_the_narrowing_route() -> Result<(), String> {
+    let scratch = Scratch::new("narrow")?;
+    let root = scratch.path.join("r");
+    repo(&root, |root| {
+        change_lib(root)?;
+        let mut lib = String::from("pub fn total(a: u32) -> u32 { a + 1 }\n");
+        for name in ["a", "b", "c"] {
+            lib.push_str(&format!("pub mod {name};\n"));
+            let body = (0..60)
+                .map(|i| format!("pub fn {name}{i}(x: u32) -> u32 {{ x + {i} }}\n"))
+                .collect::<String>();
+            fs::write(root.join(format!("src/{name}.rs")), body)
+                .map_err(|e| format!("write failed: {e}"))?;
+        }
+        fs::write(root.join("src/lib.rs"), lib).map_err(|e| format!("write failed: {e}"))
+    })?;
+    let narrow = "narrow the diff with a PATH argument";
+    let over = ripr(
+        &root,
+        &["check"],
+        &[
+            ("RIPR_MAX_DIFF_CHANGED_RUST_LINES", "100"),
+            ("RIPR_PARTIAL_DIFF_LINE_BUDGET", "70"),
+        ],
+    )?;
+    assert_sane(&over, "over the analysis limit")?;
+    if over.code != Some(0)
+        || !over
+            .stdout
+            .contains("RIPR_PARTIAL_DIFF_LINE_BUDGET to at least")
+        || !over.stdout.contains(narrow)
+    {
+        return Err(format!(
+            "expected a partial scope that names the narrowing route\n{:?}\n{}\n{}",
+            over.code, over.stdout, over.stderr
+        ));
+    }
+    let fits = ripr(
+        &root,
+        &["check"],
+        &[
+            ("RIPR_MAX_DIFF_CHANGED_RUST_LINES", "1000"),
+            ("RIPR_PARTIAL_DIFF_LINE_BUDGET", "70"),
+        ],
+    )?;
+    assert_sane(&fits, "whole diff within the analysis limit")?;
+    if fits.code != Some(0)
+        || !fits.stdout.contains("to select the whole diff")
+        || fits.stdout.contains(narrow)
+    {
+        return Err(format!(
+            "expected only the budget raise when the whole diff fits\n{:?}\n{}\n{}",
+            fits.code, fits.stdout, fits.stderr
+        ));
+    }
+    Ok(())
+}
+
+/// #15484: an unresolved base that is a commit id or a version tag names the
+/// fetch that can supply it, which a branch fetch never does. Control: an
+/// ordinary branch name keeps the branch fetch advice.
+#[test]
+fn unresolved_commit_id_and_tag_bases_name_a_fetch_that_can_supply_them() -> Result<(), String> {
+    let scratch = Scratch::new("idbase")?;
+    let root = plain(&scratch, "r")?;
+    git(
+        &root,
+        &["remote", "add", "origin", "https://example.test/fork.git"],
+    )?;
+    let id = "0123456789abcdef0123456789abcdef01234567";
+    let cases = [
+        (id, format!("`git fetch origin {id}`")),
+        ("v9.9.9", "`git fetch --tags origin`".to_string()),
+        (
+            "no-such-branch",
+            "Fetch the ref (for example `git fetch origin`)".to_string(),
+        ),
+    ];
+    for (base, expected) in cases {
+        let ran = ripr(&root, &["check", "--base", base], &[])?;
+        assert_sane(&ran, base)?;
+        if ran.code != Some(2) || !ran.stderr.contains(&expected) {
+            return Err(format!(
+                "{base}: expected `{expected}`\n{:?}\n{}",
+                ran.code, ran.stderr
+            ));
+        }
+        let branch_advice = ran.stderr.contains("Fetch the ref");
+        if branch_advice != (base == "no-such-branch") {
+            return Err(format!("{base}: wrong advice family\n{}", ran.stderr));
+        }
+    }
+    // A branch that only looks like a tag keeps the fetched-branch advice
+    // once it exists as a remote-tracking ref.
+    git(&root, &["update-ref", "refs/remotes/origin/v2", "HEAD"])?;
+    let ran = ripr(&root, &["check", "--base", "v2"], &[])?;
+    assert_sane(&ran, "v2 tracking branch")?;
+    if ran.code != Some(2)
+        || !ran.stderr.contains("The fetched branch is `origin/v2`")
+        || ran.stderr.contains("git fetch --tags")
+    {
+        return Err(format!(
+            "v2: expected the fetched-branch advice\n{:?}\n{}",
+            ran.code, ran.stderr
+        ));
+    }
+    Ok(())
+}
+
+/// Crossing the narrowing threshold must still analyze the changed package.
+/// Use the real CLI overrides so the fixture needs only 25 unchanged modules.
+/// The control keeps the same files and narrowing threshold, then lowers the
+/// hard limit to require a named refusal for the complete 27-file index.
 #[test]
 fn package_over_the_narrowing_threshold_runs_until_the_memory_guard() -> Result<(), String> {
     let scratch = Scratch::new("narrow")?;
     let root = scratch.path.join("r");
-    repo(&root, |root| {
-        for i in 0..1_250 {
-            fs::write(
-                root.join(format!("src/m{i}.rs")),
-                format!("pub fn m{i}(a: u32) -> u32 {{ a + {i} }}\n"),
-            )
-            .map_err(|e| format!("write failed: {e}"))?;
-        }
-        // The unchanged modules belong to the base, so only `total` changes.
-        git(root, &["add", "-A"])?;
-        git(root, &["commit", "-q", "-m", "modules"])?;
-        git(root, &["branch", "-f", "main", "HEAD"])?;
-        change_lib(root)
-    })?;
-    let ran = ripr(&root, &["check"], &[])?;
+    init_repo_with_test(&root, TEST)?;
+    for i in 0..25 {
+        fs::write(
+            root.join(format!("src/m{i}.rs")),
+            format!("pub fn m{i}(a: u32) -> u32 {{ a + {i} }}\n"),
+        )
+        .map_err(|e| format!("write failed: {e}"))?;
+    }
+    git(&root, &["add", "-A"])?;
+    git(&root, &["commit", "-q", "-m", "base"])?;
+    git(&root, &["checkout", "-q", "-b", "feat"])?;
+    change_lib(&root)?;
+    // The unchanged modules are already in main. Stage only the changed file.
+    git(&root, &["add", "--", "src/lib.rs"])?;
+    git(&root, &["commit", "-q", "-m", "change"])?;
+    let narrowing = ("RIPR_DIFF_NARROW_INDEX_FILES", "20");
+    let ran = ripr(
+        &root,
+        &["check"],
+        &[narrowing, ("RIPR_MAX_DIFF_INDEX_FILES", "100")],
+    )
+    .map_err(|e| format!("above the narrowing threshold: {e}"))?;
     assert_found_change(&ran, "package over the narrowing threshold")?;
     if ran.stderr.contains("diff_scope_oversized") {
         return Err(format!("the narrowing threshold refused\n{}", ran.stderr));
     }
-    let refused = ripr(&root, &["check"], &[("RIPR_MAX_DIFF_INDEX_FILES", "1200")])?;
+    let refused = ripr(
+        &root,
+        &["check"],
+        &[narrowing, ("RIPR_MAX_DIFF_INDEX_FILES", "20")],
+    )
+    .map_err(|e| format!("above the memory guard: {e}"))?;
     assert_sane(&refused, "package over the memory guard")?;
     if refused.code != Some(2)
-        || !refused.stderr.contains("diff_scope_oversized")
-        || !refused
-            .stderr
-            .contains("RIPR_MAX_DIFF_INDEX_FILES limit (1200)")
+        || !refused.stderr.contains(
+            "diff_scope_oversized: 27 indexed Rust files exceed the RIPR_MAX_DIFF_INDEX_FILES limit (20)",
+        )
     {
         return Err(format!(
             "expected the memory guard to refuse\n{}",
             refused.stderr
+        ));
+    }
+    Ok(())
+}
+
+/// #17728: a copied starter example is a plain directory, not a repository.
+/// Its patch-only check must say so: "inspect the current workspace and rerun
+/// `ripr check`" cannot be satisfied there. `GIT_CEILING_DIRECTORIES` keeps
+/// Git from finding the checkout this test runs in. The control runs the
+/// same copy without the ceiling, where the enclosing checkout is the
+/// repository and the patch-only reason applies instead.
+#[test]
+fn patch_check_outside_any_repository_names_the_missing_repository() -> Result<(), String> {
+    fn copy_tree(from: &Path, to: &Path) -> Result<(), String> {
+        fs::create_dir_all(to).map_err(|e| format!("mkdir {}: {e}", to.display()))?;
+        for entry in fs::read_dir(from).map_err(|e| format!("read {}: {e}", from.display()))? {
+            let entry = entry.map_err(|e| e.to_string())?;
+            let target = to.join(entry.file_name());
+            if entry.file_type().map_err(|e| e.to_string())?.is_dir() {
+                copy_tree(&entry.path(), &target)?;
+            } else {
+                fs::copy(entry.path(), &target).map_err(|e| e.to_string())?;
+            }
+        }
+        Ok(())
+    }
+    let scratch = Scratch::new("outside-git-example")?;
+    let example = scratch.path.join("example");
+    copy_tree(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/rust-discount-threshold"),
+        &example,
+    )?;
+    let args = ["check", "--root", "project", "--diff", "change.diff"];
+    let ceiling = scratch.path.to_string_lossy().into_owned();
+    let named = "no repair start offered: this root is not inside a Git repository";
+
+    let outside = ripr(&example, &args, &[("GIT_CEILING_DIRECTORIES", &ceiling)])?;
+    assert_found_change(&outside, "example outside any repository")?;
+    if !outside.stdout.contains(named)
+        || outside
+            .stdout
+            .contains("could not validate the prerequisites")
+        || outside.stdout.contains("rerun `ripr check`")
+    {
+        return Err(format!(
+            "expected the missing repository to be named\n{}\n{}",
+            outside.stdout, outside.stderr
+        ));
+    }
+
+    let inside = ripr(&example, &args, &[])?;
+    assert_found_change(&inside, "example inside a checkout")?;
+    let checkout = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(Path::parent);
+    if checkout.is_some_and(|checkout| scratch.path.starts_with(checkout))
+        && inside.stdout.contains(named)
+    {
+        return Err(format!(
+            "a copy inside a checkout is inside a Git repository\n{}",
+            inside.stdout
         ));
     }
     Ok(())
@@ -846,10 +1513,13 @@ fn detached_head_worktree_and_submodule_roots_work() -> Result<(), String> {
 }
 
 #[test]
-fn dirty_submodule_is_a_skipped_pointer_not_a_non_source_file() -> Result<(), String> {
-    // A submodule with uncommitted edits diffs as `Subproject commit <sha>-dirty`
-    // with no mode header; it was reported as a non-source file whose empty
-    // result "is correct" (#10648).
+fn dirty_submodule_is_not_a_non_source_file_and_a_moved_one_is_a_skipped_pointer()
+-> Result<(), String> {
+    // A submodule with uncommitted edits once diffed as `Subproject commit
+    // <sha>-dirty` and was reported as a non-source file whose empty result
+    // "is correct" (#10648). Since #15101 ripr's git calls do not examine a
+    // submodule's working tree, so those edits are not part of the read at
+    // all; a moved submodule commit is still a disclosed pointer change.
     let scratch = Scratch::new("submodule-dirty")?;
     let inner = plain(&scratch, "inner")?;
     let outer = plain(&scratch, "outer")?;
@@ -865,14 +1535,166 @@ fn dirty_submodule_is_a_skipped_pointer_not_a_non_source_file() -> Result<(), St
     text.push_str("// edited\n");
     fs::write(&inner_lib, text).map_err(|e| e.to_string())?;
 
-    let ran = ripr(&outer, &["check"], &[])?;
-    assert_sane(&ran, "dirty submodule")?;
     let notice = "skipped 1 submodule pointer change(s); ripr does not analyze submodule contents.";
+    // #17816: the empty result names the checked-out submodule it did not
+    // look inside, and where to run the check instead.
+    let unread = "this repository has 1 checked-out submodule(s) (`vendor/dep`), and ripr does \
+                  not look inside a submodule";
+    for args in [&["check", "--worktree"][..], &["check", "--base", "main"]] {
+        let ran = ripr(&outer, args, &[])?;
+        assert_sane(&ran, "dirty submodule")?;
+        if ran.code != Some(0) || ran.stderr.contains(notice) || ran.stderr.contains("non-source") {
+            return Err(format!(
+                "{args:?}: expected no pointer notice and no non-source claim; got {:?}\n{}\n{}",
+                ran.code, ran.stdout, ran.stderr
+            ));
+        }
+        if !ran.stderr.contains(unread) || !ran.stderr.contains("run `ripr check` from inside it") {
+            return Err(format!(
+                "{args:?}: expected the unread-submodule note; got\n{}\n{}",
+                ran.stdout, ran.stderr
+            ));
+        }
+    }
+
+    // A superproject change that ripr does analyze is not an empty result,
+    // so the note stays off even with the submodule still edited.
+    let outer_lib = outer.join("src/lib.rs");
+    let committed = fs::read_to_string(&outer_lib).map_err(|e| e.to_string())?;
+    fs::write(&outer_lib, "pub fn total(a: u32) -> u32 { a + 7 }\n").map_err(|e| e.to_string())?;
+    let ran = ripr(&outer, &["check", "--worktree"], &[])?;
+    assert_found_change(&ran, "superproject change beside a dirty submodule")?;
+    if ran.stderr.contains("checked-out submodule(s)") {
+        return Err(format!(
+            "expected no unread-submodule note beside an analyzed change; got\n{}",
+            ran.stderr
+        ));
+    }
+    fs::write(&outer_lib, committed).map_err(|e| e.to_string())?;
+
+    git(&outer.join("vendor/dep"), &["commit", "-q", "-am", "move"])?;
+    let ran = ripr(&outer, &["check", "--worktree"], &[])?;
+    assert_sane(&ran, "moved submodule")?;
     if ran.code != Some(0) || !ran.stderr.contains(notice) || ran.stderr.contains("non-source") {
         return Err(format!(
             "expected the submodule notice and no non-source claim; got {:?}\n{}\n{}",
             ran.code, ran.stdout, ran.stderr
         ));
+    }
+    // The pointer notice already says submodule contents are not analyzed.
+    if ran.stderr.contains("checked-out submodule(s)") {
+        return Err(format!(
+            "expected one submodule line, not two; got\n{}",
+            ran.stderr
+        ));
+    }
+    Ok(())
+}
+
+/// #17816 control: an empty result in a repository without a checked-out
+/// submodule carries no unread-submodule note.
+#[test]
+fn empty_result_without_a_submodule_has_no_unread_submodule_note() -> Result<(), String> {
+    let scratch = Scratch::new("no-submodule-note")?;
+    let repo = plain(&scratch, "repo")?;
+    git(&repo, &["branch", "-f", "main", "HEAD"])?;
+    let ran = ripr(&repo, &["check", "--worktree"], &[])?;
+    assert_sane(&ran, "clean repository")?;
+    if ran.code != Some(0)
+        || !ran.stdout.contains("0 changed behaviors checked")
+        || ran.stderr.contains("submodule")
+    {
+        return Err(format!(
+            "expected an empty result with no submodule line; got {:?}\n{}\n{}",
+            ran.code, ran.stdout, ran.stderr
+        ));
+    }
+    Ok(())
+}
+
+/// #15101: a populated submodule's own repository configuration can name a
+/// program (here a `filter.<driver>.clean`) that git runs while it examines
+/// the submodule's working tree. ripr's pins are computed from the analyzed
+/// repository's configuration only, so its git calls must not examine a
+/// submodule's working tree at all. The control shows plain git runs the
+/// planted program on the same fixture, so the stimulus is real.
+#[cfg(unix)]
+#[test]
+fn submodule_repository_helper_does_not_run() -> Result<(), String> {
+    let scratch = Scratch::new("submodule-helper")?;
+    let inner = plain(&scratch, "inner")?;
+    let outer = plain(&scratch, "outer")?;
+    let inner_arg = inner.to_string_lossy().into_owned();
+    git(
+        &outer,
+        &["submodule", "add", "-q", &inner_arg, "vendor/dep"],
+    )?;
+    git(&outer, &["commit", "-q", "-m", "add submodule"])?;
+    // The submodule is in the base, so a worktree read must decide whether it
+    // is modified; the superproject's own uncommitted edit gives `check` a
+    // change to analyze.
+    git(&outer, &["branch", "-f", "main", "HEAD"])?;
+    fs::write(outer.join("src/lib.rs"), BASE_LIB).map_err(|e| e.to_string())?;
+
+    // Plant the driver in the submodule's own configuration and attributes,
+    // neither of which the superproject's configuration listing reads.
+    let sub = outer.join("vendor/dep");
+    let marker = scratch.path.join("submodule-helper.ran");
+    let program = format!("touch '{}'; cat", marker.display());
+    git(&sub, &["config", "filter.planted.clean", &program])?;
+    let sub_git_dir =
+        PathBuf::from(fixture_git_output(&sub, &["rev-parse", "--absolute-git-dir"])?.trim_end());
+    fs::create_dir_all(sub_git_dir.join("info")).map_err(|e| e.to_string())?;
+    fs::write(
+        sub_git_dir.join("info/attributes"),
+        "src/lib.rs filter=planted\n",
+    )
+    .map_err(|e| e.to_string())?;
+
+    // Rewrite the submodule file at its committed size each round, so git can
+    // only tell whether it changed by running the clean filter on it.
+    let sub_lib = sub.join("src/lib.rs");
+    let mut round = 0usize;
+    let mut restat = || -> Result<(), String> {
+        round += 1;
+        let body = if round.is_multiple_of(2) {
+            CHANGED_LIB
+        } else {
+            BASE_LIB
+        };
+        fs::write(&sub_lib, body).map_err(|e| e.to_string())
+    };
+    let take_marker = || {
+        let ran = marker.exists();
+        let _ = fs::remove_file(&marker);
+        ran
+    };
+
+    restat()?;
+    fixture_git_output(
+        &outer,
+        &["diff", "--ignore-submodules=none", "--raw", "main"],
+    )?;
+    if !take_marker() {
+        return Err("control: plain git diff did not run the submodule's filter".to_string());
+    }
+
+    for args in [
+        &["check"][..],
+        &["check", "--base", "main", "--worktree"][..],
+        &["check", "--format", "json"][..],
+        &["diff", "--base", "main"][..],
+        &["pilot", "--root", "."][..],
+    ] {
+        restat()?;
+        let ran = ripr(&outer, args, &[])?;
+        assert_sane(&ran, "submodule helper")?;
+        if take_marker() {
+            return Err(format!(
+                "ripr {args:?} ran the submodule's planted filter\n{}\n{}",
+                ran.stdout, ran.stderr
+            ));
+        }
     }
     Ok(())
 }
@@ -1179,6 +2001,95 @@ fn shallow_clone_without_merge_base_names_the_repair() -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(unix)]
+#[test]
+fn doctor_base_distinguishes_checkout_history() -> Result<(), String> {
+    let scratch = Scratch::new("doctor-base")?;
+    let source = plain(&scratch, "source")?;
+    git(&source, &["checkout", "-q", "main"])?;
+    let url = format!("file://{}", source.display());
+    for (name, shallow) in [("full", false), ("shallow", true)] {
+        let mut args = vec!["clone", "-q", "-b", "feat"];
+        if shallow {
+            args.extend(["--depth", "1", "--no-single-branch"]);
+        }
+        args.extend([&url, name]);
+        git(&scratch.path, &args)?;
+        let root = scratch.path.join(name);
+        let verify = |key: &str, status: &str, words: &[&str]| -> Result<(), String> {
+            let ran = ripr(&root, &["doctor", "--json"], &[])?;
+            let value: serde_json::Value =
+                serde_json::from_str(&ran.stdout).map_err(|e| e.to_string())?;
+            let checks = value["checks"].as_array().ok_or("doctor omitted checks")?;
+            let base_checks = checks
+                .iter()
+                .filter(|row| matches!(row["name"].as_str(), Some("git_default_base" | "git_base")))
+                .count();
+            if base_checks != 1
+                || (status == "pass" && checks.iter().any(|row| row["name"] == "git_origin_head"))
+                || ran.code != Some(0)
+                || !checks.iter().any(|row| {
+                    row["name"] == key
+                        && row["status"] == status
+                        && row["evidence"]
+                            .as_str()
+                            .is_some_and(|text| words.iter().all(|word| text.contains(word)))
+                })
+            {
+                return Err(format!("unexpected {name} doctor {key}: {}", ran.stdout));
+            }
+            Ok(())
+        };
+        if shallow {
+            verify(
+                "git_base",
+                "advisory",
+                &[
+                    "origin/main",
+                    "no merge base",
+                    "git fetch --unshallow",
+                    "fetch-depth: 0",
+                ],
+            )?;
+        } else {
+            verify("git_base", "pass", &["origin/main", "merge base with HEAD"])?;
+            git(
+                &root,
+                &[
+                    "symbolic-ref",
+                    "refs/remotes/origin/HEAD",
+                    "refs/remotes/origin/deleted",
+                ],
+            )?;
+            verify(
+                "git_origin_head",
+                "advisory",
+                &["missing or stale", "change the base"],
+            )?;
+            git(&root, &["remote", "set-head", "origin", "-d"])?;
+            verify(
+                "git_origin_head",
+                "advisory",
+                &["git remote set-head origin --auto"],
+            )?;
+            git(&root, &["checkout", "-q", "--orphan", "disjoint"])?;
+            git(&root, &["commit", "-q", "-m", "unrelated root"])?;
+            verify(
+                "git_base",
+                "advisory",
+                &["origin/main", "unrelated histories", "--base"],
+            )?;
+            git(&root, &["update-ref", "-d", "refs/remotes/origin/main"])?;
+            verify(
+                "git_default_base",
+                "advisory",
+                &["no default base", "--base"],
+            )?;
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn repository_without_a_usable_base_refuses_with_a_route() -> Result<(), String> {
     let scratch = Scratch::new("nobase")?;
@@ -1274,7 +2185,7 @@ fn user_git_configuration_does_not_change_the_result() -> Result<(), String> {
         ("core.pager", "/bin/false"),
         ("log.showSignature", "true"),
         // #5325: a dangling orderfile must not abort the run; the diff
-        // invocation pins `diff.orderFile=/dev/null`.
+        // runner pins diff.orderFile to the platform's null device.
         ("diff.orderFile", "/nonexistent-ripr-orderfile"),
     ];
     for (key, value) in settings {
@@ -1361,6 +2272,56 @@ fn user_git_configuration_does_not_change_the_result() -> Result<(), String> {
 }
 
 #[test]
+fn shared_diff_uses_one_platform_orderfile_pin() -> Result<(), String> {
+    let scratch = Scratch::new("orderfile-argv")?;
+    let root = plain(&scratch, "r")?;
+    git(
+        &root,
+        &["config", "--local", "diff.orderFile", "missing-orderfile"],
+    )?;
+    let Err(raw) = fixture_git_output(&root, &["diff", "main...HEAD"]) else {
+        return Err("raw git diff accepted the dangling orderfile".into());
+    };
+    assert!(raw.contains("failed to read orderfile"), "{raw}");
+
+    let trace = scratch.path.join("git-trace.jsonl");
+    let trace_path = trace.to_str().ok_or("trace path is not UTF-8")?;
+    let ran = ripr(&root, &["check"], &[("GIT_TRACE2_EVENT", trace_path)])?;
+    assert_found_change(&ran, "check with dangling diff.orderFile")?;
+
+    let expected = if cfg!(windows) { "NUL" } else { "/dev/null" };
+    let mut saw_shared_diff = false;
+    let trace = fs::read_to_string(trace).map_err(|err| format!("read Git trace: {err}"))?;
+    for line in trace.lines() {
+        let event: serde_json::Value =
+            serde_json::from_str(line).map_err(|err| format!("parse Git trace: {err}"))?;
+        let Some(argv) = event["argv"]
+            .as_array()
+            .filter(|_| event["event"] == "start")
+        else {
+            continue;
+        };
+        if !argv.iter().any(|arg| arg == "diff")
+            || !argv.iter().any(|arg| arg == "--inter-hunk-context=0")
+        {
+            continue;
+        }
+        saw_shared_diff = true;
+        let pins: Vec<_> = argv
+            .windows(2)
+            .filter(|pair| pair[0] == "-c")
+            .filter_map(|pair| pair[1].as_str()?.strip_prefix("diff.orderFile="))
+            .collect();
+        assert_eq!(pins, [expected], "shared git diff argv: {argv:?}");
+    }
+    assert!(
+        saw_shared_diff,
+        "Git trace omitted the shared analysis diff"
+    );
+    Ok(())
+}
+
+#[test]
 fn unreadable_config_is_a_loud_error_not_a_default() -> Result<(), String> {
     let scratch = Scratch::new("config")?;
     let root = plain(&scratch, "r")?;
@@ -1369,6 +2330,310 @@ fn unreadable_config_is_a_loud_error_not_a_default() -> Result<(), String> {
     assert_sane(&ran, "non-utf8 ripr.toml")?;
     if ran.code != Some(2) || !ran.stderr.contains("ripr.toml") {
         return Err(format!("expected config refusal\n{}", ran.stderr));
+    }
+    Ok(())
+}
+
+/// #19227: a user-named input that is not a regular file blocked the read
+/// forever, so the command never answered. `--suppression-policy`,
+/// `annotations --comments` and the file `annotations --check` compares
+/// against are read with a reader that refuses a FIFO, device or socket
+/// before opening it, so each run ends with the refusal named in the
+/// message. The same rule covers a named input that the check artifact
+/// recorded: the replay of an artifact re-reads the recorded `--perl-facts`
+/// path and refuses a FIFO there too.
+#[cfg(unix)]
+#[test]
+fn fifo_user_named_inputs_are_refused_instead_of_blocking() -> Result<(), String> {
+    let scratch = Scratch::new("fifoin")?;
+    let root = scratch.path.join("r");
+    repo(&root, change_lib)?;
+
+    let fifo = |name: &str| -> Result<PathBuf, String> {
+        let path = root.join(name);
+        let _ = fs::remove_file(&path);
+        plant_fifo(&path)?;
+        Ok(path)
+    };
+    let as_str = |path: &Path| -> Result<String, String> {
+        path.to_str()
+            .map(str::to_owned)
+            .ok_or_else(|| format!("{} is not UTF-8", path.display()))
+    };
+
+    let policy = fifo("policy.toml")?;
+    let policy_arg = as_str(&policy)?;
+    let ran = ripr(
+        &root,
+        &["check", "--suppression-policy", policy_arg.as_str()],
+        &[],
+    )?;
+    assert_no_panic(&ran, "fifo suppression policy")?;
+    if ran.code != Some(2) || !ran.stderr.contains("not a regular file") {
+        return Err(format!(
+            "expected an exit-2 refusal naming the FIFO suppression policy\n{:?}\n{}",
+            ran.code, ran.stderr
+        ));
+    }
+
+    let comments = fifo("comments.json")?;
+    let comments_arg = as_str(&comments)?;
+    let ran = ripr(
+        &root,
+        &["annotations", "--comments", comments_arg.as_str()],
+        &[],
+    )?;
+    assert_no_panic(&ran, "fifo comments packet")?;
+    if ran.code != Some(2) || !ran.stderr.contains("not a regular file") {
+        return Err(format!(
+            "expected an exit-2 refusal naming the FIFO comments packet\n{:?}\n{}",
+            ran.code, ran.stderr
+        ));
+    }
+
+    let out = fifo("annotations.txt")?;
+    let out_arg = as_str(&out)?;
+    let ran = ripr(
+        &root,
+        &["annotations", "--out", out_arg.as_str(), "--check"],
+        &[],
+    )?;
+    assert_no_panic(&ran, "fifo annotations output")?;
+    if ran.code != Some(2) || !ran.stderr.contains("not a regular file") {
+        return Err(format!(
+            "expected an exit-2 refusal naming the FIFO annotations output\n{:?}\n{}",
+            ran.code, ran.stderr
+        ));
+    }
+
+    // A named input of the report layer (`outcome --before/--after`) is
+    // refused on the same rule: both paths are FIFOs, so the refusal does
+    // not depend on which one is read first.
+    let before = fifo("before.json")?;
+    let before_arg = as_str(&before)?;
+    let after = fifo("after.json")?;
+    let after_arg = as_str(&after)?;
+    let ran = ripr(
+        &root,
+        &[
+            "outcome",
+            "--before",
+            before_arg.as_str(),
+            "--after",
+            after_arg.as_str(),
+        ],
+        &[],
+    )?;
+    assert_no_panic(&ran, "fifo outcome snapshot")?;
+    if ran.code != Some(2) || !ran.stderr.contains("not a regular file") {
+        return Err(format!(
+            "expected an exit-2 refusal naming the FIFO outcome snapshot\n{:?}\n{}",
+            ran.code, ran.stderr
+        ));
+    }
+
+    // A recorded named input is refused on the same rule. The check artifact
+    // records the `--perl-facts` path with its content hash, and replaying the
+    // artifact re-reads that path, so a FIFO planted there must be refused
+    // instead of blocking the replay.
+    let facts = root.join("facts.json");
+    fs::write(&facts, "{\"files\":[],\"relationships\":[]}\n")
+        .map_err(|e| format!("write failed: {e}"))?;
+    let facts_arg = as_str(&facts)?;
+    let artifact = root.join("target/ripr/pr/check.json");
+    if let Some(parent) = artifact.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("mkdir failed: {e}"))?;
+    }
+    let artifact_arg = as_str(&artifact)?;
+    let wrote = ripr(
+        &root,
+        &[
+            "check",
+            "--base",
+            "main",
+            "--perl-facts",
+            facts_arg.as_str(),
+            "--write-artifact",
+            artifact_arg.as_str(),
+        ],
+        &[],
+    )?;
+    assert_no_panic(&wrote, "check recording a perl facts path")?;
+    if wrote.code != Some(0) {
+        return Err(format!(
+            "expected the recording check run to succeed\n{:?}\n{}",
+            wrote.code, wrote.stderr
+        ));
+    }
+    // The artifact recorded that path, so a FIFO planted there now is what the
+    // replay has to refuse.
+    let _ = fs::remove_file(&facts);
+    plant_fifo(&facts)?;
+    let replay = ripr(
+        &root,
+        &["explain", "--from", artifact_arg.as_str(), "src/lib.rs:1"],
+        &[],
+    )?;
+    assert_no_panic(&replay, "replay of an artifact with a FIFO perl facts path")?;
+    if replay.code != Some(2) || !replay.stderr.contains("not a regular file") {
+        return Err(format!(
+            "expected an exit-2 refusal naming the FIFO recorded perl facts path\n{:?}\n{}",
+            replay.code, replay.stderr
+        ));
+    }
+
+    // The remaining named inputs of the action and repair commands are
+    // refused on the same rule: the first-action PR guidance, the first-pr
+    // check output and the rerun gap ledger are user-named inputs too, and
+    // each one used to be read through the reader that admits a FIFO.
+    let guidance = fifo("guidance.json")?;
+    let guidance_arg = as_str(&guidance)?;
+    let ran = ripr(
+        &root,
+        &["first-action", "--pr-guidance", guidance_arg.as_str()],
+        &[],
+    )?;
+    assert_no_panic(&ran, "fifo first-action pr guidance")?;
+    if ran.code.is_none() || ran.code == Some(0) || !ran.stderr.contains("not a regular file") {
+        return Err(format!(
+            "expected a refusal naming the FIFO first-action PR guidance\n{:?}\n{}",
+            ran.code, ran.stderr
+        ));
+    }
+
+    let check_output = fifo("check-output.json")?;
+    let check_output_arg = as_str(&check_output)?;
+    let ran = ripr(
+        &root,
+        &["first-pr", "--check-output", check_output_arg.as_str()],
+        &[],
+    )?;
+    assert_no_panic(&ran, "fifo first-pr check output")?;
+    if ran.code.is_none() || ran.code == Some(0) || !ran.stderr.contains("not a regular file") {
+        return Err(format!(
+            "expected a refusal naming the FIFO first-pr check output\n{:?}\n{}",
+            ran.code, ran.stderr
+        ));
+    }
+
+    let ledger = fifo("gap-ledger.json")?;
+    let ledger_arg = as_str(&ledger)?;
+    let ran = ripr(
+        &root,
+        &[
+            "rerun",
+            "--gap",
+            "gap-1",
+            "--gap-ledger",
+            ledger_arg.as_str(),
+            "--json",
+        ],
+        &[],
+    )?;
+    assert_no_panic(&ran, "fifo rerun gap ledger")?;
+    if ran.code.is_none() || ran.code == Some(0) || !ran.stderr.contains("not a regular file") {
+        return Err(format!(
+            "expected a refusal naming the FIFO rerun gap ledger\n{:?}\n{}",
+            ran.code, ran.stderr
+        ));
+    }
+
+    // The agent receipt reads the verify JSON the user names, and it hashes
+    // the bytes it reads, so it keeps the bytes-once reader. The reader it
+    // used admitted a FIFO, so the receipt blocked forever instead of
+    // answering. The same rule applies: the FIFO is refused before the read.
+    let verify = fifo("agent-verify.json")?;
+    let verify_arg = as_str(&verify)?;
+    let ran = ripr(
+        &root,
+        &[
+            "agent",
+            "receipt",
+            "--root",
+            ".",
+            "--verify-json",
+            verify_arg.as_str(),
+            "--seam-id",
+            "probe:src/lib.rs:1",
+            "--json",
+        ],
+        &[],
+    )?;
+    assert_no_panic(&ran, "fifo agent receipt verify json")?;
+    if ran.code != Some(2) || !ran.stderr.contains("not a regular file") {
+        return Err(format!(
+            "expected an exit-2 refusal naming the FIFO agent receipt verify JSON\n{:?}\n{}",
+            ran.code, ran.stderr
+        ));
+    }
+    Ok(())
+}
+
+/// #19542 / #19239: more user-named reads moved to the refusing readers.
+/// `reports kani --input` reads a path the user names; a FIFO there blocked
+/// the read until a writer appeared. The run now ends with the refusal named.
+#[cfg(unix)]
+#[test]
+fn fifo_kani_input_is_refused() -> Result<(), String> {
+    let scratch = Scratch::new("fifokani")?;
+    let root = scratch.path.join("r");
+    repo(&root, change_lib)?;
+    let input = root.join("kani-native.json");
+    plant_fifo(&input)?;
+    let binding = root.join("kani-binding.json");
+    fs::write(&binding, "{}\n").map_err(|e| format!("write failed: {e}"))?;
+    let input_arg = input
+        .to_str()
+        .ok_or_else(|| format!("{} is not UTF-8", input.display()))?;
+    let binding_arg = binding
+        .to_str()
+        .ok_or_else(|| format!("{} is not UTF-8", binding.display()))?;
+    let ran = ripr(
+        &root,
+        &[
+            "reports",
+            "kani",
+            "--input",
+            input_arg,
+            "--binding",
+            binding_arg,
+        ],
+        &[],
+    )?;
+    assert_no_panic(&ran, "fifo kani input")?;
+    if ran.code.is_none() || ran.code == Some(0) || !ran.stderr.contains("not a regular file") {
+        return Err(format!(
+            "expected a refusal naming the FIFO kani input\n{:?}\n{}",
+            ran.code, ran.stderr
+        ));
+    }
+    Ok(())
+}
+
+/// The control for the case above: the same readers take a regular file, so
+/// the refusal above is about the file type and not about the path.
+#[test]
+fn a_regular_comments_packet_is_still_read() -> Result<(), String> {
+    let scratch = Scratch::new("regularin")?;
+    let root = scratch.path.join("r");
+    repo(&root, change_lib)?;
+    let comments = root.join("comments.json");
+    fs::write(&comments, "{\"comments\":[]}\n").map_err(|e| format!("write failed: {e}"))?;
+    let ran = ripr(
+        &root,
+        &[
+            "annotations",
+            "--comments",
+            comments.to_str().unwrap_or_default(),
+        ],
+        &[],
+    )?;
+    assert_sane(&ran, "regular comments packet")?;
+    if ran.code != Some(0) || !ran.stdout.contains("RIPR annotations") {
+        return Err(format!(
+            "expected the annotations command to read the regular packet\n{:?}\n{}\n{}",
+            ran.code, ran.stdout, ran.stderr
+        ));
     }
     Ok(())
 }
@@ -2073,7 +3338,8 @@ fn control_bytes_in_names_and_config_never_reach_github_output_stderr_or_command
     // The committed-history run names the deleted tracked file in a stderr
     // notice; `--committed` pins that source (#5997 made the dirty tree the
     // default, which no longer reaches the notice).
-    let deleted = ripr(&root, &["check", "--base", "main", "--committed"], &[])?;
+    let verbose = ["-v", "check", "--base", "main", "--committed"];
+    let deleted = ripr(&root, &verbose, &[])?;
     assert_sane(&deleted, "check --committed with a deleted hostile file")?;
     if leaks(&deleted.stdout) || leaks(&deleted.stderr) {
         return Err(format!("deleted-file notice leaked\n{:?}", deleted.stderr));
@@ -2363,7 +3629,9 @@ fn assert_unreadable_unchanged_rust_path_is_disclosed(
             eprintln!("permission control unavailable: this user can read a mode-000 path");
             return Ok(());
         }
-        let ran = ripr(&root, &["check", "--base", "main"], &[])?;
+        // The file is new, so only a working-tree run asks for it (#21936).
+        let mode = ["--worktree", "--committed"][usize::from(locked.is_dir())];
+        let ran = ripr(&root, &["check", mode, "--base", "main"], &[])?;
         assert_found_change(&ran, name)?;
         let relative = locked
             .strip_prefix(&root)
@@ -2379,7 +3647,7 @@ fn assert_unreadable_unchanged_rust_path_is_disclosed(
                 ran.stdout, ran.stderr
             ));
         }
-        let json = ripr(&root, &["check", "--base", "main", "--format", "json"], &[])?;
+        let json = ripr(&root, &["check", mode, "--base", "main", "--json"], &[])?;
         for needle in [
             "\"kind\":\"partial_with_limitations\"",
             "\"kind\":\"language_scope_unsupported\"",
@@ -2415,6 +3683,368 @@ fn unreadable_unchanged_rust_file_is_disclosed_not_aborting() -> Result<(), Stri
         fs::write(&file, "pub fn locked() {}\n").map_err(|e| format!("write failed: {e}"))?;
         Ok(file)
     })
+}
+
+/// Runs `check` against a repo whose unchanged `src/locked` directory is mode
+/// 000 (#13624). A mode-000 path is still readable by root, so the case is
+/// skipped there, exactly as `assert_unreadable_unchanged_rust_path_is_disclosed`.
+#[cfg(unix)]
+fn with_locked_rust_dir(
+    name: &str,
+    run: impl FnOnce(&Path) -> Result<(), String>,
+) -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt;
+    let scratch = Scratch::new(name)?;
+    let root = plain(&scratch, name)?;
+    let locked = root.join("src/locked");
+    fs::create_dir_all(&locked).map_err(|e| format!("mkdir failed: {e}"))?;
+    fs::write(locked.join("inner.rs"), "pub fn inner() {}\n")
+        .map_err(|e| format!("write failed: {e}"))?;
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o000))
+        .map_err(|e| format!("chmod failed: {e}"))?;
+    let result = if fs::read_dir(&locked).is_ok() {
+        eprintln!("permission control unavailable: this user can read a mode-000 path");
+        Ok(())
+    } else {
+        run(&root)
+    };
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o755))
+        .map_err(|e| format!("restore permissions: {e}"))?;
+    result
+}
+
+/// Review guidance needs the full corpus for owner attribution.
+#[cfg(unix)]
+#[test]
+fn review_comments_discloses_incomplete_directory_evidence() -> Result<(), String> {
+    use std::os::unix::fs::DirBuilderExt;
+    let scratch = Scratch::new("review-unreadable")?;
+    let root = plain(&scratch, "review")?;
+    let args = [
+        "review-comments",
+        "--base",
+        "main",
+        "--head",
+        "HEAD",
+        "--out",
+    ];
+    let run = |out| {
+        let mut argv = args.to_vec();
+        argv.push(out);
+        ripr(&root, &argv, &[])
+    };
+    let control = run("target/control/comments.json")?;
+    assert_sane(&control, "readable review-comments")?;
+    assert_eq!(control.code, Some(0), "{}", control.stderr);
+    assert!(root.join("target/control/comments.json").is_file());
+    let read_receipt = |path: &str| -> Result<serde_json::Value, String> {
+        let bytes = fs::read(root.join(path)).map_err(|e| e.to_string())?;
+        serde_json::from_slice(&bytes).map_err(|e| e.to_string())
+    };
+    let clean = read_receipt("target/control/run-receipt.json")?;
+    assert_eq!(clean["status"], "complete");
+    let clean_limitations = clean["limitations"]
+        .as_array()
+        .ok_or("missing limitations")?;
+    assert!(
+        clean_limitations
+            .iter()
+            .all(|entry| entry["category"] != "language_scope_unsupported"),
+        "{clean}"
+    );
+
+    let dir = root.join("src/unchanged");
+    fs::DirBuilder::new()
+        .mode(0o000)
+        .create(&dir)
+        .map_err(|e| e.to_string())?;
+    match fs::read_dir(&dir) {
+        Ok(_) => return Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {}
+        Err(e) => return Err(format!("unexpected fixture error: {e}")),
+    }
+    let refused = run("target/limited/comments.json");
+    fs::remove_dir(&dir).map_err(|e| e.to_string())?;
+    let refused = refused?;
+    assert_sane(&refused, "review-comments with unreadable directory")?;
+    assert_eq!(refused.code, Some(2), "{}", refused.stderr);
+    assert!(
+        refused.stderr.contains("evidence is incomplete"),
+        "{}",
+        refused.stderr
+    );
+    let receipt = read_receipt("target/limited/run-receipt.json")?;
+    assert_eq!(receipt["status"], "failed");
+    let limitations = receipt["limitations"]
+        .as_array()
+        .ok_or("missing limitations")?;
+    assert!(
+        limitations
+            .iter()
+            .any(|entry| entry["category"] == "language_scope_unsupported"
+                && entry["repair_route"]
+                    .as_str()
+                    .is_some_and(|detail| detail.contains("src/unchanged"))),
+        "{receipt}"
+    );
+    assert!(!root.join("target/limited/comments.json").exists());
+    Ok(())
+}
+
+/// `--format repo-exposure-json` skips the unreadable directory, keeps
+/// analyzing and reads `limited_seam_evidence`, never `complete`, naming the
+/// path through the existing `limitations[]` entry (#13624).
+#[cfg(unix)]
+#[test]
+fn repo_exposure_json_discloses_an_unreadable_unchanged_directory() -> Result<(), String> {
+    with_locked_rust_dir("unread-repo-exposure", |root| {
+        let args = [
+            "check",
+            "--mode",
+            "instant",
+            "--format",
+            "repo-exposure-json",
+        ];
+        // The second run is a warm cache hit and must still disclose the skip.
+        let first = ripr(root, &args, &[])?;
+        assert_sane(&first, "cold repo-exposure-json beside a locked directory")?;
+        if !first.stdout.contains("\"path\": \"src/locked\"") {
+            return Err(format!("cold run must name src/locked\n{}", first.stdout));
+        }
+        let ran = ripr(root, &args, &[])?;
+        assert_sane(&ran, "repo-exposure-json beside a locked directory")?;
+        let document: serde_json::Value = serde_json::from_str(&ran.stdout).map_err(|e| {
+            format!(
+                "repo-exposure-json is not JSON: {e}\n{}\n{}",
+                ran.stdout, ran.stderr
+            )
+        })?;
+        if document["run_status"] != "limited_seam_evidence" {
+            return Err(format!("expected a limited run, got\n{}", ran.stdout));
+        }
+        let entry = document["limitations"]
+            .as_array()
+            .and_then(|all| {
+                all.iter()
+                    .find(|entry| entry["category"] == "language_scope_unsupported")
+            })
+            .ok_or_else(|| format!("missing language_scope_unsupported\n{}", ran.stdout))?;
+        if entry["path"] != "src/locked" {
+            return Err(format!("limitation must name src/locked: {entry}"));
+        }
+        // The readable seam is still analyzed rather than dropped with the run.
+        if document["seams"].as_array().is_none_or(Vec::is_empty) {
+            return Err(format!("readable seams were dropped\n{}", ran.stdout));
+        }
+        Ok(())
+    })
+}
+
+/// `--format repo-sarif` names the skipped path in the run properties and in
+/// the notification, and does not claim an opaque-stand-in failure (#13624).
+#[cfg(unix)]
+#[test]
+fn repo_sarif_discloses_an_unreadable_unchanged_directory() -> Result<(), String> {
+    with_locked_rust_dir("unread-repo-sarif", |root| {
+        let ran = ripr(
+            root,
+            &["check", "--mode", "instant", "--format", "repo-sarif"],
+            &[],
+        )?;
+        assert_sane(&ran, "repo-sarif beside a locked directory")?;
+        let sarif: serde_json::Value = serde_json::from_str(&ran.stdout)
+            .map_err(|e| format!("repo-sarif is not JSON: {e}\n{}", ran.stdout))?;
+        let limitation = &sarif["runs"][0]["properties"]["limitations"][0];
+        if limitation["category"] != "language_scope_unsupported"
+            || limitation["path"] != "src/locked"
+        {
+            return Err(format!("run limitation must name src/locked: {limitation}"));
+        }
+        let message =
+            sarif["runs"][0]["invocations"][0]["toolExecutionNotifications"][0]["message"]["text"]
+                .as_str()
+                .unwrap_or_default();
+        if !message.contains("src/locked") || message.contains("opaque stand-in") {
+            return Err(format!("notification must name the path: {message}"));
+        }
+        Ok(())
+    })
+}
+
+/// `ripr pilot --root .` no longer aborts with `failed to read ./src/locked`;
+/// its summary carries the skipped path and never claims a complete run
+/// (#13624).
+#[cfg(unix)]
+#[test]
+fn pilot_discloses_an_unreadable_unchanged_directory_instead_of_aborting() -> Result<(), String> {
+    with_locked_rust_dir("unread-pilot", |root| {
+        let ran = ripr(root, &["pilot", "--root", ".", "--quiet"], &[])?;
+        assert_sane(&ran, "pilot beside a locked directory")?;
+        if ran.stderr.contains("failed to read") {
+            return Err(format!(
+                "pilot must not abort on the locked directory\n{}",
+                ran.stderr
+            ));
+        }
+        let summary = fs::read_to_string(root.join("target/ripr/pilot/pilot-summary.json"))
+            .map_err(|e| {
+                format!(
+                    "pilot wrote no summary: {e}\n{}\n{}",
+                    ran.stdout, ran.stderr
+                )
+            })?;
+        for needle in ["language_scope_unsupported", "src/locked"] {
+            if !summary.contains(needle) {
+                return Err(format!("pilot summary missing `{needle}`\n{summary}"));
+            }
+        }
+        // A gap beside a skipped path may only be a test hidden there: the
+        // readable seam must not be ranked or offered a repair.
+        let parsed: serde_json::Value = serde_json::from_str(&summary)
+            .map_err(|e| format!("pilot summary is not JSON: {e}"))?;
+        if !parsed["next"]["repair_command"].is_null()
+            || parsed["top_actionable_seams"] != serde_json::json!([])
+            || ran.stdout.contains("agent repair")
+        {
+            return Err(format!(
+                "pilot offered a gap or repair beside a skipped path\n{}\n{summary}",
+                ran.stdout
+            ));
+        }
+        if !ran.stdout.contains("src/locked") {
+            return Err(format!("terminal must name src/locked\n{}", ran.stdout));
+        }
+        // The agent packet artifact must not offer a repair either, and must
+        // not read complete.
+        let packets = fs::read_to_string(root.join("target/ripr/pilot/agent-seam-packets.json"))
+            .map_err(|e| format!("pilot wrote no agent packets: {e}"))?;
+        let packets: serde_json::Value = serde_json::from_str(&packets)
+            .map_err(|e| format!("agent packets are not JSON: {e}"))?;
+        let offered = packets["packets"].as_array().is_some_and(|all| {
+            all.iter()
+                .any(|packet| packet["task"] == "write_targeted_test")
+        });
+        if packets["run_status"] == "complete" || offered || !packets["next"].is_null() {
+            return Err(format!(
+                "agent packets offered a repair or read complete beside a skipped path\n{packets}"
+            ));
+        }
+        if packets["limitations"][0]["path"] != "src/locked" {
+            return Err(format!("agent packets must name src/locked\n{packets}"));
+        }
+        Ok(())
+    })
+}
+
+/// An unreadable Unix filename may be unrepresentable in a portable report.
+/// Both human summaries must still describe how to recover (#13624).
+#[cfg(unix)]
+#[test]
+fn pilot_guides_recovery_when_skipped_rust_paths_cannot_be_named() -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let scratch = Scratch::new("pilot-pathless-unreadable")?;
+    let root = &scratch.path;
+    let md = root.join("target/ripr/pilot/pilot-summary.md");
+    let json = root.join("target/ripr/pilot/pilot-summary.json");
+    let pilot = || ripr(root, &["pilot", "--root", ".", "--quiet"], &[]);
+    fs::write(root.join("Cargo.toml"), MANIFEST).map_err(|e| e.to_string())?;
+    let empty = pilot()?;
+    assert_eq!(empty.code, Some(0), "{}", empty.stderr);
+    assert!(
+        fs::read_to_string(&md)
+            .map_err(|e| e.to_string())?
+            .contains("no Rust code found")
+    );
+
+    let assert_recovery = |mixed: bool, language: Option<&str>| -> Result<(), String> {
+        let ran = pilot()?;
+        assert_eq!(ran.code, Some(0), "{}", ran.stderr);
+        let summary: serde_json::Value =
+            serde_json::from_slice(&fs::read(&json).map_err(|e| e.to_string())?)
+                .map_err(|e| e.to_string())?;
+        let limits = summary["inventory_evidence_limitations"]
+            .as_array()
+            .ok_or("missing inventory limitations")?;
+        assert!(
+            limits
+                .iter()
+                .any(|limit| limit["category"] == "language_scope_unsupported"
+                    && limit["scope"] == "pass_wide"
+                    && limit.get("path").is_none()),
+            "{summary}"
+        );
+        assert_eq!(
+            limits.iter().any(|limit| limit["path"] == "private.rs"),
+            mixed,
+            "{summary}"
+        );
+        assert_eq!(summary["top_actionable_seams"], serde_json::json!([]));
+        assert!(summary["next"]["repair_command"].is_null(), "{summary}");
+        let markdown = fs::read_to_string(&md).map_err(|e| e.to_string())?;
+        for text in [&ran.stdout, &markdown] {
+            assert!(
+                text.contains("its name could not be included")
+                    && text.contains(
+                        "Restore read access to the skipped workspace paths and rerun `ripr pilot`"
+                    ),
+                "{text}"
+            );
+            assert!(
+                !text.contains("named above") && !text.contains("no Rust code found"),
+                "{text}"
+            );
+            assert!(!text.contains("C:private.rs"), "{text}");
+            assert_eq!(text.contains("`private.rs`"), mixed, "{text}");
+            if let Some(language) = language {
+                assert!(text.contains(language), "{text}");
+            }
+        }
+        Ok(())
+    };
+    for name in ["C:private.rs", "private.rs"] {
+        let file = root.join(name);
+        fs::write(&file, BASE_LIB).map_err(|e| e.to_string())?;
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o000)).map_err(|e| e.to_string())?;
+        match fs::File::open(&file) {
+            Ok(_) => {
+                eprintln!("permission control unavailable: this user can read a mode-000 file");
+                return Ok(());
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {}
+            Err(e) => return Err(e.to_string()),
+        }
+        assert_recovery(name == "private.rs", None)?;
+    }
+    for (name, content, language) in [
+        ("App.java", "class App {}", "Java"),
+        ("app.ts", "export const x = 1;", "typescript"),
+    ] {
+        let file = root.join(name);
+        fs::write(&file, content).map_err(|e| e.to_string())?;
+        assert_recovery(true, Some(language))?;
+        fs::remove_file(file).map_err(|e| e.to_string())?;
+    }
+
+    for name in ["C:private.rs", "private.rs"] {
+        fs::set_permissions(root.join(name), fs::Permissions::from_mode(0o600))
+            .map_err(|e| e.to_string())?;
+    }
+    let restored = pilot()?;
+    assert_eq!(restored.code, Some(0), "{}", restored.stderr);
+    assert!(
+        !restored.stdout.contains("Restore read access"),
+        "{}",
+        restored.stdout
+    );
+    let summary: serde_json::Value =
+        serde_json::from_slice(&fs::read(json).map_err(|e| e.to_string())?)
+            .map_err(|e| e.to_string())?;
+    assert!(
+        summary.get("inventory_evidence_limitations").is_none(),
+        "{summary}"
+    );
+    Ok(())
 }
 
 /// A FIFO named `package.json` or `tsconfig.json` blocks `open` forever. The
@@ -2460,15 +4090,1132 @@ fn fifo_typescript_config_files_do_not_block_the_run() -> Result<(), String> {
         if fifo.exists() {
             fs::remove_file(&fifo).map_err(|e| format!("remove {name} failed: {e}"))?;
         }
-        let made = Command::new("mkfifo")
-            .arg(&fifo)
-            .status()
-            .map_err(|e| format!("spawn mkfifo failed: {e}"))?;
-        if !made.success() {
-            return Err(format!("mkfifo {name} failed"));
-        }
+        plant_fifo(&fifo)?;
         let ran = ripr(&root, &["check", "--base", "main", "--committed"], &[])?;
         assert_sane(&ran, &format!("FIFO {name}"))?;
     }
     Ok(())
+}
+
+/// `--committed` judges HEAD, so a staged alternate layout of a path-less
+/// `[[bin]]` under `autobins = false` (`src/bin/extra/main.rs` beside the
+/// committed `src/bin/extra.rs`) must not drop the committed binary's root
+/// (#15892 review). Without the staged file the change is checked; with it,
+/// the committed-history run still checks the same change.
+#[test]
+fn committed_run_keeps_a_declared_bin_despite_a_staged_alternate_layout() -> Result<(), String> {
+    let scratch = Scratch::new("staged-bin-layout")?;
+    let root = scratch.path.join("repo");
+    let manifest = "[package]\nname = \"hx\"\nversion = \"0.0.0\"\nedition = \"2021\"\nautobins = false\n\n[[bin]]\nname = \"extra\"\n\n[workspace]\n";
+    let w = |rel: &str, body: &str| -> Result<(), String> {
+        let path = root.join(rel);
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).map_err(|e| format!("mkdir failed: {e}"))?;
+        }
+        fs::write(path, body).map_err(|e| format!("write {rel} failed: {e}"))
+    };
+    fs::create_dir_all(&root).map_err(|e| format!("mkdir root failed: {e}"))?;
+    git(&root, &["init", "-q", "-b", "main"])?;
+    w("Cargo.toml", manifest)?;
+    w("src/lib.rs", "pub fn unrelated() {}\n")?;
+    w(
+        "src/bin/extra.rs",
+        "fn bulk(qty: u32) -> bool {\n    qty > 10\n}\n\nfn main() {\n    println!(\"{}\", bulk(3));\n}\n",
+    )?;
+    git(&root, &["add", "-A"])?;
+    git(&root, &["commit", "-q", "-m", "base"])?;
+    git(&root, &["checkout", "-q", "-b", "feat"])?;
+    w(
+        "src/bin/extra.rs",
+        "fn bulk(qty: u32) -> bool {\n    qty >= 10\n}\n\nfn main() {\n    println!(\"{}\", bulk(3));\n}\n",
+    )?;
+    git(&root, &["add", "-A"])?;
+    git(&root, &["commit", "-q", "-m", "change"])?;
+
+    let before = ripr(&root, &["check", "--base", "main", "--committed"], &[])?;
+    assert_sane(&before, "committed bin before staging")?;
+    assert!(
+        summary_line(&before).starts_with("Summary: 2 changed behaviors checked"),
+        "premise: the committed bin change is checked\n{}",
+        before.stdout
+    );
+
+    w("src/bin/extra/main.rs", "fn main() {}\n")?;
+    git(&root, &["add", "-A"])?;
+    let after = ripr(&root, &["check", "--base", "main", "--committed"], &[])?;
+    assert_sane(&after, "committed bin with a staged alternate layout")?;
+    assert_eq!(
+        summary_line(&before),
+        summary_line(&after),
+        "a staged alternate layout must not change the committed run\n{}",
+        after.stdout
+    );
+    Ok(())
+}
+
+/// A wrapper whose `tracing::info!` the audited-macro route trusts only after
+/// the drop-in manifest authority reads the crate's manifests and every
+/// `.cargo/config` between the file and the root (#10357).
+const AUDITED_LOGGING_MANIFEST: &str = "[package]\nname = \"wrapper_reach\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[workspace]\n\n[dependencies]\ntracing = \"0.1\"\n";
+const AUDITED_LOGGING_LOCK: &str = "version = 3\n\n[[package]]\nname = \"wrapper_reach\"\nversion = \"0.1.0\"\n\n[[package]]\nname = \"tracing\"\nversion = \"0.1.44\"\nsource = \"registry+https://github.com/rust-lang/crates.io-index\"\n";
+
+fn audited_logging_lib(predicate: &str) -> String {
+    format!(
+        "fn is_bulk(qty: u32) -> bool {{\n    {predicate}\n}}\n\npub fn order_discount(qty: u32) -> u32 {{\n    tracing::info!(\"order of {{qty}}\");\n    if is_bulk(qty) {{ 5 }} else {{ 0 }}\n}}\n\n#[cfg(test)]\nmod tests {{\n    use super::*;\n\n    #[test]\n    fn ten_items_earn_the_bulk_discount() {{\n        assert_eq!(order_discount(10), 5);\n        assert_eq!(order_discount(9), 0);\n    }}\n}}\n"
+    )
+}
+
+/// `main` holds the audited logging wrapper; `feat` changes its helper's
+/// predicate. `edit` runs after the change is written and before it is
+/// committed.
+fn audited_logging_repo(
+    root: &Path,
+    edit: impl FnOnce(&Path) -> Result<(), String>,
+) -> Result<(), String> {
+    let w = |rel: &str, body: &str| -> Result<(), String> {
+        let path = root.join(rel);
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).map_err(|e| format!("mkdir failed: {e}"))?;
+        }
+        fs::write(path, body).map_err(|e| format!("write {rel} failed: {e}"))
+    };
+    fs::create_dir_all(root).map_err(|e| format!("mkdir root failed: {e}"))?;
+    git(root, &["init", "-q", "-b", "main"])?;
+    w("Cargo.toml", AUDITED_LOGGING_MANIFEST)?;
+    w("Cargo.lock", AUDITED_LOGGING_LOCK)?;
+    w("src/lib.rs", &audited_logging_lib("qty >= 10"))?;
+    git(root, &["add", "-A"])?;
+    git(root, &["commit", "-q", "-m", "base"])?;
+    git(root, &["checkout", "-q", "-b", "feat"])?;
+    w("src/lib.rs", &audited_logging_lib("10 <= qty"))?;
+    edit(root)?;
+    git(root, &["add", "-A"])?;
+    git(root, &["commit", "-q", "-m", "change"])
+}
+
+/// The classification of every finding in a JSON `check` report.
+fn finding_classifications(ran: &Ran, what: &str) -> Result<Vec<String>, String> {
+    let report: serde_json::Value = serde_json::from_str(&ran.stdout)
+        .map_err(|e| format!("{what}: invalid JSON from check: {e}\n{}", ran.stderr))?;
+    let findings = report["findings"]
+        .as_array()
+        .ok_or_else(|| format!("{what}: no findings array\n{}", ran.stdout))?;
+    Ok(findings
+        .iter()
+        .map(|finding| finding["classification"].as_str().unwrap_or("").to_string())
+        .collect())
+}
+
+/// The run completed, and no finding took the audited-logging credit.
+fn assert_logging_credit_withheld(ran: &Ran, what: &str) -> Result<(), String> {
+    assert_sane(ran, what)?;
+    let classifications = finding_classifications(ran, what)?;
+    if classifications.is_empty() || classifications.iter().any(|c| c == "exposed") {
+        return Err(format!(
+            "{what}: expected findings without the audited-logging credit, got {classifications:?}\n{}",
+            ran.stdout
+        ));
+    }
+    Ok(())
+}
+
+/// #17514: the drop-in manifest authority read each `.cargo/config(.toml)`
+/// between a file and the root with `std::fs::read_to_string`. A FIFO there
+/// blocked the run forever, and a committed link to `/dev/zero` grew one
+/// string until the host terminated the process. The config is now read only as
+/// a bounded regular file, and one that is not stays unverified, so the
+/// audited-logging credit is withheld rather than granted.
+#[cfg(unix)]
+#[test]
+fn drop_in_cargo_config_that_is_not_a_regular_file_fails_closed_unread() -> Result<(), String> {
+    let scratch = Scratch::new("dropin-config")?;
+    let args = ["check", "--format", "json"];
+
+    // Premise: with an ordinary layout the wrapper earns the credit, so the
+    // drop-in authority is what the hostile configs below reach.
+    let control = scratch.path.join("control");
+    audited_logging_repo(&control, |_| Ok(()))?;
+    let ran = ripr(&control, &args, &[])?;
+    assert_sane(&ran, "audited logging control")?;
+    let classifications = finding_classifications(&ran, "audited logging control")?;
+    if !classifications.iter().any(|c| c == "exposed") {
+        return Err(format!(
+            "premise: the audited logging wrapper is exposed, got {classifications:?}\n{}",
+            ran.stdout
+        ));
+    }
+
+    // An untracked FIFO named `.cargo/config.toml`.
+    let fifo = scratch.path.join("fifo");
+    audited_logging_repo(&fifo, |_| Ok(()))?;
+    fs::create_dir_all(fifo.join(".cargo")).map_err(|e| format!("mkdir failed: {e}"))?;
+    plant_fifo(&fifo.join(".cargo/config.toml"))?;
+    assert_logging_credit_withheld(&ripr(&fifo, &args, &[])?, "FIFO .cargo/config.toml")?;
+
+    // A committed link whose target is a FIFO outside the repository.
+    let pipe = scratch.path.join("pipe");
+    plant_fifo(&pipe)?;
+    let linked = scratch.path.join("linked");
+    audited_logging_repo(&linked, |root| {
+        fs::create_dir_all(root.join(".cargo")).map_err(|e| format!("mkdir failed: {e}"))?;
+        std::os::unix::fs::symlink(&pipe, root.join(".cargo/config"))
+            .map_err(|e| format!("symlink failed: {e}"))
+    })?;
+    assert_logging_credit_withheld(&ripr(&linked, &args, &[])?, "linked .cargo/config")
+}
+
+/// #17514: a file past the Rust nesting budget keeps its text in the index,
+/// and the audited-macro root scan parsed it directly, overflowing the
+/// classifier's stack (an abort, exit 134). The scan now refuses such a file
+/// without parsing it, and a refused file grants no credit.
+#[test]
+fn nesting_refused_file_does_not_overflow_the_audited_macro_root_scan() -> Result<(), String> {
+    let scratch = Scratch::new("audited-macro-nesting")?;
+    let args = ["check", "--format", "json"];
+    let deep = |prefix: &str| {
+        let depth = 100_000;
+        format!(
+            "{prefix}pub fn deep() -> u32 {{ {}1{} }}\n",
+            "(".repeat(depth),
+            ")".repeat(depth)
+        )
+    };
+
+    // Another file whose text mentions `extern` and `tracing`, so the
+    // workspace `extern crate .. as tracing;` scan reads it.
+    let sibling = scratch.path.join("sibling");
+    audited_logging_repo(&sibling, |root| {
+        let lib = fs::read_to_string(root.join("src/lib.rs"))
+            .map_err(|e| format!("read lib failed: {e}"))?;
+        fs::write(root.join("src/lib.rs"), format!("mod deep;\n{lib}"))
+            .map_err(|e| format!("write lib failed: {e}"))?;
+        fs::write(root.join("src/deep.rs"), deep("// extern crate tracing\n"))
+            .map_err(|e| format!("write deep failed: {e}"))
+    })?;
+    assert_logging_credit_withheld(
+        &ripr(&sibling, &args, &[])?,
+        "nesting-refused sibling naming extern tracing",
+    )?;
+
+    // The wrapper's own file is past the budget.
+    let own = scratch.path.join("own");
+    audited_logging_repo(&own, |root| {
+        let lib = fs::read_to_string(root.join("src/lib.rs"))
+            .map_err(|e| format!("read lib failed: {e}"))?;
+        fs::write(root.join("src/lib.rs"), format!("{lib}{}", deep("")))
+            .map_err(|e| format!("write lib failed: {e}"))
+    })?;
+    let ran = ripr(&own, &args, &[])?;
+    assert_sane(&ran, "nesting-refused wrapper file")?;
+    let classifications = finding_classifications(&ran, "nesting-refused wrapper file")?;
+    if classifications.iter().any(|c| c == "exposed") {
+        return Err(format!(
+            "a nesting-refused wrapper file must not earn the audited-logging credit, got {classifications:?}\n{}",
+            ran.stdout
+        ));
+    }
+    Ok(())
+}
+
+/// #17494: a workspace member `Cargo.toml` that is a symlink to a file
+/// outside the repository is not read through the link. Before, `ripr rerun`
+/// JSON quoted that file's offending line in its package-graph detail (the
+/// TOML parse error's source excerpt), and a link to `/dev/zero` read without
+/// bound. The outside file's text must not reach any output, and an in-repo
+/// manifest that fails to parse is reported by line, not quoted.
+#[cfg(unix)]
+#[test]
+fn symlinked_member_manifest_outside_the_root_is_not_read() -> Result<(), String> {
+    const SECRET: &str = "OUTSIDE_SECRET_TOKEN_17494";
+    let scratch = Scratch::new("manifest-link")?;
+    let outside = scratch.path.join("outside.txt");
+    fs::write(&outside, format!("{SECRET}=value not toml = = [\n"))
+        .map_err(|e| format!("write outside failed: {e}"))?;
+    let root = scratch.path.join("repo");
+    repo(&root, |root| {
+        change_lib(root)?;
+        fs::create_dir_all(root.join("member")).map_err(|e| format!("mkdir failed: {e}"))?;
+        std::os::unix::fs::symlink(&outside, root.join("member/Cargo.toml"))
+            .map_err(|e| format!("symlink failed: {e}"))?;
+        fs::create_dir_all(root.join("broken")).map_err(|e| format!("mkdir failed: {e}"))?;
+        fs::write(
+            root.join("broken/Cargo.toml"),
+            "[package]\nname = \"broken\"\nIN_REPO_LINE = = [\n",
+        )
+        .map_err(|e| format!("write broken failed: {e}"))
+    })?;
+    // Fixture premise: the member manifest really is a link to the outside
+    // file, which really holds the secret.
+    let link = fs::symlink_metadata(root.join("member/Cargo.toml"))
+        .map_err(|e| format!("stat link failed: {e}"))?;
+    assert!(link.file_type().is_symlink());
+    assert!(
+        fs::read_to_string(&outside)
+            .map_err(|e| format!("read outside failed: {e}"))?
+            .contains(SECRET)
+    );
+
+    let rerun = ripr(
+        &root,
+        &["rerun", "--changed-test", "tests/t.rs", "--json"],
+        &[],
+    )?;
+    assert_sane(&rerun, "rerun with a linked member manifest")?;
+    let check = ripr(&root, &["check", "--base", "main", "--format", "json"], &[])?;
+    assert_sane(&check, "check with a linked member manifest")?;
+    for (what, ran) in [("rerun", &rerun), ("check", &check)] {
+        assert!(
+            !ran.stdout.contains(SECRET) && !ran.stderr.contains(SECRET),
+            "{what} printed the outside file's text:\n{}\n{}",
+            ran.stdout,
+            ran.stderr
+        );
+    }
+    // The in-repo parse failure is still disclosed, by line, without its text.
+    assert!(
+        rerun
+            .stdout
+            .contains("broken/Cargo.toml: TOML parse error at line 3"),
+        "{}",
+        rerun.stdout
+    );
+    assert!(!rerun.stdout.contains("IN_REPO_LINE"), "{}", rerun.stdout);
+    Ok(())
+}
+
+#[cfg(unix)]
+mod line_break_names {
+    use super::*;
+
+    /// Planted right after each line break, so a split row would start with it.
+    const MARKER: &str = "ZZMARK";
+
+    /// A repository whose changed module is named `src` and whose integration
+    /// test is named `test`. The module's change has no test, so `repair`
+    /// starts on it; the change in `lib.rs` relates to the integration test.
+    fn named_repo(root: &Path, src: &str, test: &str) -> Result<(), String> {
+        let write = |rel: &str, body: String| {
+            fs::write(root.join(rel), body).map_err(|e| format!("write {rel:?} failed: {e}"))
+        };
+        let module = |bound: &str| {
+            format!(
+                "pub fn cap(a: u32) -> u32 {{\n    if a {bound} 3 {{ 0 }} else {{ a }}\n}}\n\
+                 #[cfg(test)]\nmod tests {{\n    #[test]\n    fn t_other() {{ assert!(true); }}\n}}\n"
+            )
+        };
+        fs::create_dir_all(root.join("src")).map_err(|e| format!("mkdir failed: {e}"))?;
+        fs::create_dir_all(root.join("tests")).map_err(|e| format!("mkdir failed: {e}"))?;
+        write("Cargo.toml", MANIFEST.to_string())?;
+        write(".gitignore", "/target/\nCargo.lock\n".to_string())?;
+        let lib = |bound: &str| {
+            format!(
+                "#[path = {src:?}]\npub mod extra;\n\n\
+                 pub fn limit(a: u32) -> bool {{\n    a {bound} 10\n}}\n"
+            )
+        };
+        write("src/lib.rs", lib(">"))?;
+        write(&format!("src/{src}"), module(">"))?;
+        write(
+            &format!("tests/{test}"),
+            "use hx::limit;\n#[test]\nfn t_limit() { assert!(limit(20)); }\n".to_string(),
+        )?;
+        git(root, &["init", "-q", "-b", "main"])?;
+        git(root, &["add", "-A"])?;
+        git(root, &["commit", "-q", "-m", "base"])?;
+        git(root, &["checkout", "-q", "-b", "feat"])?;
+        write("src/lib.rs", lib(">="))?;
+        write(&format!("src/{src}"), module(">="))?;
+        git(root, &["add", "-A"])?;
+        git(root, &["commit", "-q", "-m", "change"])
+    }
+
+    /// Rows as a terminal or Markdown reader sees them: a bare carriage
+    /// return ends one too, which `str::lines` does not count.
+    fn terminal_rows(text: &str) -> impl Iterator<Item = &str> {
+        text.split(['\n', '\r'])
+    }
+
+    fn run(root: &Path, args: &[&str]) -> Result<Ran, String> {
+        let ran = ripr(root, args, &[])?;
+        // Exit 3 is a named refusal (`repair` with nothing to start).
+        assert_no_panic(&ran, &args.join(" "))?;
+        if !matches!(ran.code, Some(0..=3)) {
+            return Err(format!("{args:?}: exit {:?}\n{}", ran.code, ran.stderr));
+        }
+        for line in terminal_rows(&ran.stdout).chain(terminal_rows(&ran.stderr)) {
+            if line.trim_start().starts_with(MARKER) {
+                return Err(format!(
+                    "{args:?}: a file name started the line {line:?}\n{}\n{}",
+                    ran.stdout, ran.stderr
+                ));
+            }
+        }
+        Ok(ran)
+    }
+
+    fn rows(ran: &Ran, key: &str) -> usize {
+        ran.stdout
+            .lines()
+            .filter(|line| line.starts_with(key))
+            .count()
+    }
+
+    #[test]
+    fn path_line_breaks_stay_inside_repair_refusal_reasons() -> Result<(), String> {
+        let scratch = Scratch::new("linebreak-why")?;
+        let root = scratch.path.join("refused");
+        fs::create_dir_all(root.join("src")).map_err(|e| format!("mkdir failed: {e}"))?;
+        let src = "q\nZZMARK=4.rs";
+        let write = |rel: &str, body: String| {
+            fs::write(root.join(rel), body).map_err(|e| format!("write {rel:?} failed: {e}"))
+        };
+        // No test module in the file and none beside it: repair is refused and
+        // names the spot under "Why:".
+        let module = |bound: &str| format!("pub fn cap(a: u32) -> bool {{\n    a {bound} 3\n}}\n");
+        write("Cargo.toml", MANIFEST.to_string())?;
+        write(".gitignore", "/target/\nCargo.lock\n".to_string())?;
+        write("src/lib.rs", format!("#[path = {src:?}]\npub mod extra;\n"))?;
+        write(&format!("src/{src}"), module(">"))?;
+        git(&root, &["init", "-q", "-b", "main"])?;
+        git(&root, &["add", "-A"])?;
+        git(&root, &["commit", "-q", "-m", "base"])?;
+        git(&root, &["checkout", "-q", "-b", "feat"])?;
+        write(&format!("src/{src}"), module(">="))?;
+        git(&root, &["add", "-A"])?;
+        git(&root, &["commit", "-q", "-m", "change"])?;
+
+        let refused = run(&root, &["repair"])?;
+        if refused.code == Some(0)
+            || !refused.stderr.contains("Why:")
+            || !refused.stderr.contains("src/q\\nZZMARK=4.rs")
+        {
+            return Err(format!(
+                "expected a refusal naming the spot\n{}",
+                refused.stderr
+            ));
+        }
+        Ok(())
+    }
+
+    fn markdown_under(dir: &Path, found: &mut Vec<PathBuf>) -> Result<(), String> {
+        for entry in fs::read_dir(dir).map_err(|e| format!("read {dir:?} failed: {e}"))? {
+            let path = entry.map_err(|e| format!("read entry failed: {e}"))?.path();
+            if path.is_dir() {
+                markdown_under(&path, found)?;
+            } else if path.extension().is_some_and(|ext| ext == "md") {
+                found.push(path);
+            }
+        }
+        Ok(())
+    }
+
+    /// An uncommitted edit takes the pilot summary's early returns.
+    #[test]
+    fn path_line_breaks_stay_inside_written_pilot_markdown() -> Result<(), String> {
+        let scratch = Scratch::new("linebreak-pilot")?;
+        let root = scratch.path.join("dirty");
+        fs::create_dir(&root).map_err(|e| format!("mkdir failed: {e}"))?;
+        let src = "b\nZZMARK=5.rs";
+        named_repo(&root, src, "a_y.rs")?;
+        let edited = root.join("src").join(src);
+        let mut body = fs::read_to_string(&edited).map_err(|e| format!("read failed: {e}"))?;
+        body.push_str("// dirty\n");
+        fs::write(&edited, body).map_err(|e| format!("write failed: {e}"))?;
+
+        run(&root, &["pilot"])?;
+        let mut reports = Vec::new();
+        markdown_under(&root.join("target/ripr"), &mut reports)?;
+        let mut named = false;
+        for report in &reports {
+            let text = fs::read_to_string(report).map_err(|e| format!("read failed: {e}"))?;
+            if let Some(line) =
+                terminal_rows(&text).find(|line| line.trim_start().starts_with(MARKER))
+            {
+                return Err(format!(
+                    "{report:?}: a file name started the line {line:?}\n{text}"
+                ));
+            }
+            named |= report.ends_with("pilot-summary.md") && text.contains("b\\nZZMARK=5.rs");
+        }
+        if !named {
+            return Err(format!(
+                "pilot-summary.md never named the file: {reports:?}"
+            ));
+        }
+
+        // A named start on the same dirty tree lists what is uncommitted.
+        let listed = run(&root, &["pilot", "--format", "json"])?;
+        let seam_id = listed
+            .stdout
+            .split("\"seam_id\"")
+            .nth(1)
+            .and_then(|rest| rest.split('"').nth(1))
+            .ok_or_else(|| format!("pilot listed no seam\n{}", listed.stdout))?;
+        let refused = run(&root, &["repair", seam_id])?;
+        if refused.code == Some(0) || !refused.stderr.contains("src/b\\nZZMARK=5.rs") {
+            return Err(format!(
+                "expected a refusal naming the file\n{}",
+                refused.stderr
+            ));
+        }
+        Ok(())
+    }
+
+    /// A repository whose changed module has no test of its own, so the
+    /// repair target is the integration test `tests/<test>`.
+    fn external_target_repo(root: &Path, src: &str, test: &str) -> Result<(), String> {
+        let write = |rel: &str, body: String| {
+            fs::write(root.join(rel), body).map_err(|e| format!("write {rel:?} failed: {e}"))
+        };
+        let module = |bound: &str| {
+            format!("pub fn cap(a: u32) -> u32 {{\n    if a {bound} 3 {{ 1 }} else {{ a }}\n}}\n")
+        };
+        fs::create_dir_all(root.join("src")).map_err(|e| format!("mkdir failed: {e}"))?;
+        fs::create_dir_all(root.join("tests")).map_err(|e| format!("mkdir failed: {e}"))?;
+        write("Cargo.toml", MANIFEST.to_string())?;
+        write(".gitignore", "/target/\nCargo.lock\n".to_string())?;
+        write("src/lib.rs", format!("#[path = {src:?}]\npub mod extra;\n"))?;
+        write(&format!("src/{src}"), module(">"))?;
+        write(
+            &format!("tests/{test}"),
+            "#[test]\nfn t_cap() { assert!(hx::extra::cap(9) > 0); }\n".to_string(),
+        )?;
+        git(root, &["init", "-q", "-b", "main"])?;
+        git(root, &["add", "-A"])?;
+        git(root, &["commit", "-q", "-m", "base"])?;
+        git(root, &["checkout", "-q", "-b", "feat"])?;
+        write(&format!("src/{src}"), module(">="))?;
+        git(root, &["add", "-A"])?;
+        git(root, &["commit", "-q", "-m", "change"])
+    }
+
+    fn first_seam(root: &Path) -> Result<String, String> {
+        let listed = run(root, &["pilot", "--format", "json"])?;
+        listed
+            .stdout
+            .split("\"seam_id\"")
+            .nth(1)
+            .and_then(|rest| rest.split('"').nth(1))
+            .map(str::to_string)
+            .ok_or_else(|| format!("pilot listed no seam\n{}", listed.stdout))
+    }
+
+    fn append(path: &Path, text: &str) -> Result<(), String> {
+        let mut body = fs::read_to_string(path).map_err(|e| format!("read failed: {e}"))?;
+        body.push_str(text);
+        fs::write(path, body).map_err(|e| format!("write failed: {e}"))
+    }
+
+    #[test]
+    fn path_line_breaks_stay_inside_uncommitted_test_refusal() -> Result<(), String> {
+        let scratch = Scratch::new("linebreak-dirtytest")?;
+        for (dir, test, shown) in [
+            ("lf", "a\nZZMARK=6.rs", "tests/a\\nZZMARK=6.rs"),
+            ("cr", "a\rZZMARK=7.rs", "tests/a\\rZZMARK=7.rs"),
+        ] {
+            let root = scratch.path.join(dir);
+            fs::create_dir(&root).map_err(|e| format!("mkdir failed: {e}"))?;
+            external_target_repo(&root, "extra.rs", test)?;
+            let seam_id = first_seam(&root)?;
+            append(&root.join("tests").join(test), "// dirty\n")?;
+            let refused = run(&root, &["repair", &seam_id])?;
+            if refused.code == Some(0) || !refused.stderr.contains(shown) {
+                return Err(format!(
+                    "expected a refusal naming the test file\n{}",
+                    refused.stderr
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn path_line_breaks_stay_inside_ended_attempt_status() -> Result<(), String> {
+        let scratch = Scratch::new("linebreak-ended")?;
+        for (dir, test, shown) in [
+            ("lf", "a\nZZMARK=8.rs", "tests/a\\nZZMARK=8.rs"),
+            ("cr", "a\rZZMARK=9.rs", "tests/a\\rZZMARK=9.rs"),
+        ] {
+            let root = scratch.path.join(dir);
+            fs::create_dir(&root).map_err(|e| format!("mkdir failed: {e}"))?;
+            external_target_repo(&root, "extra.rs", test)?;
+            let seam_id = first_seam(&root)?;
+            let started = run(&root, &["repair", &seam_id])?;
+            if started.code != Some(0) {
+                return Err(format!("repair did not start\n{}", started.stderr));
+            }
+            // A range check at the boundary: the gap stays open and status
+            // withholds the next start, naming the test.
+            append(
+                &root.join("tests").join(test),
+                "#[test]\nfn t_more() { assert!(hx::extra::cap(3) > 0); }\n",
+            )?;
+            run(&root, &["continue"])?;
+            for args in [&["status"][..], &["agent", "status"]] {
+                let status = run(&root, args)?;
+                if !status.stdout.contains("repair_start_withheld")
+                    || !status.stdout.contains(shown)
+                {
+                    return Err(format!(
+                        "{args:?}: expected a warning naming the test\n{}",
+                        status.stdout
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Attempt ids, file times and artifact sizes (a recorded duration can
+    /// change one) differ from run to run; the rest may not.
+    fn without_run_values(text: &str) -> String {
+        let text: Vec<&str> = text
+            .split('\n')
+            .filter(|line| !line.contains("_unix_ms\"") && !line.contains("\"bytes\":"))
+            .collect();
+        let text = text.join("\n");
+        let mut parts = text.split("repair-attempt-");
+        let mut kept = parts.next().unwrap_or_default().to_string();
+        for part in parts {
+            kept.push_str("repair-attempt-X");
+            kept.push_str(part.trim_start_matches(|c: char| c.is_ascii_hexdigit()));
+        }
+        kept
+    }
+
+    /// Runs `commands` from a clean `target/`, without and then with
+    /// untracked files of `names` that no finding reads, and requires the same
+    /// stdout both times. Returns the clean stdout.
+    fn same_with_unrelated_files(
+        label: &str,
+        names: &[&str],
+        commands: &[&[&str]],
+    ) -> Result<Vec<String>, String> {
+        let scratch = Scratch::new(label)?;
+        let root = scratch.path.join("repo");
+        fs::create_dir(&root).map_err(|e| format!("mkdir failed: {e}"))?;
+        external_target_repo(&root, "extra.rs", "cap.rs")?;
+        let seam_id = first_seam(&root)?;
+        let pass = || -> Result<Vec<String>, String> {
+            let _ = fs::remove_dir_all(root.join("target"));
+            commands
+                .iter()
+                .map(|command| {
+                    let args: Vec<&str> = command
+                        .iter()
+                        .map(|arg| if *arg == "SEAM" { &seam_id } else { *arg })
+                        .collect();
+                    run(&root, &args).map(|ran| without_run_values(&ran.stdout))
+                })
+                .collect()
+        };
+        let clean = pass()?;
+        for name in names {
+            fs::write(root.join(name), "x\n").map_err(|e| format!("write {name:?} failed: {e}"))?;
+        }
+        for ((command, before), after) in commands.iter().zip(&clean).zip(pass()?) {
+            if *before != after {
+                return Err(format!(
+                    "{command:?} changed with unrelated files\n{before}\n---\n{after}"
+                ));
+            }
+        }
+        Ok(clean)
+    }
+
+    #[test]
+    fn path_line_breaks_leave_json_documents_unchanged() -> Result<(), String> {
+        let documents = same_with_unrelated_files(
+            "linebreak-json",
+            &["\n  \"", "{\n  \""],
+            &[
+                &["agent", "card", "--seam-id", "SEAM", "--json"],
+                &["agent", "start", "--seam-id", "SEAM", "--json"],
+                &["agent", "card", "--seam-id", "nope", "--json"],
+                &[
+                    "agent",
+                    "repair",
+                    "--phase",
+                    "before",
+                    "--seam-id",
+                    "SEAM",
+                    "--json",
+                ],
+                &["status", "--json"],
+                &["repair", "SEAM", "--json"],
+            ],
+        )?;
+        for document in documents {
+            serde_json::from_str::<serde_json::Value>(&document)
+                .map_err(|error| format!("not JSON: {error}\n{document}"))?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn path_line_breaks_leave_ripr_rows_unchanged() -> Result<(), String> {
+        same_with_unrelated_files(
+            "linebreak-rows",
+            // The second group has text before its break and spells ripr's
+            // own wording across two rows.
+            &[
+                "\n#",
+                "\n## ",
+                "\n-",
+                "\n  N",
+                "test\nNext",
+                "bash\nripr",
+                "here\nRun",
+                "terminally\n  assertion",
+                "seam packet\n\n## ",
+                "Command\n\nrepair",
+                "```\n\n## Limits",
+                "edit: ripr continue\nRepair",
+            ],
+            &[
+                &["repair", "SEAM"],
+                &["status"],
+                &["agent", "status"],
+                &["continue"],
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// A crate with `files` committed on `main`, checked out on a new branch.
+    fn branch_over(root: &Path, files: &[(&str, &str)]) -> Result<(), String> {
+        fs::create_dir_all(root.join("src")).map_err(|e| format!("mkdir failed: {e}"))?;
+        let lib = "pub fn cap(a: u32) -> u32 { if a > 3 { 3 } else { a } }\n";
+        for (rel, body) in [("Cargo.toml", MANIFEST), ("src/lib.rs", lib)]
+            .iter()
+            .chain(files)
+        {
+            fs::write(root.join(rel), body).map_err(|e| format!("write {rel:?} failed: {e}"))?;
+        }
+        git(root, &["init", "-q", "-b", "main"])?;
+        git(root, &["add", "-A"])?;
+        git(root, &["commit", "-q", "-m", "base"])?;
+        git(root, &["checkout", "-q", "-b", "feat"])
+    }
+
+    #[test]
+    fn path_line_breaks_stay_inside_check_rows() -> Result<(), String> {
+        let scratch = Scratch::new("linebreak-check")?;
+        let name = "src/a\nZZMARK x.rs";
+        let body = "pub fn s(a: u32) -> bool { a > 1 }\n";
+        let formats: [&[&str]; 3] = [
+            &["check"],
+            &["check", "--format", "human-full"],
+            &["check", "--verbose"],
+        ];
+        let commit = |root: &Path| {
+            git(root, &["add", "-A"])?;
+            git(root, &["commit", "-q", "-m", "change"])
+        };
+
+        // The only change deletes the file: the report names it in a sentence.
+        let deleted = scratch.path.join("deleted");
+        branch_over(&deleted, &[(name, body)])?;
+        fs::remove_file(deleted.join(name)).map_err(|e| format!("remove failed: {e}"))?;
+        commit(&deleted)?;
+        // The file no longer parses: its limitation row quotes the name.
+        let unparsed = scratch.path.join("unparsed");
+        branch_over(&unparsed, &[(name, body)])?;
+        fs::write(unparsed.join(name), "pub fn s( {{{ a >= 1\n")
+            .map_err(|e| format!("write failed: {e}"))?;
+        commit(&unparsed)?;
+        // The file is new and not committed: `--verbose` lists it.
+        let edited = scratch.path.join("edited");
+        branch_over(&edited, &[])?;
+        fs::write(edited.join(name), body).map_err(|e| format!("write failed: {e}"))?;
+
+        // Each report names the file, spelled on the one row that quotes it.
+        let spelled = "a\\nZZMARK x.rs";
+        for root in [&deleted, &unparsed] {
+            for format in formats {
+                let ran = run(root, format)?;
+                assert!(ran.stdout.contains(spelled), "{format:?}\n{}", ran.stdout);
+            }
+        }
+        let listed = run(&edited, &["check", "--verbose"])?;
+        assert!(listed.stderr.contains(spelled), "{}", listed.stderr);
+
+        // A finding in such a file: its `--verbose` verdict is one row.
+        let finding = scratch.path.join("finding");
+        fs::create_dir(&finding).map_err(|e| format!("mkdir failed: {e}"))?;
+        named_repo(&finding, "b\nZZMARK=1\nz.rs", "a_y.rs")?;
+        let traced = run(&finding, &["check", "--verbose"])?;
+        assert!(
+            traced.stderr.contains("ripr: verdict "),
+            "{}",
+            traced.stderr
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn typed_selector_line_breaks_stay_inside_stub_refusal() -> Result<(), String> {
+        let scratch = Scratch::new("linebreak-stub")?;
+        let root = scratch.path.join("plain");
+        branch_over(&root, &[])?;
+        let refused = run(&root, &["agent", "stub", "--at", "src/b\nZZMARK.rs:2"])?;
+        assert_eq!(refused.code, Some(3), "{}", refused.stderr);
+        assert!(
+            refused.stderr.contains("src/b\\nZZMARK.rs"),
+            "{}",
+            refused.stderr
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn path_line_breaks_stay_inside_one_row() -> Result<(), String> {
+        let scratch = Scratch::new("linebreak")?;
+        let control = scratch.path.join("control");
+        let hostile = scratch.path.join("hostile");
+        fs::create_dir(&control).map_err(|e| format!("mkdir failed: {e}"))?;
+        fs::create_dir(&hostile).map_err(|e| format!("mkdir failed: {e}"))?;
+        named_repo(&control, "b_z.rs", "a_y.rs")?;
+        let src = "b\nZZMARK=1\nz.rs";
+        named_repo(&hostile, src, "a\nZZMARK=2\ny.rs")?;
+
+        let agent = ["check", "--format", "agent"];
+        let expected = run(&control, &agent)?;
+        let report = run(&hostile, &agent)?;
+        assert_eq!(rows(&report, "next="), 1, "{}", report.stdout);
+        assert_eq!(
+            report.stdout.lines().count(),
+            expected.stdout.lines().count(),
+            "{}\n{}",
+            expected.stdout,
+            report.stdout
+        );
+        run(&hostile, &["check", "--format", "human-full"])?;
+        let human = run(&hostile, &["check"])?;
+
+        // The printed drill-in still resolves the id it names.
+        let command = human
+            .stdout
+            .lines()
+            .map(str::trim)
+            .find(|line| line.starts_with("ripr explain "))
+            .ok_or_else(|| format!("no drill-in command in\n{}", human.stdout))?;
+        let words = printed_words::printed_words(command)?;
+        let args: Vec<&str> = words.iter().skip(1).map(String::as_str).collect();
+        let explained = run(&hostile, &args)?;
+        if explained.code != Some(0) || !explained.stdout.contains("probe:") {
+            return Err(format!("{command} did not resolve\n{}", explained.stderr));
+        }
+
+        let started = run(&hostile, &["repair"])?;
+        let attempt = started
+            .stdout
+            .split_whitespace()
+            .chain(started.stderr.split_whitespace())
+            .find(|word| word.starts_with("repair-attempt-"))
+            .map(|word| word.trim_end_matches(['`', '.', ':']).to_string())
+            .ok_or_else(|| format!("repair did not start\n{}", started.stderr))?;
+        // An edit outside the test files: the refusal lists the changed paths.
+        fs::write(
+            hostile.join("src").join(src),
+            "pub fn cap(a: u32) -> u32 { a }\n",
+        )
+        .map_err(|e| format!("write failed: {e}"))?;
+        fs::write(hostile.join("new\nZZMARK=3.rs"), "x\n")
+            .map_err(|e| format!("write failed: {e}"))?;
+        let refused = run(&hostile, &["continue", "--attempt", &attempt])?;
+        if refused.code == Some(0) {
+            return Err(format!("expected a refusal\n{}", refused.stderr));
+        }
+        run(&hostile, &["status"])?;
+        Ok(())
+    }
+
+    const PY_CAP: &str = "def cap(a):\n    if a > 3:\n        return 3\n    return a\n";
+    const TS_CAP: &str =
+        "export function cap(a: number) {\n  if (a > 3) { return 3; }\n  return a;\n}\n";
+
+    /// A preview-language repository: `base` committed on `main`, then the
+    /// `changed` files rewritten in one commit on a new branch.
+    fn preview_repo(
+        root: &Path,
+        language: &str,
+        base: &[(&str, &str)],
+        changed: &[(&str, &str)],
+    ) -> Result<(), String> {
+        let write = |rel: &str, body: &str| {
+            let path = root.join(rel);
+            if let Some(parent) = path.parent() {
+                fs::create_dir_all(parent).map_err(|e| format!("mkdir failed: {e}"))?;
+            }
+            fs::write(path, body).map_err(|e| format!("write {rel:?} failed: {e}"))
+        };
+        write(
+            "ripr.toml",
+            &format!("[languages]\nenabled = [\"{language}\"]\n"),
+        )?;
+        write(".gitignore", "/target/\n")?;
+        for (rel, body) in base {
+            write(rel, body)?;
+        }
+        git(root, &["init", "-q", "-b", "main"])?;
+        git(root, &["add", "-A"])?;
+        git(root, &["commit", "-q", "-m", "base"])?;
+        git(root, &["checkout", "-q", "-b", "feat"])?;
+        for (rel, body) in changed {
+            write(rel, body)?;
+        }
+        git(root, &["add", "-A"])?;
+        git(root, &["commit", "-q", "-m", "change"])
+    }
+
+    /// `pilot` on the terminal and its written summary, with no row starting
+    /// at the marker in either. Returns both.
+    fn pilot_reports(root: &Path) -> Result<(String, String), String> {
+        let ran = run(root, &["pilot"])?;
+        let summary = fs::read_to_string(root.join("target/ripr/pilot/pilot-summary.md"))
+            .map_err(|e| format!("read summary failed: {e}"))?;
+        if let Some(line) = terminal_rows(&summary).find(|l| l.trim_start().starts_with(MARKER)) {
+            return Err(format!("a file name started the line {line:?}\n{summary}"));
+        }
+        Ok((ran.stdout, summary))
+    }
+
+    #[test]
+    fn path_line_breaks_stay_inside_python_preview_card() -> Result<(), String> {
+        let scratch = Scratch::new("linebreak-pycard")?;
+        let test = |module: &str| {
+            format!("from {module} import cap\n\ndef test_cap():\n    assert cap(9)\n")
+        };
+        // A project in a directory whose name holds a line break.
+        let nested = scratch.path.join("nested");
+        preview_repo(
+            &nested,
+            "python",
+            &[
+                (
+                    "a\nZZMARK/pyproject.toml",
+                    "[project]\nname = \"x\"\nversion = \"1\"\n[tool.pytest.ini_options]\ntestpaths = [\"tests\"]\n",
+                ),
+                ("a\nZZMARK/pricing.py", PY_CAP),
+                ("a\nZZMARK/tests/test_cap.py", &test("pricing")),
+            ],
+            &[("a\nZZMARK/pricing.py", &PY_CAP.replace('>', ">="))],
+        )?;
+        let (terminal, summary) = pilot_reports(&nested)?;
+        for row in [
+            "changed behavior: predicate_boundary changed at a\\nZZMARK/pricing.py:2",
+            "current test evidence: a\\nZZMARK/tests/test_cap.py:3",
+            "recommended repair: strengthen test_cap in a\\nZZMARK/tests/test_cap.py",
+            "2. strengthen test_cap in a\\nZZMARK/tests/test_cap.py",
+        ] {
+            assert!(terminal.contains(row), "{row:?}\n{terminal}");
+        }
+        for row in [
+            "Changed behavior: predicate_boundary changed at a\\nZZMARK/pricing.py:2",
+            "Current test evidence: a\\nZZMARK/tests/test_cap.py:3",
+            "Suggested test target: `test_cap` in `a\\nZZMARK/tests/test_cap.py`",
+            "strengthen `test_cap` in `a\\nZZMARK/tests/test_cap.py`",
+        ] {
+            assert!(summary.contains(row), "{row:?}\n{summary}");
+        }
+
+        // A module whose name has nothing before its line break.
+        let top = scratch.path.join("top");
+        preview_repo(
+            &top,
+            "python",
+            &[
+                (
+                    "pyproject.toml",
+                    "[project]\nname = \"x\"\nversion = \"1\"\n",
+                ),
+                ("\nZZMARK.py", PY_CAP),
+                (
+                    "tests/test_cap.py",
+                    "import importlib\ncap = importlib.import_module(\"\\nZZMARK\").cap\n\ndef test_cap():\n    assert cap(9)\n",
+                ),
+            ],
+            &[("\nZZMARK.py", &PY_CAP.replace('>', ">="))],
+        )?;
+        let spelled = "changed at \\nZZMARK.py:2";
+        let (terminal, summary) = pilot_reports(&top)?;
+        assert!(terminal.contains(spelled), "{terminal}");
+        assert!(summary.contains(spelled), "{summary}");
+        run(&top, &["check"])?;
+        let full = run(&top, &["check", "--format", "human-full"])?;
+        assert!(full.stdout.contains(spelled), "{}", full.stdout);
+        let explained = run(&top, &["explain", &first_finding(&top)?])?;
+        assert!(explained.stdout.contains(spelled), "{}", explained.stdout);
+        // The JSON document keeps the name as the file system spells it.
+        let json = run(&top, &["check", "--format", "json"])?;
+        assert!(
+            json.stdout.contains("changed at \\nZZMARK.py:2"),
+            "{}",
+            json.stdout
+        );
+        let parsed: serde_json::Value =
+            serde_json::from_str(&json.stdout).map_err(|e| format!("not JSON: {e}"))?;
+        let card = &parsed["findings"][0]["python_repair_card"]["changed_behavior"];
+        assert!(
+            card.as_str()
+                .is_some_and(|text| text.contains("changed at \nZZMARK.py:2")),
+            "{card}"
+        );
+        Ok(())
+    }
+
+    fn first_finding(root: &Path) -> Result<String, String> {
+        let ran = run(root, &["check", "--format", "json"])?;
+        let parsed: serde_json::Value =
+            serde_json::from_str(&ran.stdout).map_err(|e| format!("not JSON: {e}"))?;
+        parsed["findings"][0]["id"]
+            .as_str()
+            .map(str::to_string)
+            .ok_or_else(|| format!("no finding\n{}", ran.stdout))
+    }
+
+    #[test]
+    fn path_line_breaks_stay_inside_typescript_preview_rows() -> Result<(), String> {
+        let scratch = Scratch::new("linebreak-tsrows")?;
+        // The test imports the module by a specifier ripr cannot resolve, so
+        // the report names the test file and the specifier.
+        let unresolved = scratch.path.join("unresolved");
+        typescript_repo(&unresolved, "a\nZZMARK", "./a\nZZMARK/pricing")?;
+        run(&unresolved, &["check"])?;
+        let id = first_finding(&unresolved)?;
+        for args in [&["check", "--format", "human-full"][..], &["explain", &id]] {
+            let ran = run(&unresolved, args)?;
+            for row in [
+                "changed behavior: predicate changed at a\\nZZMARK/pricing.ts:2",
+                "typescript_limitation_sample: typescript_relative_import_unresolved at a\\nZZMARK/tests/cap.test.ts:3",
+                "via relative specifier `./a\\nZZMARK/pricing`",
+            ] {
+                assert!(ran.stdout.contains(row), "{row:?}\n{}", ran.stdout);
+            }
+        }
+
+        // A related test under a directory with nothing before its break: no
+        // command is shown, since it would have to quote that path.
+        let related = scratch.path.join("related");
+        typescript_repo(&related, "\nZZMARK", "../pricing")?;
+        let id = first_finding(&related)?;
+        for args in [&["check", "--format", "human-full"][..], &["explain", &id]] {
+            let ran = run(&related, args)?;
+            for row in [
+                "changed behavior: predicate changed at \\nZZMARK/pricing.ts:2",
+                "verify: no verified command",
+            ] {
+                assert!(ran.stdout.contains(row), "{row:?}\n{}", ran.stdout);
+            }
+        }
+        Ok(())
+    }
+
+    /// A TypeScript project in `directory` whose test imports `specifier`.
+    fn typescript_repo(root: &Path, directory: &str, specifier: &str) -> Result<(), String> {
+        let test = format!(
+            "import {{ test, expect }} from \"vitest\";\nimport {{ cap }} from {specifier:?};\ntest(\"t\", () => {{ expect(cap(9)).toBe(3); }});\n"
+        );
+        let module = format!("{directory}/pricing.ts");
+        preview_repo(
+            root,
+            "typescript",
+            &[
+                (
+                    "package.json",
+                    "{\"name\":\"x\",\"devDependencies\":{\"vitest\":\"1\"}}\n",
+                ),
+                (&module, TS_CAP),
+                (&format!("{directory}/tests/cap.test.ts"), &test),
+            ],
+            &[(&module, &TS_CAP.replace("> 3", ">= 3"))],
+        )
+    }
+
+    /// A test file path with a line break, run from the selected root: the
+    /// command would have to hold the break, so `pilot` shows none, as `check`
+    /// does.
+    #[test]
+    fn path_line_breaks_stay_inside_python_pilot_verify_command() -> Result<(), String> {
+        let scratch = Scratch::new("linebreak-pyverify")?;
+        for (dir, test_file) in [
+            ("directory", "a\nZZMARK/test_cap.py"),
+            ("file", "tests/test_a\nZZMARK.py"),
+            ("crlf", "a\r\nZZMARK/test_cap.py"),
+            ("cr", "a\rZZMARK/test_cap.py"),
+        ] {
+            let root = scratch.path.join(dir);
+            preview_repo(
+                &root,
+                "python",
+                &[
+                    (
+                        "pyproject.toml",
+                        "[project]\nname = \"x\"\nversion = \"1\"\n",
+                    ),
+                    ("pricing.py", PY_CAP),
+                    (
+                        test_file,
+                        "from pricing import cap\n\ndef test_cap():\n    assert cap(9)\n",
+                    ),
+                ],
+                &[("pricing.py", &PY_CAP.replace('>', ">="))],
+            )?;
+            let (terminal, summary) = pilot_reports(&root)?;
+            let none = "no verified command; select and run a project test";
+            assert!(
+                terminal.contains(&format!("verify: {none}")),
+                "{dir}\n{terminal}"
+            );
+            assert!(
+                summary.contains(&format!("Verify: {none}")),
+                "{dir}\n{summary}"
+            );
+            for report in [&terminal, &summary] {
+                assert!(!report.contains("-m pytest"), "{dir}\n{report}");
+            }
+            let full = run(&root, &["check", "--format", "human-full"])?;
+            assert!(
+                full.stdout.contains(&format!("verify: {none}")),
+                "{dir}\n{}",
+                full.stdout
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn path_line_breaks_stay_inside_top_level_preview_rows() -> Result<(), String> {
+        let scratch = Scratch::new("linebreak-toprows")?;
+        let python = scratch.path.join("python");
+        preview_repo(
+            &python,
+            "python",
+            &[("\nZZMARK.py", "a = 1\n")],
+            &[("\nZZMARK.py", "a = 2\n")],
+        )?;
+        let typescript = scratch.path.join("typescript");
+        preview_repo(
+            &typescript,
+            "typescript",
+            &[("\nZZMARK.ts", TS_CAP)],
+            &[("\nZZMARK.ts", &TS_CAP.replace("> 3", ">= 3"))],
+        )?;
+        for (root, row) in [
+            (&python, "module-level behavior in `\\nZZMARK.py`"),
+            (&typescript, "changed at \\nZZMARK.ts:2"),
+        ] {
+            run(root, &["check"])?;
+            let full = run(root, &["check", "--format", "human-full"])?;
+            assert!(full.stdout.contains(row), "{row:?}\n{}", full.stdout);
+            let explained = run(root, &["explain", &first_finding(root)?])?;
+            assert!(
+                explained.stdout.contains(row),
+                "{row:?}\n{}",
+                explained.stdout
+            );
+        }
+        Ok(())
+    }
 }

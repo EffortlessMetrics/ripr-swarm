@@ -2,7 +2,10 @@ use std::collections::BTreeSet;
 
 use serde_json::{Value, json};
 
-use super::{Inventory, capability_violations, language_id_variants, parse_args, read_inventory};
+use super::{
+    Inventory, capability_violations, is_owner_test_dir, language_id_variants, parse_args,
+    read_inventory,
+};
 
 fn set(items: &[&str]) -> BTreeSet<String> {
     items.iter().map(|item| (*item).to_string()).collect()
@@ -117,6 +120,46 @@ fn cargo_language_feature_without_registered_language_fails() -> Result<(), Stri
         &capability_violations(&registry(), &inv),
         "Cargo feature `lang-go`",
     )
+}
+
+#[test]
+fn only_the_dormant_go_pair_can_lack_a_registry_producer() -> Result<(), String> {
+    let mut inv = inventory();
+    inv.lang_features.insert("lang-go".into());
+    inv.adapter_dirs.insert("go".into());
+    let mut reg = registry();
+    assert!(capability_violations(&reg, &inv).is_empty());
+
+    let mut feature_only = inventory();
+    feature_only.lang_features.insert("lang-go".into());
+    only(&capability_violations(&reg, &feature_only), "`lang-go`")?;
+    let mut directory_only = inventory();
+    directory_only.adapter_dirs.insert("go".into());
+    only(&capability_violations(&reg, &directory_only), "/go`")?;
+
+    reg["languages"][0]["required_feature"] = json!("lang-go");
+    assert!(
+        capability_violations(&reg, &inv)
+            .iter()
+            .any(|msg| msg.contains("dormant Go parser"))
+    );
+    let mut reg = registry();
+    inv.enum_languages.insert("go".into());
+    reg["languages"]
+        .as_array_mut()
+        .ok_or("languages")?
+        .push(json!({"language":"go","required_feature":"lang-go"}));
+    reg["cells"]
+        .as_array_mut()
+        .ok_or("cells")?
+        .push(json!({"id":"go/x","language":"go","proof_refs":["RIPR-SPEC-0001"]}));
+    only(&capability_violations(&reg, &inv), "dormant Go parser")?;
+
+    let mut inv = inventory();
+    inv.lang_features.insert("lang-new".into());
+    inv.adapter_dirs.insert("new".into());
+    assert_eq!(capability_violations(&registry(), &inv).len(), 2);
+    Ok(())
 }
 
 #[test]
@@ -325,10 +368,17 @@ fn minimal_and_individual_builds_require_exact_producer_presence() -> Result<(),
         ("lang-typescript", vec!["rust", "typescript", "javascript"]),
         ("lang-python", vec!["rust", "python"]),
         ("lang-perl", vec!["rust", "perl"]),
+        ("lang-go", vec!["rust"]),
     ];
     assert_eq!(
         inv.lang_features,
-        set(&["lang-rust", "lang-typescript", "lang-python", "lang-perl"]),
+        set(&[
+            "lang-rust",
+            "lang-typescript",
+            "lang-python",
+            "lang-perl",
+            "lang-go"
+        ]),
         "new language features need an explicit presence/absence control"
     );
     for (feature, compiled) in cases {
@@ -424,7 +474,7 @@ fn selected_features_and_manifest_defaults_match_cargo_arguments() -> Result<(),
         additive.build.enabled_features(&manifest)?,
         set(&["lang-rust", "lang-typescript", "lang-python", "lang-perl"])
     );
-    let unknown = parse_args(&["--features", "lang-go"].map(String::from))?;
+    let unknown = parse_args(&["--features", "lang-unknown"].map(String::from))?;
     if let Ok(enabled) = unknown.build.enabled_features(&manifest) {
         return Err(format!("unknown language feature accepted: {enabled:?}"));
     }
@@ -433,6 +483,7 @@ fn selected_features_and_manifest_defaults_match_cargo_arguments() -> Result<(),
         Some("lang-typescript"),
         Some("lang-python"),
         Some("lang-perl"),
+        Some("lang-go"),
     ] {
         let selection = super::features::BuildSelection {
             no_default_features: true,
@@ -478,4 +529,39 @@ fn compiled_producers_fail_closed_on_missing_or_non_boolean_availability() -> Re
         &compiled_feature_violations(&reg, &set(&[])),
         "adapter_compiled must be false",
     )
+}
+
+#[test]
+fn only_a_lone_tests_rs_directory_is_an_owner_test_dir() -> Result<(), String> {
+    let root = std::env::temp_dir().join(format!("ripr-capdirs-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let put = |rel: &str| -> Result<(), String> {
+        let path = root.join(rel);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        std::fs::write(path, "").map_err(|e| e.to_string())
+    };
+    put("router/tests.rs")?;
+    put("python/tests.rs")?;
+    put("python/boundary.rs")?;
+    put("nested/tests.rs/inner.rs")?;
+    put("other/mod.rs")?;
+    std::fs::create_dir_all(root.join("empty")).map_err(|e| e.to_string())?;
+    let mut seen = Vec::new();
+    for dir in ["router", "python", "nested", "other", "empty"] {
+        seen.push((dir, is_owner_test_dir(&root.join(dir))?));
+    }
+    let _ = std::fs::remove_dir_all(&root);
+    assert_eq!(
+        seen,
+        [
+            ("router", true),
+            ("python", false),
+            ("nested", false),
+            ("other", false),
+            ("empty", false),
+        ]
+    );
+    Ok(())
 }

@@ -187,12 +187,15 @@ heavy = true
 # Ratchet ceilings, not goals. Set just above what main measures today so the
 # row stops creeping: warm check 49.8 s / 1,275 MB and cold pilot 269 s /
 # 1,446 MB hosted (run 41750179854); 35.5 s warm / 59.6 s cold / 1.3 GB local
-# on a 3,280-file checkout. Ratchet goals for this repository (not the global metric targets
+# on a 3,280-file checkout. The warm-check memory ceiling was lowered to
+# 1,200 MB on 2026-11-15 after the #13703 cuts: hosted nightly warm checks
+# measured 1,026 / 1,028 / 1,045 / 1,017 MB (runs 43174479995, 43384966041,
+# 43570546262, 43689405672), about 15% headroom over the highest. Ratchet goals for this repository (not the global metric targets
 # below): warm check 10 s / 768 MB, cold pilot 60 s (RSS 1,024 MB). Lower these in the PR that earns the gain; never
 # raise them.
-ceilings = { "speed.warm_check_ms" = 60000, "speed.warm_check_peak_rss_mb" = 1536, "speed.cold_pilot_ms" = 300000, "speed.cold_pilot_peak_rss_mb" = 2048 }
+ceilings = { "speed.warm_check_ms" = 60000, "speed.warm_check_peak_rss_mb" = 1200, "speed.cold_pilot_ms" = 300000, "speed.cold_pilot_peak_rss_mb" = 2048 }
 size_tier = "medium"
-memory_ratchet = "2026-11-04: ceiling 1536 MB, ladder bar 1024 MB (hard cap); hosted warm check measured 1,275 MB (run 41750179854); ratchet goal 768 MB"
+memory_ratchet = "2026-11-15: ceiling 1200 MB, ladder bar 1024 MB (hard cap); hosted warm check measured 1,017-1,045 MB over four nightlies (runs 43174479995 to 43689405672); ratchet goal 768 MB"
 
 # No-Rust diffs. The pinned change touches no `.rs` file, so the warm check
 # should finish without analyzing the workspace. `cargo xtask dx-scoreboard`
@@ -342,23 +345,15 @@ size_tier = "python_ts"
 # three-file edit in src/vs/platform/agentHost (5,328 files). Before the
 # per-file fact store wrote each shared list once, one test file persisted a
 # 267 MB envelope and the 256 MiB store budget was spent before the workspace
-# was warm (about four runs). The ceilings are a regression gate set above the
-# measured second run (48.6 s, 457 MiB on 4 cores), not the 2 s target; tighten
-# them as the steady-state costs come down.
+# was warm (about four runs).
 #
-# The hosted nightlies recorded this row's warm check as `incomplete`
-# (`partial_with_limitations`), so its 4.7 s / 345 MiB were not admissible
-# values. A release build of main on the pinned commit shows why (#12743): the
-# outcome is `partial_with_limitations` from ten typed `language_scope_unsupported`
-# limitations only (47 test files with unindexed shapes, 9,459 workspace files
-# refused by the TypeScript read caps, and per-file read-budget exhaustion), with
-# 26 `no_static_path` findings. The row declares that typed partial result, as
-# `typescript-compiler` does, so the ceilings below are measured on the outcome
-# the default caps produce; a complete result or any other limitation beside it
-# fails the row (#12052). The ceilings stay at their local calibration. The
-# route to a complete result is the read-cap cost work in #11676 and #11767
-# (raising the caps to 2 GiB did not finish in 500 s); the DI-factory
-# receiver miss behind the 26 `no_static_path` findings is #12755.
+# Seven GitHub-hosted four-core nightlies (2026-12-05 through 2026-12-11,
+# runs 47493484188 through 48736103719) measured warm p50s of 3.72–5.84 s
+# and peak RSS of 393–422 MiB. The 7.5 s ceiling leaves 28% above the slowest
+# p50. The 512 MiB tier bar leaves 21% above peak memory (#12052).
+# Only the declared partial result qualifies. The pinned edit encounters
+# unindexed tests and workspace read limits (#12743). A complete result or
+# any limitation outside language_scope_unsupported fails the row.
 [[corpus]]
 id = "vscode-typescript"
 url = "https://github.com/microsoft/vscode"
@@ -366,33 +361,21 @@ sha = "c198526d8e64ba6f9944e9f7bcc079ed1f6d7fcc"
 language = "typescript"
 note = "very large TypeScript application (5,328 files); commit edits agentHostChangesetCoordinator.ts, agentHostChangesetFileMonitorCoordinator.ts and the coordinator test"
 heavy = true
-ceilings = { "speed.warm_check_ms" = 90000, "speed.warm_check_peak_rss_mb" = 1024 }
+ceilings = { "speed.warm_check_ms" = 7500, "speed.warm_check_peak_rss_mb" = 512 }
 expected_partial = "language_scope_unsupported"
 size_tier = "python_ts"
-memory_ratchet = "2026-11-04: ceiling 1024 MB, ladder bar 512 MB; measured 457 MiB on 4 cores (second run); tighten to 512 MB once the persisted-facts steady state is re-measured"
 
-# The TypeScript compiler's own repository: the workspace walk stops at the
-# 20,000-entry cap, so the row pins the refusal rather than a verdict (#11794).
-# The pinned diff's findings are `static_unknown` with the named
-# `typescript_workspace_discovery_truncated` limit; before #11794 the same diff
-# reported zero findings because the changed file was never discovered. Measured
-# on 4 cores: 16.1 s cold, 2.6 s warm, 62 MiB. The ceilings are a regression
-# gate above those numbers, not a claim that the 2 s bar is met.
+# The compiler pin originally hit the 20,000-entry walk cap (#11794).
+# Pruning tests/baselines/reference (#11984) removed that cause. Skipped
+# generated baselines, unindexed tests and a fixture parse failure still
+# make this a typed partial analysis. Every limitation must be
+# language_scope_unsupported. A complete outcome, a new truncation or an
+# incomplete run fails admission. The contradiction scan stays outside the
+# declared scope (#10809).
 #
-# At this pin the walk no longer reaches the 20,000-entry cap (the
-# `tests/baselines/reference` prune, #11984), but the analysis is still
-# `partial_with_limitations`: the diff adds generated baseline `.js` files the
-# preview adapter skips, a test file registers tests the extractor does not
-# index, and the added test fixture does not parse. All three are typed
-# `language_scope_unsupported` limitations. A warm-check sample is admitted only
-# from a complete analysis, so both hosted nightlies of 2026-11-01 and the
-# 2026-11-02 run recorded this row's `speed.warm_check_*` as `incomplete`.
-# `expected_partial` declares the intended outcome: the sample is admitted only
-# when the analysis is the typed partial outcome and its only limitations are
-# of the declared kind. A complete result, or any other limitation kind
-# beside it, fails the row. The admitted row stays visibly partial and is
-# never scanned for contradictions.
-# The ceilings stay (#12052).
+# The same seven hosted runs measured warm p50s of 2.35–3.66 s and peak
+# RSS of 161–197 MiB. Keep 5 s and 256 MiB, respectively 37% and 30%
+# above the observed maxima (#12052).
 [[corpus]]
 id = "typescript-compiler"
 url = "https://github.com/microsoft/TypeScript"
@@ -655,17 +638,72 @@ runner_dependent = false
 source = "verdict-corpus:fixtures/rust-verdict-corpus#false_actionable_rate"
 pending_reason = "the rates are derived from fixtures/rust-verdict-corpus/expected/rows; restore the corpus from main; `cargo xtask verdict-corpus check` reports any drift"
 
+# The bar sits on the avoidable rate below (RIPR-SPEC-0219, #12766). This
+# total also counts abstentions a spec example asks for (39/871 = 0.0448 of
+# the corpus with `[abstain]`-marked examples), so its target is the
+# avoidable bar plus that share, rounded down (0.28 + 0.0448 -> 0.32); it
+# stays here so the total remains visible and ratcheted.
 [[metric]]
 id = "trust.verdict_corpus_abstention"
 board = "trust"
-title = "Hand-checked edits where ripr gives no specific verdict"
+title = "Hand-checked edits where ripr gives no specific verdict (including abstentions a spec asks for)"
 unit = "ratio"
 direction = "lower_is_better"
-target = 0.2
+target = 0.32
 regression_pct = 0
 regression_floor = 0.02
 runner_dependent = false
 source = "verdict-corpus:fixtures/rust-verdict-corpus#abstention_rate"
+pending_reason = "the rates are derived from fixtures/rust-verdict-corpus/expected/rows; restore the corpus from main; `cargo xtask verdict-corpus check` reports any drift"
+
+# Abstentions analyzer work can remove: a row whose tests catch the change,
+# whose case cites only spec examples that require an abstention (an
+# `[abstain]` marker, or a `Reject` example that pins the outcome as
+# unresolved), and which accepts `limited` abstains because its spec asks it
+# to, so it is left out of this numerator (RIPR-SPEC-0219). The bar is 0.28,
+# not the original 0.20: on 871 rows 0.20 needs 102 sound flips, against a
+# measured 3-6 sound rows per analyzer slice. Only 124 of the 276 avoidable
+# rows are credit-side, so 0.20 means flipping 82% of them or making gap
+# claims on rows the tests miss (#12766). Lower it whenever landed slices
+# pass it; never raise it (pinned by AVOIDABLE_ABSTENTION_BAR in
+# dx_scoreboard population_tests).
+[[metric]]
+id = "trust.verdict_corpus_avoidable_abstention"
+board = "trust"
+title = "Hand-checked edits where ripr gives no specific verdict and no spec asks it to abstain"
+unit = "ratio"
+direction = "lower_is_better"
+target = 0.28
+regression_pct = 0
+regression_floor = 0.02
+runner_dependent = false
+source = "verdict-corpus:fixtures/rust-verdict-corpus#avoidable_abstention_rate"
+pending_reason = "the rates are derived from fixtures/rust-verdict-corpus/expected/rows; restore the corpus from main; `cargo xtask verdict-corpus check` reports any drift"
+
+[[metric]]
+id = "trust.verdict_corpus_upstream_avoidable_abstention"
+board = "trust"
+title = "Avoidable abstentions on upstream Rust cases, the real-repository slice"
+unit = "ratio"
+direction = "lower_is_better"
+target = 0.28
+regression_pct = 0
+regression_floor = 0.02
+runner_dependent = false
+source = "verdict-corpus:fixtures/rust-verdict-corpus#by_origin.upstream.avoidable_abstention_rate"
+pending_reason = "the rates are derived from fixtures/rust-verdict-corpus/expected/rows; restore the corpus from main; `cargo xtask verdict-corpus check` reports any drift"
+
+[[metric]]
+id = "trust.verdict_corpus_missed_credit"
+board = "trust"
+title = "Discriminated Rust cases where ripr abstains instead of giving earned credit"
+unit = "ratio"
+direction = "lower_is_better"
+target = 0
+regression_pct = 0
+regression_floor = 0.01
+runner_dependent = false
+source = "verdict-corpus:fixtures/rust-verdict-corpus#missed_credit_rate"
 pending_reason = "the rates are derived from fixtures/rust-verdict-corpus/expected/rows; restore the corpus from main; `cargo xtask verdict-corpus check` reports any drift"
 
 [[metric]]
@@ -740,6 +778,32 @@ source = "verdict-corpus:fixtures/typescript-verdict-corpus#false_silent_rate"
 pending_reason = "the rates are derived from fixtures/typescript-verdict-corpus/expected/rows; restore the corpus from main; `cargo xtask verdict-corpus check --language typescript` reports any drift"
 
 [[metric]]
+id = "trust.verdict_corpus_typescript_abstention"
+board = "trust"
+title = "TypeScript verdict-corpus cases where ripr abstains"
+unit = "ratio"
+direction = "lower_is_better"
+target = 0.32
+regression_pct = 0
+regression_floor = 0.01
+runner_dependent = false
+source = "verdict-corpus:fixtures/typescript-verdict-corpus#abstention_rate"
+pending_reason = "the rates are derived from fixtures/typescript-verdict-corpus/expected/rows; restore the corpus from main; `cargo xtask verdict-corpus check --language typescript` reports any drift"
+
+[[metric]]
+id = "trust.verdict_corpus_typescript_missed_credit"
+board = "trust"
+title = "Discriminated TypeScript cases where ripr abstains instead of giving earned credit"
+unit = "ratio"
+direction = "lower_is_better"
+target = 0
+regression_pct = 0
+regression_floor = 0.01
+runner_dependent = false
+source = "verdict-corpus:fixtures/typescript-verdict-corpus#missed_credit_rate"
+pending_reason = "the rates are derived from fixtures/typescript-verdict-corpus/expected/rows; restore the corpus from main; `cargo xtask verdict-corpus check --language typescript` reports any drift"
+
+[[metric]]
 id = "trust.verdict_corpus_spec_example_coverage"
 board = "trust"
 title = "In-scope numbered spec acceptance examples (minus waived) that a runtime-labeled verdict-corpus case cites"
@@ -748,11 +812,11 @@ direction = "higher_is_better"
 # Coverage, not correctness: the verdict rates above say whether ripr is
 # right on the covered cases. `verdict-corpus check` separately fails when
 # a locked example loses its case (spec-examples.lock). Scoping in
-# a new spec lowers this displayed rate without lowering the count. The
-# committed `metrics/dx-scoreboard/baseline.json` snapshot does not yet
-# include this metric, so `--gate` reports it incomparable rather than as a
-# regression. The hard gate remains the ledger floor; seeding that snapshot
-# is a separate receipt refresh, not this producer.
+# a new spec, or a numbered example added to an in-scope spec without a
+# case citing it, lowers this displayed rate without lowering the count. The
+# committed `metrics/dx-scoreboard/baseline.json` snapshot holds this metric
+# at 1.0, so `--gate` fails on any such drop: a PR that adds an acceptance
+# example to an in-scope spec carries its runtime-labeled case (#20011).
 target = 1.0
 regression_pct = 0
 regression_floor = 0
@@ -803,6 +867,32 @@ regression_pct = 0
 regression_floor = 0
 runner_dependent = false
 source = "verdict-corpus:fixtures/python-verdict-corpus#false_silent_rate"
+pending_reason = "the rates are derived from fixtures/python-verdict-corpus/expected/rows; restore the corpus from main; `cargo xtask verdict-corpus check --language python` reports any drift"
+
+[[metric]]
+id = "trust.verdict_corpus_python_abstention"
+board = "trust"
+title = "Python verdict-corpus cases where ripr abstains"
+unit = "ratio"
+direction = "lower_is_better"
+target = 0.32
+regression_pct = 0
+regression_floor = 0.02
+runner_dependent = false
+source = "verdict-corpus:fixtures/python-verdict-corpus#abstention_rate"
+pending_reason = "the rates are derived from fixtures/python-verdict-corpus/expected/rows; restore the corpus from main; `cargo xtask verdict-corpus check --language python` reports any drift"
+
+[[metric]]
+id = "trust.verdict_corpus_python_missed_credit"
+board = "trust"
+title = "Discriminated Python cases where ripr abstains instead of giving earned credit"
+unit = "ratio"
+direction = "lower_is_better"
+target = 0
+regression_pct = 0
+regression_floor = 0.02
+runner_dependent = false
+source = "verdict-corpus:fixtures/python-verdict-corpus#missed_credit_rate"
 pending_reason = "the rates are derived from fixtures/python-verdict-corpus/expected/rows; restore the corpus from main; `cargo xtask verdict-corpus check --language python` reports any drift"
 
 [[metric]]
@@ -872,6 +962,19 @@ regression_pct = 0
 regression_floor = 0
 runner_dependent = false
 source = "verdict-corpus:fixtures/perl-verdict-corpus#by_packet_provenance.producer.abstention_rate"
+pending_reason = "the rates are derived from fixtures/perl-verdict-corpus/expected/rows; restore the corpus from main; `cargo xtask verdict-corpus check --language perl` reports any drift"
+
+[[metric]]
+id = "trust.perl_verdict_corpus_missed_credit"
+board = "trust"
+title = "Discriminated producer-packet Perl cases where ripr abstains instead of giving earned credit"
+unit = "ratio"
+direction = "lower_is_better"
+target = 0
+regression_pct = 0
+regression_floor = 0.01
+runner_dependent = false
+source = "verdict-corpus:fixtures/perl-verdict-corpus#by_packet_provenance.producer.missed_credit_rate"
 pending_reason = "the rates are derived from fixtures/perl-verdict-corpus/expected/rows; restore the corpus from main; `cargo xtask verdict-corpus check --language perl` reports any drift"
 
 [[metric]]
@@ -950,6 +1053,42 @@ board = "trust"
 title = "Real mutants that join a ripr seam precisely enough to score"
 unit = "ratio"
 direction = "higher_is_better"
+target = 0.5
+regression_pct = 0
+regression_floor = 0.02
+runner_dependent = false
+source = "ingest:mutation-spot-check"
+
+[[metric]]
+id = "trust.mutation_recall_of_missed"
+board = "trust"
+title = "Runtime-missed mutants ripr flags ungripped (strict recall of missed, informational)"
+unit = "ratio"
+direction = "higher_is_better"
+target = 0
+regression_pct = 0
+regression_floor = 0.05
+runner_dependent = false
+source = "ingest:mutation-spot-check"
+
+[[metric]]
+id = "trust.mutation_recall_flagged_or_unknown"
+board = "trust"
+title = "Runtime-missed mutants ripr flags as a gap or honest unknown"
+unit = "ratio"
+direction = "higher_is_better"
+target = 0.8
+regression_pct = 0
+regression_floor = 0.05
+runner_dependent = false
+source = "ingest:mutation-spot-check"
+
+[[metric]]
+id = "trust.mutation_no_seam_share"
+board = "trust"
+title = "Real mutants with no containing static seam"
+unit = "ratio"
+direction = "lower_is_better"
 target = 0.5
 regression_pct = 0
 regression_floor = 0.02

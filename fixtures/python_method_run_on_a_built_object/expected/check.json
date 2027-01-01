@@ -1,0 +1,104 @@
+{
+  "schema_version": "0.2",
+  "tool": "ripr",
+  "mode": "fast",
+  "root": "fixtures/python_method_run_on_a_built_object/input",
+  "config_path": "<cwd>/fixtures/python_method_run_on_a_built_object/input/ripr.toml",
+  "summary": {"changed_rust_files":0,"probes":1,"findings":1,"exposed":0,"weakly_exposed":0,"reachable_unrevealed":0,"no_static_path":0,"infection_unknown":0,"propagation_unknown":0,"static_unknown":1,"changed_files_by_language":[{"language":"python","files":1},{"language":"rust","files":0}]},
+  "analysis_outcome": {
+    "analysis_complete": true,
+    "outcome": {"schema_version":"0.1","kind":"complete_with_findings","identity":{"repository_identity":null,"root_identity":null,"config_identity":"fnv1a64:6865f76b1f82dc2a","base_revision":null,"input_identity":"sha256:f80ab6474304c17a7da3c827891b750063ecfbd8dbd7b00eeb7f7b1f7ac7e4b5","snapshot_identity":null,"git_candidate_subject":null},"counts":{"changed_file_count":1,"changed_line_count":2,"candidate_line_count":1,"probe_count":1,"finding_count":1},"limitations":[],"claim_boundary":"Static analysis outcome only; no correctness, test-adequacy, runtime-execution, or merge-readiness claim."}
+  },
+  "findings": [
+    {
+      "id": "probe:pkg_caching.py:python_preview:1c72950e",
+      "classification": "static_unknown",
+      "severity": "note",
+      "confidence": 0.20,
+      "confidence_basis": [
+        {"code": "preview_stages_not_modeled", "summary": "preview adapter: infection/propagation not modeled (Python)"},
+        {"code": "syntax_first_no_type_resolution", "summary": "syntax-first, no type or import resolution"},
+        {"code": "discriminator_not_established", "summary": "whether a test checks this behavior is not established"}
+      ],
+      "confidence_why_capped": "Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; whether a test checks this behavior is not established. Preview score, not on the same scale as Rust confidence.",
+      "probe": {
+        "id": "probe:pkg_caching.py:python_preview:1c72950e",
+        "family": "return_value",
+        "delta": "value",
+        "file": "pkg/caching.py",
+        "line": 16,
+        "expression": "        return len(self.values)",
+        "owner": "python:pkg/caching.py::Cached._used"
+       },
+      "ripr": {
+        "reach": {"state":"weak","confidence":"low","summary":"1 heuristic Python test link(s) found for owner `_used`; relation is uncertain"},
+        "infect": {"state":"unknown","confidence":"low","summary":"Static limit `python_transitive_reach_unresolved` prevents a safe Python infection claim."},
+        "propagate": {"state":"unknown","confidence":"low","summary":"Static limit `python_transitive_reach_unresolved` prevents a safe Python propagation claim."},
+        "observe": {"state":"weak","confidence":"low","summary":"Strongest extracted Python oracle kind: `unknown` (rank 1)"},
+        "discriminate": {"state":"unknown","confidence":"low","summary":"Static limit `python_transitive_reach_unresolved` prevents a safe Python discriminator claim."}
+       },
+      "evidence_stages": [
+        {"stage":"reach","state":"weak","confidence":"low"},
+        {"stage":"infect","state":"unknown","confidence":"low"},
+        {"stage":"propagate","state":"unknown","confidence":"low"},
+        {"stage":"observe","state":"weak","confidence":"low"},
+        {"stage":"discriminate","state":"unknown","confidence":"low","basis":[{"code":"discriminator_not_established","summary":"whether a test checks this behavior is not established"}]}
+      ],
+      "evidence_path": ["reach weak: 1 heuristic Python test link(s) found for owner `_used`; relation is uncertain", "infection unknown: Static limit `python_transitive_reach_unresolved` prevents a safe Python infection claim.", "propagation unknown: Static limit `python_transitive_reach_unresolved` prevents a safe Python propagation claim.", "observation weak: Strongest extracted Python oracle kind: `unknown` (rank 1)", "discriminator unknown: Static limit `python_transitive_reach_unresolved` prevents a safe Python discriminator claim.", "related test tests/test_caching.py:4 test_info_counts_one_value_per_key uses exact value oracle, not graded against this probe: assert double.info() == (8, 1)"],
+      "flow_sinks": [
+      ],
+      "evidence": ["owner: Cached._used", "owner_kind: method", "static_limit python_transitive_reach_unresolved: related tests reach `_used` only through its callers (`Cached.info`)", "test_framework: pytest (test_info_counts_one_value_per_key)", "test_verify_command: python -m pytest tests/test_caching.py::test_info_counts_one_value_per_key (test_info_counts_one_value_per_key)", "related_test_relation: helper_owner_call (test_info_counts_one_value_per_key)", "related_test_uncertain: helper_owner_call (test_info_counts_one_value_per_key)", "helper_owner_call: Cached.info calls _used (test_info_counts_one_value_per_key)"],
+      "missing": ["Static limit `python_transitive_reach_unresolved`: No test calls `_used` directly, but `tests/test_caching.py` uses `Cached.info`, whose code leads to it. ripr cannot tell whether that test would notice this change. Check its assertions, or call `_used` directly in a test with an exact-value assertion."],
+      "assertion_texts": {
+      },
+      "activation": {
+        "observed_values": [
+        ],
+        "missing_discriminators": [
+        ]
+      },
+      "observed_values": [
+      ],
+      "missing_discriminators": [
+      ],
+      "related_tests_total": 1,
+      "related_tests": [
+        {
+          "name": "test_info_counts_one_value_per_key",
+          "file": "tests/test_caching.py",
+          "line": 4,
+          "oracle_strength": "unknown",
+          "oracle_kind": "exact_value",
+          "oracle": "assert double.info() == (8, 1)",
+          "miss": "observation_unconfirmed",
+          "why": "ripr could not confirm that this assertion observes the changed behavior"
+        }
+      ],
+      "stop_reasons": ["transitive_reach_unresolved"],
+      "oracle_kind": "unknown",
+      "oracle_strength": "none",
+      "recommended_next_step": "",
+      "suggested_next_action": "",
+      "language": "python",
+      "language_status": "preview",
+      "owner_kind": "method",
+      "static_limit_kind": "python_transitive_reach_unresolved",
+      "changed_sink": "len, values",
+      "oracle_alignment": "unknown",
+      "alignment_reason": "no_strong_oracle",
+      "source_currentness": "candidate_current"
+    }
+  ],
+  "preview_languages": [
+    {
+      "language": "python",
+      "file_count": 1,
+      "sample_paths": ["pkg/caching.py"],
+      "enabled": true,
+      "analyzed": true,
+      "category": "preview_language_advisory",
+      "why": "preview adapter; advisory; may be incomplete; empty result is not Rust-grade clean"
+    }
+  ],
+  "source_subject": {"digest_algorithm":"sha256","files":[{"path":"pkg/caching.py","digest":"sha256:c882ab8ea642e16629e07c63579d2e3969eb2585e6927c583d81a0c1531ab402"}]}
+}

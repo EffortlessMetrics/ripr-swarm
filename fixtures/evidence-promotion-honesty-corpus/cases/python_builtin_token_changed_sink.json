@@ -1,0 +1,28 @@
+{
+  "id": "python_builtin_token_changed_sink",
+  "language": "python",
+  "tier": "pure",
+  "source_fixture": "fixtures/python_builtin_token_changed_sink",
+  "vector": "a_builtin_name_shared_by_the_changed_line_and_the_assertion_is_not_changed_sink_identity",
+  "probe_family": "predicate",
+  "assertions": [
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "weakly_exposed"
+    },
+    {
+      "type": "expected_finding_owner",
+      "owner": "python:src/rx.py::Regex.__init__"
+    }
+  ]
+}

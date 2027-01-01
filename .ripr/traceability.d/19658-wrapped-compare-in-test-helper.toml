@@ -1,0 +1,12 @@
+# Registers the wrapped-compare-in-a-test-helper fix (#19658 item 5) under RIPR-SPEC-0228.
+[[extend]]
+id = "RIPR-SPEC-0228"
+code = [
+  "crates/ripr/src/analysis/classify/reveal.rs",
+]
+fixtures = [
+  "fixtures/rust_field_collection_wrapped_helper",
+]
+tests = [
+  "crates/ripr/src/analysis/classify/reveal/tests.rs::a_wrapped_comparison_in_a_test_helper_is_withheld",
+]

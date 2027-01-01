@@ -1,7 +1,7 @@
 [[extend]]
 id = "RIPR-SPEC-0229"
 tests = [
-  "crates/ripr/src/analysis/classify/arm_selection.rs::a_consumed_match_value_marks_the_arm_result_remapped",
+  "crates/ripr/src/analysis/classify/arm_selection/tests.rs::a_consumed_match_value_marks_the_arm_result_remapped",
 ]
 fixtures = [
   "fixtures/match_arm_result_method_tail_not_credited",

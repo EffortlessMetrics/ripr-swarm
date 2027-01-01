@@ -122,7 +122,7 @@ Input parameters:
 | Input | Required? | Purpose |
 | --- | --- | --- |
 | Language | required | Preview language under review, initially `typescript` or `python` in the command surface; JavaScript remains preview and requires an explicit future packet or adapter-family scope before promotion review. |
-| Candidate class | required | Evidence class under review, for example `boundary_gap`. |
+| Candidate class | required | Evidence class under review, for example `boundary_gap`. A plain label of 1-64 letters, digits, `_` or `-`; anything else is refused before any report is written, because the label names the default output files. |
 | Evidence receipts | optional | Explicit artifact for fixture coverage, static limits, false-positive review, calibration, baseline behavior, waiver/suppression behavior, rollback, and generated CI posture. Missing receipts block promotion. |
 
 ## Outputs
@@ -408,6 +408,16 @@ Python packet with partial receipts:
 - `allowed_now = false`.
 - Required repairs name the missing receipts.
 
+Mistyped root refusal:
+
+- Command is `ripr policy preview-promote --root <missing-or-file> --language python --class behavioral`.
+- The command refuses before building any report: exit 2 with
+  `policy preview-promote root <path> is not a directory`.
+- Nothing is written under the caller's working directory, and a file passed
+  as `--root` is left untouched.
+- A valid directory `--root` still writes the default JSON and Markdown
+  reports and exits 0.
+
 Preview boundary protection:
 
 - The packet repeats that preview evidence is not gate-eligible by default.
@@ -417,6 +427,17 @@ Preview boundary protection:
   history ledgers.
 
 ## Test Mapping
+
+`ripr policy preview-promote` resolves the workspace root the way `ripr check` does when `--root` is
+omitted, and writes the default and relative `--out` / `--out-md` paths under
+that root, never the invocation directory (#18181). Supplied input paths are
+read as typed.
+
+- `crates/ripr/tests/cli_smoke/root_anchored_outputs.rs::policy_report_commands_anchor_outputs_to_the_resolved_root` (#18181)
+- `crates/ripr/src/output/policy_preview_promotion/tests.rs::preview_promotion_default_typescript_is_blocked`
+- `crates/ripr/src/output/policy_preview_promotion/tests.rs::preview_promotion_default_python_is_blocked`
+- `crates/ripr/src/output/policy_preview_promotion/tests.rs::preview_promotion_partial_evidence_remains_blocked`
+- `crates/ripr/src/output/policy_preview_promotion/tests.rs::preview_promotion_complete_evidence_stays_advisory_until_later_policy`
 
 Implementation includes:
 
@@ -433,6 +454,9 @@ Implementation includes:
   `--out-md`.
 - CLI write-path tests proving only the requested JSON and Markdown reports are
   written.
+- CLI root-refusal tests proving a missing or file `--root` is refused with
+  exit 2 before any write, plus a valid-root control that still writes the
+  default reports.
 
 ## Implementation Mapping
 

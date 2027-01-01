@@ -73,10 +73,11 @@ pub(crate) const GAP_BOUND_PACKET_ARTIFACT: &str = "target/ripr/workflow/gap-rep
 /// consumer reads one artifact kind as the other.
 pub(crate) const GAP_BOUND_BEFORE_SNAPSHOT_ROLE: &str = "before_check_findings";
 
-/// Whether a finding is static-limited: the producer's named limitation or an
-/// unknown/no-path class. `ripr check` offers no start for one, so the before
-/// phase must not accept one either.
-pub(crate) fn finding_is_static_limited(finding: &Finding) -> bool {
+/// Whether check reads a finding as unreached or limited: the producer's named
+/// limitation, or an unknown/no-path class. This is a reading of what check
+/// knows (wording and ranking), not start eligibility: a no-path finding whose
+/// owner nothing in the workspace calls is still unreached here (#15926).
+pub(crate) fn finding_reads_unreached_or_limited(finding: &Finding) -> bool {
     finding.static_limit_kind.is_some()
         || matches!(
             finding.class,
@@ -85,6 +86,20 @@ pub(crate) fn finding_is_static_limited(finding: &Finding) -> bool {
                 | crate::domain::ExposureClass::PropagationUnknown
                 | crate::domain::ExposureClass::StaticUnknown
         )
+}
+
+/// Whether a finding is static-limited for repair starts: check reads it as
+/// unreached or limited ([`finding_reads_unreached_or_limited`]) and offers no
+/// start for it, so the before phase must not accept one either.
+///
+/// #15926: a changed owner nothing in the workspace names (RIPR-SPEC-0219) is
+/// a test-side gap, not a static limit: check knows no test reaches it, and
+/// the work is writing that test. The human triage already reads it so
+/// (#14919); the repair route and the repair screen now agree, so check,
+/// bare repair, pilot and the card offer the same start. Wording and ranking
+/// that speak to reachability read [`finding_reads_unreached_or_limited`].
+pub(crate) fn finding_is_static_limited(finding: &Finding) -> bool {
+    !finding.is_unreferenced_no_static_path() && finding_reads_unreached_or_limited(finding)
 }
 
 /// The validated GapRecord of a finding that may start a gap-bound repair, or
@@ -103,7 +118,10 @@ pub(crate) fn startable_typescript_gap_record(finding: &Finding) -> Option<GapRe
 /// `root` (the live diff source selection included; `base: None` lets the
 /// loader resolve the default base exactly as check does). The one analysis
 /// behind a gap-bound before snapshot and behind the start admission that
-/// `ripr agent status` consults (#10001), so they cannot drift.
+/// `ripr agent status` consults (#10001), so they cannot drift. With no
+/// `base` on a clean checkout of the comparison base, it rescopes to the last
+/// commit under check's own guards (#13644, #16082), as the bare human check
+/// does.
 pub(crate) fn default_check_output(
     root: &std::path::Path,
     base: Option<&str>,
@@ -131,8 +149,32 @@ pub(crate) fn default_check_output(
     } else {
         super::AnalysisProgressScope::Diff
     };
-    let mut output = super::check_with_progress_core(input, config, scope, None)
+    let rescope_input = (base.is_none() && !worktree_run).then(|| {
+        let mut retry = input.clone();
+        retry.base = Some(super::diff_source::LAST_COMMIT_BASE.to_string());
+        retry
+    });
+    let git_timeout = input.git_timeout;
+    let mut output = super::check_with_progress_core(input, config, scope, None, false)
         .map_err(|error| error.to_string())?;
+    if let Some(retry) = rescope_input
+        && super::diff_source::last_commit_fallback_applies(&output, root, git_timeout)
+    {
+        // Check prints the retry's own stderr notes only when it replaces
+        // the shown output; this caller shows none of check's stderr, so
+        // they are dropped either way.
+        let (retried, _disclosures) = crate::analysis::capture_disclosures(|| {
+            super::check_with_progress_core(retry, config, scope, None, false)
+        });
+        if let Ok(retried) = retried
+            && retried
+                .analysis_outcome
+                .as_ref()
+                .is_some_and(|outcome| outcome.counts.changed_file_count > 0)
+        {
+            output = retried;
+        }
+    }
     // The same disclosure normalization `ripr check` applies: a working-tree
     // read analyzed the live files, so the committed-history flag is off.
     if worktree_run {
@@ -227,6 +269,40 @@ pub(crate) fn startable_python_gap_record(
     }
 }
 
+/// The ids of every Python finding in `output` that
+/// [`startable_python_gap_record`] admits, for a surface that lists many
+/// findings at once (the editor): the run is rendered once instead of once per
+/// finding. An `exposed` finding never starts a repair, as in `ripr check`.
+pub(crate) fn startable_python_finding_ids(
+    output: &super::CheckOutput,
+    config: &crate::config::RiprConfig,
+) -> std::collections::BTreeSet<String> {
+    let may_start = |finding: &Finding| {
+        finding.class != crate::domain::ExposureClass::Exposed
+            && crate::output::python_repair_card::python_repair_card(finding).is_some()
+    };
+    if !output.findings.iter().any(may_start) {
+        return std::collections::BTreeSet::new();
+    }
+    let mut candidates = output.clone();
+    candidates.findings.retain(may_start);
+    let check_json = crate::output::json::render_with_config(&candidates, config, None);
+    let records = python_check_records(&check_json, &output.root.to_string_lossy());
+    candidates
+        .findings
+        .iter()
+        .filter(|finding| {
+            finding.canonical_gap.as_ref().is_some_and(|gap| {
+                matches!(
+                    resolve_python_gap_start(&output.findings, &records, &gap.id),
+                    GapStartLookup::Ready(_)
+                )
+            })
+        })
+        .map(|finding| finding.id.clone())
+        .collect()
+}
+
 /// Resolve a canonical Python `gap_id` among one check run's `findings`
 /// (#10373). The record is the one the gap ledger projects from the same
 /// run's check JSON (`check_json`, the before snapshot's own bytes) for
@@ -239,6 +315,22 @@ pub(crate) fn lookup_python_gap_start(
     findings: &[Finding],
     check_json: &str,
     root: &str,
+    gap_id: &str,
+) -> GapStartLookup {
+    resolve_python_gap_start(findings, &python_check_records(check_json, root), gap_id)
+}
+
+/// The Python gap records one check run projects, or why it projects none.
+fn python_check_records(check_json: &str, root: &str) -> Result<Vec<GapRecord>, String> {
+    let mut records =
+        crate::output::gap_decision_ledger::check_output_gap_records(check_json, root)?;
+    records.retain(|record| record.language == "python");
+    Ok(records)
+}
+
+fn resolve_python_gap_start(
+    findings: &[Finding],
+    records: &Result<Vec<GapRecord>, String>,
     gap_id: &str,
 ) -> GapStartLookup {
     let mut matching = findings.iter().filter(|finding| {
@@ -262,28 +354,45 @@ pub(crate) fn lookup_python_gap_start(
                 .to_string(),
         };
     }
-    let records =
-        match crate::output::gap_decision_ledger::check_output_gap_records(check_json, root) {
-            Ok(records) => records,
-            Err(error) => {
-                return GapStartLookup::NotReady {
-                    reason: format!("the check findings project no gap records: {error}"),
-                };
-            }
-        };
+    let records = match records {
+        Ok(records) => records,
+        Err(error) => {
+            return GapStartLookup::NotReady {
+                reason: format!("the check findings project no gap records: {error}"),
+            };
+        }
+    };
     let mut records = records
-        .into_iter()
-        .filter(|record| record.language == "python" && record.canonical_gap_id == gap_id);
+        .iter()
+        .filter(|record| record.canonical_gap_id == gap_id);
     let (Some(record), None) = (records.next(), records.next()) else {
         return GapStartLookup::NotReady {
             reason: "the finding projects no single complete Python repair record".to_string(),
         };
     };
-    match validate_agent_gap_record_packet(&record) {
-        Ok(()) => GapStartLookup::Ready(Box::new(record)),
+    match validate_agent_gap_record_packet(record) {
+        Ok(()) => GapStartLookup::Ready(Box::new(record.clone())),
         Err(reason) => GapStartLookup::NotReady {
-            reason: python_not_ready_reason(finding, &record, reason),
+            reason: python_not_ready_reason(finding, record, reason),
         },
+    }
+}
+
+/// The validator's bare decline token in plain words for a start refusal
+/// (#19533). `is not agent-packet eligible: not_repairable` says nothing a
+/// reader can act on, so this refusal names what is absent instead; any detail
+/// the owner appended is kept. Every other reason passes through unchanged:
+/// the `is not agent-packet eligible: <reason>` sentence is the wording the
+/// check surfaces and the scripted journeys already carry for a named reason,
+/// and the shared validator keeps its wire tokens for the gap ledger and
+/// editor surfaces.
+pub(crate) fn plain_not_ready_reason(reason: &str) -> String {
+    const BARE: &str = "is not agent-packet eligible: not_repairable";
+    match reason.strip_prefix(BARE) {
+        Some(tail) if tail.is_empty() || tail.starts_with(' ') || tail.starts_with('.') => {
+            format!("ripr has no bounded repair route and verify command for this gap{tail}")
+        }
+        _ => reason.to_string(),
     }
 }
 
@@ -291,7 +400,11 @@ pub(crate) fn lookup_python_gap_start(
 /// (#13790). The decision is already made; this only names why when the
 /// record says the finding has no repair card and the finding's Missing check
 /// says the changed predicate holds several comparisons, and adds the
-/// by-hand test shape. Every other refusal keeps the owner's reason as is.
+/// by-hand test shape, and adds the shared generic explanation when the ledger
+/// would. A finding whose boundary input the producer could not
+/// place (#10985; since #14345 every several-comparison predicate) gets the
+/// conditional inspect-and-run step instead. Uncredited-boundary and operand
+/// declines keep the owner's reason unchanged.
 fn python_not_ready_reason(finding: &Finding, record: &GapRecord, reason: String) -> String {
     let no_card = record.static_limit_kind.as_deref()
         == Some(
@@ -300,13 +413,34 @@ fn python_not_ready_reason(finding: &Finding, record: &GapRecord, reason: String
     if !no_card || !finding.activation.missing_discriminators.is_empty() {
         return reason;
     }
+    let unplaced = crate::domain::ConfidenceCap::BoundaryInputNotEstablished;
+    if finding.confidence_basis.contains(&unplaced) {
+        return format!(
+            "{reason} ({}). By hand: {}.",
+            finding
+                .missing
+                .first()
+                .cloned()
+                .unwrap_or_else(|| unplaced.summary(finding.language)),
+            crate::output::gap_vocabulary::INSPECT_BOUNDARY_INPUTS
+        );
+    }
+    if crate::output::human::uncredited_boundary_test(&finding.evidence).is_some()
+        || crate::output::human::unresolved_boundary_operand(&finding.missing).is_some()
+        || crate::output::human::has_unresolved_strong_calls(&finding.missing)
+    {
+        return reason;
+    }
     match crate::output::human::multi_comparison_predicate(&finding.missing) {
         Some(predicate) => format!(
             "{reason} ({}).\nBy hand: {}",
             predicate.reason(),
             predicate.manual_test_shape()
         ),
-        None => reason,
+        None => format!(
+            "{reason} ({})",
+            crate::output::human::python_no_card_generic_reason(&finding.missing)
+        ),
     }
 }
 
@@ -356,292 +490,4 @@ pub(crate) fn repair_start_command(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::domain::{OracleStrength, ProbeFamily, StageState};
-    use crate::output::typescript_packet_projection::tests::complete_finding;
-
-    #[test]
-    fn a_forged_gap_binding_never_yields_a_gap_start() {
-        for subject in [
-            "seam:src/lib.rs:1",
-            "gap:python:",
-            "gap:python:pricing/core.py:f:\nx",
-            "gap:typescript:typescript_preview:",
-            "gap:typescript:typescript_preview:a b",
-        ] {
-            let command = repair_start_command(".", "", subject, Some("HEAD~1"));
-            assert!(!command.contains("--gap-id"), "{subject}: {command}");
-            assert!(!command.contains("--seam-id"), "{subject}: {command}");
-        }
-        let ok = repair_start_command(".", "", "gap:typescript:typescript_preview:1a2b", Some("B"));
-        assert!(ok.contains("--gap-id"), "{ok}");
-        let python = repair_start_command(".", "", PY_GAP, Some("B"));
-        assert!(python.contains("--gap-id"), "{python}");
-    }
-
-    #[test]
-    fn a_malformed_binding_fallback_drops_the_store_flag() {
-        let store = " --store /tmp/s";
-        for (subject, base) in [
-            ("seam:src/lib.rs:1", "HEAD~1"),
-            ("gap:typescript:typescript_preview:1a2b", "  "),
-        ] {
-            let command = repair_start_command(".", store, subject, Some(base));
-            assert!(!command.contains("--store"), "{subject}: {command}");
-            assert!(command.starts_with("ripr check --root"), "{command}");
-        }
-        let ok = repair_start_command(
-            ".",
-            store,
-            "gap:typescript:typescript_preview:1a2b",
-            Some("B"),
-        );
-        assert!(ok.contains("--gap-id"), "{ok}");
-    }
-
-    fn gap_of(finding: &Finding) -> String {
-        typescript_canonical_gap_id(&finding.id)
-    }
-
-    /// An effect-family finding whose strong borrowed assertion is not
-    /// confirmed still projects a diagnostic record, but with
-    /// `agent_packet.eligible = false`; only the shared validator refuses it.
-    fn ineligible_finding() -> Finding {
-        let mut finding = complete_finding();
-        finding.probe.family = ProbeFamily::SideEffect;
-        finding.related_tests[0].oracle_strength = OracleStrength::Strong;
-        finding.ripr.reveal.observe.state = StageState::Weak;
-        finding
-    }
-
-    #[test]
-    fn a_validated_record_is_startable_and_resolves() -> Result<(), String> {
-        let finding = complete_finding();
-        if startable_typescript_gap_record(&finding).is_none() {
-            return Err("control: the complete finding must be startable".to_string());
-        }
-        match lookup_gap_start(std::slice::from_ref(&finding), &gap_of(&finding)) {
-            GapStartLookup::Ready(_) => Ok(()),
-            _ => Err("control: the complete finding must resolve Ready".to_string()),
-        }
-    }
-
-    #[test]
-    fn a_record_the_shared_validator_refuses_is_neither_startable_nor_ready() -> Result<(), String>
-    {
-        let finding = ineligible_finding();
-        let record = typescript_gap_record_for(&finding)
-            .ok_or("the ineligible finding must retain a diagnostic record")?;
-        if validate_agent_gap_record_packet(&record).is_ok() {
-            return Err("the record must be refused by the shared validator".to_string());
-        }
-        if startable_typescript_gap_record(&finding).is_some() {
-            return Err("an ineligible record must not be startable".to_string());
-        }
-        match lookup_gap_start(std::slice::from_ref(&finding), &gap_of(&finding)) {
-            GapStartLookup::NotReady { .. } => Ok(()),
-            _ => Err("an ineligible record must resolve NotReady".to_string()),
-        }
-    }
-
-    #[test]
-    fn a_static_limited_finding_is_not_a_start() -> Result<(), String> {
-        let mut finding = complete_finding();
-        finding.class = crate::domain::ExposureClass::StaticUnknown;
-        if startable_typescript_gap_record(&finding).is_some() {
-            return Err("a static-limited finding must not be startable".to_string());
-        }
-        match lookup_gap_start(std::slice::from_ref(&finding), &gap_of(&finding)) {
-            GapStartLookup::NotReady { .. } => Ok(()),
-            _ => Err("a static-limited finding must resolve NotReady".to_string()),
-        }
-    }
-
-    const PY_GAP: &str =
-        "gap:python:pricing/core.py:bulk_discount_rate:predicate_boundary:predicate:units>=20";
-
-    #[test]
-    fn python_gap_subjects_need_a_printable_tail() {
-        assert!(is_python_gap_bound_subject(PY_GAP));
-        assert!(is_gap_bound_subject(PY_GAP));
-        for forged in [
-            "gap:python:",
-            "gap:python:   ",
-            "gap:python:a\tb",
-            "gap:perl:x",
-        ] {
-            assert!(!is_python_gap_bound_subject(forged), "{forged:?}");
-        }
-    }
-
-    /// A Python finding carrying `PY_GAP`; its record comes from check JSON,
-    /// so the lookup's fail-closed branches are exercised here and the Ready
-    /// path end to end in `installed_python_typescript_journeys`.
-    fn python_finding() -> Finding {
-        let mut finding = complete_finding();
-        finding.language = Some(crate::domain::LanguageId::Python);
-        finding.canonical_gap = Some(crate::domain::FindingCanonicalGap {
-            id: PY_GAP.to_string(),
-            language: "python".to_string(),
-            file: "pricing/core.py".to_string(),
-            owner: "bulk_discount_rate".to_string(),
-            behavior_kind: "predicate_boundary".to_string(),
-            probe_kind: "predicate".to_string(),
-            normalized_discriminator: "units>=20".to_string(),
-        });
-        finding
-    }
-
-    #[test]
-    fn a_python_lookup_fails_closed_without_one_validated_record() -> Result<(), String> {
-        let finding = python_finding();
-        let typescript = complete_finding();
-        if !matches!(
-            lookup_python_gap_start(std::slice::from_ref(&typescript), "{}", ".", PY_GAP),
-            GapStartLookup::NoSuchGap
-        ) {
-            return Err("a non-Python finding must not resolve a Python gap".to_string());
-        }
-        if !matches!(
-            lookup_python_gap_start(
-                std::slice::from_ref(&finding),
-                "{}",
-                ".",
-                &format!("{PY_GAP}_forged")
-            ),
-            GapStartLookup::NoSuchGap
-        ) {
-            return Err("a forged id must resolve NoSuchGap".to_string());
-        }
-        let twice = [finding.clone(), finding.clone()];
-        let mut limited = finding.clone();
-        limited.class = crate::domain::ExposureClass::StaticUnknown;
-        for (findings, json, what) in [
-            (&twice[..], "{}", "duplicate findings"),
-            (
-                std::slice::from_ref(&limited),
-                "{}",
-                "a static-limited finding",
-            ),
-            (
-                std::slice::from_ref(&finding),
-                "not json",
-                "unparseable check JSON",
-            ),
-            (
-                std::slice::from_ref(&finding),
-                r#"{"findings":[]}"#,
-                "check JSON with no record",
-            ),
-        ] {
-            if !matches!(
-                lookup_python_gap_start(findings, json, ".", PY_GAP),
-                GapStartLookup::NotReady { .. }
-            ) {
-                return Err(format!("{what} must resolve NotReady"));
-            }
-        }
-        Ok(())
-    }
-
-    /// The actionability flip: a Python finding with no repair card still
-    /// projects a record, and only the shared validator keeps it from
-    /// starting, in the lookup and in the printed start alike.
-    #[test]
-    fn a_python_record_the_shared_validator_refuses_is_not_a_start() -> Result<(), String> {
-        let finding = python_finding();
-        let output = crate::app::tests::check_output_with(vec![finding.clone()]);
-        let config = crate::config::RiprConfig::default();
-        let check_json = crate::output::json::render_with_config(&output, &config, None);
-        let records =
-            crate::output::gap_decision_ledger::check_output_gap_records(&check_json, ".")?;
-        let record = records
-            .iter()
-            .find(|record| record.language == "python" && record.canonical_gap_id == PY_GAP)
-            .ok_or("control: the carded-less finding must still project a Python record")?;
-        if validate_agent_gap_record_packet(record).is_ok() {
-            return Err("control: the shared validator must refuse the record".to_string());
-        }
-        if !matches!(
-            lookup_python_gap_start(std::slice::from_ref(&finding), &check_json, ".", PY_GAP),
-            GapStartLookup::NotReady { .. }
-        ) {
-            return Err("a refused record must resolve NotReady".to_string());
-        }
-        if startable_python_gap_record(&output, &config, &finding).is_some() {
-            return Err("a refused record must not be a printed start".to_string());
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn a_python_start_sees_every_finding_that_shares_its_gap() {
-        let finding = python_finding();
-        let output = crate::app::tests::check_output_with(vec![finding.clone(), finding.clone()]);
-        let config = crate::config::RiprConfig::default();
-        assert!(startable_python_gap_record(&output, &config, &finding).is_none());
-    }
-
-    #[test]
-    fn an_unknown_gap_id_is_no_such_gap() -> Result<(), String> {
-        let finding = complete_finding();
-        match lookup_gap_start(
-            std::slice::from_ref(&finding),
-            "gap:typescript:typescript_preview:00000000",
-        ) {
-            GapStartLookup::NoSuchGap => Ok(()),
-            _ => Err("an unknown id must resolve NoSuchGap".to_string()),
-        }
-    }
-
-    const MULTI_MISSING: &str = "A strong Python oracle reaches `discount`, but static evidence does not place a related test input at the changed predicate boundary. The changed predicate `rate < 0 or rate >= 1` holds 2 relational comparisons; static evidence cannot establish which boundary a related test call pins.";
-
-    fn no_card_record() -> GapRecord {
-        GapRecord {
-            static_limit_kind: Some(
-                crate::output::gap_decision_ledger::PYTHON_REPAIR_CARD_UNAVAILABLE_STATIC_LIMIT_KIND
-                    .to_string(),
-            ),
-            ..GapRecord::default()
-        }
-    }
-
-    #[test]
-    fn a_declined_multi_comparison_gap_names_the_reason_and_rows() {
-        // #13790: the owner already refused; the reason gains the cause and
-        // the by-hand shape.
-        let mut finding = complete_finding();
-        finding.missing = vec![MULTI_MISSING.to_string()];
-        finding.activation.missing_discriminators.clear();
-        let reason = python_not_ready_reason(
-            &finding,
-            &no_card_record(),
-            "is not agent-packet eligible: not_repairable".to_string(),
-        );
-        assert_eq!(
-            reason,
-            "is not agent-packet eligible: not_repairable (the changed predicate `rate < 0 or rate >= 1` holds 2 comparisons, so static evidence cannot tell which boundary a test pins).\nBy hand: add one test row per boundary (`rate == 0`, `rate == 1`)"
-        );
-    }
-
-    #[test]
-    fn other_declines_keep_the_owner_reason_unchanged() {
-        let owner = "is not agent-packet eligible: not_repairable".to_string();
-        let mut finding = complete_finding();
-        finding.activation.missing_discriminators.clear();
-        // No multi-comparison Missing check: unchanged.
-        finding.missing = vec!["static evidence names no concrete missing check".to_string()];
-        assert_eq!(
-            python_not_ready_reason(&finding, &no_card_record(), owner.clone()),
-            owner
-        );
-        // A record that is not the no-repair-card decline: unchanged, even
-        // when the Missing check names several comparisons.
-        finding.missing = vec![MULTI_MISSING.to_string()];
-        assert_eq!(
-            python_not_ready_reason(&finding, &GapRecord::default(), owner.clone()),
-            owner
-        );
-    }
-}
+mod tests;

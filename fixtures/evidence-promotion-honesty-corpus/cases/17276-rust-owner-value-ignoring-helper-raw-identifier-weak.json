@@ -1,0 +1,25 @@
+{
+  "id": "rust_owner_value_ignoring_helper_raw_identifier_weak",
+  "language": "rust",
+  "tier": "pure",
+  "source_fixture": "fixtures/rust_owner_value_ignoring_helper_raw_identifier_weak",
+  "vector": "a_raw_spelled_call_still_names_the_files_ignoring_helper",
+  "control": "must_stay_weakly_exposed",
+  "probe_family": "predicate",
+  "assertions": [
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "weakly_exposed"
+    }
+  ]
+}

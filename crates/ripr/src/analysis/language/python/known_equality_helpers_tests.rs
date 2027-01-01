@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 //! Tests for reading numpy.testing and assertpy equality helpers as the
 //! equality they run (#10936, RIPR-SPEC-0238 rule 28).
 
@@ -10,7 +11,11 @@ const OWNER: &str = "def parse(text):\n    return [int(text) + 2]\n";
 
 fn read_tests(tests_source: &str) -> Vec<PythonTest> {
     let mut tests = extract_tests(Path::new("tests/test_arrays.py"), tests_source);
-    known_equality_helpers::credit_known_equality_helpers(&mut tests, |_| Some(tests_source));
+    known_equality_helpers::credit_known_equality_helpers(
+        &mut tests,
+        |_| Some(tests_source),
+        |_, _| true,
+    );
     tests
 }
 

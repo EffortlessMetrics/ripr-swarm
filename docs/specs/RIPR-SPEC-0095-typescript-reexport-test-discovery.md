@@ -141,8 +141,13 @@ not credited: the same test, but the barrel is export * from './other'
   `export type * as ns from`) and non-relative package specifiers
   (node_modules) are NOT followed. `export * as ns from` is followed only as
   a namespace (see above): it never forwards named exports.
-- Default imports and `import * as ns from './barrel'` namespace imports of
-  the barrel itself are NOT followed through re-export chains.
+- A call through a default import can reach the original default-exported
+  function when the barrel explicitly forwards its default binding. For example,
+  `export { default, default as pick } from './owner.js'` exposes the same
+  function through both imports. The default call carries
+  `re_export_chain_followed` when the bounded chain identifies the owner.
+- An `import * as ns from './barrel'` namespace import of the barrel itself
+  is not followed through re-export chains.
 - A test body that redeclares the imported local name (`const N = ...`) calls
   the shadow, not the owner, and is not credited.
 
@@ -166,6 +171,18 @@ carry:
 
 The `medium` confidence reflects that the chain is explicit in-source but
 involves indirection that ripr cannot verify at runtime.
+
+### Jest `testMatch` anchoring (#18845)
+
+A runner config can name test files the filename conventions do not (#17394).
+Jest tests `testMatch` globs against the absolute test path, so the reader
+admits a Jest entry only where it can match one: it starts with `<rootDir>/`,
+or an expansion of it, after a leading `./` and at most two `*/` segments,
+starts with `**/`. Each leading `*/` asks for one more directory above the
+file; two hold for any checkout below the filesystem root, and a longer run
+depends on where the checkout lives, so it is left unread. Any other relative expansion such as `src/**/tests.ts` selects no file
+and supplies no test relationship. Vitest `include` stays relative to the
+config directory.
 
 ## Required Evidence
 
@@ -205,8 +222,8 @@ involves indirection that ripr cannot verify at runtime.
 - Chains beyond `MAX_REEXPORT_HOPS`.
 - Following a module's own `import { x } from './a'; export { x }` re-binding
   (under-credited, fail-closed).
-- Default-import tracing through barrels, and `import * as ns` of a barrel
-  (`ns.units.f(...)`).
+- Inferring a default binding from a star export or computed import, and
+  following `import * as ns` of a barrel (`ns.units.f(...)`).
 - Package-graph resolution (no node_modules, no tsc, no package.json
   `exports`/`main` lookups).
 
@@ -299,7 +316,7 @@ involves indirection that ripr cannot verify at runtime.
 - `crates/ripr/src/analysis/language/typescript/tests.rs` — unit tests for
   `ReExportIndex::from_parts`, `ReExportIndex::resolve_to_owner`, and
   `find_related_tests` with re-export index.
-- `crates/ripr-contract/src/domain/evidence.rs` — `relation_reason_labels_are_stable_contract_terms`
+- `crates/ripr-contract/src/domain/evidence/tests.rs` — `relation_reason_labels_are_stable_contract_terms`
   includes `ReExportChainFollowed`.
 
 ## Implementation Mapping

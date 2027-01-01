@@ -1,0 +1,11 @@
+diff --git a/index.js b/index.js
+index 83d61b0..2ae74fa 100644
+--- a/index.js
++++ b/index.js
+@@ -3,5 +3,5 @@ const TABLE = new Uint8Array(4)
+ const callbacks = []
+ if (TABLE.length > 0) {
+-  TABLE[0] = 1
++  TABLE[0] = 2
+   callbacks.push(() => TABLE[0])
+ }

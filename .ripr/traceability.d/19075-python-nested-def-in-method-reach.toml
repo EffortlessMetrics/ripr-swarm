@@ -1,0 +1,6 @@
+# RIPR-SPEC-0238 rule 31: a def nested in a method is reached through the enclosing method (#19075).
+[[extend]]
+id = "RIPR-SPEC-0238"
+tests = [
+  "crates/ripr/src/analysis/language/python/owners_tests/tests.rs::nested_owner_in_a_method_reaches_through_the_enclosing_method_chain",
+]

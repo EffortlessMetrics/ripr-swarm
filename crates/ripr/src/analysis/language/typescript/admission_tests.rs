@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::typescript"))]
 //! Assertion admission for extracted TypeScript tests (#5524).
 
 use super::admission::{classify_for_test, enclosing_names_for_test};
@@ -336,6 +337,21 @@ fn assertion_admission_separates_no_assertion_from_unresolved_assertion_like_for
         (
             "AVA failWithoutAssertions is not an established absence",
             "import test from 'ava';\ntest('x', (t) => { checkout(1); });",
+            unresolved,
+        ),
+        (
+            "tap completion without an oracle is not an established absence",
+            "const { test } = require('tap'); test('x', t => { checkout(1); });",
+            unresolved,
+        ),
+        (
+            "tap member binding completion is not an established absence",
+            "const test = require('tap').test; test('x', t => { checkout(1); });",
+            unresolved,
+        ),
+        (
+            "tap plan and completion remain outside the no-assertion profile",
+            "import { test } from 'tap'; test('x', t => { checkout(1); t.end(); });",
             unresolved,
         ),
         (

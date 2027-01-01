@@ -1,0 +1,27 @@
+{
+  "id": "python_boundary_setup_side_unrelated_control",
+  "language": "python",
+  "tier": "pure",
+  "source_fixture": "fixtures/python_boundary_setup_side_unrelated_control",
+  "vector": "unrelated_setup_code_keeps_the_off_boundary_gap",
+  "assertions": [
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "weakly_exposed"
+    },
+    {
+      "type": "expected_finding_owner",
+      "owner": "python:src/retries.py::setup_hook"
+    }
+  ]
+}

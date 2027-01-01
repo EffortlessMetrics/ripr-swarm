@@ -1,0 +1,8 @@
+diff --git a/src/lib.py b/src/lib.py
+--- a/src/lib.py
++++ b/src/lib.py
+@@ -4,3 +4,3 @@
+ def tick(hours, n):
+-    LOG.append(n)
++    LOG.append(n + 1)
+     return hours + n

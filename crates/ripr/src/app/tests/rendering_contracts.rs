@@ -10,21 +10,37 @@ use crate::domain::Summary;
 use crate::output::render::render_check_with_config_and_progress;
 use std::sync::Mutex;
 
-/// #4945: rendering a full-repo audit-path format must report the same
-/// closed producer-stage shape the diff-scoped path reports, at repo scope,
-/// to whatever sink the caller supplies.
+/// #4945 / #21570: rendering a full-repo audit-path format must report the same
+/// in-app producer-stage shape the diff-scoped path reports, at repo scope,
+/// and hand terminal completion to the outer owner.
 #[test]
 fn repo_format_render_reports_stage_events_to_the_progress_sink() -> Result<(), String> {
-    struct Recorder(Mutex<Vec<AnalysisProgressEvent>>);
+    struct Recorder {
+        events: Mutex<Vec<AnalysisProgressEvent>>,
+        deferred_cli_handoff: Mutex<Option<(u64, AnalysisProgressScope)>>,
+    }
     impl AnalysisProgressSink for Recorder {
+        fn note_app_pipeline_finished_for_deferred_cli(
+            &self,
+            app_finished_ms: u64,
+            scope: AnalysisProgressScope,
+        ) {
+            if let Ok(mut slot) = self.deferred_cli_handoff.lock() {
+                *slot = Some((app_finished_ms, scope));
+            }
+        }
+
         fn emit(&self, event: AnalysisProgressEvent) {
-            if let Ok(mut events) = self.0.lock() {
+            if let Ok(mut events) = self.events.lock() {
                 events.push(event);
             }
         }
     }
     let output = check_output_with_temp_seam_workspace(vec![])?;
-    let recorder = Recorder(Mutex::new(Vec::new()));
+    let recorder = Recorder {
+        events: Mutex::new(Vec::new()),
+        deferred_cli_handoff: Mutex::new(None),
+    };
     let rendered = render_check_with_config_and_progress(
         &output,
         &OutputFormat::RepoSeamsJson,
@@ -32,7 +48,7 @@ fn repo_format_render_reports_stage_events_to_the_progress_sink() -> Result<(), 
         Some(&recorder),
     )?;
     let events = recorder
-        .0
+        .events
         .lock()
         .map(|events| events.clone())
         .unwrap_or_default();
@@ -43,10 +59,20 @@ fn repo_format_render_reports_stage_events_to_the_progress_sink() -> Result<(), 
             AnalysisProgressStage::LoadingInput,
             AnalysisProgressStage::Analyzing,
             AnalysisProgressStage::BuildingOutput,
-            AnalysisProgressStage::Completed,
         ],
-        "repo format must reuse the diff-scoped stage shape: {stages:?}"
+        "repo format must report in-app stages only: {stages:?}"
     );
+    assert!(
+        !stages.contains(&AnalysisProgressStage::Completed),
+        "completed is owned by the CLI after handoff: {stages:?}"
+    );
+    let handoff = recorder
+        .deferred_cli_handoff
+        .lock()
+        .ok()
+        .and_then(|slot| *slot)
+        .ok_or_else(|| "repo format render must hand terminal completion outward".to_string())?;
+    assert_eq!(handoff.1, AnalysisProgressScope::Repo);
     assert!(
         events
             .iter()
@@ -111,7 +137,20 @@ fn json_terse_round_trips_fixture_prose_and_beats_compact_in_size() -> Result<()
             .to_string()
     };
     let full_findings = full["findings"].as_array().cloned().unwrap_or_default();
-    let terse_findings = terse["findings"].as_array().cloned().unwrap_or_default();
+    // Hoisted related-test cores and indexed object rows merge back first
+    // (#13673); legend codes are expanded below.
+    let table = terse
+        .get("related_test_table")
+        .and_then(serde_json::Value::as_array)
+        .map_or(0, Vec::len);
+    assert!(
+        table >= 1,
+        "the fixture repeats test rows across findings, so a table is emitted: {terse_text}"
+    );
+    let terse_findings = crate::output::json::restore_terse_row_tables(&terse)?
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
     assert_eq!(full_findings.len(), terse_findings.len());
     assert!(
         full_findings.len() >= 3,
@@ -120,16 +159,25 @@ fn json_terse_round_trips_fixture_prose_and_beats_compact_in_size() -> Result<()
     );
     for (full_finding, terse_finding) in full_findings.iter().zip(terse_findings.iter()) {
         // Identity and verdict fields move verbatim.
-        for key in [
-            "id",
-            "classification",
-            "severity",
-            "confidence",
-            "probe",
-            "ripr",
-        ] {
+        for key in ["id", "classification", "severity", "confidence", "probe"] {
             assert_eq!(full_finding[key], terse_finding[key], "{key} moved");
         }
+        // `ripr` keeps every state and confidence; a coded stage summary
+        // expands back to the original (#13673).
+        let mut restored_ripr = terse_finding["ripr"].clone();
+        if let Some(stages) = restored_ripr.as_object_mut() {
+            for stage in stages.values_mut() {
+                if let Some(summary) = stage.get_mut("summary")
+                    && let Some(text) = summary.as_str()
+                {
+                    *summary = serde_json::Value::String(expand(text));
+                }
+            }
+        }
+        assert_eq!(
+            full_finding["ripr"], restored_ripr,
+            "ripr did not round-trip"
+        );
         // Coded prose surfaces round-trip through the legend, in order.
         for key in ["evidence_path", "evidence", "missing"] {
             let expanded: Vec<String> = terse_finding[key]
@@ -149,6 +197,41 @@ fn json_terse_round_trips_fixture_prose_and_beats_compact_in_size() -> Result<()
                 .collect();
             assert_eq!(expanded, original, "{key} did not round-trip");
         }
+        // Related-test oracle lines and `why` sentences expand back (#13673).
+        let mut restored_rows = terse_finding["related_tests"].clone();
+        if let Some(rows) = restored_rows.as_array_mut() {
+            for row in rows {
+                for key in ["oracle", "why"] {
+                    if let Some(text) = row.get(key).and_then(serde_json::Value::as_str) {
+                        let text = expand(text);
+                        row[key] = serde_json::Value::String(text);
+                    }
+                }
+            }
+        }
+        assert_eq!(
+            full_finding["related_tests"], restored_rows,
+            "related_tests did not round-trip"
+        );
+        assert_eq!(
+            full_finding["activation"], terse_finding["activation"],
+            "activation did not round-trip"
+        );
+        let mut restored_flow_sinks = terse_finding["flow_sinks"].clone();
+        if let Some(rows) = restored_flow_sinks.as_array_mut() {
+            for row in rows.iter_mut().filter_map(serde_json::Value::as_object_mut) {
+                if let Some(text) = row
+                    .get_mut("text")
+                    .and_then(|value| value.as_str().map(str::to_string))
+                {
+                    row["text"] = serde_json::Value::String(expand(&text));
+                }
+            }
+        }
+        assert_eq!(
+            full_finding["flow_sinks"], restored_flow_sinks,
+            "flow_sinks did not round-trip"
+        );
     }
     // Head identity fields are untouched.
     for key in [
@@ -197,7 +280,12 @@ fn json_terse_round_trips_fixture_prose_and_beats_compact_in_size() -> Result<()
     let declared = schema["properties"]
         .as_object()
         .ok_or("schema properties")?;
-    for key in ["rendering", "evidence_legend", "dropped_aliases"] {
+    for key in [
+        "rendering",
+        "evidence_legend",
+        "dropped_aliases",
+        "related_test_table",
+    ] {
         assert!(declared.contains_key(key), "schema must declare {key}");
         assert!(terse.get(key).is_some(), "terse document must carry {key}");
     }

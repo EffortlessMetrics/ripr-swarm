@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::facts"))]
 use super::super::{FunctionSourceRole, build_index};
 use super::*;
 use std::error::Error;
@@ -96,6 +97,48 @@ fn helper_called_twice_is_credited_once() -> Result<(), Box<dyn Error>> {
 }
 
 #[test]
+fn cfg_gated_statement_in_a_helper_does_not_hide_its_ungated_call() -> Result<(), Box<dyn Error>> {
+    // #17761: the unconditional first statement is credited; the gated
+    // statement's own call and assertion are not.
+    let index = index_for(&format!(
+        "{GATE}#[cfg(test)]\nmod tests {{\n    use super::*;\n\n    fn check(x: u32, want: bool) {{\n        assert_eq!(gate(x), want);\n        #[cfg(feature = \"x\")]\n        assert_eq!(gate(x + 1), want);\n    }}\n\n    #[test]\n    fn boundary() {{\n        check(10, false);\n    }}\n}}\n"
+    ))?;
+
+    let test = test_named(&index, "boundary")?;
+
+    assert!(calls(test).contains(&"gate"), "{:?}", calls(test));
+    assert_eq!(assertion_texts(test), vec!["assert_eq!(gate(x), want);"]);
+    assert!(
+        test.calls
+            .iter()
+            .filter(|call| call.name == "gate")
+            .all(|call| call.line == 10),
+        "only the ungated call is credited: {:?}",
+        test.calls
+    );
+    Ok(())
+}
+
+#[test]
+fn helper_whose_only_owner_call_is_cfg_gated_grants_nothing() -> Result<(), Box<dyn Error>> {
+    // #17761 negative control: the gated statement may not run, so it gains
+    // no more credit than it had before.
+    let index = index_for(&format!(
+        "{GATE}#[cfg(test)]\nmod tests {{\n    use super::*;\n\n    fn check(x: u32, want: bool) {{\n        #[cfg(feature = \"x\")]\n        assert_eq!(gate(x), want);\n    }}\n\n    #[test]\n    fn boundary() {{\n        check(10, false);\n    }}\n}}\n"
+    ))?;
+
+    let test = test_named(&index, "boundary")?;
+
+    assert!(!calls(test).contains(&"gate"), "{:?}", calls(test));
+    assert!(
+        assertion_texts(test).is_empty(),
+        "{:?}",
+        assertion_texts(test)
+    );
+    Ok(())
+}
+
+#[test]
 fn helpers_that_cannot_be_resolved_to_one_cfg_test_function_grant_nothing()
 -> Result<(), Box<dyn Error>> {
     for (shape, helpers, body) in [
@@ -142,6 +185,23 @@ fn helpers_that_cannot_be_resolved_to_one_cfg_test_function_grant_nothing()
         (
             "cfg attribute with spaces",
             "    #[ cfg(any()) ]\n    fn check(x: u32, want: bool) {\n        assert_eq!(gate(x), want);\n    }\n",
+            "        check(10, false);\n",
+        ),
+        (
+            // #17761: a gated statement does not excuse the helper's own gate.
+            "cfg-gated helper with a cfg-gated statement",
+            "    #[cfg(any())]\n    fn check(x: u32, want: bool) {\n        assert_eq!(gate(x), want);\n        #[cfg(any())]\n        assert_eq!(gate(x), want);\n    }\n",
+            "        check(10, false);\n",
+        ),
+        (
+            // #17761: a gated early exit decides whether the ungated assertion runs.
+            "cfg-gated early return before an ungated assertion",
+            "    fn check(x: u32, want: bool) {\n        #[cfg(any())]\n        return;\n        assert_eq!(gate(x), want);\n    }\n",
+            "        check(10, false);\n",
+        ),
+        (
+            "cfg-gated helper written as cfg_attr",
+            "    #[cfg_attr(any(), cfg(any()))]\n    fn check(x: u32, want: bool) {\n        assert_eq!(gate(x), want);\n        #[cfg(any())]\n        assert_eq!(gate(x), want);\n    }\n",
             "        check(10, false);\n",
         ),
         (
@@ -330,6 +390,289 @@ fn integration_target_assert_macro_helper_is_not_credited() -> Result<(), Box<dy
     let test = test_named(&index, "boundary")?;
     assert!(test.assertions.is_empty(), "{:?}", assertion_texts(test));
     assert!(!calls(test).contains(&"gate"), "{:?}", calls(test));
+    Ok(())
+}
+
+const REQ: &str = "pub struct Req { pub v: u32 }\nimpl Req {\n    pub fn matches(&self, x: u32) -> bool { x > self.v }\n}\npub fn gate(x: u32) -> bool { x > 10 }\n";
+
+/// A `tests/gate.rs` with one `Production` helper `check` and a test `boundary`
+/// that calls it.
+fn integration_with_helper(helper: &str, test: &str) -> Result<RustIndex, Box<dyn Error>> {
+    index_for_files(&[
+        ("src/lib.rs", REQ),
+        (
+            "tests/gate.rs",
+            &format!("{helper}\n#[test]\nfn boundary() {{\n{test}}}\n"),
+        ),
+    ])
+}
+
+#[test]
+fn integration_target_plain_assert_helper_lends_only_its_receiver_call_and_a_capped_assertion()
+-> Result<(), Box<dyn Error>> {
+    // #19010: `assert!(req.matches(v))` is not copied whole, but the
+    // receiver-method call on its line and the assertion, capped weak, are.
+    let index = integration_with_helper(
+        "fn check(req: &Req, v: u32) {\n    assert!(req.matches(gate(v)));\n    let other = gate(v);\n    let _ = other;\n}\n",
+        "    check(&Req { v: 1 }, 2);\n",
+    )?;
+    let test = test_named(&index, "boundary")?;
+    assert!(calls(test).contains(&"matches"), "{:?}", calls(test));
+    assert!(
+        !calls(test).contains(&"gate"),
+        "the helper's free calls stay refused: {:?}",
+        calls(test)
+    );
+    assert_eq!(
+        assertion_texts(test),
+        vec!["assert!(req.matches(gate(v)));"]
+    );
+    let lent = &test.assertions[0];
+    assert_eq!(lent.line, 2, "the helper's own line");
+    assert!(
+        !matches!(
+            lent.strength,
+            crate::domain::OracleStrength::Strong | crate::domain::OracleStrength::Medium
+        ),
+        "{lent:?}"
+    );
+    // The lent call keeps the helper's own line, outside the test's span.
+    let call = test
+        .calls
+        .iter()
+        .find(|call| call.name == "matches")
+        .ok_or("premise: the receiver call is lent")?;
+    assert_eq!(call.line, 2);
+    assert!(call.line < test.start_line);
+    Ok(())
+}
+
+#[test]
+fn integration_target_plain_assert_helper_caps_an_exact_looking_assertion()
+-> Result<(), Box<dyn Error>> {
+    use crate::domain::{OracleKind, OracleStrength};
+    let index = integration_with_helper(
+        "fn check(req: &Req, v: u32) {\n    assert!(req.matches(v) == true);\n}\n",
+        "    check(&Req { v: 1 }, 2);\n",
+    )?;
+    let test = test_named(&index, "boundary")?;
+    assert_eq!(
+        assertion_texts(test),
+        vec!["assert!(req.matches(v) == true);"]
+    );
+    let lent = &test.assertions[0];
+    assert!(
+        !matches!(
+            lent.kind,
+            OracleKind::ExactValue
+                | OracleKind::ExactErrorVariant
+                | OracleKind::WholeObjectEquality
+                | OracleKind::Snapshot
+        ) && !matches!(
+            lent.strength,
+            OracleStrength::Strong | OracleStrength::Medium
+        ),
+        "a lent plain assertion is never an exact or strong oracle: {lent:?}"
+    );
+    // Reference: the same text in a test body keeps whatever strength it has;
+    // the lent one is never above it.
+    let in_body = index_for_files(&[
+        ("src/lib.rs", REQ),
+        (
+            "tests/gate.rs",
+            "#[test]\nfn boundary() {\n    let req = Req { v: 1 };\n    assert!(req.matches(2) == true);\n}\n",
+        ),
+    ])?;
+    let written = &test_named(&in_body, "boundary")?.assertions[0];
+    let rank = |strength: &OracleStrength| match strength {
+        OracleStrength::Strong => 3,
+        OracleStrength::Medium => 2,
+        OracleStrength::Weak => 1,
+        _ => 0,
+    };
+    assert!(
+        rank(&lent.strength) <= rank(&written.strength),
+        "{lent:?} vs {written:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn integration_target_plain_assert_helper_refuses_every_non_receiver_shape()
+-> Result<(), Box<dyn Error>> {
+    for (shape, helper, test) in [
+        (
+            "free call in the assertion",
+            "fn check(v: u32) {\n    assert!(gate(v));\n}\n",
+            "    check(2);\n",
+        ),
+        (
+            "path call in the assertion",
+            "fn check(v: u32) {\n    assert!(Req::matches(&Req { v: 1 }, v));\n}\n",
+            "    check(2);\n",
+        ),
+        (
+            "call-result receiver",
+            "fn check(v: u32) {\n    assert!(make().matches(v));\n}\nfn make() -> Req {\n    Req { v: 1 }\n}\n",
+            "    check(2);\n",
+        ),
+        (
+            "field-path receiver",
+            "fn check(w: &W, v: u32) {\n    assert!(w.req.matches(v));\n}\nstruct W { req: Req }\n",
+            "    check(&W { req: Req { v: 1 } }, 2);\n",
+        ),
+        (
+            "receiver call outside any assertion",
+            "fn check(req: &Req, v: u32) {\n    let got = req.matches(v);\n    let _ = got;\n}\n",
+            "    check(&Req { v: 1 }, 2);\n",
+        ),
+        (
+            "call named only in a string",
+            "fn check(req: &Req, v: u32) {\n    assert!(v > req.v, \"req.matches(v) fails\");\n}\n",
+            "    check(&Req { v: 1 }, 2);\n",
+        ),
+        (
+            "cfg-gated assertion statement",
+            "fn check(req: &Req, v: u32) {\n    #[cfg(any())]\n    assert!(req.matches(v));\n}\n",
+            "    check(&Req { v: 1 }, 2);\n",
+        ),
+        (
+            "same-name call in the condition and in the message",
+            "fn check(req: &Req, other: &Req, v: u32) {\n    assert!(other.matches(v), \"{}\", req.matches(v));\n}\n",
+            "    check(&Req { v: 1 }, &Req { v: 1 }, 2);\n",
+        ),
+        (
+            "same-name message call on a later line of the assertion",
+            "fn check(req: &Req, other: &Req, v: u32) {\n    assert!(\n        other.matches(v),\n        \"{}\",\n        req.matches(v)\n    );\n}\n",
+            "    check(&Req { v: 1 }, &Req { v: 1 }, 2);\n",
+        ),
+        (
+            "call only in the assertion message",
+            "fn check(req: &Req, v: u32) {\n    assert!(v > 0, \"{}\", req.matches(v));\n}\n",
+            "    check(&Req { v: 1 }, 2);\n",
+        ),
+        (
+            "call only in an assert_ne message",
+            "fn check(req: &Req, v: u32) {\n    assert_ne!(v, 0, \"{}\", req.matches(v));\n}\n",
+            "    check(&Req { v: 1 }, 2);\n",
+        ),
+        (
+            "call in another statement on the assertion line",
+            "fn check(req: &Req, v: u32) {\n    assert!(v > 0); let _b = req.matches(v);\n}\n",
+            "    check(&Req { v: 1 }, 2);\n",
+        ),
+        (
+            "debug_assert helper",
+            "fn check(req: &Req, v: u32) {\n    debug_assert!(req.matches(v));\n}\n",
+            "    check(&Req { v: 1 }, 2);\n",
+        ),
+        (
+            "cfg-gated helper",
+            "#[cfg(any())]\nfn check(req: &Req, v: u32) {\n    assert!(req.matches(v));\n}\n",
+            "    check(&Req { v: 1 }, 2);\n",
+        ),
+        (
+            "async helper",
+            "async fn check(req: &Req, v: u32) {\n    assert!(req.matches(v));\n}\n",
+            "    let _ = check(&Req { v: 1 }, 2);\n",
+        ),
+        (
+            "closure in the helper",
+            "fn check(req: &Req, v: u32) {\n    let f = |x: u32| req.matches(x);\n    assert!(f(v));\n}\n",
+            "    check(&Req { v: 1 }, 2);\n",
+        ),
+        (
+            "path call to the helper",
+            "fn check(req: &Req, v: u32) {\n    assert!(req.matches(v));\n}\n",
+            "    other::check(&Req { v: 1 }, 2);\n",
+        ),
+        (
+            "helper name defined twice",
+            "fn check(req: &Req, v: u32) {\n    assert!(req.matches(v));\n}\nmod more {\n    pub fn check(_: u32) {}\n}\n",
+            "    check(&Req { v: 1 }, 2);\n",
+        ),
+        (
+            "helper name bound in the test",
+            "fn check(req: &Req, v: u32) {\n    assert!(req.matches(v));\n}\n",
+            "    let check = |_: &Req, _: u32| {};\n    check(&Req { v: 1 }, 2);\n",
+        ),
+        (
+            "use item in the test",
+            "fn check(req: &Req, v: u32) {\n    assert!(req.matches(v));\n}\n",
+            "    use std::cmp::max as _;\n    check(&Req { v: 1 }, 2);\n",
+        ),
+        (
+            "cfg attribute in the test",
+            "fn check(req: &Req, v: u32) {\n    assert!(req.matches(v));\n}\n",
+            "    #[cfg(any())]\n    check(&Req { v: 1 }, 2);\n",
+        ),
+    ] {
+        let index = integration_with_helper(helper, test)?;
+        let test = test_named(&index, "boundary")?;
+        assert!(
+            !calls(test).contains(&"matches"),
+            "{shape}: no receiver call is lent: {:?}",
+            calls(test)
+        );
+        assert!(
+            test.assertions.is_empty(),
+            "{shape}: no assertion is lent: {:?}",
+            assertion_texts(test)
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn integration_target_helper_in_another_file_lends_nothing() -> Result<(), Box<dyn Error>> {
+    let index = index_for_files(&[
+        ("src/lib.rs", REQ),
+        (
+            "tests/util/mod.rs",
+            "pub fn check(req: &Req, v: u32) {\n    assert!(req.matches(v));\n}\n",
+        ),
+        (
+            "tests/gate.rs",
+            "mod util;\nuse util::check;\n#[test]\nfn boundary() {\n    check(&Req { v: 1 }, 2);\n}\n",
+        ),
+    ])?;
+    let test = test_named(&index, "boundary")?;
+    assert!(!calls(test).contains(&"matches"), "{:?}", calls(test));
+    assert!(test.assertions.is_empty(), "{:?}", assertion_texts(test));
+    Ok(())
+}
+
+#[test]
+fn cfg_test_helper_with_a_plain_assert_keeps_lending_everything() -> Result<(), Box<dyn Error>> {
+    // The reach-only rule is the integration-target Production cell only: a
+    // `#[cfg(test)]` helper keeps lending all its calls and the assertion whole.
+    let index = index_for(&format!(
+        "{REQ}#[cfg(test)]\nmod tests {{\n    use super::*;\n\n    fn check(req: &Req, v: u32) {{\n        assert!(req.matches(gate(v)));\n    }}\n\n    #[test]\n    fn boundary() {{\n        check(&Req {{ v: 1 }}, 2);\n    }}\n}}\n"
+    ))?;
+    let test = test_named(&index, "boundary")?;
+    assert!(calls(test).contains(&"matches"), "{:?}", calls(test));
+    assert!(calls(test).contains(&"gate"), "{:?}", calls(test));
+    assert_eq!(
+        assertion_texts(test),
+        vec!["assert!(req.matches(gate(v)));"]
+    );
+    Ok(())
+}
+
+#[test]
+fn integration_target_assert_eq_helper_still_lends_every_call_uncapped()
+-> Result<(), Box<dyn Error>> {
+    let index = integration_with_helper(
+        "fn check(req: &Req, v: u32) {\n    assert_eq!(req.matches(gate(v)), true);\n}\n",
+        "    check(&Req { v: 1 }, 2);\n",
+    )?;
+    let test = test_named(&index, "boundary")?;
+    assert!(calls(test).contains(&"matches"), "{:?}", calls(test));
+    assert!(calls(test).contains(&"gate"), "{:?}", calls(test));
+    assert_eq!(
+        assertion_texts(test),
+        vec!["assert_eq!(req.matches(gate(v)), true);"]
+    );
     Ok(())
 }
 
@@ -988,6 +1331,12 @@ fn closure_callback_helpers_that_may_not_observe_the_closure_grant_nothing()
             "        run_test(true, || gate(11));\n",
         ),
         (
+            // #17761: the gated statement may be the one that runs the closure.
+            "callback invoked only under a cfg-gated statement",
+            "    fn run_test(want: bool, f: impl FnOnce() -> bool) {\n        #[cfg(any())]\n        let _ = f();\n        assert_eq!(want, true);\n    }\n",
+            "        run_test(true, || gate(11));\n",
+        ),
+        (
             "callback invoked only in a loop",
             "    fn run_test(want: bool, f: impl FnOnce() -> bool) {\n        for _ in 0..0 {\n            let _ = f();\n        }\n        assert_eq!(want, true);\n    }\n",
             "        run_test(true, || gate(11));\n",
@@ -1383,19 +1732,256 @@ fn plain_helper_that_never_invokes_a_closure_parameter_lends_nothing() -> Result
     Ok(())
 }
 
+/// A same-file `with_default` that eagerly invokes its closure parameter.
+const SAME_FILE_INVOKER: &str =
+    "    fn with_default(f: impl FnOnce() -> bool) -> bool {\n        f()\n    }\n";
+
+fn forwarded_limit(index: &RustIndex, name: &str) -> Result<Option<(String, String)>, String> {
+    let test = test_named(index, name)?;
+    Ok(index
+        .forwarded_callback_limit(&test.file, test.start_line, &test.name)
+        .map(|limit| (limit.helper.clone(), limit.callee.clone())))
+}
+
 #[test]
-fn plain_helper_that_only_forwards_a_closure_parameter_lends_nothing() -> Result<(), Box<dyn Error>>
-{
-    // Negative (#9997): forwarding is indistinguishable from never calling it
-    // until the receiving call is resolved, so no credit.
+fn plain_helper_forwarding_a_closure_to_a_same_file_invoker_lends_its_later_assertion()
+-> Result<(), Box<dyn Error>> {
+    // #9981 forwarding residual (this was the pinned negative of #9997): the
+    // receiving call resolves to a same-file function whose body eagerly
+    // invokes the forwarded closure, so the closure runs before the helper's
+    // assertion, exactly as in the direct-invocation rule. Like that rule, an
+    // assertion that does not read the closure's result is still credited
+    // (documented accepted limit above); value-level grip is judged later.
     let index = index_for(&callback_source(
-        "    fn with_default(f: impl FnOnce() -> bool) -> bool {\n        f()\n    }\n    fn run_test(want: bool, f: impl FnOnce() -> bool) {\n        let _ = with_default(f);\n        assert_eq!(want, true);\n    }\n",
+        &format!(
+            "{SAME_FILE_INVOKER}    fn run_test(want: bool, f: impl FnOnce() -> bool) {{\n        let _ = with_default(f);\n        assert_eq!(want, true);\n    }}\n"
+        ),
         "        run_test(true, || gate(11));\n",
     ))?;
 
     let test = test_named(&index, "boundary")?;
 
-    assert!(test.assertions.is_empty(), "{:?}", assertion_texts(test));
+    assert_eq!(assertion_texts(test), vec!["assert_eq!(want, true);"]);
+    assert!(calls(test).contains(&"gate"), "{:?}", calls(test));
+    assert!(calls(test).contains(&"with_default"), "{:?}", calls(test));
+    assert!(
+        !calls(test).contains(&"f"),
+        "the callback parameter names no function: {:?}",
+        calls(test)
+    );
+    assert_eq!(forwarded_limit(&index, "boundary")?, None);
+    Ok(())
+}
+
+#[test]
+fn plain_helper_forwarding_a_closure_under_a_cfg_gated_statement_lends_nothing()
+-> Result<(), Box<dyn Error>> {
+    // #17761: a gated statement is excused only on the plain route. Here the
+    // gated statement is the forward itself, so the closure may never run.
+    let index = index_for(&callback_source(
+        &format!(
+            "{SAME_FILE_INVOKER}    fn run_test(want: bool, f: impl FnOnce() -> bool) {{\n        #[cfg(any())]\n        let _ = with_default(f);\n        assert_eq!(want, true);\n    }}\n"
+        ),
+        "        run_test(true, || gate(11));\n",
+    ))?;
+
+    let test = test_named(&index, "boundary")?;
+
+    assert!(
+        assertion_texts(test).is_empty(),
+        "{:?}",
+        assertion_texts(test)
+    );
+    assert!(!calls(test).contains(&"with_default"), "{:?}", calls(test));
+    Ok(())
+}
+
+#[test]
+fn forwarded_closure_is_credited_beside_a_non_closure_parameter_forwarded_bare()
+-> Result<(), Box<dyn Error>> {
+    // The helper also hands `want` bare to another call; only the parameter at
+    // the test's call-making closure position is the forwarded closure.
+    let index = index_for(&callback_source(
+        "    fn make(want: bool) -> bool {\n        want\n    }\n    fn with_default(s: bool, f: impl FnOnce() -> bool) -> bool {\n        let got = f();\n        got == s\n    }\n    fn run_test(want: bool, f: impl FnOnce() -> bool) {\n        let s = make(want);\n        let _ = with_default(s, f);\n        assert_eq!(s, true);\n    }\n",
+        "        run_test(true, || gate(11));\n",
+    ))?;
+
+    let test = test_named(&index, "boundary")?;
+
+    assert_eq!(assertion_texts(test), vec!["assert_eq!(s, true);"]);
+    assert!(calls(test).contains(&"with_default"), "{:?}", calls(test));
+    assert_eq!(forwarded_limit(&index, "boundary")?, None);
+    Ok(())
+}
+
+#[test]
+fn forwarded_closure_credits_the_same_file_invokers_own_observing_assertion()
+-> Result<(), Box<dyn Error>> {
+    // One hop: the receiving function invokes the closure and asserts on its
+    // result; the forwarding helper itself has no assertion.
+    let index = index_for(&callback_source(
+        "    fn check(f: impl FnOnce() -> bool) {\n        let got = f();\n        assert_eq!(got, true);\n    }\n    fn run_test(f: impl FnOnce() -> bool) {\n        check(f);\n    }\n",
+        "        run_test(|| gate(11));\n",
+    ))?;
+
+    let test = test_named(&index, "boundary")?;
+
+    assert_eq!(assertion_texts(test), vec!["assert_eq!(got, true);"]);
+    assert!(calls(test).contains(&"check"), "{:?}", calls(test));
+    Ok(())
+}
+
+#[test]
+fn forwarded_closure_to_an_unresolved_callee_is_a_named_limit_not_credit()
+-> Result<(), Box<dyn Error>> {
+    // The tracing shape: `with_default` is not a function of this file, so
+    // whether it runs the closure is not established. No assertion is lent;
+    // the limit names the helper and the callee for the classifier.
+    for (shape, callee, helper) in [
+        (
+            "external free function",
+            "with_default",
+            "    fn run_test(want: bool, fun: impl FnOnce() -> bool) {\n        with_default(fun);\n        assert_eq!(want, true);\n    }\n",
+        ),
+        (
+            "external path",
+            "tracing::subscriber::with_default",
+            "    fn run_test(want: bool, fun: impl FnOnce() -> bool) {\n        tracing::subscriber::with_default(want, fun);\n        assert_eq!(want, true);\n    }\n",
+        ),
+        (
+            "receiver of a method chain",
+            "std::panic::catch_unwind",
+            "    fn run_test(want: bool, fun: impl FnOnce() -> bool + std::panic::UnwindSafe) {\n        let got = std::panic::catch_unwind(fun).unwrap();\n        assert_eq!(got, want);\n    }\n",
+        ),
+        (
+            "method call",
+            ".run",
+            "    fn run_test(want: bool, fun: impl FnOnce() -> bool) {\n        let pool = Pool::new();\n        pool.run(fun);\n        assert_eq!(want, true);\n    }\n",
+        ),
+        (
+            "same-file callee that mentions its parameter but never invokes it",
+            "with_default",
+            "    fn with_default(f: impl FnOnce() -> bool) -> bool {\n        drop(f);\n        true\n    }\n    fn run_test(want: bool, f: impl FnOnce() -> bool) {\n        let _ = with_default(f);\n        assert_eq!(want, true);\n    }\n",
+        ),
+        (
+            "tracing shape: a non-closure parameter is also forwarded bare",
+            "with_default",
+            "    fn run_test(span: u32, fun: impl FnOnce() -> bool) {\n        let (subscriber, handle) = mock().new_span(span).run_with_handle();\n        with_default(subscriber, fun);\n        assert_eq!(handle, 1);\n    }\n",
+        ),
+        (
+            "non-closure parameter forwarded bare to a builder first",
+            "with_default",
+            "    fn run_test(want: bool, fun: impl FnOnce() -> bool) {\n        let s = make(want);\n        with_default(s, fun);\n        assert_eq!(s, true);\n    }\n",
+        ),
+        (
+            "same-file callee that forwards again (one hop only)",
+            "with_default",
+            "    fn inner(f: impl FnOnce() -> bool) -> bool {\n        f()\n    }\n    fn with_default(f: impl FnOnce() -> bool) -> bool {\n        inner(f)\n    }\n    fn run_test(want: bool, f: impl FnOnce() -> bool) {\n        let _ = with_default(f);\n        assert_eq!(want, true);\n    }\n",
+        ),
+        (
+            "same-file callee that invokes it only conditionally",
+            "with_default",
+            "    fn with_default(f: impl FnOnce() -> bool) -> bool {\n        if false {\n            return f();\n        }\n        true\n    }\n    fn run_test(want: bool, f: impl FnOnce() -> bool) {\n        let _ = with_default(f);\n        assert_eq!(want, true);\n    }\n",
+        ),
+    ] {
+        let index = index_for(&callback_source(
+            helper,
+            "        run_test(true, || gate(11));\n",
+        ))?;
+        let test = test_named(&index, "boundary")?;
+        assert!(
+            test.assertions.is_empty(),
+            "{shape}: {:?}",
+            assertion_texts(test)
+        );
+        assert_eq!(
+            forwarded_limit(&index, "boundary")?,
+            Some(("run_test".to_string(), callee.to_string())),
+            "{shape}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn forwarded_closure_shapes_outside_the_grammar_grant_nothing_and_name_nothing()
+-> Result<(), Box<dyn Error>> {
+    // Fail-closed: none of these earns credit, and none records the limit,
+    // so the row keeps its earlier reading.
+    for (shape, helper, body) in [
+        (
+            "assertion only before the forwarding statement",
+            format!(
+                "{SAME_FILE_INVOKER}    fn run_test(want: bool, f: impl FnOnce() -> bool) {{\n        assert_eq!(want, true);\n        let _ = with_default(f);\n    }}\n"
+            ),
+            "        run_test(true, || gate(11));\n",
+        ),
+        (
+            "forwarded through a borrow",
+            "    fn run_test(want: bool, f: impl Fn() -> bool) {\n        with_default(&f);\n        assert_eq!(want, true);\n    }\n".to_string(),
+            "        run_test(true, || gate(11));\n",
+        ),
+        (
+            "forwarded under a branch",
+            format!(
+                "{SAME_FILE_INVOKER}    fn run_test(want: bool, f: impl FnOnce() -> bool) {{\n        if want {{\n            with_default(f);\n        }}\n        assert_eq!(want, true);\n    }}\n"
+            ),
+            "        run_test(true, || gate(11));\n",
+        ),
+        (
+            "forwarded parameter mentioned twice",
+            "    fn run_test(want: bool, f: impl Fn() -> bool + Copy) {\n        with_default(f);\n        with_default(f);\n        assert_eq!(want, true);\n    }\n".to_string(),
+            "        run_test(true, || gate(11));\n",
+        ),
+        (
+            "two forwarded parameters",
+            "    fn run_test(f: impl FnOnce() -> bool, g: impl FnOnce() -> bool) {\n        with_default(f);\n        with_default(g);\n        assert_eq!(1, 1);\n    }\n".to_string(),
+            "        run_test(|| gate(11), || gate(12));\n",
+        ),
+        (
+            "second call-making closure at a position the helper never runs",
+            "    fn run_test(f: impl FnOnce() -> bool, _g: impl FnOnce() -> bool) {\n        with_default(f);\n        assert_eq!(1, 1);\n    }\n".to_string(),
+            "        run_test(|| true.then(|| ()).is_some(), || gate(11));\n",
+        ),
+        (
+            "helper call reached only under a test branch",
+            format!(
+                "{SAME_FILE_INVOKER}    fn run_test(want: bool, f: impl FnOnce() -> bool) {{\n        let _ = with_default(f);\n        assert_eq!(want, true);\n    }}\n"
+            ),
+            "        if gate(0) == false {\n            run_test(true, || gate(11));\n        }\n",
+        ),
+        (
+            "same-file receiver whose parameter is named but never mentioned",
+            "    fn with_default(_f: impl FnOnce() -> bool) -> bool {\n        true\n    }\n    fn run_test(want: bool, f: impl FnOnce() -> bool) {\n        let _ = with_default(f);\n        assert_eq!(want, true);\n    }\n".to_string(),
+            "        run_test(true, || gate(11));\n",
+        ),
+        (
+            "same-file receiver with a wildcard parameter",
+            "    fn with_default(_: impl FnOnce() -> bool) -> bool {\n        true\n    }\n    fn run_test(want: bool, f: impl FnOnce() -> bool) {\n        let _ = with_default(f);\n        assert_eq!(want, true);\n    }\n".to_string(),
+            "        run_test(true, || gate(11));\n",
+        ),
+        (
+            "owner call hidden in a macro in a closure forwarded to an external sink",
+            "    fn invoke(g: impl FnOnce() -> bool) -> bool {\n        g()\n    }\n    fn run_test(f: impl FnOnce() -> bool, g: impl FnOnce() -> bool) {\n        with_default(f);\n        let _ = invoke(g);\n        assert_eq!(1, 1);\n    }\n".to_string(),
+            "        run_test(|| my_macro!(gate(11)), || true.then(|| ()).is_some());\n",
+        ),
+        (
+            "async forwarding helper",
+            format!(
+                "{SAME_FILE_INVOKER}    async fn run_test(want: bool, f: impl FnOnce() -> bool) {{\n        let _ = with_default(f);\n        assert_eq!(want, true);\n    }}\n"
+            ),
+            "        run_test(true, || gate(11));\n",
+        ),
+    ] {
+        let index = index_for(&callback_source(&helper, body))?;
+        let test = test_named(&index, "boundary")?;
+        assert!(
+            test.assertions.is_empty(),
+            "{shape}: {:?}",
+            assertion_texts(test)
+        );
+        assert_eq!(forwarded_limit(&index, "boundary")?, None, "{shape}");
+    }
     Ok(())
 }
 
@@ -1625,3 +2211,5 @@ fn function_item_passed_by_name_keeps_plain_helper_credit_as_a_disclosed_residua
 
 mod assertion_macros;
 mod cloned_callbacks;
+mod opaque_parameters;
+mod prefetch;

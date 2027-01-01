@@ -1,0 +1,10 @@
+diff --git a/lib/calc.js b/lib/calc.js
+index e104742..4056cf7 100644
+--- a/lib/calc.js
++++ b/lib/calc.js
+@@ -1,4 +1,4 @@
+ function port(env) {
+-  return parseInt(env.PORT, 10);
++  return env.PORT;
+ }
+ module.exports = { port };

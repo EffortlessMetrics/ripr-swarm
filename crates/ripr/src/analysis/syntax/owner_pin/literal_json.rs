@@ -67,23 +67,48 @@ pub(super) fn literal_json_tokens(tokens: &[ra_ap_syntax::SyntaxToken]) -> bool 
     false
 }
 
-/// `use` items in `file`, collected once. Escape-gating asks visibility per
-/// macro call; walking every descendant of a 20k-line test file for each call
-/// made dogfood `ripr check` hang through the 3600s PR-evidence ceiling.
+/// The `use` items in `file` that can make `json!` visible, collected once.
+/// Escape-gating asks visibility per macro call; walking every descendant of
+/// a 20k-line test file for each call made dogfood `ripr check` hang through
+/// the 3600s PR-evidence ceiling. Whether an item is a canonical import does
+/// not depend on the call, so it is decided here rather than once per
+/// (macro call, `use` item): that product was 5% of a `check` run's
+/// allocations on this repository (#13703).
 pub(super) fn literal_json_uses(file: &ast::SourceFile) -> Vec<ast::Use> {
     #[cfg(test)]
     USE_SCAN_COUNT.with(|count| count.set(count.get() + 1));
     file.syntax()
         .descendants()
         .filter_map(ast::Use::cast)
+        .filter(is_canonical_json_import)
         .collect()
+}
+
+/// An attribute-free `use` whose tree holds an unrenamed, ungrouped
+/// `<drop-in crate>::json` leaf.
+fn is_canonical_json_import(import: &ast::Use) -> bool {
+    #[cfg(test)]
+    CANONICAL_IMPORT_CHECKS.with(|count| count.set(count.get() + 1));
+    import.attrs().next().is_none()
+        && import.use_tree().is_some_and(|tree| {
+            tree.syntax()
+                .descendants()
+                .filter_map(ast::UseTree::cast)
+                .any(|item| {
+                    item.rename().is_none()
+                        && item.use_tree_list().is_none()
+                        && is_drop_in_assertion(&item, "json")
+                })
+        })
 }
 
 /// Only an unchanged canonical import in this call's lexical ancestry. Binding
 /// competitors and registry identity remain the classifier's shared authority.
+/// `uses` is any list of the file's `use` items; [`literal_json_uses`] hands
+/// back the canonical ones, so the scope walk runs only for those.
 pub(super) fn literal_json_import_visible_among(uses: &[ast::Use], call: &SyntaxNode) -> bool {
     uses.iter().any(|import| {
-        import.attrs().next().is_none()
+        is_canonical_json_import(import)
             && import
                 .syntax()
                 .ancestors()
@@ -94,16 +119,6 @@ pub(super) fn literal_json_import_visible_among(uses: &[ast::Use], call: &Syntax
                         || ast::SourceFile::can_cast(node.kind())
                 })
                 .is_some_and(|scope| call.ancestors().any(|node| node == scope))
-            && import.use_tree().is_some_and(|tree| {
-                tree.syntax()
-                    .descendants()
-                    .filter_map(ast::UseTree::cast)
-                    .any(|item| {
-                        item.rename().is_none()
-                            && item.use_tree_list().is_none()
-                            && is_drop_in_assertion(&item, "json")
-                    })
-            })
     })
 }
 
@@ -120,6 +135,12 @@ pub(super) fn literal_json_import_visible(call: &SyntaxNode) -> bool {
 #[cfg(test)]
 thread_local! {
     static USE_SCAN_COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static CANONICAL_IMPORT_CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+fn take_canonical_import_checks() -> usize {
+    CANONICAL_IMPORT_CHECKS.with(|count| count.replace(0))
 }
 
 #[cfg(test)]
@@ -128,7 +149,15 @@ pub(super) fn take_use_scan_count() -> usize {
 }
 
 pub(super) fn json_namespace_rebound(node: &SyntaxNode) -> bool {
-    let named = |name: ast::Name| name.text().trim_start_matches("r#") == "serde_json";
+    crate_namespace_rebound(node, "serde_json")
+}
+
+/// Whether `node` binds the name of the drop-in crate `krate` to something
+/// other than that extern crate: a rename or module of that name, or a use
+/// tree that binds it from another path. Either way a bare macro the file
+/// imports from `krate` may name another item (#10357).
+pub(super) fn crate_namespace_rebound(node: &SyntaxNode, krate: &str) -> bool {
+    let named = |name: ast::Name| name.text().trim_start_matches("r#") == krate;
     ast::Rename::cast(node.clone())
         .and_then(|rename| rename.name())
         .is_some_and(named)
@@ -138,60 +167,49 @@ pub(super) fn json_namespace_rebound(node: &SyntaxNode) -> bool {
         || ast::UseTree::cast(node.clone()).is_some_and(|tree| {
             tree.use_tree_list().is_none()
                 && tree.rename().is_none()
-                && tree
-                    .path()
-                    .and_then(|path| path.segments().last())
-                    .and_then(|segment| segment.name_ref())
-                    .is_some_and(|name| name.text().trim_start_matches("r#") == "serde_json")
+                && tree.path().is_some()
+                && use_tree_binds_crate(&tree, krate)
         })
 }
 
-#[cfg(test)]
-mod tests {
-    use super::super::owner_pin_assertions;
-    use super::{
-        literal_json_import_visible, literal_json_import_visible_among, take_use_scan_count,
-    };
-    use crate::analysis::syntax::parse_clean_source_file;
-    use ra_ap_syntax::AstNode;
-
-    #[test]
-    fn json_use_scan_runs_once_per_file_not_per_macro() {
-        let mut src = String::from("use serde_json::json;\n#[test]\nfn checks() {\n");
-        for i in 0..40 {
-            src.push_str(&format!(
-                "    let _p{i} = json!(null);\n    assert_eq!(1, 1);\n"
-            ));
-        }
-        src.push_str("}\n");
-        let _ = take_use_scan_count();
-        let assertions = owner_pin_assertions(&src, &["assert_eq", "json"]);
-        assert!(assertions.parsed, "synthetic json-macro file must parse");
-        assert_eq!(
-            take_use_scan_count(),
-            1,
-            "import visibility must scan the file's use items once, not once per macro"
-        );
+/// The name a leaf use tree binds is its last path segment, or for a
+/// grouped `self` (`use other::serde_json::{self};`) the segment the group
+/// hangs from (#10357). Either spelling of the crate name binds the root,
+/// except a path that is the bare crate name itself (`use serde_json;`,
+/// `use serde_json::{self, ..};`, `use ::serde_json::{self};`), which names
+/// the extern crate under its own name (#16350), and the crate's own
+/// same-named item (`use anyhow::anyhow;`), which is its macro, not a
+/// module. A `self` path segment is a keyword, not a name reference, so the
+/// path is read from its tokens.
+fn use_tree_binds_crate(tree: &ast::UseTree, krate: &str) -> bool {
+    let mut parts: Vec<String> = tree
+        .syntax()
+        .ancestors()
+        .filter_map(ast::UseTree::cast)
+        .filter_map(|tree| tree.path())
+        .map(|path| {
+            // Tokens, not text, so whitespace and comments drop out.
+            path.syntax()
+                .descendants_with_tokens()
+                .filter_map(|element| element.into_token())
+                .filter(|token| !token.kind().is_trivia())
+                .map(|token| token.text().to_string())
+                .collect()
+        })
+        .collect();
+    parts.reverse();
+    let mut path = parts.join("::");
+    if let Some(parent) = path.strip_suffix("::self") {
+        path = parent.to_string();
     }
-
-    #[test]
-    fn cached_uses_keep_per_call_scope() -> Result<(), String> {
-        let source = "mod other { use serde_json::json; }\nfn f() { json!(null); }\n";
-        let parse = parse_clean_source_file(source).ok_or_else(|| "parse".to_string())?;
-        let file = parse.tree();
-        let call = file
-            .syntax()
-            .descendants()
-            .find_map(ra_ap_syntax::ast::MacroCall::cast)
-            .ok_or_else(|| "json call".to_string())?;
-        assert_eq!(
-            literal_json_import_visible_among(&super::literal_json_uses(&file), call.syntax()),
-            literal_json_import_visible(call.syntax())
-        );
-        assert!(
-            !literal_json_import_visible(call.syntax()),
-            "a use in another module must not make json visible"
-        );
-        Ok(())
-    }
+    let path = path.replace("r#", "");
+    let bare = path.strip_prefix("::").unwrap_or(&path);
+    let own_macro = bare
+        .strip_prefix(krate)
+        .and_then(|rest| rest.strip_prefix("::"))
+        == Some(krate);
+    bare != krate && !own_macro && path.rsplit("::").next() == Some(krate)
 }
+
+#[cfg(test)]
+mod tests;

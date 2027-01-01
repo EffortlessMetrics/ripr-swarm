@@ -40,6 +40,21 @@ impl TypeScriptActionability {
         evidence
     }
 
+    /// A package under a test runner ripr does not recognise (#16962): no
+    /// related test was linked, and none was read either way.
+    pub(crate) fn for_unrecognized_runner(runner: &str) -> Self {
+        Self {
+            gap_state: EvidenceState::Unknown.as_str(),
+            category: "unrecognized_test_runner",
+            why_not_actionable: format!(
+                "the package's tests run under `{runner}`, which ripr does not recognise, so no related test or missing assertion is inferred"
+            ),
+            repair_route: "inspect the suite's test files by hand, or run it; ripr cannot select an assertion shape for this runner".to_string(),
+            missing_fields: vec!["related_test_or_observer"],
+            evidence_needed: "a recognised test runner's related test or observer of the changed behavior",
+        }
+    }
+
     fn for_static_limit(kind: StaticLimitKind, repair_route: &str) -> Self {
         Self {
             gap_state: EvidenceState::StaticLimitation.as_str(),
@@ -71,10 +86,9 @@ pub(crate) fn refresh_static_limit_actionability(finding: &mut Finding) {
     };
     let actionability = TypeScriptActionability::for_static_limit(
         kind,
-        finding
-            .recommended_next_step
-            .as_deref()
-            .unwrap_or_else(|| kind.next_step()),
+        finding.recommended_next_step.as_deref().unwrap_or_else(|| {
+            kind.next_step_for_language(Some(crate::domain::LanguageId::TypeScript))
+        }),
     );
     const FIELDS: [&str; 6] = [
         "gap_state:",
@@ -95,6 +109,7 @@ pub(crate) fn typescript_actionability_for(
     static_limit: Option<&TypeScriptStaticLimit>,
     has_owner_call_evidence: bool,
     missing_discriminators: &[MissingDiscriminatorFact],
+    unexercised_fallback: Option<&MissingDiscriminatorFact>,
     observed_evidence_label: &'static str,
     private_member_unknown: bool,
 ) -> TypeScriptActionability {
@@ -133,7 +148,7 @@ pub(crate) fn typescript_actionability_for(
             gap_state: EvidenceState::Unknown.as_str(),
             category: "missing_context",
             why_not_actionable:
-                "no trusted related Jest/Vitest test or observer is available for a bounded TypeScript repair route"
+                "no trusted related test or observer is available for a bounded TypeScript repair route"
                     .to_string(),
             repair_route:
                 "add trusted related-test matching for this owner shape before emitting a repair packet"
@@ -180,16 +195,21 @@ pub(crate) fn typescript_actionability_for(
         };
     }
 
-    if missing_discriminators.is_empty() {
+    if missing_discriminators.is_empty() || unexercised_fallback.is_some() {
         return TypeScriptActionability {
             gap_state: EvidenceState::Unknown.as_str(),
             category: "missing_target_shape",
-            why_not_actionable:
+            why_not_actionable: if unexercised_fallback.is_some() {
+                "The asserted inputs skip the fallback and the effect on other calls is unknown"
+                    .to_string()
+            } else {
                 "TypeScript preview found related test evidence but cannot name a safe target check or observer shape"
-                    .to_string(),
-            repair_route:
-                "add probe-specific discriminator extraction for this expression before repair packet projection"
-                    .to_string(),
+                    .to_string()
+            },
+            repair_route: unexercised_fallback.map_or_else(
+                || "add probe-specific discriminator extraction for this expression before repair packet projection".to_string(),
+                |input| format!("To exercise the changed fallback, {}.", input.value),
+            ),
             missing_fields: vec![
                 "repair_kind",
                 "target_test_shape",
@@ -283,125 +303,4 @@ pub(crate) fn typescript_raw_evidence_ref(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::domain::DiscriminatorShape;
-    use std::collections::HashSet;
-
-    fn sample_missing_discriminator() -> MissingDiscriminatorFact {
-        MissingDiscriminatorFact {
-            value: "amount == threshold".to_string(),
-            reason: "missing exact boundary".to_string(),
-            flow_sink: None,
-            shape: DiscriminatorShape::Boundary,
-            drafted_boundary: None,
-        }
-    }
-
-    #[test]
-    fn private_member_unknown_maps_to_non_actionable_unknown_state() {
-        let actionability = typescript_actionability_for(
-            &ExposureClass::StaticUnknown,
-            None,
-            false,
-            &[],
-            "related test",
-            true,
-        );
-        assert_eq!(actionability.category, "private_member_reach_unknown");
-        assert_eq!(
-            EvidenceState::parse(actionability.gap_state),
-            Some(EvidenceState::Unknown)
-        );
-        assert!(!EvidenceState::Unknown.is_actionable());
-    }
-
-    #[test]
-    fn private_member_unknown_wins_over_incomplete_packet_branch() {
-        let fact = sample_missing_discriminator();
-        let actionability = typescript_actionability_for(
-            &ExposureClass::StaticUnknown,
-            None,
-            true,
-            std::slice::from_ref(&fact),
-            "related test",
-            true,
-        );
-        assert_eq!(actionability.category, "private_member_reach_unknown");
-        assert_eq!(
-            EvidenceState::parse(actionability.gap_state),
-            Some(EvidenceState::Unknown)
-        );
-        assert!(!EvidenceState::Unknown.is_actionable());
-    }
-
-    #[test]
-    fn incomplete_repair_packet_when_discriminators_present() {
-        let fact = sample_missing_discriminator();
-        let actionability = typescript_actionability_for(
-            &ExposureClass::StaticUnknown,
-            None,
-            true,
-            std::slice::from_ref(&fact),
-            "related test",
-            false,
-        );
-        assert_eq!(actionability.category, "incomplete_repair_packet");
-        assert_eq!(
-            EvidenceState::parse(actionability.gap_state),
-            Some(EvidenceState::Unknown)
-        );
-        assert!(!EvidenceState::Unknown.is_actionable());
-        assert!(!actionability.missing_fields.is_empty());
-    }
-
-    #[test]
-    fn every_returnable_gap_state_is_an_evidence_state_word() {
-        let limit = TypeScriptStaticLimit {
-            kind: StaticLimitKind::DynamicDispatch,
-            evidence: Vec::new(),
-            missing: String::new(),
-            repair_route: "Repair route: resolve the dispatch.".to_string(),
-        };
-        let one_fact = sample_missing_discriminator();
-        let mut categories = HashSet::new();
-        for class in ExposureClass::ALL {
-            for static_limit in [None, Some(&limit)] {
-                for owner_call in [false, true] {
-                    for private_member in [false, true] {
-                        for missing_discriminators in [&[][..], std::slice::from_ref(&one_fact)] {
-                            let actionability = typescript_actionability_for(
-                                &class,
-                                static_limit,
-                                owner_call,
-                                missing_discriminators,
-                                "related test",
-                                private_member,
-                            );
-                            categories.insert(actionability.category);
-                            let gap_state = actionability.gap_state;
-                            assert!(
-                                EvidenceState::parse(gap_state).is_some(),
-                                "gap_state `{gap_state}` for {class:?} is outside EvidenceState",
-                            );
-                            assert!(
-                                !EvidenceState::is_actionable_word(gap_state),
-                                "gap_state `{gap_state}` for {class:?} must not be actionable",
-                            );
-                        }
-                    }
-                }
-            }
-        }
-        for required in [
-            "private_member_reach_unknown",
-            "missing_target_shape",
-            "incomplete_repair_packet",
-        ] {
-            assert!(
-                categories.contains(required),
-                "drift guard sweep must exercise `{required}`"
-            );
-        }
-    }
-}
+mod tests;

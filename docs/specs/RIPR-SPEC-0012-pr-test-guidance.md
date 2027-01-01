@@ -57,9 +57,15 @@ priorities, so when they already fill every review slot the rest of the scope
 is not evaluated: `analysis_scope.unevaluated_seams` and a warning give the
 skipped count, `classified_seams_considered` counts only the seams evaluated,
 and the brief-cap warning reads "at least N". When they do not
-fill the slots, the whole scope is evaluated. Past the first ten hidden matching
+fill the slots, the rest of the scope is evaluated next, on its own share of
+the budget (see "Cooperative analysis budget"). Past the first ten hidden matching
 seams, omission warnings are counted per reason instead of named.
 It writes review-ready JSON and Markdown without posting to GitHub.
+
+When a base/head diff includes Python, the Markdown header explains that line
+annotations cover Rust seams and gives a committed-diff `ripr check` command
+for advisory Python analysis. If the review considered no Rust production
+files, that explanation replaces the large-repo repair route in Markdown.
 
 Generated CI should publish that report through the least intrusive useful
 surfaces first: job summary and check annotations by default, optional inline PR
@@ -82,8 +88,16 @@ before classification and metadata operations. A deadline records
 `limited_timeout` in `language_facts`, before owner indexing. It never truncates
 the inputs or the guidance silently.
 
-`RIPR_REVIEW_GUIDANCE_MAX_INDEX_FILES` defaults to 1200, aligned with the
-current diff/repo family after #4972's measured self-repo growth beyond 800.
+When admission cannot inspect an unchanged directory, review guidance stops
+before owner attribution. The failed run receipt records
+`language_scope_unsupported` and names the missing evidence in its repair
+route. An unreadable scan root or directory covering a changed owner retains
+the discovery error.
+
+`RIPR_REVIEW_GUIDANCE_MAX_INDEX_FILES` defaults to 5000 (#12940). It was 1200
+while the guidance second stage evaluated every caller-file seam; with that
+stage bounded, ripr-swarm (2,646 indexed files) peaks at 0.99 to 1.87 GB for
+diffs of 3 to 238 files, and the default admits about twice that workspace.
 `RIPR_REVIEW_GUIDANCE_MAX_PAYLOAD_BYTES` defaults to 268435456 (256 MiB) and
 covers that source-byte total plus changed diff text. Exact equality is
 admitted. Both overrides must be positive integers for a real dispatch;
@@ -109,6 +123,20 @@ completes. Persisting partial classifications is deliberately not built: the
 analyzer does not expose the exact source set one classification read, so a
 stored entry could not be bound to its inputs, and a missed dependency would
 serve stale evidence (#11107; see also #11108).
+The standalone `run-receipt.json` carries `phase_timings`: one wall-time row per
+phase in transition order, each with `elapsed_ms`, `completed`, and the named steps
+that ran inside it. A phase or step still active at a terminal state is
+recorded with `completed: false` and its partial elapsed time, so a timeout
+shows where the budget went instead of only naming the last active phase.
+Step rows subdivide their phase row; consumers must not add both (#1604).
+Each `in_progress` checkpoint the producer writes also carries the phase and
+step still running as `completed: false` rows, with
+`phase_timings_measured_through_unix_ms` naming the instant they were measured
+through. If the producer is terminated before it closes that phase, the wrapper's
+timeout receipt keeps those rows and that instant; wall time after it is
+unattributed, not credited to any phase. Terminal receipts omit the instant.
+The guidance JSON omits this observed history and its instant from its embedded receipt so its
+bytes remain reproducible across equivalent runs.
 The xtask wrapper preserves the named category and incomplete/non-all-clear
 semantics, rather than turning refusal into clean guidance or a real gap. It
 matches the exact colon-terminated error tag line-wise (after removing an
@@ -127,12 +155,84 @@ completed guidance for a large downstream workspace.
 
 ### Cooperative analysis budget
 
-`--timeout-ms` defaults to 120000ms. The default diff route consumes one
+`--timeout-ms` defaults to 600000ms, matching `ripr check`'s analysis
+budget (#12940). The default diff route consumes one
 monotonic budget: Git diff discovery uses the remaining duration, and canonical
 inventory observes the existing analysis cancellation token at safe boundaries.
 Evidence context construction checks between helper-map stages and in its test
 loops. Cancellation after evidence construction must be rejected before the
 vector is classified; a partial vector is not a complete inventory.
+
+The second stage of the scope (seams outside changed lines and changed owner
+functions, matched through related tests or a changed file) runs on a
+sub-budget that ends 60 seconds, or a fifth of the time left when that is
+shorter, before the caller's deadline (#12940). Workers notice the expiry
+between seams, so the seams in flight finish first; the reserve covers them. When only that sub-budget runs
+out, the stage stops and the run still completes: the guidance lists only the
+seams on changed lines and in changed owner functions, ranked as usual. This
+is the first-stage selection, not a claim about the complete one: a
+changed-owner seam whose why-now reason is a related test can rank level with
+second-stage matches. First-stage candidates are therefore never evicted by
+second-stage seams while that stage runs. Second-stage picks made before the
+stop are dropped, because unevaluated seams could outrank them; when no
+first-stage seam matched, nothing is listed. The gate treats a nonzero or
+malformed `budget_stopped_seams` as a warning, so a stopped review never reads
+`pass`. `analysis_scope.budget_stopped_seams` counts the
+seams the stage did not evaluate, a `review_guidance_budget_partial` warning
+names the `ripr check` and narrower-diff routes, the Markdown scope line says
+the result is not an all-clear for the rest, and the run receipt stays
+`complete` with a `review_guidance_budget_partial` limitation and a non-claim.
+Baseline diff treats a nonzero `budget_stopped_seams` like
+`unevaluated_seams`: absence is not resolution. A caller abort or deadline
+during the stage still ends the attempt.
+
+The guidance lists at most ten seams. `analysis_scope.cap_omitted_seams`
+counts the ranked seams the cap dropped, and
+`cap_omitted_seams_may_include_changed_lines` says whether one of them may be
+a seam that would be placed on a changed line: its own line changed, or
+another line of its function did. `false` is a guarantee; `true` is
+conservative. The gate judges only the listed seams, so it treats a
+nonzero or malformed count as a warning, unless that statement is `false`, and
+`calibrated-gate` blocks on it (#21204). In the other modes the dropped seams
+are still unjudged: the warning is a disclosure, not a decision about them.
+
+The diff is the committed `--base`/`--head` range, but owners, tests and
+evidence are read from the files on disk. After diff discovery the command
+compares the tracked files under `--root` with the resolved `head_sha`
+(#19023). When they differ, because of an uncommitted tracked edit or a
+checkout of another commit, the run still produces guidance and the receipt
+stays on its ordinary status, but it carries a `worktree_differs_from_head`
+limitation whose repair route names the head commit and `ripr check`, a
+non-claim, and a `null` `reusable_cache_identity`; the guidance `warnings`
+and stderr say the same. When the comparison cannot be made the limitation is
+`worktree_head_unverified`, with the same `null` identity: an unanswered
+comparison is never read as a match. A receipt without the identity is not a
+completed producer receipt for readers that require one. The comparison is
+git's own: untracked files are not compared, and paths git was told to skip
+(`assume-unchanged`, `skip-worktree`) or normalizes (line endings) read as
+unchanged. Edits to files inside a submodule are also not compared: only the
+submodule commit the superproject records is, so a submodule with uncommitted
+edits at that commit reads as unchanged. The comparison waits no longer than
+what is left of the run's `--timeout-ms` budget; one that runs out of time is
+`worktree_head_unverified` (#19107). A `--head` that never resolved to a
+commit id has no commit to compare with, so it is `worktree_head_unverified`
+too, with a `null` identity. A receipt that ends as `failed` or
+`limited_timeout` before the comparison found a match also has a `null`
+identity; it adds no limitation of its own, and readers take it as
+`worktree_head_unverified` by the rule below. A CI checkout of a pull
+request's merge ref with `--head` naming the pull request's head commit is
+such a difference whenever the base has moved; the workflow that
+`ripr init --ci github` generates for a user's repository checks out the head
+commit.
+Readers of `base_sha` and `head_sha` carry the limitation through (#19107).
+The gate's `producer_subject` keeps the shas, which name the diff range, and
+adds `worktree_limitation` plus a decision warning, so the status is not
+`pass`. `pr-ledger record` adds the same warning to its record, from the gate
+decision or from the guidance document. The PR summary comment's last line
+says the evidence was read from a working tree that differs from the head
+commit (or was not confirmed to match it) instead of calling it evidence for
+that commit. A receipt with a `null` `reusable_cache_identity` and neither
+limitation reads as `worktree_head_unverified`.
 
 A propagated `DeadlineExceeded` finalizes the run receipt as `limited_timeout`
 with the active phase. An ordinary source error remains `failed`, even if a
@@ -222,6 +322,17 @@ Skip by default:
 - configured-off seams
 - `opaque` seams when no useful test guidance is available
 
+Selection never drops a changed gap silently. A seam on a changed line or in a
+changed owner whose class is `activation_unknown`, `propagation_unknown`,
+`observation_unknown`, `discrimination_unknown` or `opaque`, or whose evidence
+is a static limitation, is not offered as repair guidance; it is listed in
+`suppressed[]` with reason `static_limitation`. With `--check-output`, a
+non-`exposed` Rust finding of that run that no other row covers is listed there
+too. The job summary and PR comment count the changed-line rows and do not print
+a clean result while any exists, and the gate lists them as non-blocking
+suppressed decisions (#13892, #20315). `ripr gate check` runs without
+`--check-output`, so it lists the seam rows only.
+
 The highest-value comments are seams with a missing discriminator, changed
 expression, related test target, suggested assertion shape, or candidate values.
 
@@ -271,6 +382,16 @@ Consumers inherit this decision. Check annotations read only `comments[]`.
 advisory at the seam's own location, gives the reason that the seam is outside
 the pull request's changed lines, and names its owner and behavior without the
 "Changed" label. Seams placed by rules 1-3 stay block-eligible as before.
+
+A card placed by rule 2 or 3 sits on a changed line other than its gap, so its
+reviewer-facing text names the gap's own line and expression (#14303). Check
+annotations from `ripr reports ci-summary` and `ripr annotations` begin with
+"Gap at line N (expression) of this function: ". The inline comment body adds
+"Gap at line N of this function: expression. This comment sits on the nearest
+changed line." after its heading and keeps it in the visible lead of the
+compact body. The note is absent for rule 1 and whenever the gap line equals
+the placed line or is unknown (line 0).
+`review_comments/placement.rs::displaced_seam_location` owns that decision.
 
 ## JSON Shape
 
@@ -417,7 +538,9 @@ The JSON report uses schema version `0.1`:
 - `comments[].placement.mode` - `"exact_seam_line"`,
   `"owner_function_changed_line"`, or `"same_file_changed_line"` (a changed
   line inside the seam owner's span, attributed to a nested function; never
-  merely a changed line elsewhere in the same file).
+  merely a changed line elsewhere in the same file). A displaced card whose
+  changed line is a later line of its multi-line seam expression counts as a
+  changed-line card in the job summary and PR comment (#20315).
 - `comments[].source_location` - canonical source coordinate rendered next to
   the seam ID in Markdown. If source resolution is unavailable, the row must
   render `unknown:unknown` with `source_location_unresolved` and
@@ -433,8 +556,10 @@ The JSON report uses schema version `0.1`:
 - `summary_only[]` - same item shape without a `placement` object when the seam
   cannot be safely attached to a changed line. Summary-only rows still carry
   `source_location` for navigable Markdown and JSON parity.
-- `suppressed[]` - bounded records for recommendations hidden by caps or nearby
-  test changes.
+- `suppressed[]` - records for recommendations hidden by caps or nearby test
+  changes, and for changed findings withheld as `static_limitation`. Neither
+  the array nor the notice annotations for its changed-line rows have an item
+  cap; both grow with the diff.
 - `warnings[]` - selection warnings from the agent brief selection path.
 - `limits_note` - static-evidence boundary text for downstream summaries.
 
@@ -574,6 +699,9 @@ PR test guidance must not:
 
 ## Test Mapping
 
+- `crates/ripr/src/output/review_comments/tests.rs::unresolved_test_edits_do_not_claim_unchanged_or_hide_recommendations`
+- `crates/ripr/src/output/review_comments/tests.rs::comments_markdown_keeps_backtick_text_inside_code_spans`
+
 `review_test_changes::review_comments_discloses_removed_and_inline_test_edits`
 uses twelve real Git fixtures to pin separate/inline assertion deletion and
 replacement, shifted old coordinates, production-only controls, and unchanged
@@ -594,7 +722,7 @@ whole-test deletion with a surviving related test and shifted-coordinate control
 test-file and production-file deletions: uncertainty is explicit, the surviving
 recommendation and complete causal receipt remain, and the fourteen surviving-file
 controls above continue to require resolved attribution.
-`analysis/test_changes.rs::added_module_crate_test_is_a_test_edit` pins an added
+`crates/ripr/src/analysis/test_changes/tests.rs::added_module_crate_test_is_a_test_edit` pins an added
 module-level `#[crate::test]` wrapper-alias function as a test edit; the sibling
 controls refuse a missing alias, a `#[crate::tests]` lookalike, and a foreign
 import, while ordinary `#[test]` still credits without companions.
@@ -604,7 +732,13 @@ false credit from an unchanged crate-root test at the same line number.
 `dirty_worktree_valid_path_does_not_credit_when_head_path_missing` pin
 head-blob wrapper identity against a dirty worktree manifest.
 
-Initial implementation should add tests for:
+`a_card_placed_on_another_changed_line_names_the_gap_line` (CI summary
+annotations), `a_displaced_card_annotation_names_the_gap_line`
+(`ripr annotations`), `inline_comment_body_names_the_gap_line_when_placed_elsewhere`
+and `a_displaced_card_names_its_gap_line_in_the_visible_lead` pin the
+displaced-gap note.
+
+The original test plan covered the following cases.
 
 - changed-line placement and summary-only fallback, including an unchanged
   seam in a changed file that stays summary-only and non-blocking while a
@@ -620,7 +754,10 @@ Initial implementation should add tests for:
 
 ## Implementation Mapping
 
-The first implementation should map this spec to:
+- `crates/ripr/src/cli/commands/review_comments.rs` runs the command.
+- `crates/ripr/src/output/review_comments/mod.rs` owns the report.
+
+The original plan separated these responsibilities.
 
 - `crates/ripr/src/cli/commands/review_comments.rs` for the
   `review-comments` command;

@@ -275,6 +275,28 @@ fn an_input_at_the_changed_boundary_keeps_the_returned_comparison_exposed() -> R
 }
 
 #[test]
+fn a_moved_inclusive_threshold_pairs_at_its_separating_input() -> Result<(), String> {
+    // #19799: `x >= 100` becomes `x >= 101`; only 100 separates them. Exact
+    // pins on 99 and 101 hold on both lines, so neither finding is exposed,
+    // although 101 is the new comparison's own `==` boundary.
+    let either_side = "use thr::thr;\n\n#[test]\nfn either_side() {\n    assert_eq!(thr(99), false);\n    assert_eq!(thr(101), true);\n}\n";
+    let got = findings("    x >= 101", "    x >= 100", either_side)?;
+    for name in ["predicate", "return_value"] {
+        let finding = family(&got, name)?;
+        assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
+        assert_eq!(finding.ripr.infect.state, StageState::Weak, "{finding:?}");
+    }
+    // Control: the same test with the separating input asserted exactly.
+    let separating = "use thr::thr;\n\n#[test]\nfn at_old() {\n    assert_eq!(thr(100), false);\n    assert_eq!(thr(101), true);\n}\n";
+    let got = findings("    x >= 101", "    x >= 100", separating)?;
+    for name in ["predicate", "return_value"] {
+        let finding = family(&got, name)?;
+        assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    }
+    Ok(())
+}
+
+#[test]
 fn a_returned_compound_predicate_keeps_the_return_value_reading() -> Result<(), String> {
     // Control: only a bare comparison is read at its boundary; a compound
     // expression keeps the reading it had.
@@ -1684,5 +1706,459 @@ fn computed_local_boundary_and_unseen_input_delegate_unknown() -> Result<(), Str
         StageState::Unknown,
         "{returned:?}"
     );
+    Ok(())
+}
+
+#[test]
+fn compound_return_masks_are_not_exposed() -> Result<(), String> {
+    let cases = [
+        (
+            "label: &str, on: bool",
+            "label == \"alpha\" && on",
+            "label == \"beta\" && on",
+            "assert_eq!(thr(\"alpha\", false), false);\nassert_eq!(thr(\"beta\", false), false);",
+        ),
+        (
+            "label: &str, on: bool",
+            "on && label == \"alpha\"",
+            "on && label == \"beta\"",
+            "assert_eq!(thr(\"alpha\", false), false);\nassert_eq!(thr(\"beta\", false), false);",
+        ),
+        (
+            "label: &str, on: bool",
+            "label == \"alpha\" || on",
+            "label == \"beta\" || on",
+            "assert_eq!(thr(\"alpha\", true), true);\nassert_eq!(thr(\"beta\", true), true);",
+        ),
+        (
+            "label: &str, on: bool",
+            "on || label == \"alpha\"",
+            "on || label == \"beta\"",
+            "assert_eq!(thr(\"alpha\", true), true);\nassert_eq!(thr(\"beta\", true), true);",
+        ),
+        (
+            "x: i32, on: bool",
+            "x > 5 && on",
+            "x >= 5 && on",
+            "assert_eq!(thr(5, false), false);",
+        ),
+        (
+            "x: i32, on: bool",
+            "on && x > 5",
+            "on && x >= 5",
+            "assert_eq!(thr(5, false), false);",
+        ),
+        (
+            "x: i32, on: bool",
+            "x > 5 || on",
+            "x >= 5 || on",
+            "assert_eq!(thr(5, true), true);",
+        ),
+        (
+            "x: i32, on: bool",
+            "on || x > 5",
+            "on || x >= 5",
+            "assert_eq!(thr(5, true), true);",
+        ),
+    ];
+    for (parameters, old, new, body) in cases {
+        let test = format!("use thr::thr;\n#[test]\nfn t() {{\n{body}\n}}\n");
+        let findings = findings_with_parameter(
+            parameters,
+            "",
+            "",
+            &format!("    {new}"),
+            &format!("    {old}"),
+            &test,
+        )?;
+        let predicate = family(&findings, "predicate")?;
+        let returned = family(&findings, "return_value")?;
+        assert_ne!(
+            predicate.class,
+            ExposureClass::Exposed,
+            "{new}: {predicate:?}"
+        );
+        assert_ne!(
+            returned.class,
+            ExposureClass::Exposed,
+            "{new}: {returned:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn compound_return_unmasked_boundary_keeps_the_baseline_reading() -> Result<(), String> {
+    let cases = [
+        (
+            "x > 5 && on",
+            "x >= 5 && on",
+            "assert_eq!(thr(5, true), true);",
+            ExposureClass::Exposed,
+        ),
+        (
+            "x > 5 || on",
+            "x >= 5 || on",
+            "assert_eq!(thr(5, false), true);",
+            ExposureClass::WeaklyExposed,
+        ),
+        (
+            "x > 5 && on",
+            "x >= 5 && on",
+            "assert_eq!(thr(5, false), false);\nassert_eq!(thr(5, true), true);",
+            ExposureClass::Exposed,
+        ),
+    ];
+    for (old, new, body, expected) in cases {
+        let test = format!("use thr::thr;\n#[test]\nfn t() {{\n{body}\n}}\n");
+        let findings = findings_with_parameter(
+            "x: i32, on: bool",
+            "",
+            "",
+            &format!("    {new}"),
+            &format!("    {old}"),
+            &test,
+        )?;
+        let predicate = family(&findings, "predicate")?;
+        let returned = family(&findings, "return_value")?;
+        assert_eq!(
+            predicate.class,
+            ExposureClass::PropagationUnknown,
+            "{new}: {predicate:?}"
+        );
+        assert_eq!(returned.class, expected, "{new}: {returned:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn compound_string_return_pairs_the_reachable_qualified_call() -> Result<(), String> {
+    let findings = findings_with_parameter(
+        "label: &str, on: bool",
+        "",
+        "",
+        r#"    label == "beta" && on"#,
+        r#"    label == "alpha" && on"#,
+        r#"#[test]
+fn t() {
+    assert_eq!(thr::thr("beta", false), false);
+    assert_eq!(thr::thr("beta", true), true);
+}
+"#,
+    )?;
+    let returned = family(&findings, "return_value")?;
+    assert_eq!(returned.class, ExposureClass::Exposed, "{returned:?}");
+    Ok(())
+}
+
+#[test]
+fn bare_boolean_pin_pairs_only_the_reachable_comparison() -> Result<(), String> {
+    for (assertion, expected) in [
+        ("assert!(thr(5, true));", ExposureClass::Exposed),
+        (
+            "let v = thr(5, true);\nassert_eq!(v, true);",
+            ExposureClass::Exposed,
+        ),
+        (
+            "assert!(!thr(5, false));",
+            ExposureClass::PropagationUnknown,
+        ),
+    ] {
+        let test = format!("use thr::thr;\n#[test]\nfn t() {{\n{assertion}\n}}\n");
+        let findings = findings_with_parameter(
+            "x: i32, on: bool",
+            "",
+            "",
+            "    x >= 5 && on",
+            "    x > 5 && on",
+            &test,
+        )?;
+        let returned = family(&findings, "return_value")?;
+        assert_eq!(returned.class, expected, "{returned:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn masked_boundary_is_not_rescued_by_an_unmasked_non_boundary_call() -> Result<(), String> {
+    let test = "use thr::thr;\n#[test]\nfn t() {\nassert_eq!(thr(5, false), false);\nassert_eq!(thr(9, true), true);\n}\n";
+    let findings = findings_with_parameter(
+        "x: i32, on: bool",
+        "",
+        "",
+        "    x >= 5 && on",
+        "    x > 5 && on",
+        test,
+    )?;
+    let predicate = family(&findings, "predicate")?;
+    let returned = family(&findings, "return_value")?;
+    assert_ne!(predicate.class, ExposureClass::Exposed, "{predicate:?}");
+    assert_ne!(returned.class, ExposureClass::Exposed, "{returned:?}");
+    Ok(())
+}
+
+#[test]
+fn compound_return_with_unknown_gate_does_not_claim_propagation() -> Result<(), String> {
+    let test = "use thr::thr;\n#[test]\nfn t() {\nlet on = std::hint::black_box(false);\nassert_eq!(thr(5, on), false);\n}\n";
+    let findings = findings_with_parameter(
+        "x: i32, on: bool",
+        "",
+        "",
+        "    x >= 5 && on",
+        "    x > 5 && on",
+        test,
+    )?;
+    let predicate = family(&findings, "predicate")?;
+    let returned = family(&findings, "return_value")?;
+    assert_ne!(predicate.class, ExposureClass::Exposed, "{predicate:?}");
+    assert_ne!(returned.class, ExposureClass::Exposed, "{returned:?}");
+    assert_ne!(
+        returned.ripr.propagate.state,
+        StageState::Yes,
+        "{returned:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn unobserved_discriminating_call_does_not_borrow_another_calls_oracle() -> Result<(), String> {
+    let test = "use thr::thr;\n#[test]\nfn t() {\nlet _ = thr(5, true);\nassert_eq!(thr(9, true), true);\n}\n";
+    let findings = findings_with_parameter(
+        "x: i32, on: bool",
+        "",
+        "",
+        "    x >= 5 && on",
+        "    x > 5 && on",
+        test,
+    )?;
+    let predicate = family(&findings, "predicate")?;
+    let returned = family(&findings, "return_value")?;
+    assert_ne!(predicate.class, ExposureClass::Exposed, "{predicate:?}");
+    assert_ne!(returned.class, ExposureClass::Exposed, "{returned:?}");
+    Ok(())
+}
+
+#[test]
+fn a_far_pin_in_one_test_and_a_bare_boundary_call_in_another_do_not_expose_the_return()
+-> Result<(), String> {
+    // #16114: `boundary` feeds 10 and 9 with no oracle; `far` pins the whole
+    // return at 100. `>=` -> `>` passes both, so no test discriminates.
+    let findings = findings(
+        "    x >= 10",
+        "    x > 10",
+        "use thr::thr;\n\n#[test]\nfn boundary() {\n    let _ = thr(10);\n    let _ = thr(9);\n}\n\n#[test]\nfn far() {\n    assert_eq!(thr(100), true);\n}\n",
+    )?;
+    for name in ["predicate", "return_value"] {
+        let finding = family(&findings, name)?;
+        assert_eq!(
+            finding.class,
+            ExposureClass::WeaklyExposed,
+            "{name}: {finding:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_boundary_input_and_a_whole_return_pin_in_one_test_keep_the_return_exposed()
+-> Result<(), String> {
+    // #16114 control: the same test asserts both sides of the edge.
+    let findings = findings(
+        "    x >= 10",
+        "    x > 10",
+        "use thr::thr;\n\n#[test]\nfn edge() {\n    assert_eq!(thr(10), true);\n    assert_eq!(thr(9), false);\n}\n",
+    )?;
+    let return_value = family(&findings, "return_value")?;
+    assert_eq!(
+        return_value.class,
+        ExposureClass::Exposed,
+        "{return_value:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_bare_boundary_assert_in_one_test_and_a_far_pin_in_another_do_not_expose_the_return()
+-> Result<(), String> {
+    // The pairing needs the boundary input under an oracle in one test.
+    let findings = findings(
+        "    x >= 10",
+        "    x > 10",
+        "use thr::thr;\n\n#[test]\nfn edge() {\n    let _ = thr(10);\n    assert_eq!(thr(100), true);\n}\n",
+    )?;
+    let return_value = family(&findings, "return_value")?;
+    assert_ne!(
+        return_value.class,
+        ExposureClass::Exposed,
+        "{return_value:?}"
+    );
+    Ok(())
+}
+
+/// Findings of `x > 100` changed to `x >= 100` beside a far pin and `other`,
+/// a second test function (with any items of its own) in the same file.
+fn beside_a_far_pin(other: &str) -> Result<Vec<Finding>, String> {
+    findings(
+        "    x >= 100",
+        "    x > 100",
+        &format!(
+            "use thr::thr;\n\n#[test]\nfn far() {{\n    assert_eq!(thr(500), true);\n}}\n\n{other}\n"
+        ),
+    )
+}
+
+fn assert_both_read(findings: &[Finding], exposed: bool, shape: &str) -> Result<(), String> {
+    for name in ["predicate", "return_value"] {
+        let finding = family(findings, name)?;
+        let expected = if exposed {
+            ExposureClass::Exposed
+        } else {
+            ExposureClass::WeaklyExposed
+        };
+        assert_eq!(
+            finding.class, expected,
+            "{name} beside {shape}: {finding:?}"
+        );
+        let summary = &finding.ripr.reveal.discriminate.summary;
+        if exposed {
+            assert!(
+                summary.contains("panics on the wrong result of"),
+                "{name} beside {shape} names another check: {summary}"
+            );
+        } else {
+            assert!(
+                !summary.contains("panics on the wrong result of"),
+                "{name} beside {shape}: {summary}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_test_that_panics_on_the_wrong_boundary_result_checks_the_returned_comparison()
+-> Result<(), String> {
+    // #20216: each test passes on `x >= 100` and panics on `x > 100`.
+    for body in [
+        "if !thr(100) { panic!(\"old\"); }",
+        "if !thr(100) { panic!(\"old\") }",
+        "if !(thr(100)) { panic!(\"old\"); }",
+        "if thr(100) == false { panic!(\"old\"); }",
+        "if thr(100) != true { panic!(\"old\"); }",
+        "if !thr(100) { unreachable!(); }",
+        "if !thr(100) { panic!(\"thr(100) was {}\", thr(100)); }",
+        "assert_eq!(1 + 1, 2);\n    if !thr(100) { panic!(\"old\"); }",
+        "// use exit as quit;\n    if !thr(100) { panic!(\"no exit()\"); }",
+    ] {
+        let findings = beside_a_far_pin(&format!("#[test]\nfn edge() {{\n    {body}\n}}"))?;
+        assert_both_read(&findings, true, body)?;
+    }
+    // Items that hold no exit, one of them a string that spells a rename.
+    for items in [
+        "const NOTE: &str = \"use std::process::exit as quit;\";\nfn quit() { let _ = NOTE; }",
+        "fn ready() {}\nconst QUIT: fn() = ready;\nfn quit() { QUIT() }",
+    ] {
+        let findings = beside_a_far_pin(&format!(
+            "{items}\n\n#[test]\nfn edge() {{\n    quit();\n    if !thr(100) {{ panic!(\"old\"); }}\n}}"
+        ))?;
+        assert_both_read(&findings, true, items)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn a_panic_the_moved_boundary_does_not_reach_is_no_check() -> Result<(), String> {
+    // #20216 controls: every one of these tests passes on both versions.
+    for body in [
+        "assert_eq!(2 + 2, 4);",
+        "let got = thr(100);\n    let _ = got;",
+        "if !thr(101) { panic!(\"far\"); }",
+        "if thr(99) { panic!(\"far\"); }",
+        "if !thr(100) { }",
+        "if !thr(100) { let _ = \"panic!()\"; }",
+        "if thr(100) || !thr(100) { return; }\n    if !thr(100) { panic!(\"unreached\"); }",
+        "let check = || if !thr(100) { panic!(\"unrun\"); };\n    let _ = check;",
+        "let _ = std::panic::catch_unwind(|| { if !thr(100) { panic!(\"caught\"); } });",
+        "if !thr(100) { panic!(\"{:?}\", std::process::exit(0)); }",
+        "if thr(500) { std::process::exit(0); }\n    if !thr(100) { panic!(\"unreached\"); }",
+    ] {
+        let findings = beside_a_far_pin(&format!("#[test]\nfn edge() {{\n    {body}\n}}"))?;
+        assert_both_read(&findings, false, body)?;
+    }
+    for test in [
+        "#[test]\n#[ignore]\nfn edge() {\n    if !thr(100) { panic!(\"old\"); }\n}",
+        "macro_rules! panic { ($($t:tt)*) => { () } }\n\n#[test]\nfn edge() {\n    if !thr(100) { panic!(\"shadowed\"); }\n}",
+        "fn quit(n: i32) { if n > 0 { std::process::exit(0) } }\nfn leave() { quit(1) }\n\n#[test]\nfn edge() {\n    leave();\n    if !thr(100) { panic!(\"unreached\"); }\n}",
+        "struct Quit;\nimpl std::fmt::Debug for Quit {\n    fn fmt(&self, _: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { std::process::exit(0) }\n}\n\n#[test]\nfn edge() {\n    if !thr(100) { panic!(\"{:?}\", Quit); }\n}",
+        "struct Quit;\nimpl Quit { fn now(&self, n: i32) { if n > 0 { std::process::exit(0) } } }\n\n#[test]\nfn edge() {\n    Quit.now(1);\n    if !thr(100) { panic!(\"unreached\"); }\n}",
+        "macro_rules! quit { () => { std::process::exit(0) } }\n\n#[test]\nfn edge() {\n    if thr(500) { quit!(); }\n    if !thr(100) { panic!(\"unreached\"); }\n}",
+        "struct Quit;\nimpl std::fmt::Debug for Quit {\n    fn fmt(&self, _: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { std::process::exit(0) }\n}\n\n#[test]\nfn edge() {\n    let value = Quit;\n    if !thr(100) { panic!(\"{value:?}\"); }\n}",
+        "use std::process::exit as\n    quit;\n\n#[test]\nfn edge() {\n    if thr(500) { quit(0); }\n    if !thr(100) { panic!(\"unreached\"); }\n}",
+        "use std::process::exit/**/as/**/quit;\n\n#[test]\nfn edge() {\n    if thr(500) { quit(0); }\n    if !thr(100) { panic!(\"unreached\"); }\n}",
+        "const QUIT: fn(i32) -> ! = std::process::exit;\n\n#[test]\nfn edge() {\n    if thr(500) { QUIT(0); }\n    if !thr(100) { panic!(\"unreached\"); }\n}",
+        "fn leave() { std::process::exit(0) }\nstatic STEPS: [fn(); 1] = [leave];\n\n#[test]\nfn edge() {\n    STEPS[0]();\n    if !thr(100) { panic!(\"unreached\"); }\n}",
+        "macro_rules! helper { () => { fn leave() { std::process::exit(0) } } }\nhelper!();\n\n#[test]\nfn edge() {\n    leave();\n    if !thr(100) { panic!(\"unreached\"); }\n}",
+    ] {
+        assert_both_read(&beside_a_far_pin(test)?, false, test)?;
+    }
+    // The process may also end in a helper the test's own file does not hold.
+    // The split re-export stands alone: no other rename is in its file.
+    for (import, exit, reexport) in [
+        (
+            "use std::process::exit as quit;",
+            "quit(0)",
+            "pub use inner::go as leave;",
+        ),
+        (
+            "",
+            "std::process::exit(0)",
+            "pub use inner::go as\n    leave;",
+        ),
+    ] {
+        let helper = format!(
+            "mod inner {{\n    {import}\n    fn maybe(n: i32) {{ if n > 0 {{ {exit} }} }}\n    pub fn go() {{ maybe(1) }}\n}}\n{reexport}\n"
+        );
+        let elsewhere = findings_with_files(
+            "x: i32",
+            "",
+            "",
+            "    x >= 100",
+            "    x > 100",
+            "mod common;\nuse thr::thr;\n\n#[test]\nfn far() {\n    assert_eq!(thr(500), true);\n}\n\n#[test]\nfn edge() {\n    common::leave();\n    if !thr(100) { panic!(\"unreached\"); }\n}\n",
+            &[("tests/common/mod.rs", &helper)],
+        )?;
+        assert_both_read(&elsewhere, false, reexport)?;
+    }
+    // A local function of the owner's name settles no boundary input at all.
+    let shadowed = beside_a_far_pin(
+        "#[test]\nfn edge() {\n    fn thr(_: i32) -> bool { true }\n    if !thr(100) { panic!(\"local\"); }\n}",
+    )?;
+    for name in ["predicate", "return_value"] {
+        let finding = family(&shadowed, name)?;
+        assert_ne!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_panic_guard_is_no_check_where_the_comparison_does_not_decide_the_return() -> Result<(), String>
+{
+    // An earlier exit answers `thr(100)`, or ends the process, in both
+    // versions, so the panic cannot tell them apart.
+    for earlier in [
+        "    if x == 100 { return true; }\n",
+        "    if x == 100 { std::process::exit(0); }\n",
+    ] {
+        let findings = findings_after(
+            earlier,
+            "    x >= 100",
+            "    x > 100",
+            "use thr::thr;\n\n#[test]\nfn far() {\n    assert_eq!(thr(500), true);\n}\n\n#[test]\nfn edge() {\n    if !thr(100) { panic!(\"old\"); }\n}\n",
+        )?;
+        for name in ["predicate", "return_value"] {
+            let finding = family(&findings, name)?;
+            assert_ne!(finding.class, ExposureClass::Exposed, "{finding:?}");
+        }
+    }
     Ok(())
 }

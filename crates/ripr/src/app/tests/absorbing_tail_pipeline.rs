@@ -5,17 +5,13 @@ use super::OutputFormat;
 use crate::app::{CheckInput, Mode, check_workspace};
 use crate::domain::{ExposureClass, FlowSinkKind};
 use std::path::PathBuf;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 const DIFF: &str = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,4 +1,4 @@\n pub fn f(n: u32) -> u32 {\n-    let r: u32 = if n == 5 { 1 } else { 0 };\n+    let r: u32 = if n == 6 { 1 } else { 0 };\n     r.min(0)\n }\n";
 const PARKED_DIFF: &str = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,5 +1,5 @@\n pub fn f(n: u32) -> u32 {\n     let cap = n / 6;\n-    let r: u32 = if n == 5 { 1 } else { 0 };\n+    let r: u32 = if n == 6 { 1 } else { 0 };\n     r.min(cap)\n }\n";
 const TEST: &str = "use demo::*;\n#[test]\nfn pins_f() {\n    assert_eq!(f(5), 0);\n}\n";
 
 fn temp_root(name: &str) -> Result<PathBuf, String> {
-    let stamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_nanos())
-        .unwrap_or(0);
+    let stamp = crate::testing::unique_temp_suffix();
     let root = std::env::temp_dir().join(format!("ripr-absorbing-{name}-{stamp}"));
     std::fs::create_dir_all(root.join("src")).map_err(|err| format!("create src: {err}"))?;
     std::fs::create_dir_all(root.join("tests")).map_err(|err| format!("create tests: {err}"))?;

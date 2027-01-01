@@ -1,0 +1,31 @@
+{
+  "id": "rust_repo_exposure_guarded_statement_boundaries",
+  "language": "rust",
+  "tier": "pure",
+  "source_report": "fixtures/evidence-promotion-honesty-corpus/reports/rust-repo-exposure-guarded-statement-boundaries.json",
+  "report_subject": "fixtures/evidence-promotion-honesty-corpus/repo-exposure-subjects/guarded-statement-boundaries",
+  "vector": "statement_boundary_activation_requires_an_asserted_call_holding_the_guard",
+  "assertions": [
+    {
+      "type": "expected_repo_seam_grip",
+      "owner": "src/lib.rs::assigned",
+      "expression": "cents >= LIMIT",
+      "grip_class": "activation_unknown",
+      "reach": "yes"
+    },
+    {
+      "type": "expected_repo_seam_grip",
+      "owner": "src/lib.rs::wrapped",
+      "expression": "cents >= LIMIT",
+      "grip_class": "activation_unknown",
+      "reach": "yes"
+    },
+    {
+      "type": "expected_repo_seam_grip",
+      "owner": "src/lib.rs::held",
+      "expression": "cents >= LIMIT",
+      "grip_class": "strongly_gripped",
+      "reach": "yes"
+    }
+  ]
+}

@@ -1,0 +1,213 @@
+{
+  "schema_version": "0.2",
+  "tool": "ripr",
+  "mode": "fast",
+  "root": "fixtures/field_construction_struct_update_closure_reads_owner_control/input",
+  "summary": {"changed_rust_files":1,"probes":2,"findings":2,"exposed":2,"weakly_exposed":0,"reachable_unrevealed":0,"no_static_path":0,"infection_unknown":0,"propagation_unknown":0,"static_unknown":0,"changed_files_by_language":[{"language":"rust","files":1}]},
+  "analysis_outcome": {
+    "analysis_complete": true,
+    "outcome": {"schema_version":"0.1","kind":"complete_with_findings","identity":{"repository_identity":null,"root_identity":null,"config_identity":null,"base_revision":null,"input_identity":"sha256:b6640f0d9c5acf00233ea43996ddf4fb76514c883cef545ce50e9769ce984548","snapshot_identity":null,"git_candidate_subject":null},"counts":{"changed_file_count":1,"changed_line_count":2,"candidate_line_count":1,"probe_count":2,"finding_count":2},"limitations":[],"claim_boundary":"Static analysis outcome only; no correctness, test-adequacy, runtime-execution, or merge-readiness claim."}
+  },
+  "findings": [
+    {
+      "id": "probe:src_lib.rs:field_construction:95f32f27",
+      "canonical_gap_id": "gap:rust:src/lib.rs:origin_shift:field_construction:field_construction:lift_1",
+      "canonical_gap_group_size": 1,
+      "canonical_gap": {
+        "id": "gap:rust:src/lib.rs:origin_shift:field_construction:field_construction:lift_1",
+        "language": "rust",
+        "file": "src/lib.rs",
+        "owner": "origin_shift",
+        "behavior_kind": "field_construction",
+        "probe_kind": "field_construction",
+        "normalized_discriminator": "lift_1"
+
+      },
+      "classification": "exposed",
+      "severity": "info",
+      "confidence": 1.00,
+      "probe": {
+        "id": "probe:src_lib.rs:field_construction:95f32f27",
+        "family": "field_construction",
+        "delta": "value",
+        "file": "./src/lib.rs",
+        "line": 8,
+        "expression": "lift: 1"
+       },
+      "ripr": {
+        "reach": {"state":"yes","confidence":"medium","summary":"Related tests appear to reach origin_shift: closure_reads_field_of_owner_value"},
+        "infect": {"state":"yes","confidence":"medium","summary":"Reachable tests can plausibly activate this changed behavior"},
+        "propagate": {"state":"yes","confidence":"high","summary":"Complete propagation witness reaches constructed field: lift: 1"},
+        "observe": {"state":"yes","confidence":"medium","summary":"A related test observes a value or effect near the changed behavior"},
+        "discriminate": {"state":"yes","confidence":"medium","summary":"Strong oracle found: exact value or pattern assertion"}
+       },
+      "evidence_stages": [
+        {"stage":"reach","state":"yes","confidence":"medium"},
+        {"stage":"infect","state":"yes","confidence":"medium"},
+        {"stage":"propagate","state":"yes","confidence":"high"},
+        {"stage":"observe","state":"yes","confidence":"medium"},
+        {"stage":"discriminate","state":"yes","confidence":"medium"}
+      ],
+      "evidence_path": ["reach yes: Related tests appear to reach origin_shift: closure_reads_field_of_owner_value", "infection yes: Reachable tests can plausibly activate this changed behavior", "propagation yes: Complete propagation witness reaches constructed field: lift: 1", "observation yes: A related test observes a value or effect near the changed behavior", "discriminator yes: Strong oracle found: exact value or pattern assertion", "local flow reaches constructed field: lift: 1 (line 8)", "related test tests/check.rs:4 closure_reads_field_of_owner_value uses strong exact value oracle: assert_eq!((|p: Point| p.lift)(p), 1);", "source function argument value dx = 3 at line 5", "source assertion argument value 1 at line 6"],
+      "flow_sinks": [
+        {"kind":"struct_field","text":"lift: 1","line":8}
+      ],
+      "evidence": ["A related test observes a value or effect near the changed behavior", "Complete propagation witness reaches constructed field: lift: 1", "Reachable tests can plausibly activate this changed behavior", "Related tests appear to reach origin_shift: closure_reads_field_of_owner_value", "Strong oracle found: exact value or pattern assertion"],
+      "missing": [],
+      "assertion_texts": {
+        "5": "let p = origin_shift(3);",
+        "6": "assert_eq!((|p: Point| p.lift)(p), 1);"
+      },
+      "activation": {
+        "observed_values": [
+          {
+            "line": 5,
+            "value": "dx = 3",
+            "context": "function_argument"
+          },
+          {
+            "line": 6,
+            "value": "1",
+            "context": "assertion_argument"
+          }
+        ],
+        "missing_discriminators": [
+        ]
+      },
+      "observed_values": [
+        {
+          "line": 5,
+          "value": "dx = 3",
+          "context": "function_argument"
+        },
+        {
+          "line": 6,
+          "value": "1",
+          "context": "assertion_argument"
+        }
+      ],
+      "missing_discriminators": [
+      ],
+      "related_tests_total": 1,
+      "related_tests": [
+        {
+          "name": "closure_reads_field_of_owner_value",
+          "file": "tests/check.rs",
+          "line": 4,
+          "oracle_strength": "strong",
+          "oracle_kind": "exact_value",
+          "oracle": "assert_eq!((|p: Point| p.lift)(p), 1);",
+          "relation_reason": "direct_owner_call",
+          "relation_confidence": "high"
+        }
+      ],
+      "stop_reasons": [],
+      "oracle_kind": "exact_value",
+      "oracle_strength": "strong",
+      "recommended_next_step": "",
+      "suggested_next_action": "",
+      "language": "rust",
+      "source_currentness": "candidate_current"
+    },
+    {
+      "id": "probe:src_lib.rs:return_value:81022a5f",
+      "canonical_gap_id": "gap:rust:src/lib.rs:origin_shift:return_value:return_value:point_x_dx_lift_1",
+      "canonical_gap_group_size": 1,
+      "canonical_gap": {
+        "id": "gap:rust:src/lib.rs:origin_shift:return_value:return_value:point_x_dx_lift_1",
+        "language": "rust",
+        "file": "src/lib.rs",
+        "owner": "origin_shift",
+        "behavior_kind": "return_value",
+        "probe_kind": "return_value",
+        "normalized_discriminator": "point_x_dx_lift_1"
+
+      },
+      "classification": "exposed",
+      "severity": "info",
+      "confidence": 1.00,
+      "probe": {
+        "id": "probe:src_lib.rs:return_value:81022a5f",
+        "family": "return_value",
+        "delta": "value",
+        "file": "./src/lib.rs",
+        "line": 8,
+        "expression": "Point { x: dx, lift: 1 }"
+       },
+      "ripr": {
+        "reach": {"state":"yes","confidence":"medium","summary":"Related tests appear to reach origin_shift: closure_reads_field_of_owner_value"},
+        "infect": {"state":"yes","confidence":"medium","summary":"Reachable tests can plausibly activate this changed behavior"},
+        "propagate": {"state":"yes","confidence":"high","summary":"Complete propagation witness reaches returned value: Point { x: dx, lift: 1 }"},
+        "observe": {"state":"yes","confidence":"medium","summary":"A related test observes a value or effect near the changed behavior"},
+        "discriminate": {"state":"yes","confidence":"medium","summary":"Strong oracle found: exact value or pattern assertion"}
+       },
+      "evidence_stages": [
+        {"stage":"reach","state":"yes","confidence":"medium"},
+        {"stage":"infect","state":"yes","confidence":"medium"},
+        {"stage":"propagate","state":"yes","confidence":"high"},
+        {"stage":"observe","state":"yes","confidence":"medium"},
+        {"stage":"discriminate","state":"yes","confidence":"medium"}
+      ],
+      "evidence_path": ["reach yes: Related tests appear to reach origin_shift: closure_reads_field_of_owner_value", "infection yes: Reachable tests can plausibly activate this changed behavior", "propagation yes: Complete propagation witness reaches returned value: Point { x: dx, lift: 1 }", "observation yes: A related test observes a value or effect near the changed behavior", "discriminator yes: Strong oracle found: exact value or pattern assertion", "local flow reaches returned value: Point { x: dx, lift: 1 } (line 8)", "related test tests/check.rs:4 closure_reads_field_of_owner_value uses strong exact value oracle: assert_eq!((|p: Point| p.lift)(p), 1);", "source function argument value dx = 3 at line 5", "source assertion argument value 1 at line 6"],
+      "flow_sinks": [
+        {"kind":"return_value","text":"Point { x: dx, lift: 1 }","line":8}
+      ],
+      "evidence": ["A related test observes a value or effect near the changed behavior", "Complete propagation witness reaches returned value: Point { x: dx, lift: 1 }", "Reachable tests can plausibly activate this changed behavior", "Related tests appear to reach origin_shift: closure_reads_field_of_owner_value", "Strong oracle found: exact value or pattern assertion"],
+      "missing": [],
+      "assertion_texts": {
+        "5": "let p = origin_shift(3);",
+        "6": "assert_eq!((|p: Point| p.lift)(p), 1);"
+      },
+      "activation": {
+        "observed_values": [
+          {
+            "line": 5,
+            "value": "dx = 3",
+            "context": "function_argument"
+          },
+          {
+            "line": 6,
+            "value": "1",
+            "context": "assertion_argument"
+          }
+        ],
+        "missing_discriminators": [
+        ]
+      },
+      "observed_values": [
+        {
+          "line": 5,
+          "value": "dx = 3",
+          "context": "function_argument"
+        },
+        {
+          "line": 6,
+          "value": "1",
+          "context": "assertion_argument"
+        }
+      ],
+      "missing_discriminators": [
+      ],
+      "related_tests_total": 1,
+      "related_tests": [
+        {
+          "name": "closure_reads_field_of_owner_value",
+          "file": "tests/check.rs",
+          "line": 4,
+          "oracle_strength": "strong",
+          "oracle_kind": "exact_value",
+          "oracle": "assert_eq!((|p: Point| p.lift)(p), 1);",
+          "relation_reason": "direct_owner_call",
+          "relation_confidence": "high"
+        }
+      ],
+      "stop_reasons": [],
+      "oracle_kind": "exact_value",
+      "oracle_strength": "strong",
+      "recommended_next_step": "",
+      "suggested_next_action": "",
+      "language": "rust",
+      "source_currentness": "candidate_current"
+    }
+  ]
+}

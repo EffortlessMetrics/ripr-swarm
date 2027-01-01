@@ -1,0 +1,6 @@
+# Registers the multi-line inline require test (#17719) under RIPR-SPEC-0243.
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/inline_require_tests.rs::a_multi_line_require_call_is_left_as_written",
+]

@@ -1,0 +1,2 @@
+crates/ripr/tests/python_effect_only_edit_result_credit.rs|Command::new|1|cli-tests|#17962: runs the built ripr binary (`check --base HEAD~1 --format json`) against an isolated temp fixture repo to prove an effect-only Python edit is not credited through the owner's return value; git runs through the shared fixture_git helper. No shell, network, or user-repository mutation.
+crates/ripr/tests/python_effect_only_edit_result_credit.rs|use std::process::Command|1|cli-tests|Import for the exact-binary spawn site described above.

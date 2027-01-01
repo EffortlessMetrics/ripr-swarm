@@ -1,0 +1,38 @@
+{
+  "id": "rust_predicate_async_wrapper_observed_spawn_unwrap",
+  "language": "rust",
+  "tier": "pure",
+  "source_fixture": "fixtures/rust_predicate_async_wrapper_observed_spawn_unwrap",
+  "vector": "predicate_assertion_unwraps_the_join_result_of_a_spawned_owner_task",
+  "probe_family": "predicate",
+  "assertions": [
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "exposed"
+    },
+    {
+      "type": "expected_oracle",
+      "kind": "exact_value",
+      "strength": "strong"
+    },
+    {
+      "type": "expected_related_test",
+      "name": "at_the_boundary",
+      "file": "src/lib.rs",
+      "line": 10,
+      "kind": "exact_value",
+      "strength": "strong",
+      "relation_reason": "direct_owner_call"
+    }
+  ]
+}

@@ -1,0 +1,6 @@
+--- a/seqs.py
++++ b/seqs.py
+@@ -1,2 +1,2 @@
+ def f(n):
+-    return [n, 1]
++    return [n, 3]

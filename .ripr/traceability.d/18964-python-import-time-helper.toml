@@ -1,0 +1,20 @@
+# RIPR-SPEC-0028: a top-level helper called only by module-body statements is weakly reached by tests that call an owner of its module (#18964).
+[[extend]]
+id = "RIPR-SPEC-0028"
+tests = [
+  "crates/ripr/src/analysis/language/python/related_tests/import_time_caller_tests.rs::given_module_level_calls_of_a_registration_helper_then_an_importing_test_is_weakly_related",
+  "crates/ripr/src/analysis/language/python/related_tests/import_time_caller_tests.rs::given_an_assignment_of_the_helper_call_at_module_level_then_it_counts",
+  "crates/ripr/src/analysis/language/python/related_tests/import_time_caller_tests.rs::given_the_call_only_under_a_main_guard_then_the_helper_stays_no_static_path",
+  "crates/ripr/src/analysis/language/python/related_tests/import_time_caller_tests.rs::given_guarded_or_nested_or_early_calls_then_none_is_an_import_time_call",
+  "crates/ripr/src/analysis/language/python/related_tests/import_time_caller_tests.rs::given_a_call_only_inside_an_uncalled_function_then_the_helper_stays_no_static_path",
+  "crates/ripr/src/analysis/language/python/related_tests/import_time_caller_tests.rs::given_a_test_that_reaches_no_owner_of_the_module_then_the_helper_stays_no_static_path",
+  "crates/ripr/src/analysis/language/python/related_tests/import_time_caller_tests.rs::given_a_test_that_calls_a_same_named_function_of_another_module_then_no_relation",
+  "crates/ripr/src/analysis/language/python/related_tests/import_time_caller_tests.rs::given_a_helper_rebound_after_its_module_level_call_then_no_relation",
+]
+fixtures = [
+  "fixtures/python_import_time_helper_reach",
+  "fixtures/python_import_time_helper_main_guard",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/related_tests/import_time_calls.rs",
+]

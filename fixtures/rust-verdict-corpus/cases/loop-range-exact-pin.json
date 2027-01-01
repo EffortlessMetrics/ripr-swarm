@@ -1,0 +1,48 @@
+{
+  "case_id": "loop-range-exact-pin",
+  "subject_id": "authored-loop-range-bound-exact",
+  "diff": "cases/loop-range-exact-pin.diff",
+  "anchor": {
+    "file": "src/lib.rs",
+    "line": 3
+  },
+  "edit_kind": "behavior_change",
+  "behavior_family": "loop_range_bound",
+  "test_shape": "exact_pin_separating_range",
+  "hard_case": "five_sums_to_fifteen pins 15 under the old inclusive range; the exclusive edit lowers the sum to 10.",
+  "truth": {
+    "state": "discriminated",
+    "method": "runtime_mutant_kill",
+    "test_command": "cargo test",
+    "toolchain": "rustc 1.95.0 (59807616e 2026-04-14), x86_64-unknown-linux-gnu",
+    "mutants": [
+      {
+        "replacement": "for i in 1..n {",
+        "mutated_line": null,
+        "outcome": "tests_failed",
+        "failing_test": "tests::five_sums_to_fifteen",
+        "equivalence_review": "The edit changes the inclusive bound to exclusive; five_sums_to_fifteen expects 15."
+      }
+    ]
+  },
+  "expected": {
+    "ideal_verdict": "credited",
+    "acceptable_verdicts": [
+      "credited",
+      "limited",
+      "silent"
+    ]
+  },
+  "reasoning": "The listed bound edit is the mutation under test and breaks the exact pin; static credit should read exposed when the producer can read the literal argument and expectation.",
+  "labeling_observation": {
+    "ripr_commit": "pending",
+    "full_checkout_verdict": "credited",
+    "full_checkout_classifications": [
+      "exposed"
+    ],
+    "excerpt_parity": "matched"
+  },
+  "spec_examples": [
+    "RIPR-SPEC-0370#2"
+  ]
+}

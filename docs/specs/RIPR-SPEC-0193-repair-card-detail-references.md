@@ -71,6 +71,13 @@ minting `repair_card_id`:
   byte count, the producer-reported state, the omission class, and a stable
   portable route — or, for unavailable families, no route plus the exact
   producer-owned unavailable reason — ride on the card.
+- A reference's wire form leaves out a field that states nothing (#17485):
+  no `route` on an unavailable family, no `unavailable_reason` on a routed
+  one, no `omitted_bytes` of zero, and no `detail_digest` when the family has
+  no content (that digest is the constant sha256 of the serialized `null`).
+  Reading restores each absent field to that value, so the typed card, the
+  semantic digest and `complete_evidence_digest` are unchanged and the schema
+  stays `repair_card.v1` under the additive-change rule.
 - The canonical packet family is `not_embeddable` in every budget: the
   complete canonical packet stays retrievable only through its explicit
   detail route.

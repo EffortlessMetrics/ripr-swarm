@@ -1,7 +1,7 @@
 //! The current change, as pilot sees it.
 //!
-//! Pilot ranks seams across the whole repository. A developer who just ran
-//! `ripr check` on a branch reads pilot's top recommendation as the next step
+//! Pilot ranks seams across the disclosed repository scope. A developer who
+//! just ran `ripr check` on a branch reads pilot's top recommendation as the next step
 //! for that change, so pilot names whether the recommendation is part of it
 //! and ranks seams on changed lines first. The diff itself comes from the
 //! shared diff loaders (selected in the pilot CLI adapter: base against the
@@ -17,12 +17,32 @@ use crate::output::path::display_path;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
+/// One producer limitation on the current change's package scope. The typed
+/// limitation stays the producer-owned fact; `recovery_root` is the verified
+/// corrected root when one can be established. Consumers build commands from
+/// that path through the shared quoting owner.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PilotScopeLimitation {
+    pub(crate) limitation: AnalysisLimitation,
+    pub(crate) recovery_root: Option<PathBuf>,
+}
+
+impl PilotScopeLimitation {
+    pub(crate) fn recovery_command(&self) -> Option<String> {
+        self.recovery_root.as_ref().map(|root| {
+            crate::app::agent_status::pilot_select_command(
+                &crate::agent::loop_commands::root_path_display(root),
+            )
+        })
+    }
+}
+
 /// What pilot knows about the current change.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum PilotCurrentChange {
     /// The current-change diff is non-empty.
     Changed {
-        root: PathBuf,
+        root: Box<Path>,
         /// The base the diff was taken against, when the loader reported one.
         base: Option<String>,
         /// Root-relative path (slash separated) to changed new-side lines.
@@ -37,7 +57,11 @@ pub(crate) enum PilotCurrentChange {
         /// Changed files diff analysis covers but the repo inventory leaves
         /// out by design (build scripts, `xtask/`, roots outside `src`),
         /// root-relative and slash separated (#6944).
-        diff_only: Vec<(String, DiffOnlySource)>,
+        diff_only: Box<[(String, DiffOnlySource)]>,
+        /// Untracked routed Rust files pilot does not rank (#21746).
+        untracked_diff_only: Box<[(String, DiffOnlySource)]>,
+        /// The changed-file diff-only lookup missed pilot's deadline (#21746).
+        diff_only_lookup_unconfirmed: bool,
         /// Shared source-admission observation for the changed Rust files,
         /// independent of whether supplemental classification ran or succeeded.
         /// Absent when no source-admission observation was requested.
@@ -48,6 +72,10 @@ pub(crate) enum PilotCurrentChange {
         /// `absent_file_limitations`: it is not an absent file. Empty for a
         /// healthy classification, and when none ran.
         evidence_limitations: Vec<AnalysisLimitation>,
+        /// Package/dependency scope limitations for the diff-first change
+        /// analysis. Empty when the reverse-dependency producer covers the
+        /// selected root or the mode does not use that scope expansion.
+        scope_limitations: Vec<PilotScopeLimitation>,
     },
     /// The default diff loaded and is empty: there is no current change.
     /// `working_tree` still records the diff source, which `ripr check` picks
@@ -57,6 +85,8 @@ pub(crate) enum PilotCurrentChange {
     NoChange {
         base: Option<String>,
         working_tree: bool,
+        /// Untracked build scripts and `xtask/` paths (#21746).
+        untracked_diff_only: Box<[(String, DiffOnlySource)]>,
     },
     /// The default diff could not be loaded (not a Git work tree, no default
     /// base, git failed). Pilot keeps its repo-wide ranking; this is not
@@ -92,10 +122,14 @@ impl PilotCurrentChange {
             return Self::NoChange {
                 base,
                 working_tree: false,
+                untracked_diff_only: Box::new([]),
             };
         }
         let mut lines: BTreeMap<String, BTreeSet<usize>> = BTreeMap::new();
-        for file in crate::analysis::parse_unified_diff(text) {
+        for file in &crate::analysis::parse_unified_diff(text) {
+            // The same reading of the diff as `ripr check`: an edited
+            // function's unchanged end is no change (#16230).
+            let file = crate::analysis::realign_function_ends_in_tree(root, file);
             let entry = lines.entry(normalized(&file.path)).or_default();
             // Added lines name themselves; a removal is anchored at the
             // new-side position where the removed text used to be.
@@ -103,14 +137,17 @@ impl PilotCurrentChange {
             entry.extend(file.removed_lines.iter().map(|line| line.new_side_line));
         }
         Self::Changed {
-            root: root.to_path_buf(),
+            root: Box::from(root),
             base,
             lines,
             working_tree: false,
             seams: ChangeSeams::default(),
-            diff_only: Vec::new(),
+            diff_only: Box::new([]),
+            untracked_diff_only: Box::new([]),
+            diff_only_lookup_unconfirmed: false,
             absent_file_limitations: None,
             evidence_limitations: Vec::new(),
+            scope_limitations: Vec::new(),
         }
     }
 
@@ -138,6 +175,32 @@ impl PilotCurrentChange {
             *seams = counted;
         }
         self
+    }
+
+    /// Record how many gripped seams on the change `ripr check` reads as a
+    /// gap or a limit (#15278); `None` when check could not confirm its
+    /// reading. No effect without a change.
+    pub(crate) fn with_check_reads_open(mut self, count: Option<usize>) -> Self {
+        if let Self::Changed { seams, .. } = &mut self {
+            seams.check_reads_open = count.unwrap_or(0);
+            seams.check_unconfirmed = count.is_none();
+        }
+        self
+    }
+
+    /// Record how many withheld seams on the change `ripr check` reads as a
+    /// gap (#16230). No effect without a change.
+    pub(crate) fn with_check_reads_withheld_gap(mut self, count: usize) -> Self {
+        if let Self::Changed { seams, .. } = &mut self {
+            seams.check_reads_withheld_gap = count;
+        }
+        self
+    }
+
+    /// Whether the seam is on the change and pilot withholds it from the
+    /// ranking as a static limitation.
+    pub(crate) fn touches_withheld(&self, entry: &ClassifiedSeam) -> bool {
+        super::ranking::counts_as_withheld_static_limitation(entry) && self.touches(entry)
     }
 
     /// The change's Rust files, root-relative, for classifying the change on
@@ -269,12 +332,83 @@ impl PilotCurrentChange {
     /// Record the changed files only diff analysis covers (#6944).
     pub(crate) fn with_diff_only_files(mut self, files: Vec<(PathBuf, DiffOnlySource)>) -> Self {
         if let Self::Changed { diff_only, .. } = &mut self {
-            *diff_only = files
+            let mapped = files
                 .into_iter()
                 .map(|(path, source)| (normalized(&path), source))
-                .collect();
+                .collect::<Vec<_>>();
+            *diff_only = mapped.into_boxed_slice();
         }
         self
+    }
+
+    /// Record untracked build scripts and `xtask/` files (#21746).
+    pub(crate) fn with_untracked_diff_only_files(
+        mut self,
+        files: Vec<(PathBuf, DiffOnlySource)>,
+    ) -> Self {
+        let mapped = files
+            .into_iter()
+            .map(|(path, source)| (normalized(&path), source))
+            .collect::<Vec<_>>();
+        let mapped = mapped.into_boxed_slice();
+        match &mut self {
+            Self::Changed {
+                untracked_diff_only,
+                ..
+            }
+            | Self::NoChange {
+                untracked_diff_only,
+                ..
+            } => *untracked_diff_only = mapped,
+            Self::Unavailable { .. } => {}
+        }
+        self
+    }
+
+    pub(crate) fn with_diff_only_lookup_unconfirmed(mut self, unconfirmed: bool) -> Self {
+        if let Self::Changed {
+            diff_only_lookup_unconfirmed,
+            ..
+        } = &mut self
+        {
+            *diff_only_lookup_unconfirmed = unconfirmed;
+        }
+        self
+    }
+
+    pub(crate) fn diff_only_lookup_unconfirmed(&self) -> bool {
+        matches!(
+            self,
+            Self::Changed {
+                diff_only_lookup_unconfirmed: true,
+                ..
+            }
+        )
+    }
+
+    pub(crate) fn untracked_diff_only_files(&self) -> &[(String, DiffOnlySource)] {
+        match self {
+            Self::Changed {
+                untracked_diff_only,
+                ..
+            }
+            | Self::NoChange {
+                untracked_diff_only,
+                ..
+            } => untracked_diff_only,
+            Self::Unavailable { .. } => &[],
+        }
+    }
+
+    /// Changed diff-only files plus any untracked ones not already named.
+    pub(crate) fn diff_only_inspection_files(&self) -> Vec<(String, DiffOnlySource)> {
+        let mut out = self.diff_only_files().to_vec();
+        for (path, source) in self.untracked_diff_only_files() {
+            if out.iter().all(|(listed, _)| listed != path) {
+                out.push((path.clone(), *source));
+            }
+        }
+        out
     }
 
     /// Replace the recorded source admission, including an empty recovery.
@@ -319,6 +453,28 @@ impl PilotCurrentChange {
         }
     }
 
+    /// Record package/dependency scope limitations for the change analysis.
+    pub(crate) fn with_scope_limitations(mut self, limitations: Vec<PilotScopeLimitation>) -> Self {
+        if let Self::Changed {
+            scope_limitations, ..
+        } = &mut self
+        {
+            *scope_limitations = limitations;
+        }
+        self
+    }
+
+    /// Package/dependency scope limitations; empty when the scope producer is
+    /// complete, when that expansion is not in use, and without a change.
+    pub(crate) fn scope_limitations(&self) -> &[PilotScopeLimitation] {
+        match self {
+            Self::Changed {
+                scope_limitations, ..
+            } => scope_limitations,
+            Self::NoChange { .. } | Self::Unavailable { .. } => &[],
+        }
+    }
+
     /// Canonical absent-file disclosures, or no source-admission observation.
     pub(crate) fn absent_file_limitations(&self) -> Option<&[AnalysisLimitation]> {
         match self {
@@ -355,11 +511,10 @@ impl PilotCurrentChange {
 
     /// The `ripr check` flags that select this same diff.
     pub(crate) fn check_selector(&self) -> &'static str {
-        match self {
-            Self::Changed {
-                working_tree: true, ..
-            } => " --worktree",
-            _ => "",
+        if self.is_working_tree() || !self.untracked_diff_only_files().is_empty() {
+            " --worktree"
+        } else {
+            ""
         }
     }
 
@@ -445,6 +600,19 @@ pub(crate) struct ChangeSeams {
     /// `(analyzed, total)` when the inventory seam limit left seams
     /// unclassified: the change may have seams among them.
     pub(crate) unanalyzed: Option<(usize, usize)>,
+    /// Of the touched seams the inventory reads as strongly gripped, the
+    /// ones whose changed code `ripr check` reads as a gap or a limit
+    /// (#15278). Pilot judges the whole spot and check the changed lines, so
+    /// "already gripped" alone would contradict check for these.
+    pub(crate) check_reads_open: usize,
+    /// Whether a gripped seam was on the change but `ripr check` could not
+    /// confirm its reading of the changed code (it failed or ran out of
+    /// pilot's deadline), so "already gripped" must not stand alone.
+    pub(crate) check_unconfirmed: bool,
+    /// Of the touched seams pilot withholds, the ones whose changed code
+    /// `ripr check` reads as a gap (#16230). Pilot never ranks them, so
+    /// check's Start here can name one while pilot leads elsewhere.
+    pub(crate) check_reads_withheld_gap: usize,
 }
 
 /// Slash-separated path without leading `./`, so the seam inventory's paths

@@ -1,0 +1,12 @@
+diff --git a/src/m.ts b/src/m.ts
+index 358e582..bbda62f 100644
+--- a/src/m.ts
++++ b/src/m.ts
+@@ -1,6 +1,6 @@
+ export function price(item: { price: number } | null): number {
+   if (item === null) {
+-    return 0;
++    return -1;
+   }
+   return item.price;
+ }

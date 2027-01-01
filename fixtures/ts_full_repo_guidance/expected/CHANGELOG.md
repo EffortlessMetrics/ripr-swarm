@@ -154,3 +154,36 @@ Command:
 Updated:
 - `expected/check.json`
 - `expected/human.txt`
+
+## Pending — ts_full_repo_guidance (13)
+
+Reason:
+RIPR-SPEC-0082: enable snippet starts from the explicit language list (#15989)
+
+Command:
+`cargo xtask goldens bless ts_full_repo_guidance --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
+## Pending — ts_full_repo_guidance (14)
+
+Reason:
+RIPR-SPEC-0082: the enable hint for an existing languages list is one line to set
+
+Command:
+`cargo xtask goldens bless ts_full_repo_guidance --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
+## Pending — ts_full_repo_guidance (15)
+
+Reason:
+RIPR-SPEC-0082: preview note says not an all-clear and advisory, without a Rust baseline (#17751)
+
+Command:
+`cargo xtask goldens bless ts_full_repo_guidance --reason "..."`
+
+Updated:
+- `expected/human.txt`

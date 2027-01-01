@@ -1,0 +1,20 @@
+# Reuse facts across Python callers without changing the observation, row or test scope.
+[[extend]]
+id = "RIPR-SPEC-0238"
+tests = [
+  "crates/ripr/src/analysis/language/python/sink_alignment/row_sink_alignment_tests.rs::repeated_owner_aliases_keep_first_seen_order_and_test_scope",
+  "crates/ripr/src/analysis/language/python/sink_alignment/row_sink_alignment_tests.rs::exact_start_preserves_all_source_matches_in_order",
+  "crates/ripr/src/analysis/language/python/bound_receiver_guard/tests.rs::repeated_method_names_only_compare_helpers_in_scope",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0224"
+tests = [
+  "crates/ripr-contract/src/domain/python_changed_headline_row/tests.rs::uncertain_evidence_keeps_name_and_location_scope_for_equal_rows",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0366"
+tests = [
+  "crates/ripr/src/analysis/language/python/fact_store/tests.rs::module_classes_are_stored_once_and_shared_again_on_load",
+]

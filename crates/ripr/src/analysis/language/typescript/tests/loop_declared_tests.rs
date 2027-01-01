@@ -192,14 +192,14 @@ fn loop_variable_shadows_an_enclosing_receiver() -> Result<(), String> {
 #[test]
 fn loops_not_known_to_run_are_indexed_without_credit_or_not_walked() {
     // Each iterable may be empty at runtime: an empty `const`, a `let` that
-    // may be reassigned, an import, a describe parameter, a `const` shadowed
+    // is assigned again, an import, a describe parameter, a `const` shadowed
     // by a loop variable, and a counted loop with a non-literal bound. A test
     // registered inside must never be credited without existing. A loop over
     // data (#10501) is indexed for reach under its loop head with its
     // assertions withheld; a counted loop with a non-literal bound is still
     // not walked and stays disclosed.
     let file = Path::new("test/url.test.ts");
-    let source = "import { it, expect } from 'vitest';\nimport { withBase } from '../src/url';\nimport { imported } from './cases';\nconst empty = [];\nlet mutable = [{ input: 'a' }];\nconst outer = [{ input: 'a' }];\nfor (const c of empty) {\n  it('empty const', () => {\n    expect(withBase(c.input, '/')).toBe('/a');\n  });\n}\nfor (const c of mutable) {\n  it('let binding', () => {\n    expect(withBase(c.input, '/')).toBe('/a');\n  });\n}\nimported.forEach((c) => it('imported', () => {\n  expect(withBase(c.input, '/')).toBe('/a');\n}));\ndescribe.each([[[]]])('param %s', (param) => {\n  for (const c of param) {\n    it('parameter', () => {\n      expect(withBase(c.input, '/')).toBe('/a');\n    });\n  }\n});\nfor (const outer of [[]]) {\n  for (const c of outer) {\n    it('shadowed const', () => {\n      expect(withBase(c.input, '/')).toBe('/a');\n    });\n  }\n}\nfor (let i = 0; i < n; i++) {\n  it('counted', () => {\n    expect(withBase(String(i), '/')).toBe('/0');\n  });\n}\nfor (let i = 0; false; i++) {\n  it('never', () => {\n    expect(withBase(String(i), '/')).toBe('/0');\n  });\n}\nfor (let i = 3; i < 1; i++) {\n  it('inverted', () => {\n    expect(withBase(String(i), '/')).toBe('/0');\n  });\n}\n";
+    let source = "import { it, expect } from 'vitest';\nimport { withBase } from '../src/url';\nimport { imported } from './cases';\nconst empty = [];\nlet mutable = [{ input: 'a' }];\nmutable = imported;\nconst outer = [{ input: 'a' }];\nfor (const c of empty) {\n  it('empty const', () => {\n    expect(withBase(c.input, '/')).toBe('/a');\n  });\n}\nfor (const c of mutable) {\n  it('let binding', () => {\n    expect(withBase(c.input, '/')).toBe('/a');\n  });\n}\nimported.forEach((c) => it('imported', () => {\n  expect(withBase(c.input, '/')).toBe('/a');\n}));\ndescribe.each([[[]]])('param %s', (param) => {\n  for (const c of param) {\n    it('parameter', () => {\n      expect(withBase(c.input, '/')).toBe('/a');\n    });\n  }\n});\nfor (const outer of [[]]) {\n  for (const c of outer) {\n    it('shadowed const', () => {\n      expect(withBase(c.input, '/')).toBe('/a');\n    });\n  }\n}\nfor (let i = 0; i < n; i++) {\n  it('counted', () => {\n    expect(withBase(String(i), '/')).toBe('/0');\n  });\n}\nfor (let i = 0; false; i++) {\n  it('never', () => {\n    expect(withBase(String(i), '/')).toBe('/0');\n  });\n}\nfor (let i = 3; i < 1; i++) {\n  it('inverted', () => {\n    expect(withBase(String(i), '/')).toBe('/0');\n  });\n}\n";
     let tests = extract_tests(file, source);
     let names = tests
         .iter()
@@ -301,5 +301,80 @@ fn loop_binding_named_like_the_runner_api_is_not_a_registration() -> Result<(), 
         "{:?}",
         finding.evidence
     );
+    Ok(())
+}
+
+#[test]
+fn called_local_row_helper_relates_only_its_invoked_import() -> Result<(), String> {
+    let source = r#"import { describe, expect, it } from 'vitest';
+import { withBase, withoutBase } from '../src/url';
+register('URL table', withBase, withoutBase, [['a', '/']]);
+export function register(title, apply, other, cases) {
+  describe(title, () => {
+    for (const row of cases) {
+      it(`case ${row}`, () => { expect((apply as Function)(...row)).toEqual('/a'); });
+    }
+  });
+}"#;
+    let finding = with_base_finding("called-local-row-helper", source)?;
+    let related: Vec<_> = finding
+        .related_tests
+        .iter()
+        .filter(|t| t.name.contains("register"))
+        .collect();
+    assert_eq!(related.len(), 1, "{finding:?}");
+    assert_eq!(related[0].line, 3);
+    assert!(related[0].oracle.is_none());
+    for (label, changed) in [
+        (
+            "uncalled",
+            source.replace(
+                "register('URL table', withBase, withoutBase, [['a', '/']]);",
+                "",
+            ),
+        ),
+        (
+            "different-param",
+            source.replace("(apply as Function)", "(other as Function)"),
+        ),
+        (
+            "same-name-other-module",
+            source.replace("from '../src/url'", "from '../other/url'"),
+        ),
+        (
+            "unused-closure",
+            source.replace(
+                "expect((apply as Function)(...row))",
+                "expect(() => (apply as Function)(...row))",
+            ),
+        ),
+        ("skipped", source.replace("it(`case", "it.skip(`case")),
+        (
+            "early-return",
+            source.replace(
+                "  describe(title",
+                "  return;
+  describe(title",
+            ),
+        ),
+        ("empty-table", source.replace("[['a', '/']]", "[]")),
+        (
+            "erased-table",
+            source.replace("  describe(title", "  cases = [];\n  describe(title"),
+        ),
+        (
+            "mutated-table",
+            source.replace("  describe(title", "  cases.length = 0;\n  describe(title"),
+        ),
+    ] {
+        let finding = with_base_finding(label, &changed)?;
+        assert!(
+            !finding
+                .related_tests
+                .iter()
+                .any(|t| t.name.contains("register")),
+            "{label}: {finding:?}"
+        );
+    }
     Ok(())
 }

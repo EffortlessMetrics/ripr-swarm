@@ -1,0 +1,10 @@
+diff --git a/src/clip.py b/src/clip.py
+--- a/src/clip.py
++++ b/src/clip.py
+@@ -8,5 +8,5 @@ def _paint(text, end):
+ 
+ def clip(text, end):
+     if end < -1:
+-        raise ValueError(f"end must be -1 or a non-negative index, got {end}")
++        raise ValueError(f"end must be -1 or a nonnegative index, got {end}")
+     return _paint(text, end)

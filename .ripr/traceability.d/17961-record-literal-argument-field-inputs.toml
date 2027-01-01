@@ -1,0 +1,27 @@
+# Registers the #17961 record-literal argument fixtures, their control and the
+# public-API tests under RIPR-SPEC-0001 and the honesty corpus.
+[[extend]]
+id = "RIPR-SPEC-0001"
+tests = [
+  "crates/ripr/tests/record_literal_argument_field_inputs.rs::a_boundary_literal_on_another_field_is_no_boundary_input",
+  "crates/ripr/tests/record_literal_argument_field_inputs.rs::a_boundary_literal_on_the_read_field_stays_exposed",
+  "crates/ripr/tests/record_literal_argument_field_inputs.rs::an_owner_that_passes_the_record_on_keeps_its_reading",
+]
+code = [
+  "crates/ripr/src/analysis/classify/activation.rs",
+]
+fixtures = [
+  "fixtures/rust_record_literal_argument_boundary_on_unread_field",
+  "fixtures/rust_record_literal_argument_boundary_on_read_field_control",
+]
+outputs = [
+  "fixtures/rust_record_literal_argument_boundary_on_unread_field/expected/check.json",
+  "fixtures/rust_record_literal_argument_boundary_on_read_field_control/expected/check.json",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/rust_record_literal_argument_boundary_on_unread_field",
+  "fixtures/rust_record_literal_argument_boundary_on_read_field_control",
+]

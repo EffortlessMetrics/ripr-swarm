@@ -1,0 +1,4 @@
+[package]
+name = "match_arm_tuple_scrutinee_selected"
+version = "0.1.0"
+edition = "2024"

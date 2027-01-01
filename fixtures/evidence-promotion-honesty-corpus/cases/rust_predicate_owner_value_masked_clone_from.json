@@ -1,0 +1,24 @@
+{
+  "id": "rust_predicate_owner_value_masked_clone_from",
+  "language": "rust",
+  "tier": "pure",
+  "source_fixture": "fixtures/rust_predicate_owner_value_masked_clone_from",
+  "vector": "clone_from_overwrites_the_owner_value_before_the_assertion",
+  "probe_family": "predicate",
+  "assertions": [
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "weakly_exposed"
+    }
+  ]
+}

@@ -1,0 +1,15 @@
+# A changed trait default gets no direct owner credit from a call whose
+# receiver holds the override through an inner-block shadow used as a block
+# tail, a clone chain, a tuple field, a method-call receiver, or a local bound
+# by a workspace function declared to return the overriding type; the same
+# receivers of a default-keeping type keep credit (#15752).
+[[extend]]
+id = "RIPR-SPEC-0001"
+tests = [
+  "crates/ripr/tests/rust_trait_default_override_receivers.rs::receivers_typed_through_shadows_clones_and_returns_run_the_override",
+  "crates/ripr/tests/rust_trait_default_override_receivers.rs::receivers_typed_through_shadows_clones_and_returns_keep_default_credit",
+]
+code = [
+  "crates/ripr/src/analysis/classify/related_tests/dispatch_target.rs",
+  "crates/ripr/src/analysis/classify/owner_pin/dyn_box.rs",
+]

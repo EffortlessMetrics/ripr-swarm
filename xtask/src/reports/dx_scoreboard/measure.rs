@@ -10,8 +10,11 @@ mod diagnostics;
 pub(crate) use check_admission::typed_cause_of_static_limit;
 mod editor_refresh;
 
-use super::{Config, CorpusEntry, Options, RunContext, Sample, SampleOutcome};
-use crate::run::{MeasuredOutput, capture_bytes_in_dir_with_timeout, capture_output_measured};
+use super::{Config, CorpusEntry, Options, RunContext, Sample, SampleOutcome, compiler};
+use crate::run::{
+    ByteCaptureBudget, MeasuredOutput, capture_bytes_in_dir_with_budget,
+    capture_bytes_in_dir_with_timeout, capture_output_measured,
+};
 #[cfg(test)]
 pub(crate) use check_admission::{
     CHECK_SCHEMA_VERSION, OUTCOME_CLAIM_BOUNDARY, PRODUCER_TOOL, admit_check_document,
@@ -28,6 +31,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const CACHE_ENV: &str = "RIPR_CACHE_DIR";
+const PILOT_REPO_EXPOSURE_JSON: &str = "pilot repo-exposure.json";
 /// Lifts the byte bound on `ripr check --format json` findings (`0` = full set).
 const FINDINGS_BYTES_ENV: &str = "RIPR_CHECK_FINDINGS_BYTES";
 const GIT_TIMEOUT: Duration = Duration::from_mins(10);
@@ -83,11 +87,9 @@ pub(super) fn measure(
     let binary = match &options.ripr_bin {
         Some(path) => path.clone(),
         None => {
-            crate::run::run(
-                "cargo",
-                &["build", "--release", "-p", "ripr", "--bin", "ripr"],
-            )?;
-            release_binary()
+            let built = build_binary(crate::run::tool_build_timeout()?)?;
+            context.rustc = built.rustc;
+            built.path
         }
     };
     let binary = fs::canonicalize(&binary)
@@ -182,7 +184,7 @@ pub(super) fn measure_corpus_entry(
     timeout: Duration,
     samples: &mut Vec<Sample>,
 ) -> Value {
-    let repo = Some(entry.id.clone());
+    let repo = Some(super::SampleRepo::named(entry.id.clone()));
     let sample = |metric: &str, outcome: SampleOutcome, detail: String| Sample {
         metric: metric.to_string(),
         repo: repo.clone(),
@@ -322,11 +324,11 @@ pub(super) fn measure_corpus_entry(
                 let found = repo_exposure_contradictions(&exposure);
                 contradictions = Some(merge_contradictions(contradictions, found));
             } else {
-                missing_sources.push("pilot repo-exposure.json");
+                missing_sources.push(PILOT_REPO_EXPOSURE_JSON);
             }
         }
         Err(err) => {
-            missing_sources.push("pilot repo-exposure.json");
+            missing_sources.push(PILOT_REPO_EXPOSURE_JSON);
             samples.push(sample(
                 "speed.cold_pilot_ms",
                 SampleOutcome::Failed,
@@ -639,6 +641,12 @@ const WARM_RSS_METRIC: &str = "speed.warm_check_peak_rss_mb";
 /// Below this many samples the nearest-rank p95 is the maximum.
 pub(crate) const P95_DISTINCT_FROM_MAX_AT: usize = 20;
 
+/// The warm document of a row's declared expected partial outcome. It is
+/// deliberately never contradiction-scanned, which is a declared scope, not a
+/// measurement that stopped short (#12052, #10809).
+pub(crate) const DECLARED_PARTIAL_WARM_JSON: &str =
+    "warm check JSON (declared expected partial outcome)";
+
 /// Nearest-rank percentile of an ascending series: the value at 1-based rank
 /// `ceil(pct / 100 * n)`. With fewer than 20 samples the p95 rank is `n`, so
 /// p95 is the maximum; this is stated in the report rather than interpolated.
@@ -818,7 +826,9 @@ pub(crate) fn record_warm_check(
             samples.push(rss);
             // Trust may scan only an admitted complete document. A rejected
             // subject, an incomplete analysis or an expected partial outcome
-            // cannot contribute a clean zero.
+            // cannot contribute a clean zero. A fully admitted declared
+            // partial series is named apart from a missing document, so the
+            // contradiction sample can say it was out of scope.
             if admission.is_complete() {
                 match serde_json::from_str::<Value>(&first.output.stdout) {
                     Ok(json) => match check_contradictions(&json) {
@@ -830,6 +840,8 @@ pub(crate) fn record_warm_check(
                     },
                     Err(_) => missing_sources.push("warm check JSON"),
                 }
+            } else if complete && matches!(admission, CheckAdmission::ExpectedPartial { .. }) {
+                missing_sources.push(DECLARED_PARTIAL_WARM_JSON);
             } else {
                 missing_sources.push("warm check JSON");
             }
@@ -861,11 +873,30 @@ pub(crate) fn linked_target(checkout: &Path) -> Option<String> {
 
 /// The contradiction sample. Both documents must be scanned; a count from
 /// one alone would undercount, so it is incomplete rather than a value.
+///
+/// One exception: when the only unscanned document is the warm check of a
+/// row's declared expected partial outcome and the pilot scan found nothing,
+/// the scan is out of the row's declared scope rather than stopped short, so
+/// the sample is `not_measured` with that reason. Read as `incomplete`, every
+/// new expected-partial row would fail the gate as a lost completion until a
+/// baseline recorded it incomplete too (#10809). A contradiction the pilot
+/// scan did find, or a pilot document that was not scanned, keeps the sample
+/// incomplete, so it still fails closed.
 pub(crate) fn contradiction_outcome(
     contradictions: Option<(usize, Vec<String>)>,
     missing_sources: &[&str],
 ) -> (SampleOutcome, String) {
+    let declared_scope_only = !missing_sources.is_empty()
+        && missing_sources
+            .iter()
+            .all(|source| *source == DECLARED_PARTIAL_WARM_JSON);
     match contradictions {
+        Some((0, _)) if declared_scope_only => (
+            SampleOutcome::NotMeasured,
+            "not measured: the row's declared expected partial outcome is never \
+             contradiction-scanned; pilot repo-exposure scanned, none found"
+                .to_string(),
+        ),
         Some((count, _)) if !missing_sources.is_empty() => (
             SampleOutcome::Incomplete(count as f64),
             format!("not scanned: {}", missing_sources.join(", ")),
@@ -878,6 +909,18 @@ pub(crate) fn contradiction_outcome(
                 format!("e.g. {}", examples.join("; "))
             },
         ),
+        // A declared partial row never scans its warm document, so no count
+        // means the pilot document itself was not scanned: that is stopped
+        // short, not out of scope, and stays incomplete. A missing pilot
+        // document likewise stays incomplete.
+        None if missing_sources.contains(&PILOT_REPO_EXPOSURE_JSON)
+            || missing_sources.contains(&DECLARED_PARTIAL_WARM_JSON) =>
+        {
+            (
+                SampleOutcome::Incomplete(0.0),
+                format!("not scanned: {}", missing_sources.join(", ")),
+            )
+        }
         None => (
             SampleOutcome::NotMeasured,
             "no pilot or check JSON to scan".to_string(),
@@ -1026,6 +1069,13 @@ fn isolated_checkout(
         &[
             "clone",
             "--quiet",
+            // The pin is verified byte-for-byte; a host `core.autocrlf=true`
+            // would materialize CRLF working files, and so would a corpus
+            // `text=auto` attribute under the native `core.eol` on Windows.
+            "-c",
+            "core.autocrlf=false",
+            "-c",
+            "core.eol=lf",
             "--no-checkout",
             "--dissociate",
             "--",
@@ -1193,6 +1243,10 @@ fn measure_ci(binary: &Path, scratch: &Path) -> Vec<Sample> {
     let root = scratch.join("ci-init");
     let result = (|| -> Result<(usize, bool), String> {
         write_tiny_crate(&root)?;
+        // `init --ci` refuses a root below a Git top level (#15389), and the
+        // scratch dir lives under this checkout's `target/`, so the fixture is
+        // its own repository, as a real adopter's checkout root would be.
+        git(Some(&root), &["init", "-q"])?;
         let args = vec![
             "init".to_string(),
             "--root".to_string(),
@@ -1939,12 +1993,68 @@ fn shorten(line: &str) -> String {
     }
 }
 
-fn release_binary() -> PathBuf {
-    let binary_name = format!("ripr{}", std::env::consts::EXE_SUFFIX);
-    std::env::var_os("CARGO_TARGET_DIR")
-        .map_or_else(|| PathBuf::from("target"), PathBuf::from)
-        .join("release")
-        .join(binary_name)
+fn build_binary(timeout: Duration) -> Result<compiler::BuiltBinary, String> {
+    let args: Vec<_> = [
+        "build",
+        "--locked",
+        "--release",
+        "-p",
+        "ripr",
+        "--bin",
+        "ripr",
+        "--message-format=json",
+    ]
+    .into_iter()
+    .map(str::to_string)
+    .collect();
+    let cwd = std::env::current_dir().map_err(|error| format!("current dir: {error}"))?;
+    let output = capture_bytes_in_dir_with_budget(
+        Path::new("cargo"),
+        &args,
+        (&cwd, None),
+        &[],
+        // The same Cargo JSON stream budgets used by native_libtest.
+        ByteCaptureBudget {
+            timeout,
+            stdout_bytes: 8 * 1024 * 1024,
+            stderr_bytes: 1024 * 1024,
+        },
+        "dx-scoreboard release build",
+    )?;
+    // Preserve Cargo progress, manifest warnings and rendered rustc diagnostics
+    // while its structured stdout supplies artifact and compiler identities.
+    eprint!("{}", String::from_utf8_lossy(&output.stderr));
+    for line in String::from_utf8_lossy(&output.stdout).lines() {
+        match serde_json::from_str::<Value>(line) {
+            Ok(message) if message["reason"] == "compiler-message" => {
+                if let Some(rendered) = message["message"]["rendered"].as_str() {
+                    eprint!("{rendered}");
+                } else {
+                    eprintln!("{}", message["message"]);
+                }
+            }
+            Ok(_) => (),
+            Err(_) => eprintln!("{line}"),
+        }
+    }
+    if output.timed_out {
+        return Err(format!(
+            "dx-scoreboard release build timed out after {} ms; Cargo status {:?}",
+            timeout.as_millis(),
+            output.status,
+        ));
+    }
+    let status = output
+        .status
+        .ok_or("Cargo build did not report an exit status")?;
+    if !status.success() {
+        return Err(format!("cargo {} failed with {status}", args.join(" ")));
+    }
+    let manifest = fs::canonicalize("crates/ripr/Cargo.toml")
+        .map_err(|error| format!("resolve scoreboard build manifest: {error}"))?;
+    let stdout = std::str::from_utf8(&output.stdout)
+        .map_err(|error| format!("Cargo build evidence is not UTF-8: {error}"))?;
+    compiler::owned_build(stdout, &manifest)
 }
 
 fn git_revision() -> String {

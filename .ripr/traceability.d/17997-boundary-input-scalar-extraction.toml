@@ -1,0 +1,24 @@
+# Registers the #17997 boundary-input scalar-extraction hardening under RIPR-SPEC-0001.
+[[extend]]
+id = "RIPR-SPEC-0001"
+tests = [
+  "crates/ripr/src/analysis/classify/activation/tests.rs::escaped_char_literals_are_one_value_with_no_digits_read_from_inside",
+  "crates/ripr/src/analysis/classify/activation/tests.rs::a_row_array_inside_a_lowercase_wrapper_is_not_a_table_row",
+  "crates/ripr/src/analysis/classify/activation/tests.rs::a_non_ascii_callee_computes_its_argument",
+  "crates/ripr/src/analysis/classify/activation/tests.rs::a_builder_argument_continued_on_the_next_line_is_unresolved_not_a_gap",
+  "crates/ripr/src/analysis/classify/activation/tests.rs::an_owner_passed_as_a_path_keeps_the_deep_row_guard",
+  "crates/ripr/src/analysis/classify/activation/tests.rs::escaped_char_row_cell_carries_no_digit_from_inside_the_escape",
+  "crates/ripr/src/analysis/classify/activation/tests.rs::a_wrapped_row_array_is_not_credited_and_leaves_the_boundary_unresolved",
+  "crates/ripr/src/analysis/classify/activation/tests.rs::a_wrapped_row_array_with_no_owner_call_in_the_test_is_unresolved",
+  "crates/ripr/src/analysis/classify/activation/tests.rs::a_non_ascii_callee_in_a_builder_line_credits_no_input_in_production",
+  "crates/ripr/src/analysis/classify/activation/tests.rs::a_nested_builder_continuation_is_a_known_limit",
+]
+code = [
+  "crates/ripr/src/analysis/classify/activation.rs::scalar_values",
+  "crates/ripr/src/analysis/classify/activation.rs::has_row_array",
+  "crates/ripr/src/analysis/classify/activation.rs::group_is_transparent",
+  "crates/ripr/src/analysis/classify/activation.rs::builder_line_continues",
+  "crates/ripr/src/analysis/classify/activation.rs::passed_as_path",
+  "crates/ripr/src/analysis/classify/activation.rs::scan_row_arrays",
+  "crates/ripr/src/analysis/classify/activation.rs::opaque_row_array_without_owner_call",
+]

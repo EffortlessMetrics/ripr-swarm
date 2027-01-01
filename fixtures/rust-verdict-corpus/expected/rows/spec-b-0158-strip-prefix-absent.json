@@ -15,6 +15,9 @@
     "exposed",
     "infection_unknown"
   ],
+  "stop_reasons": [
+    "infection_evidence_unknown"
+  ],
   "outcome": "ideal",
   "contradictions": [],
   "findings_scored": 2,

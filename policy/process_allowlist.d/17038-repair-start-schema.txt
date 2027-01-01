@@ -1,0 +1,2 @@
+crates/ripr/tests/repair_start_json_schema.rs|Command::new|1|cli-tests|#17038: runs the worktree-built binary (CARGO_BIN_EXE_ripr) with `repair --json` and `agent repair --phase before --json` against isolated temporary fixture repositories; no shell, network or mutation outside those temporary paths.
+crates/ripr/tests/repair_start_json_schema.rs|use std::process::Command|1|cli-tests|#17038: the import for that single spawn site.

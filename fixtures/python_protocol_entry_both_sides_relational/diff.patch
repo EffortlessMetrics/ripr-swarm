@@ -1,0 +1,8 @@
+--- a/src/verlib/__init__.py
++++ b/src/verlib/__init__.py
+@@ -6,4 +6,4 @@ class Ver:
+         return self._parts == other._parts
+ 
+     def __hash__(self):
+-        return hash(self._parts)
++        return hash(self._parts) + 1

@@ -95,6 +95,37 @@ quality deltas require verified evidence for the whole paired population.
 Even fully matched observations are descriptive, not a significance test or an
 automatic efficiency win. Lower token use with worse quality is a tradeoff.
 
+Every aggregate also emits `per_task` accounting through the same summary
+owner (#13517), including control aggregates. Each task retains all attempts,
+reported and verified quality/success counts, every metric's observed total and
+measured/missing counts, and tokens/SDK cost per verified success. Unmatched
+failed attempts still contribute spend. A control-only task in an arm group
+has zero observed arm attempts and unknown rates/costs, not invented receipts.
+The task counts and observed totals reconcile with the parent aggregate.
+
+Each task's `paired` view and the aggregate's `paired.per_task` view retain the
+same pairing rules: same task and replicate, agreed task/protocol digests and
+equal mutant denominators within a cohort/model/turn-cap group. Paired observed
+totals describe only pairs with both measurements; they do not replace the
+all-attempt totals above. `observed_token_delta_mean` may describe partial data;
+`token_delta_mean` and headline token ratios require complete pairing and usage.
+A zero control total withholds the ratio, not the sign of a fully measured delta.
+
+`per_task_token_direction_mixed` uses complete token deltas, and
+`per_task_escape_direction_mixed` uses complete **reported** escape deltas, not
+verified quality. Each flag is true when known tasks oppose, null when missing
+directions prevent a conclusion, and false only when all task directions are
+known without opposition. The corresponding `*_direction_unknown_tasks` lists
+name incomplete tasks even when two other known tasks establish opposition.
+Task names are not difficulty strata; those remain frozen-experiment metadata.
+
+Markdown keeps attempt totals separate from paired totals, shows measured-pair
+coverage and reported/verified quality separately, and renders the two direction
+flags once per group. Existing pooled fields retain their meanings and values;
+the report adds task summaries, paired observed token totals and explicitly
+named `observed_arm_escape_rate_reported`/`observed_control_escape_rate_reported`
+partial means. No input receipts are migrated or rewritten.
+
 ## Qualification and remaining experiment
 
 The selftest runs the real loader, scorer, report generation and process controls,
@@ -104,7 +135,12 @@ test requires all six and zero skips. Ordinary tests invoke no model or network.
 
 The collection/reference tools and retained datasets from #13071 build on this
 core; this safe prefix does not claim that those tools or cohorts have landed.
-Model/provider/executable pinning, harder representative tasks, planned-attempt
-accounting, randomized order, a second provider and a fresh qualified experiment
-remain separate acceptance. Historical receipts are not rewritten or upgraded by
-reading them. Passing instrument tests does not establish that RIPR saves tokens.
+The additive [frozen experiment layer](EXPERIMENT_CONTRACT.md) now declares
+model/provider/executable identities, planned attempts, balanced seeded order,
+reserved partitions and matched comparisons. It consumes this core's quality
+and accounting owners. Its hashes validate declared identity agreement, not
+actual provider provenance or precollection timing. Collector integration,
+representative qualified tasks, a second provider and a fresh qualified
+experiment remain separate acceptance. Historical receipts are not rewritten or
+upgraded by reading them. Passing instrument tests does not establish that RIPR
+saves tokens.

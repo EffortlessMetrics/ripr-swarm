@@ -70,9 +70,11 @@ fn unindexed_doc_assertion_prompts_inspection_without_credit_or_gap_claim() -> R
             .iter()
             .find(|finding| finding.probe.family == ProbeFamily::ReturnValue)
             .ok_or("setup: expected a real return-value finding")?;
+        // #14968: the smoke test's `assert_eq!(2 + 2, 4)` compares only
+        // literals, so it gives no credit; the inspect-first guidance stays.
         assert_eq!(
             finding.class,
-            ExposureClass::WeaklyExposed,
+            ExposureClass::ReachableUnrevealed,
             "{fence}: {finding:?}"
         );
         assert_eq!(finding.ripr.reach.state.as_str(), "weak", "{fence}");
@@ -165,7 +167,9 @@ fn wrapper_error_retains_specific_guidance_for_proximity_reach() -> Result<(), S
     let output = check_workspace(fixture.input())?;
     assert_eq!(output.findings.len(), 2, "setup: two wrapper probes");
     for finding in &output.findings {
-        assert_eq!(finding.class, ExposureClass::WeaklyExposed);
+        // #14968: the literal-only smoke test gives no credit, but the typed
+        // wrapper limitation and its guidance stay (RIPR-SPEC-0094).
+        assert_eq!(finding.class, ExposureClass::ReachableUnrevealed);
         assert_eq!(finding.ripr.reach.state.as_str(), "weak");
         assert!(!finding.related_tests.is_empty());
         assert!(finding.related_tests.iter().all(|test| {
@@ -175,7 +179,7 @@ fn wrapper_error_retains_specific_guidance_for_proximity_reach() -> Result<(), S
         assert_eq!(
             finding.recommended_next_step.as_deref(),
             Some(
-                "Typed static limitation (wrapper_error_binding_unresolved): ripr cannot statically establish that this boxed wrapper conversion carries the callee's error variant, so an existing exact downcast witness is not statically creditable. Verify via real mutation testing or deeper conversion modeling."
+                "Typed static limitation (wrapper_error_binding_unresolved): ripr cannot statically establish which error variant this error conversion carries, so an existing exact downcast witness is not statically creditable. Verify via real mutation testing or deeper conversion modeling."
             )
         );
     }
@@ -207,7 +211,7 @@ fn assertion_helper_retains_oracle_inspection_guidance() -> Result<(), String> {
     assert_eq!(
         finding.recommended_next_step.as_deref(),
         Some(
-            "The changed owner is an assertion helper (its body is dominated by assert*/expect calls and nothing outside tests calls it); inspect the inputs and behavior this helper checks, including any existing boundary or negative-path assertions. Add or strengthen a test only if this inspection finds a gap. Compare the original and changed implementations with a focused run using the project's configured test runner (`cargo test` for ordinary Cargo tests). Static classification may remain unknown."
+            "The changed owner is an assertion helper (its body is dominated by assert*/expect calls and nothing outside tests calls it); inspect the inputs and behavior this helper checks, including any existing boundary or negative-path assertions. Add or tighten a test only if this finds a gap; compare old and new code with the project's configured test runner (`cargo test` for ordinary Cargo tests). The static class may remain unknown."
         )
     );
     Ok(())
@@ -217,7 +221,8 @@ fn assertion_helper_retains_oracle_inspection_guidance() -> Result<(), String> {
 fn owner_named_test_that_never_calls_the_owner_prompts_inspection() -> Result<(), String> {
     // #10053: a test linked only because its name contains the owner's name
     // never runs the owner, so the weak-reach finding must not tell the
-    // reader to strengthen that test's assertion.
+    // reader to strengthen that test's assertion. `RUN` hands `run2` on, so
+    // ripr cannot say that nothing runs it (#21356).
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let root = std::env::temp_dir().join(format!(
         "ripr-owner-named-guidance-{}-{}",
@@ -236,7 +241,7 @@ fn owner_named_test_that_never_calls_the_owner_prompts_inspection() -> Result<()
     )?;
     write(
         "src/lib.rs",
-        "pub fn compute(n: u32) -> u32 {\n    if n > 5 {\n        return n * 3;\n    }\n    n\n}\n\npub fn run2(n: u32) -> u32 {\n    compute(n)\n}\n\npub fn ready(flag: bool) -> bool {\n    flag\n}\n",
+        "pub fn compute(n: u32) -> u32 {\n    if n > 5 {\n        return n * 3;\n    }\n    n\n}\n\npub fn run2(n: u32) -> u32 {\n    compute(n)\n}\n\npub const RUN: fn(u32) -> u32 = run2;\n\npub fn ready(flag: bool) -> bool {\n    flag\n}\n",
     )?;
     write(
         "tests/other.rs",

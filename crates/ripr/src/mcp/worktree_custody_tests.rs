@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "mcp"))]
 //! Saved tracked-worktree producer custody (#7357): real temporary tracked Git
 //! repositories through the production refresh bridge, with a controlled
 //! barrier between the findings producer and the seam inventory.
@@ -91,6 +92,7 @@ fn session_over(snapshot: super::workspace::Snapshot) -> WorkspaceSession {
     WorkspaceSession {
         last_good: Some(Arc::new(snapshot)),
         desired_source: RefreshSource::Worktree,
+        desired_source_defaulted: false,
         ..Default::default()
     }
 }
@@ -121,7 +123,7 @@ fn ready_item(snapshot: &super::workspace::Snapshot) -> Result<String, String> {
 }
 
 fn assert_withheld(snapshot: &super::workspace::Snapshot, reason_part: &str) -> Result<(), String> {
-    let SourceCustody::NotEstablished { reason } = &snapshot.custody else {
+    let SourceCustody::NotEstablished { reason, .. } = &snapshot.custody else {
         return Err(format!("custody must be withheld: {:?}", snapshot.custody));
     };
     // The refusal names the path with the host's separators; the control names
@@ -224,20 +226,54 @@ fn source_movement_between_findings_and_inventory_withholds_the_card() -> Result
         .first()
         .map(|item| item.canonical_id.clone())
         .ok_or("no item")?;
+    if withheld.source_moved_during_refresh().is_none() {
+        return Err(format!(
+            "a source move between the passes must be typed as moved: {:?}",
+            withheld.custody
+        ));
+    }
     let withheld_id = withheld.snapshot_id.clone();
-    let session = session_over(withheld);
-    let refusal = session
-        .repair_card_document(&canonical_id, None, Some(&fixture.root))
-        .err()
-        .ok_or("a card must not be served over moved source")?;
-    if refusal.code != super::repair_card::CODE_INCOMPLETE_INVENTORY {
-        return Err(format!("unexpected refusal: {}", refusal.code));
+    let mut session = session_over(withheld);
+    // #17764: the snapshot describes no single saved state, so the card and
+    // repair preparation route to a refresh (the typed `stale_snapshot`), not
+    // to a CLI packet or a producer fact a refresh would never change.
+    for (surface, refusal) in [
+        (
+            "card",
+            session
+                .repair_card_document(&canonical_id, None, Some(&fixture.root))
+                .err(),
+        ),
+        (
+            "prepare",
+            session
+                .prepare_repair(
+                    &canonical_id,
+                    None,
+                    Some(ROOT_IDENTITY),
+                    Some(&fixture.root),
+                )
+                .err(),
+        ),
+    ] {
+        let refusal = refusal.ok_or(format!("{surface} must refuse over moved source"))?;
+        if refusal.code != CODE_STALE_SNAPSHOT || !refusal.recovery.contains("ripr_refresh") {
+            return Err(format!(
+                "{surface} must refuse stale with a refresh route: {} / {}",
+                refusal.code, refusal.recovery
+            ));
+        }
     }
     let scope = refresh_document(&session);
     if scope.pointer("/scope/consumed_source_commitment") != Some(&Value::from("not_established"))
         || scope.pointer("/scope/repair_cards") != Some(&Value::from("withheld"))
     {
         return Err(format!("scope must withhold: {scope}"));
+    }
+    if scope.get("fresh_for_working_tree") != Some(&Value::Bool(false)) {
+        return Err(format!(
+            "a snapshot over source that moved mid-refresh is not fresh: {scope}"
+        ));
     }
 
     // A fresh analysis over the moved bytes establishes custody again.
@@ -247,6 +283,38 @@ fn source_movement_between_findings_and_inventory_withholds_the_card() -> Result
         return Err("recovery must be a different snapshot".to_string());
     }
     ready_item(&recovered)?;
+    Ok(())
+}
+
+/// A root deleted between the findings and the inventory fails the attempt
+/// with the restart route (#20434): the inventory's first Git read meets the
+/// missing root. The case where every remaining step finishes (#21582) is
+/// pinned on `settle_against_root` in `workspace/tests.rs`.
+#[test]
+fn a_root_deleted_during_the_refresh_fails_with_the_restart_route() -> Result<(), String> {
+    let fixture = install_fixture("deleted-root")?;
+    let root = fixture.root.clone();
+    after_worktree_findings_hook::install(move || {
+        let _ = std::fs::remove_dir_all(&root);
+    });
+    let failure = match run_check(
+        &fixture.root,
+        Some(ROOT_IDENTITY),
+        None,
+        RefreshSource::Worktree,
+    ) {
+        Ok(_snapshot) => return Err("a refresh over a deleted root reported success".to_string()),
+        Err(failure) => failure,
+    };
+    if fixture.root.join(".git").exists() {
+        return Err("the hook did not delete the fixture repository".to_string());
+    }
+    if failure.recovery != super::workspace::RESTART_ROOT_GONE_RECOVERY {
+        return Err(format!(
+            "expected the restart route: {} / {}",
+            failure.detail, failure.recovery
+        ));
+    }
     Ok(())
 }
 
@@ -294,6 +362,9 @@ fn head_movement_between_findings_and_inventory_withholds_the_card() -> Result<(
     });
     let withheld = worktree_refresh(&fixture.root)?;
     assert_withheld(&withheld, "repository head")?;
+    if withheld.source_moved_during_refresh().is_none() {
+        return Err("an observed head that moved between the passes is a move".to_string());
+    }
     Ok(())
 }
 
@@ -401,6 +472,30 @@ fn inventory_failure_degrades_to_withheld_custody_and_keeps_findings() -> Result
     });
     let withheld = worktree_refresh(&fixture.root)?;
     assert_withheld(&withheld, "seam inventory could not be gathered")?;
+    // #17764 control: a withheld custody that is not a source move keeps its
+    // own refusal and freshness; only a move routes to a refresh.
+    if withheld.source_moved_during_refresh().is_some() {
+        return Err("an inventory failure is not a source move".to_string());
+    }
+    let canonical_id = withheld
+        .items
+        .first()
+        .map(|item| item.canonical_id.clone())
+        .ok_or("no item")?;
+    let session = session_over(withheld);
+    let refusal = session
+        .repair_card_document(&canonical_id, None, Some(&fixture.root))
+        .err()
+        .ok_or("a card must not be served without custody")?;
+    if refusal.code != super::repair_card::CODE_INCOMPLETE_INVENTORY {
+        return Err(format!("unexpected refusal: {}", refusal.code));
+    }
+    let document = refresh_document(&session);
+    if document.get("fresh_for_working_tree") != Some(&Value::Bool(true)) {
+        return Err(format!(
+            "an unmoved worktree snapshot stays fresh: {document}"
+        ));
+    }
     Ok(())
 }
 
@@ -655,10 +750,7 @@ fn committed_refresh_with_deleted_consumed_rust_file_withholds() -> Result<(), S
     let fixture = install_fixture("deleted-consumed")?;
     std::fs::remove_file(fixture.root.join("src/lib.rs")).map_err(|e| e.to_string())?;
     let snapshot = committed_refresh(&fixture.root)?;
-    // The shared producer already refuses to discover a file deleted from the
-    // checkout (it discloses on stderr), so either no finding exists to carry
-    // a card, or custody names the path and withholds. A served card is the
-    // only failure.
+    // Custody names the path the inventory cannot read. A served card fails.
     match &snapshot.custody {
         SourceCustody::CommittedOverUncommitted { reason } if reason.contains("src/lib.rs") => {
             Ok(())
@@ -730,11 +822,10 @@ fn committed_refresh_over_untracked_rust_file_withholds_with_a_commit_remedy() -
     Ok(())
 }
 
-/// Workspace discovery does not apply `.gitignore`, so the seam inventory reads
-/// a gitignored Rust file the committed findings carrier records as an
-/// uncaptured observation: the owner refuses with that path named and the card
-/// is withheld (this over-withholds a clean checkout with an ignored vendored
-/// Rust tree). Negative control: a gitignored non-Rust file keeps the card.
+/// A `mod` declaration or path dependency keeps gitignored Rust in the
+/// inventory even when #20757 prunes unrelated ignored trees. The committed
+/// findings carrier does not capture those bytes, so custody is withheld
+/// with the path named.
 #[test]
 fn committed_refresh_over_gitignored_rust_file_withholds_naming_the_path() -> Result<(), String> {
     for (tag, relative) in [
@@ -742,6 +833,29 @@ fn committed_refresh_over_gitignored_rust_file_withholds_naming_the_path() -> Re
         ("ignored-vendor", "vendor/dep/lib.rs"),
     ] {
         let fixture = install_fixture(tag)?;
+        if tag == "ignored-scratch" {
+            write(
+                &fixture.root,
+                "src/lib.rs",
+                &format!("{CLOSED_LIB}\nmod scratch;\n"),
+            )?;
+            write(&fixture.root, "src/scratch/mod.rs", "pub mod local_mod;\n")?;
+            commit(&fixture.root, "declare scratch module")?;
+        } else {
+            write(
+                &fixture.root,
+                "Cargo.toml",
+                "[package]\nname = \"custody-fixture\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n\
+                 [lib]\nname = \"custody_fixture\"\npath = \"src/lib.rs\"\n\n\
+                 [workspace]\n\n[dependencies.dep]\npath = \"vendor/dep\"\nversion = \"0.0.0\"\n",
+            )?;
+            write(
+                &fixture.root,
+                "vendor/dep/Cargo.toml",
+                "[package]\nname = \"dep\"\nversion = \"0.0.0\"\nedition = \"2024\"\n",
+            )?;
+            commit(&fixture.root, "declare vendor path dependency")?;
+        }
         write(
             &fixture.root,
             ".gitignore",
@@ -763,7 +877,7 @@ fn committed_refresh_over_gitignored_rust_file_withholds_naming_the_path() -> Re
                 snapshot.custody
             ));
         };
-        let expected = format!("the findings producer has no captured observation of `{relative}`");
+        let expected = format!("({relative}) are read by the seam inventory");
         if !reason.contains(&expected) {
             return Err(format!(
                 "{relative}: the cause must name the path: {reason}"
@@ -875,6 +989,7 @@ fn withheld_verdict_keeps_an_earlier_finding_level_reason() {
         fix_site: None,
         ineligibility: Some("missing_discriminator"),
         seam_detail: None,
+        held_file: None,
         proposed_new_test: None,
     }
     .with_seam_verdict(Some(&withheld));

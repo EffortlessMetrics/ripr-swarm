@@ -1,0 +1,19 @@
+# Registers the #17440 item 12 simultaneous condition-and-arm controls under
+# the existing one-line tail-if exact-pin contract.
+[[extend]]
+id = "RIPR-SPEC-0443"
+tests = [
+  "crates/ripr/src/analysis/probes/classify/tests.rs::an_inline_tail_if_arm_edit_needs_exactly_one_changed_value_arm",
+  "crates/ripr/tests/guard_return_closed_pin.rs::a_one_line_condition_and_arm_edit_credits_only_the_arm_pin",
+  "crates/ripr/tests/guard_return_closed_pin.rs::switching_arms_cannot_credit_the_arm_value_edit",
+  "crates/ripr/tests/guard_return_closed_pin.rs::a_single_line_owner_credits_only_a_reached_arm",
+  "crates/ripr/tests/guard_return_closed_pin.rs::one_line_condition_and_arm_controls_keep_each_edit_and_other_arm_distinct",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/tests/guard_return_closed_pin.rs::a_one_line_condition_and_arm_edit_credits_only_the_arm_pin",
+  "crates/ripr/tests/guard_return_closed_pin.rs::switching_arms_cannot_credit_the_arm_value_edit",
+  "crates/ripr/tests/guard_return_closed_pin.rs::a_single_line_owner_credits_only_a_reached_arm",
+]

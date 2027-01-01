@@ -1,27 +1,24 @@
 use super::{
     AGENT_VERIFY_SCHEMA_VERSION, AgentVerifyArtifactBinding, AgentVerifyBoundGap,
     TARGETED_TEST_OUTCOME_SCHEMA_VERSION, TargetedTestOutcomeMovement, TargetedTestOutcomeReport,
-    TargetedTestOutcomeSeam, review, stage_delta_json, targeted_test_outcome_gap_summary_json,
+    TargetedTestOutcomeSeam, outcome_owner_opt_outs_json, review, stage_delta_json,
+    targeted_test_outcome_gap_summary_json,
 };
 use serde_json::Value;
 
 pub(crate) fn render_targeted_test_outcome_json(
     report: &TargetedTestOutcomeReport,
 ) -> Result<String, String> {
-    let value = serde_json::json!({
+    let mut value = serde_json::json!({
         "schema_version": TARGETED_TEST_OUTCOME_SCHEMA_VERSION,
         "tool": "ripr",
         "status": "advisory",
         "inputs": {
             "before": report.before_path.as_str(),
             "after": report.after_path.as_str(),
-            // #6031: the head/repository identity the two snapshots report,
-            // so a JSON-consuming driver sees a cross-head pair in-band
-            // instead of only on stderr. `null` heads mean the artifact
-            // carries no head (the `ripr pilot` snapshot shape); `null`
-            // `head_match` is "cannot confirm", never "confirmed equal".
-            "before_repository_head": report.heads.before_repository_head,
-            "after_repository_head": report.heads.after_repository_head,
+            // Only an unambiguous full SHA can participate in a head match.
+            "before_repository_head": report.heads.before.commit(),
+            "after_repository_head": report.heads.after.commit(),
             "head_match": report.heads.head_match()
         },
         "before": report.before_counts,
@@ -41,6 +38,11 @@ pub(crate) fn render_targeted_test_outcome_json(
         "removed": report.removed.iter().map(targeted_test_outcome_seam_json).collect::<Vec<_>>(),
         "review_receipt": targeted_test_outcome_review_receipt_json(report)
     });
+    if let (Some(disclosure), Some(object)) =
+        (outcome_owner_opt_outs_json(report), value.as_object_mut())
+    {
+        object.insert("owner_opt_outs".to_string(), disclosure);
+    }
     super::super::json::render_pretty_with_newline(&value, "targeted-test outcome")
 }
 
@@ -119,6 +121,11 @@ pub(crate) fn render_agent_verify_json_with_bound_gap(
                 serde_json::Value::Bool(true),
             );
         }
+    }
+    if let (Some(disclosure), Some(object)) =
+        (outcome_owner_opt_outs_json(report), value.as_object_mut())
+    {
+        object.insert("owner_opt_outs".to_string(), disclosure);
     }
     if let (Some(gap), Some(object)) = (bound_gap, value.as_object_mut()) {
         object.insert(

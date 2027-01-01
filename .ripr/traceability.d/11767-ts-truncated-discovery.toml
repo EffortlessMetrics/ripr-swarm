@@ -2,6 +2,8 @@
 [[extend]]
 id = "RIPR-SPEC-0240"
 tests = [
+  "crates/ripr/src/analysis/language/typescript/discovery/tests.rs::bounded_diff_walk_visits_changed_directories_first_in_stable_order",
+  "crates/ripr/src/analysis/language/typescript/discovery/tests.rs::changed_directory_priority_respects_pruning_and_links",
   "crates/ripr/tests/typescript_truncated_discovery.rs::a_finished_walk_still_reports_no_static_path",
   "crates/ripr/tests/typescript_truncated_discovery.rs::a_truncated_walk_withholds_no_static_path",
 ]

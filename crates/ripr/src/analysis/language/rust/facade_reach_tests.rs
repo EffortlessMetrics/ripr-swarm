@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::rust"))]
 //! #9982: a workspace facade crate that re-exports the owner's crate and
 //! carries the tests names the unresolved re-export path instead of reading
 //! as a definite `no_static_path`. Production path: `analyze_diff` over real
@@ -10,7 +11,6 @@ use crate::config::OraclePolicy;
 use crate::domain::{ExposureClass, Finding, StaticLimitKind, StopReason};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 /// A test that spells the owner by name becomes a related test of it (a
 /// weakly exposed finding, not `no_static_path`), so the facade route's tests
@@ -138,10 +138,7 @@ impl Setup {
 }
 
 fn finding_for(setup: &Setup) -> Result<Finding, String> {
-    let stamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_err(|e| e.to_string())?
-        .as_nanos();
+    let stamp = crate::testing::unique_temp_suffix();
     let root: PathBuf =
         std::env::temp_dir().join(format!("ripr-facade-reach-{}-{stamp}", setup.label));
     let dir = setup.facade_dir;
@@ -229,6 +226,8 @@ fn finding_for(setup: &Setup) -> Result<Finding, String> {
             git_candidate: None,
             production_like_targets: Default::default(),
             test_harnesses: Vec::new(),
+            scip_index_path: None,
+            scip_manifest_path: None,
         },
         &OraclePolicy::default(),
         &changed_files,
@@ -582,10 +581,7 @@ fn doctest_related_tests_for(
     start: usize,
 ) -> Result<Vec<(String, String)>, String> {
     let _ = reader_doc;
-    let stamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_err(|e| e.to_string())?
-        .as_nanos();
+    let stamp = crate::testing::unique_temp_suffix();
     let root: PathBuf = std::env::temp_dir().join(format!("ripr-doctest-token-{label}-{stamp}"));
     write(
         &root.join("Cargo.toml"),
@@ -622,6 +618,8 @@ fn doctest_related_tests_for(
             git_candidate: None,
             production_like_targets: Default::default(),
             test_harnesses: Vec::new(),
+            scip_index_path: None,
+            scip_manifest_path: None,
         },
         &OraclePolicy::default(),
         &changed_files,
@@ -653,15 +651,27 @@ fn doctest_of_another_module_sharing_a_name_token_is_not_related() -> Result<(),
     Ok(())
 }
 
+/// The owner's own example stays listed though its call is not established;
+/// the example of a neighbour in the same file does not run the owner (#20306).
 #[test]
-fn doctest_in_the_owners_own_file_stays_related() -> Result<(), String> {
-    let doc = "/// ```\n/// assert_eq!(1 + 1, 2);\n/// ```\npub fn doc_anchor() {}\n\n";
-    let related =
-        doctest_related_tests("own-file", doc, "assert_eq!(dt::ready::ready_value(), 1);")?;
-    assert!(
-        related.iter().any(|(file, _)| file.ends_with("reader.rs")),
-        "{related:?}"
-    );
+fn only_the_owners_own_doctest_stays_related_without_a_call() -> Result<(), String> {
+    let example = "/// ```\n/// assert_eq!(1 + 1, 2);\n/// ```\n";
+    for (label, doc, listed) in [
+        ("own-example", example.to_string(), true),
+        (
+            "neighbour-example",
+            format!("{example}pub fn doc_anchor() {{}}\n\n"),
+            false,
+        ),
+    ] {
+        let related =
+            doctest_related_tests(label, &doc, "assert_eq!(dt::ready::ready_value(), 1);")?;
+        assert_eq!(
+            related.iter().any(|(file, _)| file.ends_with("reader.rs")),
+            listed,
+            "{label}: {related:?}"
+        );
+    }
     Ok(())
 }
 

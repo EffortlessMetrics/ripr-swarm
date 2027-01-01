@@ -112,3 +112,37 @@ Command:
 Updated:
 - `expected/check.json`
 - `expected/human-full.txt`
+
+## Pending — python_message_pin_local_no_exposed_credit (9)
+
+Reason:
+human-full: one blank line, not two, separates the last finding from a trailing Note (#14318)
+
+Command:
+`cargo xtask goldens bless python_message_pin_local_no_exposed_credit --reason "..."`
+
+Updated:
+- `expected/human-full.txt`
+
+## Pending — python_message_pin_local_no_exposed_credit (10)
+
+Reason:
+RIPR-SPEC-0122: #15336 human-full Terms line stops claiming test reach for weakly_exposed and reachable_unrevealed
+
+Command:
+`cargo xtask goldens bless python_message_pin_local_no_exposed_credit --reason "..."`
+
+Updated:
+- `expected/human.txt`
+- `expected/human-full.txt`
+
+## Pending — python_message_pin_local_no_exposed_credit (11)
+
+Reason:
+RIPR-SPEC-0122: Python verify confidence moves outside the executable Bash command for #17363.
+
+Operation:
+Scoped mechanical transformation of only the retired verify-confidence line; unrelated active wording migrations were not swept.
+
+Updated:
+- `expected/human-full.txt`

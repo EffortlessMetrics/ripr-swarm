@@ -9,4 +9,4 @@ tests = [
   "crates/ripr/src/lsp/tests.rs::framed_push_client_shutdown_retracts_the_served_incomplete_marker",
   "crates/ripr/src/lsp/tests.rs::framed_push_client_root_change_retracts_the_served_incomplete_marker",
 ]
-code = ["crates/ripr/src/analysis_outcome.rs", "crates/ripr/src/lsp/diagnostics.rs", "crates/ripr/src/lsp/backend.rs"]
+code = ["crates/ripr-contract/src/analysis_outcome.rs", "crates/ripr/src/lsp/diagnostics.rs", "crates/ripr/src/lsp/backend.rs"]

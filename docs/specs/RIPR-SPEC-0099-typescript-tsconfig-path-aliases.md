@@ -73,11 +73,96 @@ OFF preserved the existing conservative behavior; the amendment above flips it t
 `root/tsconfig.json` then `root/jsconfig.json`. It is **fail-closed** on
 every ambiguity:
 
-- Missing file, JSONC parse error, or missing `compilerOptions.baseUrl` â†’ `None`.
-- `references` present fails closed. `extends` chains are followed up to 8 hops when every target is a relative (`./`, `../`) path naming a regular, non-symlinked file inside the workspace root (#11204): bases merge first, a declared `paths` object replaces the inherited one whole (as `tsc` treats it, even when empty), and `baseUrl` is the nearest declaration, anchored at the directory of the config that declares it (as `tsc` resolves an inherited `baseUrl`). `paths` templates resolve against that anchored `baseUrl`. A `baseUrl` with `..` segments is accepted when its anchored location stays inside the workspace; one that escapes it or is absolute keeps the named limitation. A target without a `.json` suffix tries `<target>.json` first, as `tsc` does. An explicit `null` `baseUrl` or `paths` clears the inherited value. Package-name bases, bases outside the root or reached through a symlinked file or directory, cycles (at any depth), over-deep chains, and missing or invalid targets fail closed, except that an unfollowable base (never a cycle) is ignored when the extending config itself declares a non-null `baseUrl` and `paths`, because nothing it could inherit changes alias resolution.
-- Empty or multi-entry `paths` value array, or a template with more than one
+- Missing file, JSONC parse error, or a config chain that sets neither `compilerOptions.baseUrl` nor `compilerOptions.paths` â†’ `None`.
+- `references` are read one level deep (see the solution-style amendment below); a `references` entry that cannot be read exactly fails closed. `extends` chains are followed up to 8 hops when every target is a relative (`./`, `../`) path naming a regular, non-symlinked file inside the workspace root (#11204): bases merge first, a declared `paths` object replaces the inherited one whole (as `tsc` treats it, even when empty), and `baseUrl` is the nearest declaration, anchored at the directory of the config that declares it (as `tsc` resolves an inherited `baseUrl`). `paths` templates resolve against that anchored `baseUrl`. A `baseUrl` with `..` segments is accepted when its anchored location stays inside the workspace; one that escapes it or is absolute keeps the named limitation. A target without a `.json` suffix tries `<target>.json` first, as `tsc` does. An explicit `null` `baseUrl` or `paths` clears the inherited value. Package-name bases, bases outside the root or reached through a symlinked file or directory, cycles (at any depth), over-deep chains, and missing or invalid targets fail closed, except that an unfollowable base (never a cycle) is ignored when the extending config itself declares a non-null `baseUrl` and `paths`, because nothing it could inherit changes alias resolution.
+- A `paths` value array is `tsc`'s fallback list and is walked in order: the
+  first template whose candidate is exactly one workspace file wins. A later
+  template is reached only when every earlier candidate is provably absent:
+  its directory holds no entry named `<stem>` or `<stem>.<anything>`, where
+  `<stem>` is the candidate's last segment up to its first `.`, compared
+  without regard to case. That rules out a declaration file (`owner.d.ts`,
+  `style.d.css.ts`), any other extension `tsc` may load, a directory it would
+  search for an index or `package.json`, and a differently-cased file a
+  case-insensitive host would open. A candidate counts as a workspace file
+  only when a directory listing shows every component in exactly the spelling
+  the import produces, and a missing directory counts as absent only when no
+  component on the way exists in another letter case. The answer is then the
+  same on a case-sensitive and a case-insensitive checkout (#16385). An earlier
+  candidate that is ambiguous, unsafe (above the workspace root/absolute), multi-`*`, non-relative
+  without a `baseUrl`, or present in a form this reader does not model ends
+  the walk unresolved.
+- A candidate listed only in another letter case is a file a case-insensitive
+  host opens, so it keeps its target unresolved; it is never skipped in favour
+  of a lower-priority extension or a later template. A directory that exists
+  only in another letter case proves nothing about its contents.
+- A template written with an extension names a file and tries only the
+  extensions `tsc` substitutes for it: `.js` tries `.ts`, `.tsx`, `.js`, `.jsx`;
+  `.jsx` tries `.tsx`, `.jsx`; `.mjs` tries `.mts`, `.mjs`; `.cjs` tries `.cts`,
+  `.cjs`; a TypeScript extension tries itself. `generated/*.mjs` beside
+  `generated/owner.ts` does not resolve, and the same-stem file still ends a
+  fallback walk.
+- Under `node16`/`nodenext` (or an unrecognized or unfollowed module
+  resolution) an ES-module importer does not extension-search an extensionless
+  substitution and a CommonJS importer does. The importer's format is not
+  modeled, so an extensionless match that has a later template ends the walk
+  unresolved. The last template, and any template written with an extension,
+  resolve as before.
+- `\` in a substituted target is a separator, as in `tsc`.
+- The directory listings a fallback walk reads join the alias cache digest:
+  for each template that has a later one, the tree under the part before its
+  `*`, or its own directory and the directory it may name. A generated or
+  declaration file appearing at an earlier target therefore invalidates facts
+  a long-lived process holds in memory although no indexed source changed.
+  (The persisted store never holds a file with an `export ... from`.) Past 50,000 listed entries the
+  listings are not fingerprinted and every fallback list stays unresolved.
+- Empty `paths` value array, an unresolved fallback walk, or a template with more than one
   `*` â†’ retain the literal/single-wildcard key as an unresolved blocker. A
   broader alias must not take over the blocked key's imports.
+
+Amendment (#12760): `paths` without an effective `baseUrl` is a valid config
+(`tsc` 4.1 and later; the create-next-app default). Its templates resolve
+against the directory of the config that DECLARES `paths`, the selected config
+or the `extends` base it was inherited from. `tsc` rejects a template that is
+not relative in that case (TS5090), so a template that does not start with
+`./` or `../` retains its key as an unresolved blocker: the import stays
+unresolved and cannot fall through to a broader alias or a workspace package.
+An explicit `baseUrl`, own or inherited, anchors the templates exactly as
+before. A config that declares `paths` without `baseUrl` is not
+self-sufficient: an `extends` base the loader cannot follow could supply the
+`baseUrl`, so that chain still fails closed. The map records the config files
+it was compiled from (the selected config and the bases it followed, minus
+any config whose effective `paths` are not the ones the map states: a base
+whose own `paths` were replaced, or a config that inherits them); extraction-gap scoping in
+`gap_reach.rs` exempts only those, so a sibling `tsconfig.spec.json` or the
+unselected `jsconfig.json` that remaps resolution keeps
+`typescript_test_extraction_partial` disclosed.
+
+Amendment (solution-style `references`): the Vite template keeps `paths` in a
+`tsconfig.app.json` that a solution-style root (`"files": []` plus
+`references`) points at. `tsc` compiles each referenced project with that
+project's own options, so the loader compiles every referenced config that
+sits in the SAME directory as the selected config into its own project map
+(its own `extends` chain, `baseUrl` and `paths` anchors). Project membership
+(`include`/`files`) is still not modeled. A specifier therefore resolves only
+when every project whose `paths` keys claim it resolve it to the same file,
+and no project without a claim could resolve it another way: as a workspace
+package, or, when that project has a `baseUrl` in effect, as anything sitting
+at the specifier under that anchor (the fallback-array absence proof is
+reused). Otherwise it stays unresolved and disclosed. Extraction-gap scoping
+keeps its workspace-wide disclosure when a `baseUrl` is in effect for a
+modeled config, because bare specifiers under that anchor are not modeled. A solution-style config
+(`"files": []`, no `include` entries, no `extends`) compiles no file, so its own
+`paths` are not a project; any other referencing config is one. A referenced
+config in a different directory is checked but not consulted: its importers
+are governed by the nearest-config rule of the #12754 amendment. The whole
+config fails closed when `references` is not an array of `{ "path": ... }`
+entries, has more than 32 entries, names a target that is not a regular
+non-symlinked file inside the workspace (`<path>` when it ends in `.json`,
+else `<path>/tsconfig.json`, as `tsc` reads it), or names a same-directory
+project that is unreadable, cannot be compiled, or has `references` of its
+own. `references` on an `extends` base are ignored, since `tsc` never
+inherits them. The referenced project configs join the map's compiled-config
+identity, so extraction-gap scoping exempts them and nothing else.
 
 `TsAliasMap::resolve(specifier) -> Option<PathBuf>` returns a workspace-
 relative path ONLY when ALL of:
@@ -85,14 +170,30 @@ relative path ONLY when ALL of:
 1. Specifier is non-relative (does not start with `./` or `../`).
 2. An exact key matches, or there is a unique matching single-`*` key with
    the longest prefix before `*`. Exact keys take priority over all globs.
-3. The matched value array has exactly one entry.
-4. The value template has at most one `*`.
-5. After substituting the captured `*`, the candidate path resolves to
+3. Walking the matched value array in order, every template before the
+   winning one names a location where provably nothing exists.
+4. The winning template has at most one `*`.
+5. After substituting the captured `*`, its candidate path resolves to
    EXACTLY ONE existing workspace file (`.ts`/`.tsx`/`.mts`/`.cts`/`.js`/`.jsx`/`.mjs`/`.cjs`).
    Zero or >1 matches â†’ `None`. Ambiguity is never broken by suffix
    preference: two existing candidates for one alias (`src/owner.mts` and
    `src/owner.cts`) resolve to `None`, and a near-miss suffix that is not a
    routed source extension is not a candidate.
+
+Amendment (#15914): a target that names a directory. When the substituted
+target has no source extension, names a directory without a `package.json`, and
+the effective module resolution performs directory lookup, the directory's
+`index.ts`, `index.tsx`, `index.js` and `index.jsx` join the candidates of
+rule 5, under the same exactly-one rule (`x.ts` beside `x/index.ts` resolves
+nothing). Directory lookup is taken as performed for `moduleResolution`
+`node`, `node10` or `bundler`, and, with no `moduleResolution`, for a `module`
+that is absent, `commonjs` or `preserve`. It is not for `node16`, `nodenext`
+or `classic`, for another `module` value with no `moduleResolution`, or when
+an `extends` base that was not followed could have set `moduleResolution`.
+Both options are read through the same `extends` chain as `paths`. A target
+written with a source extension names that file only, and a directory with a
+`package.json` stays unresolved because its entry fields are not read. Tests:
+`crates/ripr/tests/typescript_paths_directory_target.rs`.
 
 Amendment (#4549): the config is read as JSONC, matching `tsc`. `//` and
 `/* */` comments and trailing commas before `}` / `]` are removed outside
@@ -123,10 +224,9 @@ config and owns `compilerOptions.paths` resolves through THAT config's own map,
 never the root map. A config owns `paths` when it declares them, inherits them
 through a relative in-root `extends` chain, or cannot be read or parsed. The
 package map follows the same rules as the root map (single-`*`, one candidate,
-unique file, no `..`/absolute), anchors `baseUrl` at the directory of the config that declares it (#11204),
+unique file, never above the workspace root or absolute), anchors `baseUrl` at the directory of the config that declares it (#11204),
 and shares the workspace-package table. It fails closed (unresolved, with the
-existing `typescript_path_alias_unresolved` disclosure, whose cause names the package config) when the config has no
-`baseUrl` (own or inherited) (#12760), uses `references` or an `extends`
+existing `typescript_path_alias_unresolved` disclosure, whose cause names the package config) when the config uses a `references` or `extends`
 form the loader cannot follow, is unreadable or invalid, or when `tsconfig.json` and
 `jsconfig.json` in one directory both own `paths`; a specifier that neither the root map
 nor the unusable package config's own `paths` keys claim (a workspace package
@@ -150,7 +250,13 @@ import plausibly targets the owner but could not be resolved.
 Amendment (#4550): when the finding has no related test, the disclosure also
 replaces the generic "No test references `owner(`" missing summary and next
 step. Both name the importing test, the specifier, and the limitation's own
-typed cause and recovery hint. The class stays `no_static_path`.
+typed cause and recovery hint.
+
+Amendment (#16971): when the finding has no related test **and** the disclosure
+names a name-matched owner import (`typescript_path_alias_unresolved`), the
+finding reads `static_unknown` rather than `no_static_path`. Third-party
+imports that do not name-match the owner (for example `lodash` vs owner
+`applyDiscount`) keep `no_static_path` with no disclosure.
 
 Scope: name-matched non-relative imports only. Third-party imports (e.g.
 `lodash`, `react`) whose imported symbol name does NOT match the owner's
@@ -176,20 +282,20 @@ NO `typescript_path_alias_unresolved` limitation in evidence.
 
 Identical setup, `resolve_tsconfig_paths = false` (explicit opt-out; originally the omitted default):
 
-Then: `finding.class == NoStaticPath`, `related_tests.is_empty()`,
+Then: `finding.class == StaticUnknown`, `related_tests.is_empty()`,
 AND `typescript_limitation: typescript_path_alias_unresolved` IS present
 in `finding.evidence`.
 
 ### AC-3 (AMBIGUOUS FAIL-CLOSED, flag ON)
 
 Given:
-- `tsconfig.json` with `paths={"@/*":["src/*","lib/*"]}` (multi-entry value).
-- `src/owner.ts` exists.
+- `tsconfig.json` with `paths={"@/*":["gen/*","src/*"]}` (fallback list).
+- `gen/owner/` exists as a directory (`tsc` may resolve an index there) and `src/owner.ts` exists.
 - Test imports owner from `@/owner`.
 - `resolve_tsconfig_paths = true`.
 
-Then: alias map retains the multi-entry key as a blocker â†’ resolution returns `None` â†’
-`finding.class == NoStaticPath`, AND
+Then: the fallback walk stops at the first target it cannot rule out; the key stays a blocker â†’ resolution returns `None` â†’
+`finding.class == StaticUnknown`, AND
 `typescript_limitation: typescript_path_alias_unresolved` IS emitted.
 
 ### AC-4 (NON-MATCH NEGATIVE)
@@ -228,10 +334,10 @@ The longest-prefix rule follows the TypeScript
 ### Alias resolution scope
 
 Resolution is file-only: `load_alias_map` reads
-`compilerOptions.baseUrl` and `compilerOptions.paths` from the first of
+`compilerOptions.baseUrl` (optional, #12760) and `compilerOptions.paths` from the first of
 `tsconfig.json` / `jsconfig.json` found at the workspace root, merged
 over its `extends` chain under the limits above. It does
-NOT follow `references`; per-package configs are resolved per importer as described in the #12754 amendment above.
+follow `references` only to same-directory project configs (solution-style amendment above); per-package configs are resolved per importer as described in the #12754 amendment above.
 
 ### Resolution decision tree
 
@@ -243,9 +349,16 @@ alias_map is Some:
   otherwise matching glob keys      â†’  select unique longest prefix
   longest-prefix tie / no match      â†’  None
 selected key:
-  unsupported template              â†’  None (no broader-key fallback)
-  supported template                â†’  expand, then unique_file_for
-unique_file_for:
+  empty template list               â†’  None (no broader-key fallback)
+  each template in order:
+    unsupported template            â†’  None (no later template)
+    unique_file_for finds 1 file    â†’  Some, unless extensionless with a
+                                       later template under node16/nodenext
+    no later template               â†’  None
+    candidate not provably absent   â†’  None (the walk stops here)
+    provably absent                 â†’  next template
+unique_file_for (names read from the directory listing):
+  candidate listed in another case   â†’  None
   0 files found                      â†’  None
   1 file found                       â†’  Some(workspace-relative path)
   2+ files found                     â†’  None (ambiguous, fail-closed)
@@ -262,6 +375,39 @@ unreadable or invalid manifest, a non-string, absolute, root-escaping or
 unresolvable `main`, a symlink, or a join that escaped the root keeps the
 lexical module (fail-closed). The alias branch is unchanged.
 
+Node's lookup order amendment (#22594): `.`, `..` and a specifier that ends in
+`/`, `/.` or `/..` name the directory also beside a file module of the same
+name, so they never relate a test to that file. A file named exactly like the
+extensionless specifier (`lib/parse` beside `lib/parse.js`) is what such a
+specifier loads, so it does not relate a test to `lib/parse.js` either, unless
+it names `/parse` itself (`require('./parse.js')`): it may then hand that file's
+exports on, and the relation stays.
+
+Own-package build entry (#15342): when a relative directory import names the
+importer's own package and its JavaScript `main` names unindexed build output,
+the adapter can attribute the import to the manifest's single `source` or a
+unique indexed `src/` counterpart with the same build stem. Both the source
+and manifest must be tracked. A declared filename with an extension must
+match as written. A competing module, package directory index,
+or root export, an ambiguous source, and a source owned by a nested package
+withhold the relation. For a nested package the adapter checks sibling files
+as well as directory indexes. It withholds for `.js`, `.jsx`, `.mjs`, `.cjs`,
+`.ts`, `.tsx`, `.mts`, `.cts`, `.json` and `.node`, including symlinks.
+That set covers TypeScript runners as well as Node's CommonJS lookup.
+An uncredited name-matched import reports the unread build entry. When the
+tracked source is known, the diagnostic names it and explains that the test
+could not be attributed to it. An explicit file import retains its file
+identity. This is static source attribution. The
+bundle's contents and the test runner's loaded code remain unverified.
+
+This fallback covers non-namespace imports and JavaScript outputs in a
+recognized build directory. A root-level bundle or a direct call through a
+CommonJS namespace binding gets no build-source link. A test file with mock
+declarations is excluded even when the mock names a different dependency.
+Stronger related-test candidates take precedence over this fallback. A dirty
+snapshot input beside the manifest can also withhold it during committed
+analysis.
+
 Build-output amendment (#4551): with a known workspace root, a relative
 import whose in-root join lies under the root `tsconfig.json`'s own
 `compilerOptions.outDir`, and for which nothing (file, directory or symlink)
@@ -273,15 +419,81 @@ source extension (`.js` â†’ `.ts`/`.tsx`, `.jsx` â†’ `.tsx`, `.mjs` â
 exactly one such source file exists. The config is read once per run as
 JSONC; `extends` is not followed, but the root file's own `outDir`/`rootDir`
 override any extended value, so they are read even when `extends` is
-present. Both must be the root file's own: without an own `rootDir`, `tsc`
-infers the common directory of its inputs or inherits one, which this reader
-does not model, so no mapping is made. A built tree (a real emitted file at
-the import) also disables the mapping for that import. An absent,
+present. Without an own `rootDir` the next amendment applies. A built tree (a real emitted file at
+the import) also disables the mapping for that import, unless every entry at
+the join is a regular file the repository both ignores and does not track
+(#17559): that is build output nobody committed, so it reads as absent. The
+ignore state is read once per run from one `git status --ignored=matching`
+and one `ls-files` call; a force-added file inside an ignored directory is
+tracked and still wins, and when the repository cannot answer (no
+repository, the tool unavailable) the emitted file still wins. The package
+build-entry relation applies the same rule to an emitted `main` under a
+build directory the workspace walk indexes (`lib/`, `out/`). An absent,
 unreadable or unparseable config, an absent `outDir` or `rootDir`, an
 absolute, root-escaping or root-identical `outDir`, an absolute or
 root-escaping `rootDir`, a real emitted file, or a missing or ambiguous
 source keeps the lexical module. This is independent of
 `resolve_tsconfig_paths`, which governs non-relative aliases only.
+
+Build-output layouts amendment (#21707): the mapping also covers these
+layouts, under the same rule that nothing the repository keeps exists at the
+join. An ignored `dist/x/index.js` reads as absent too. An extensionless import
+names a file or a directory's `index`, and is not tied when both have a source.
+
+- `outDir` with no `rootDir`. The directory `tsc` then uses depends on its
+  version and on every input, imported files included, so it is not guessed.
+  It always contains every input, so it is the common directory of the files
+  that `include` and `files` surely select, or an ancestor of it. The import
+  is tied to a source only when exactly one of those directories holds a file
+  that could emit it (JavaScript files count when `allowJs` is on or could be
+  inherited). A file that `exclude` may name is not a sure input; leaving one
+  out only adds candidates. An input can import a file above the package, so
+  the ancestors go up to the workspace root; `composite` leaves only the
+  package directory. No mapping is made when an `include` or `exclude` could
+  come from a base config, when a local base sets `rootDir` or another option
+  that decides where output goes, or when no input is certain.
+- tshy (`package.json` has a `tshy` object). `dist/esm/<p>` and
+  `dist/commonjs/<p>`, each optionally below a configured dialect directory,
+  come from `src/<p>`. An import whose source has an override for that build
+  (`<p>-cjs.cts`, `<p>-<dialect>.ts`) is not tied.
+- With `rootDir` set as before, except that no mapping is made when the build
+  runs a known bundler and never `tsc` on this config.
+- No `tsc` layout is used under `noEmit`, `emitDeclarationOnly` or `outFile`,
+  also from a local base, unless a script passes `--noEmit false`.
+- Who wrote the file. The config says where `tsc` writes, not what else does,
+  so the first two layouts, and a `rootDir` below the workspace root, also need
+  the package's own scripts to agree: a build or test script runs `tsc` on this
+  config (or the package has a `tshy` object), and no other command can write
+  the imported file. Build scripts are `build*`, `compile`, `prepare`,
+  `prepack`, `pretest` and the like, with their `pre`/`post` scripts and every
+  script they run by name, read with the arguments passed on to it. In them a
+  command ripr does not know, a script file included, can write anywhere, and
+  so can a `tsc` given `--rootDir` or `--allowJs`. A bundler, a copy, a redirect
+  or a `tsc` on another config counts where its options say it writes, or
+  anywhere when they do not. A script nothing runs counts only when its text
+  names the place, or it runs a library bundler or a file that calls a bundler
+  with an output path. A development server (`vite`) writes nothing.
+- A package below the workspace root is read through its own `tsconfig.json`
+  and `package.json`, also below a directory only named like build output.
+
+A build a module re-exports is tied anew in every run, never kept with the
+module's cached facts.
+
+A source that shares its path without the extension with another file is not
+tied without `rootDir` or under tshy, because a module is identified that way.
+
+When a test file, or a module it imports directly, loads build output that is
+not tied to a source file, a `no_static_path` finding of the same package names
+the test, the import, the cause and the fix. The class does not change. The
+cause replaces the ordinary next step when the test imports the changed name
+from that output or at least half of the package's test files load such output;
+otherwise it is added to the missing summary. A path put together from string
+literals (`require("" + "..")`) is reported this way and is never followed.
+Type-only imports, comments and strings are not loads.
+
+No verify command is offered for a test that loads build output, tied or not:
+run alone it checks the last build, not the source as edited. The finding says
+to rebuild first.
 
 ### Disclosure limitation scope
 
@@ -303,13 +515,13 @@ Unit tests in `crates/ripr/src/analysis/language/typescript/tests.rs`:
    (AC-1): tsconfig with single-`*` alias, unique file on disk, flag ON â†’
    `class: exposed`, 1 related test, NO alias limitation.
 
-2. `tsconfig_alias_resolution_flag_off_stays_no_static_path_with_disclosure`
+2. `tsconfig_alias_resolution_flag_off_reads_static_unknown_with_disclosure`
    â€” EXPLICIT-FALSE CONTROL (AC-2): identical setup, no alias map â†’ `class:
-   no_static_path`, `typescript_path_alias_unresolved` present in evidence.
+   static_unknown`, `typescript_path_alias_unresolved` present in evidence.
 
 3. `tsconfig_alias_resolution_multi_entry_value_fails_closed` â€” AMBIGUOUS
-   FAIL-CLOSED (AC-3): multi-entry value array, flag ON â†’ alias blocked
-   without falling back to a broader key â†’ `class: no_static_path`, disclosure present.
+   FAIL-CLOSED (AC-3): fallback list whose first target cannot be ruled out, flag ON â†’ alias blocked
+   without falling back to a broader key â†’ `class: static_unknown`, disclosure present.
 
 4. `tsconfig_alias_non_owner_import_emits_no_limitation` â€” NON-MATCH
    NEGATIVE (AC-4): third-party import `lodash/cloneDeep`, name mismatch â†’
@@ -325,7 +537,7 @@ nonempty extracted owners and tests.
 
 ## Non-Goals
 
-- Following `references` chains, package-name (`node_modules`) `extends` bases, or bases outside the workspace root or behind a symlink. Relative in-root bases, including cross-directory ones, are followed (#11204).
+- Following `references` beyond same-directory project configs one level deep, package-name (`node_modules`) `extends` bases, or bases outside the workspace root or behind a symlink. Relative in-root bases, including cross-directory ones, are followed (#11204).
 - Full TypeScript project-graph or compilation-unit resolution (`include`/`files`, named configs such as `tsconfig.spec.json`, `references` membership). The per-importer nearest package config of the #12754 amendment is in scope.
 - Node.js module resolution (bare specifier without paths alias).
 - Dynamic or computed paths keys.
@@ -372,7 +584,7 @@ result:    class: exposed
 
 ```
 resolve_tsconfig_paths = false  (explicit opt-out)
-result:    class: no_static_path  (unchanged)
+result:    class: static_unknown
            evidence includes: typescript_limitation: typescript_path_alias_unresolved
 ```
 
@@ -386,7 +598,7 @@ result:    NO typescript_path_alias_unresolved limitation emitted
 ## Test Mapping
 
 - `crates/ripr/src/analysis/language/typescript/tests.rs::tests::tsconfig_alias_resolution_flag_on_credits_test_as_exposed`
-- `crates/ripr/src/analysis/language/typescript/tests.rs::tests::tsconfig_alias_resolution_flag_off_stays_no_static_path_with_disclosure`
+- `crates/ripr/src/analysis/language/typescript/tests.rs::tests::tsconfig_alias_resolution_flag_off_reads_static_unknown_with_disclosure`
 - `crates/ripr/src/analysis/language/typescript/tests.rs::tests::tsconfig_alias_resolution_multi_entry_value_fails_closed`
 - `crates/ripr/src/analysis/language/typescript/tests.rs::tests::tsconfig_alias_non_owner_import_emits_no_limitation`
 
@@ -399,20 +611,47 @@ result:    NO typescript_path_alias_unresolved limitation emitted
 - `crates/ripr/src/analysis/language/typescript/tsconfig/precedence_tests.rs::suffix_must_match_before_prefix_precedence_applies`
 - `crates/ripr/src/analysis/language/typescript/tsconfig/precedence_tests.rs::direct_and_barrel_relations_do_not_borrow_a_same_named_fallback_owner`
 
-- `crates/ripr/src/analysis/language/typescript/tsconfig.rs::tests::jsonc_tsconfig_with_comments_and_trailing_commas_resolves`
-- `crates/ripr/src/analysis/language/typescript/tsconfig.rs::tests::jsonc_line_comment_endings_preserve_alias_resolution`
+- `crates/ripr/src/analysis/language/typescript/tsconfig/tests.rs::jsonc_tsconfig_with_comments_and_trailing_commas_resolves`
+- `crates/ripr/src/analysis/language/typescript/tsconfig/tests.rs::jsonc_line_comment_endings_preserve_alias_resolution`
 - `crates/ripr/src/analysis/language/typescript/tsconfig/out_dir_tests.rs::jsonc_line_comment_endings_preserve_out_dir_resolution`
-- `crates/ripr/src/analysis/language/typescript/tsconfig.rs::tests::unterminated_block_comment_fails_closed_as_unparseable`
+- `crates/ripr/src/analysis/language/typescript/tsconfig/tests.rs::unterminated_block_comment_fails_closed_as_unparseable`
+- `crates/ripr/src/analysis/language/typescript/tsconfig/tests.rs::nested_config_template_climbing_to_a_sibling_directory_resolves`
+- `crates/ripr/tests/typescript_tsconfig_alias_default.rs::nested_config_template_with_parent_segment_relates_the_test`
+
+Amendment (#18080): a `#` subpath import resolves through the `imports`
+field of the importer's NEAREST `package.json`, as Node and `tsc`
+(`node16`/`nodenext`/`bundler`) do. An exact `#` key wins, else the
+single-`*` pattern key Node's `patternKeyCompare` ranks first (longest
+prefix, then longest key; the capture must be non-empty), the same order
+workspace `exports` keys now use; every string target under any condition
+is a candidate, a `null` under any condition leaves the key unresolved, a `.js`/`.mjs`/`.cjs` target also names its
+`.ts`/`.tsx`/`.mts`/`.cts` source, and the candidates must name exactly one
+indexed workspace source (build output mirrors to `src/` as for `exports`).
+A target that is not `./`-relative (another package), a `null` target, an
+ambiguous candidate set, and a nearer manifest without `imports` (Node
+never consults an outer one) leave the specifier unresolved. A `paths` key
+of the importer's governing config that claims the specifier keeps
+precedence. Tests: `crates/ripr/tests/typescript_subpath_imports.rs`.
+The capture fills every `*` of a target, as Node does (#19042).
 
 ## Implementation Mapping
 
 - `crates/ripr/src/analysis/language/typescript/tsconfig.rs` â€” `TsAliasMap`, `load_alias_map`, `parse_alias_map`, `GlobEntry`, `TsAliasMap::resolve`, `TsAliasMap::unique_file_for`
 - `crates/ripr/src/analysis/language/typescript/related_tests.rs` â€” `normalized_relative_import_module` (non-relative arm), all downstream callers threaded with `alias_map`
+- `crates/ripr/src/analysis/language/typescript/workspace_packages.rs` (`WorkspacePackages::resolve_subpath_import`, `package.json` `imports`) and the `#` subpath branch of `normalized_relative_import_module`
 - `crates/ripr/src/analysis/language/typescript/static_limit.rs` â€” `alias_gap_for_unresolved_import`
 - `crates/ripr/src/analysis/language/typescript/classifier.rs` â€” `classify_change` alias limitation collection; `#[allow(clippy::too_many_arguments)]`
 - `crates/ripr/src/analysis/language/typescript/mod.rs` â€” alias map construction in `analyze_diff`
 - `crates/ripr/src/config.rs` + `crates/ripr/src/config/model.rs` â€” `RawTypescriptConfig`, `TypescriptConfig`
 - `crates/ripr/src/analysis/mod.rs` â€” `resolve_tsconfig_paths: bool` in `AnalysisOptions`
+
+## Which Import The Disclosure Names
+
+When several tests import the owner's name
+through specifiers ripr cannot resolve, the `typescript_path_alias_unresolved`
+disclosure names one whose specifier ends in the owner's file name or one of
+its folders (`lib/ui-solid-dom` for `src/ui-solid-dom/Table.tsx`), before a
+sibling entry point that exports the same name (#23012).
 
 ## Later Amendment
 
@@ -423,9 +662,34 @@ manifest to exactly one indexed workspace source, after `paths` and
 whether or not `resolve_tsconfig_paths` is on. A shared or unresolved
 name fails closed.
 
+Unrelated package amendment (#22910): the `typescript_path_alias_unresolved`
+disclosure names an import of a workspace package only when that package
+holds the changed file or depends on the package that does, directly or
+through other workspace packages, by any dependency field, also one that installs
+it under another name (`npm:@acme/ui@1`, `link:../ui`). A shared name or a
+file below no named package counts as related.
+
+Nested-template parent amendment (#18068): a `paths` template's own `..`
+segments are applied lexically after the template is joined onto its anchor
+(the declaring config's directory and `baseUrl`), as `tsc` does, so a nested
+`tests/tsconfig.json` mapping `"pkg": ["../src/mod.ts"]` names `src/mod.ts`.
+The candidate fails closed before any filesystem probe when the joined path
+climbs above the workspace root or carries a rooted or prefix component, and
+a `..` segment captured from the importer's specifier by a `*` is never
+applied.
+
+Bundle amendment (#22911): when no target of an entry and no `src/`
+counterpart of one is an indexed source, and every runtime target is a file
+directly in build folders whose name is the package's name (with or without its
+scope), the words of the subpath, and then only format or mode words (`cjs`,
+`esm`, `umd`, `production`, `min`), the package's one `src/index` source is the
+entry, or `src/<subpath>` for a subpath. A bundle with another name, a second
+target with another name and two such sources fail closed. A build
+target below `dist/src/` has its counterpart in `src/`.
+
 ## Metrics
 
 - `tsconfig_alias_flag_on_exposed` â€” flag ON + unique resolution â†’ `exposed` (AC-1)
-- `tsconfig_alias_flag_off_disclosure` â€” flag OFF â†’ `no_static_path` + disclosure limitation (AC-2)
-- `tsconfig_alias_multi_entry_fail_closed` â€” multi-entry value â†’ fail-closed + disclosure (AC-3)
+- `tsconfig_alias_flag_off_disclosure` â€” flag OFF â†’ `static_unknown` + disclosure limitation (AC-2)
+- `tsconfig_alias_multi_entry_fail_closed` â€” multi-entry value â†’ fail-closed + `static_unknown` + disclosure (AC-3)
 - `tsconfig_alias_non_owner_no_disclosure` â€” third-party import â†’ no disclosure (AC-4)

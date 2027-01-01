@@ -1,0 +1,16 @@
+schema_version = "1"
+producer = "xtask specs close"
+spec_id = "RIPR-SPEC-0014"
+spec_path = "docs/specs/RIPR-SPEC-0014-calibrated-gate-policy.md"
+content_digest = "sha256:1fa17e753958e95a2f6d4cc410699192b04eeef73fcbb3403a7f125be94223e7"
+status_observed = "proposed"
+observed_at = "2026-12-11"
+reviewed_by = "OpenAI Codex review for #2708 (verified by landing PR review)"
+disposition = "acceptance_candidate"
+disposition_detail = "The CLI rejects repo exposure alone and evaluates it alongside PR guidance. The paired request controls and gate suite passed. The candidate-source rule now agrees with the request checks. Broader calibration outcomes and workflow opt-in are separate from this boundary review."
+reasons_inspected = []
+evidence_refs = []
+limitations = []
+receipt_id = "sha256:ae7e4ed8636225f301feadb83cd2d147ff8177aa4620abd9e033a9a47944efed"
+claim_boundary = "An asserted, content-bound record that this exact spec content was observed by the named reviewer and reached the labeled advisory maintenance disposition; the PR review that lands the receipt is the verification act."
+non_claims = ["specification correctness or completeness", "normative document status, requirement lifecycle, implementation, evidence, or support state", "acceptance, deprecation, supersession, migration, merge eligibility, or branch protection"]

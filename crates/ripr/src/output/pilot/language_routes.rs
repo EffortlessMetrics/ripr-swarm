@@ -42,7 +42,8 @@ pub(crate) enum PilotLanguageRoutesState {
     /// No TypeScript, JavaScript, Python or Perl files were found.
     NotDetected,
     /// Rust seams exist, so the pilot ranking stands. Other languages are
-    /// listed in `pilot-summary.json` only; the human output is unchanged.
+    /// supplementary scope disclosure: they do not replace the Rust repair
+    /// route, but human output must not omit them or claim whole-repo coverage.
     Supplementary,
     /// Pilot's Rust seam scan produced no seams. An empty ranking says
     /// nothing about these languages, so the human output names each route.
@@ -83,6 +84,10 @@ pub(crate) struct PilotLanguageRoute {
     /// TypeScript/JavaScript, the `python_diff_first` repair route for Python,
     /// or the unavailable-adapter notice.
     pub(crate) guidance: Option<String>,
+    /// `ripr check` cannot run at this root (not a Git work tree, or a bare
+    /// repository), so no check command is offered and `guidance` carries the
+    /// route that works instead (#15297).
+    pub(crate) blocked_by_work_tree: bool,
 }
 
 impl PilotLanguageRoute {
@@ -95,7 +100,9 @@ impl PilotLanguageRoute {
     }
 
     pub(crate) fn route(&self) -> &'static str {
-        if self.available {
+        if self.blocked_by_work_tree {
+            "needs_git_work_tree"
+        } else if self.available {
             "check_diff_first"
         } else {
             "unavailable_in_this_binary"
@@ -118,23 +125,162 @@ pub(crate) struct PilotLanguageRoutes {
     /// so their seams are under-credited and the run is not a complete
     /// result. Empty renders nothing anywhere.
     pub(crate) declined_rust_files: Vec<crate::analysis::DeclinedRustFile>,
+    /// Production Rust files whose source does not parse (#20773). No gap in
+    /// them can be found, so the run is not a complete result.
+    pub(crate) unparsed_rust_files: Vec<PathBuf>,
+    /// The recovery for Rust files skipped only for their file name (#20773).
+    /// `None` when every skip has a stronger signal, or none happened.
+    pub(crate) naming_skip_recovery: Option<String>,
     rust_seams_present: bool,
     /// True only when `with_unanalyzed` was told the repository has no Rust
     /// source and pilot found no Rust seam. Default false keeps Rust wording.
     no_rust_source: bool,
+    /// The Rust inventory ran and analyzed nothing (#20253), and why.
+    rust_not_analyzed: Option<RustNotAnalyzed>,
+}
+
+/// Why the Rust inventory analyzed no production file and found no seam
+/// (#20253). Rust files may exist: tests, a build script or a stray file
+/// outside `src/` are discovered but never analyzed. Terminal, Markdown and
+/// `ripr agent status` all take their wording from here.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct RustNotAnalyzed {
+    /// Rust files found at the root.
+    pub(crate) rust_file_count: usize,
+    /// Skipped generated or vendored Rust files that pilot would otherwise
+    /// have ranked.
+    pub(crate) generated_file_count: usize,
+    /// The first three of them, `/`-separated and otherwise as found.
+    pub(crate) generated_files: Vec<String>,
+    /// Every one of them was skipped for its name alone, so a hand-written
+    /// one can be listed in `handwritten_files`.
+    pub(crate) skipped_by_name_only: bool,
+}
+
+/// A repository path on one line, with control characters spelled out.
+fn visible_path(path: &str) -> String {
+    crate::terminal_text::terminal_safe_inline(crate::terminal_text::prose_path_text(path))
+}
+
+impl RustNotAnalyzed {
+    /// `None` when Rust is off or the inventory analyzed something.
+    pub(crate) fn from_inventory(
+        root: &Path,
+        config: &crate::config::RiprConfig,
+        analyzed_production_files: usize,
+        classified_seams: usize,
+        rust_file_count: usize,
+        skipped_generated: &[PathBuf],
+        skipped_by_name: &[PathBuf],
+    ) -> Option<Self> {
+        let rust_enabled = config.languages().enabled().contains(&LanguageId::Rust);
+        if !rust_enabled || analyzed_production_files > 0 || classified_seams > 0 {
+            return None;
+        }
+        // Only a file the seam inventory would have ranked explains the empty
+        // ranking, so ask the inventory's own rule with the configured roles:
+        // an opted-in test target is ranked too (#21095).
+        let context = crate::analysis::layout_role_context(
+            root,
+            config,
+            skipped_generated.iter().map(PathBuf::as_path),
+        );
+        let generated: Vec<&PathBuf> = skipped_generated
+            .iter()
+            .filter(|path| crate::analysis::seeds_repo_seams(path, &context))
+            .collect();
+        Some(Self {
+            rust_file_count,
+            generated_file_count: generated.len(),
+            skipped_by_name_only: !generated.is_empty()
+                && generated.iter().all(|path| skipped_by_name.contains(path)),
+            generated_files: generated
+                .iter()
+                .take(3)
+                .map(|path| path.to_string_lossy().replace('\\', "/"))
+                .collect(),
+        })
+    }
+
+    pub(crate) fn reason(&self) -> String {
+        self.reason_with(visible_path)
+    }
+
+    /// The reason for Markdown: repository paths are code spans.
+    pub(crate) fn markdown_reason(&self) -> String {
+        self.reason_with(|path| crate::output::markdown::code_span(&visible_path(path)))
+    }
+
+    fn reason_with(&self, spell_path: impl Fn(&str) -> String) -> String {
+        if self.generated_file_count > 0 {
+            let more = self
+                .generated_file_count
+                .saturating_sub(self.generated_files.len());
+            let more = if more > 0 {
+                format!(" and {more} more")
+            } else {
+                String::new()
+            };
+            let listed = self
+                .generated_files
+                .iter()
+                .map(|path| spell_path(path))
+                .collect::<Vec<_>>()
+                .join(", ");
+            return format!(
+                "pilot found no library or program source to analyze; Rust skipped as generated or vendored: {listed}{more}"
+            );
+        }
+        let count = match self.rust_file_count {
+            0 => return "pilot found no Rust file to analyze here".to_string(),
+            1 => "the 1 Rust file".to_string(),
+            count => format!("the {count} Rust files"),
+        };
+        format!(
+            "pilot found no library or program source among {count} here (it ranks code under `src/` or a Cargo.toml target, not tests, examples, benches, build scripts or `xtask/`)"
+        )
+    }
+
+    /// The reason as the verdict on an empty ranking.
+    pub(crate) fn verdict(&self) -> String {
+        format!("{}. This is not a clean result.", self.reason())
+    }
+
+    /// [`Self::verdict`] for Markdown.
+    pub(crate) fn markdown_verdict(&self) -> String {
+        format!("{}. This is not a clean result.", self.markdown_reason())
+    }
+
+    /// What to do about it: the closing line after [`Self::verdict`].
+    pub(crate) fn next_step(&self) -> &'static str {
+        if self.skipped_by_name_only {
+            "Those files were skipped for their names alone. If they are hand-written, list their paths in `[languages.rust] handwritten_files` in ripr.toml, then rerun `ripr pilot`."
+        } else {
+            "If this is the wrong directory, pass `--root <dir>`."
+        }
+    }
 }
 
 impl PilotLanguageRoutes {
     /// Build the routes from preview-language file discovery
     /// (`analysis::workspace_preview_language_files`), whether pilot's Rust
-    /// scan produced any seam, and the effective enabled languages.
+    /// scan produced any seam, the effective enabled languages, and whether
+    /// that enablement came from built-in defaults rather than `ripr.toml`.
     pub(crate) fn from_discovered(
         root: &Path,
         rust_seams_present: bool,
         enabled_languages: &[LanguageId],
+        auto_defaulted: bool,
         discovered: &[(LanguageId, PathBuf)],
     ) -> Self {
         let mut routes = Vec::new();
+        let python_paths: Vec<String> = discovered
+            .iter()
+            .filter(|(found, path)| pilot_route_language(*found, path) == LanguageId::Python)
+            .filter_map(|(_, path)| {
+                crate::output::nested_python_preview::relative_path_under_root(root, path)
+            })
+            .collect();
         for language in ROUTED_LANGUAGE_ORDER {
             // Discovery routes the whole TS/JS family to `TypeScript`; pilot
             // splits the JavaScript-family files back out so a JS-only
@@ -146,7 +292,18 @@ impl PilotLanguageRoutes {
             if file_count == 0 {
                 continue;
             }
-            routes.push(route_for(root, *language, file_count, enabled_languages));
+            routes.push(route_for(
+                root,
+                *language,
+                file_count,
+                enabled_languages,
+                auto_defaulted,
+                if *language == LanguageId::Python {
+                    Some(python_paths.as_slice())
+                } else {
+                    None
+                },
+            ));
         }
         let state = if routes.is_empty() {
             PilotLanguageRoutesState::NotDetected
@@ -161,9 +318,36 @@ impl PilotLanguageRoutes {
             unanalyzed: Vec::new(),
             rust_excluded_file_count: None,
             declined_rust_files: Vec::new(),
+            unparsed_rust_files: Vec::new(),
+            naming_skip_recovery: None,
             rust_seams_present,
             no_rust_source: false,
+            rust_not_analyzed: None,
         }
+    }
+
+    /// Rebind the Python `ripr check --root` route to nested packages that
+    /// contain changed files when the current change names Python paths
+    /// (#13761). A route whose adapter is enabled keeps the root (#17537).
+    pub(crate) fn with_python_check_routes_from_change(
+        mut self,
+        root: &Path,
+        changed_relative_paths: &[String],
+    ) -> Self {
+        if changed_relative_paths.is_empty() {
+            return self;
+        }
+        let check_root =
+            crate::output::nested_python_preview::pilot_check_root(root, changed_relative_paths);
+        for route in self.routes.iter_mut().filter(|route| {
+            route.language == LanguageId::Python && !route.enabled && route.command.is_some()
+        }) {
+            route.command = Some(format!(
+                "ripr check --root {}",
+                shell_arg(&root_path_display(&bound_root_path(&check_root)))
+            ));
+        }
+        self
     }
 
     /// Record source in languages no adapter reads
@@ -188,6 +372,43 @@ impl PilotLanguageRoutes {
         self
     }
 
+    /// Record that the Rust inventory analyzed nothing (#20253).
+    pub(crate) fn with_rust_not_analyzed(mut self, not_analyzed: Option<RustNotAnalyzed>) -> Self {
+        self.rust_not_analyzed = not_analyzed;
+        self
+    }
+
+    /// Why the Rust inventory analyzed nothing, when it did.
+    pub(crate) fn rust_not_analyzed(&self) -> Option<&RustNotAnalyzed> {
+        self.rust_not_analyzed.as_ref()
+    }
+
+    /// A root where `ripr check` refuses (not a Git work tree, or bare): drop
+    /// every check command and name the route that works, so no next step
+    /// points back into the refusal (#15297).
+    pub(crate) fn with_check_blocker(mut self, root: &Path, blocker: CheckBlocker) -> Self {
+        let text = blocker.route_text(root);
+        for route in self
+            .routes
+            .iter_mut()
+            .filter(|route| route.command.is_some())
+        {
+            route.command = None;
+            route.guidance_category = None;
+            route.guidance = Some(text.clone());
+            route.blocked_by_work_tree = true;
+        }
+        self
+    }
+
+    /// The route text for a blocked root, when a check command was withheld.
+    pub(crate) fn blocked_route_text(routes: &[PilotLanguageRoute]) -> Option<&str> {
+        routes
+            .iter()
+            .find(|route| route.blocked_by_work_tree)
+            .and_then(|route| route.guidance.as_deref())
+    }
+
     /// The repository has no Rust source, so Rust-scan wording does not apply.
     pub(crate) fn no_rust_source(&self) -> bool {
         self.no_rust_source
@@ -210,6 +431,18 @@ impl PilotLanguageRoutes {
         self
     }
 
+    /// Record production Rust files that do not parse, and the recovery for
+    /// files skipped only for their name (#20773).
+    pub(crate) fn with_unchecked_rust_files(
+        mut self,
+        unparsed: Vec<PathBuf>,
+        naming_skip_recovery: Option<String>,
+    ) -> Self {
+        self.unparsed_rust_files = unparsed;
+        self.naming_skip_recovery = naming_skip_recovery;
+        self
+    }
+
     /// Rust files the human output must name: only when the exclusion
     /// emptied a ranking Rust files would otherwise fill.
     pub(crate) fn rust_exclusion(&self) -> Option<usize> {
@@ -223,8 +456,18 @@ impl PilotLanguageRoutes {
             .then_some(self.unanalyzed.as_slice())
     }
 
-    /// The routes the human output must show: only when pilot found no Rust
-    /// seams, so Rust users' output is unchanged.
+    /// The routes the human output must show. Detection of unrouted source is
+    /// a scope fact whether or not Rust seams also ranked: a mixed repository
+    /// cannot present the Rust-only ranking as whole-repository coverage
+    /// (#16344).
+    pub(crate) fn disclosure(&self) -> Option<&[PilotLanguageRoute]> {
+        (!self.routes.is_empty()).then_some(self.routes.as_slice())
+    }
+
+    /// The routes required when the Rust inventory has no seams. A nonempty
+    /// inventory can still have no actionable ranking; the human next-step
+    /// consumer then uses supplementary disclosure after existing repair and
+    /// Rust recovery actions, without changing this inventory state.
     pub(crate) fn required(&self) -> Option<&[PilotLanguageRoute]> {
         (self.state == PilotLanguageRoutesState::Required).then_some(self.routes.as_slice())
     }
@@ -277,8 +520,18 @@ fn route_for(
     language: LanguageId,
     file_count: usize,
     enabled_languages: &[LanguageId],
+    auto_defaulted: bool,
+    python_relative_paths: Option<&[String]>,
 ) -> PilotLanguageRoute {
-    let available = language.is_available();
+    use crate::domain::language_availability::availability_report_for_detected_pilot;
+
+    let report = availability_report_for_detected_pilot(
+        language,
+        file_count,
+        Some(enabled_languages),
+        auto_defaulted,
+    );
+    let available = report.compiled_available;
     if !available {
         return PilotLanguageRoute {
             language,
@@ -287,42 +540,116 @@ fn route_for(
             enabled: false,
             command: None,
             guidance_category: None,
-            guidance: language.unavailable_adapter_notice(),
+            // The notice names the build prerequisite exactly as the other
+            // surfaces do; an explicit disable has no remediation, so none.
+            guidance: if report.remediation.is_empty() {
+                None
+            } else {
+                language.unavailable_adapter_notice()
+            },
+            blocked_by_work_tree: false,
         };
     }
-    let typescript_family = matches!(language, LanguageId::TypeScript | LanguageId::JavaScript);
-    // JavaScript runs through the TypeScript-family adapter, which the
-    // `[languages] enabled = ["typescript"]` entry turns on.
-    let config_language = if typescript_family {
-        LanguageId::TypeScript
-    } else {
-        language
-    };
-    let (guidance_category, guidance) = if typescript_family {
-        (
-            Some(TsFullRepoGuidance::CATEGORY),
-            Some(TsFullRepoGuidance::REPAIR_ROUTE.to_string()),
+    let enabled = report.effective_enabled;
+    let remediation = (!report.remediation.is_empty()).then(|| report.remediation.join("; "));
+    let (guidance_category, guidance) =
+        if matches!(language, LanguageId::TypeScript | LanguageId::JavaScript) {
+            (
+                Some(TsFullRepoGuidance::CATEGORY),
+                Some(with_enable_steps(
+                    TsFullRepoGuidance::REPAIR_ROUTE,
+                    remediation,
+                )),
+            )
+        } else if language == LanguageId::Python {
+            (
+                Some(PythonRepoExposureGuidance::CATEGORY),
+                Some(with_enable_steps(
+                    PythonRepoExposureGuidance::REPAIR_ROUTE,
+                    remediation,
+                )),
+            )
+        } else {
+            (None, remediation)
+        };
+    // With Python enabled here, a check at this root reads every package and
+    // its tests, so only a root that does not analyze Python is narrowed.
+    let check_root = if language == LanguageId::Python && !enabled {
+        crate::output::nested_python_preview::pilot_check_root(
+            root,
+            python_relative_paths.unwrap_or(&[]),
         )
-    } else if language == LanguageId::Python {
-        (
-            Some(PythonRepoExposureGuidance::CATEGORY),
-            Some(PythonRepoExposureGuidance::REPAIR_ROUTE.to_string()),
-        )
     } else {
-        (None, None)
+        root.to_path_buf()
     };
     PilotLanguageRoute {
         language,
         file_count,
         available,
-        enabled: enabled_languages.contains(&config_language),
+        enabled,
         // The route is pasted after the pilot report, often from another
         // directory, so it names the repository pilot analyzed (#4000).
         command: Some(format!(
             "ripr check --root {}",
-            shell_arg(&root_path_display(&bound_root_path(root)))
+            shell_arg(&root_path_display(&bound_root_path(&check_root)))
         )),
         guidance_category,
         guidance,
+        blocked_by_work_tree: false,
     }
 }
+
+/// Why `ripr check` cannot run at the pilot root (#15297).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CheckBlocker {
+    /// The root is not inside a Git work tree.
+    NotWorkTree,
+    /// The root is a bare repository: a repository with no checked-out source.
+    BareRepository,
+    /// `git` is not on `PATH`, so only a saved patch can be checked.
+    GitMissing,
+}
+
+impl CheckBlocker {
+    /// What stops `ripr check` at `root` now; `None` when nothing known does.
+    pub(crate) fn probe(root: &Path) -> Option<Self> {
+        use crate::output::doctor::{WorkTreeProbe, work_tree_probe};
+        match work_tree_probe(root)? {
+            WorkTreeProbe::Outside => Some(Self::NotWorkTree),
+            WorkTreeProbe::Bare => Some(Self::BareRepository),
+            WorkTreeProbe::GitMissing => Some(Self::GitMissing),
+            WorkTreeProbe::Inside | WorkTreeProbe::Refused(_) => None,
+        }
+    }
+
+    /// The route that works at this root, in place of the refused check.
+    pub(crate) fn route_text(self, root: &Path) -> String {
+        let shown = shell_arg(&root_path_display(&bound_root_path(root)));
+        match self {
+            CheckBlocker::NotWorkTree => format!(
+                "ripr check needs a Git work tree and this root is not one: run `git -C {shown} init` and commit the files there, or check a saved patch with `ripr check --root {shown} --diff PATH`"
+            ),
+            CheckBlocker::GitMissing => format!(
+                "ripr check needs Git to read the change and Git was not found on PATH: install Git, or check a saved patch with `ripr check --root {shown} --diff PATH`"
+            ),
+            // #15297 review: the route names the bare repository's own path, so
+            // it works from any directory and tells an empty repository apart.
+            CheckBlocker::BareRepository => format!(
+                "ripr check needs checked-out source and this root is a bare Git repository: {}, then pass `--root <path>`",
+                crate::work_tree_route::bare_root_work_tree_route_or_plain(root)
+            ),
+        }
+    }
+}
+
+/// Keep the stable diff-first repair route and append any enable steps, so a
+/// disabled-but-available language names both (#2961).
+fn with_enable_steps(route: &str, remediation: Option<String>) -> String {
+    match remediation {
+        Some(steps) => format!("{route} {steps}"),
+        None => route.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -1,0 +1,8 @@
+[package]
+name = "associated_call_beside_owner_std_import_control_fixture"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+name = "associated_call_beside_owner_std_import_control_fixture"
+path = "src/lib.rs"

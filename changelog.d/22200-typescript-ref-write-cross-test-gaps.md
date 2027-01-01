@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- TypeScript: rule 13b now follows Nuxt plugin component aliases, route middleware strings, auto-import config and shared preset packages, bound Vitest `setupFiles` bindings, Vitest manual mocks, import paths with spaces, and sibling `.spec.js`/`.spec.ts` module keys when another test reaches a Vue ref write (#22200).

@@ -1,0 +1,24 @@
+{
+  "id": "ts_collapsed_length_same_literal_cannot_promote",
+  "language": "typescript",
+  "tier": "pure",
+  "source_fixture": "fixtures/ts_collapsed_length_same_literal",
+  "vector": "length_read_of_the_owner_call_credited_for_a_literal_change_that_keeps_the_length",
+  "probe_family": "return_value",
+  "assertions": [
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "infection_unknown"
+    }
+  ]
+}

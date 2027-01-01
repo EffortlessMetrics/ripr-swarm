@@ -4,6 +4,7 @@ use crate::app::feedback::{
     ExportFeedbackOptions, RecordFeedbackOptions, RecordStatus, export_feedback_join,
     record_feedback, record_result_json,
 };
+use crate::cli::commands_context::ensure_command_root_noted;
 use crate::cli::help;
 use crate::cli::parse::{expect_value, reconcile_root};
 use crate::cli::suggest::{unknown_argument, unknown_value};
@@ -37,7 +38,13 @@ fn run_record(args: &[String]) -> Result<(), String> {
         print!("{}", help::render_command_help(FEEDBACK_RECORD_HELP, &[]));
         return Ok(());
     }
-    let (options, json) = parse_record_options(args)?;
+    let (mut options, json, root_explicit) = parse_record_options(args)?;
+    // #17768: resolve the workspace root the way `ripr check` does (a typed
+    // `--root` is kept), so the receipt lands under `<root>/target/ripr/feedback`.
+    super::check::resolve_implicit_command_root(&mut options.root, root_explicit)?;
+    // #14222: a mistyped `--root` is refused by the shared validator instead of
+    // being created as a new directory tree.
+    ensure_command_root_noted(&options.root, "feedback record")?;
     // Feedback records land under `target/ripr/feedback`, never the cache, so
     // an explicit `RIPR_CACHE_DIR` must not waive the link check (#11477).
     crate::atomic_file::ensure_report_output_contained(&options.root)?;
@@ -63,7 +70,14 @@ fn run_export(args: &[String]) -> Result<(), String> {
         print!("{}", help::render_command_help(FEEDBACK_EXPORT_HELP, &[]));
         return Ok(());
     }
-    let (options, json, out) = parse_export_options(args)?;
+    let (mut options, json, out, root_explicit) = parse_export_options(args)?;
+    // #17768: same root resolution as `feedback record`; a relative `--out`
+    // resolves against the resolved root.
+    super::check::resolve_implicit_command_root(&mut options.root, root_explicit)?;
+    let out = out.map(|out| crate::output::path::anchor_under_root(&options.root, &out));
+    // #14222: a mistyped `--root` is refused by the shared validator instead of
+    // being created as a new directory tree.
+    ensure_command_root_noted(&options.root, "feedback export")?;
     // Feedback records land under `target/ripr/feedback`, never the cache, so
     // an explicit `RIPR_CACHE_DIR` must not waive the link check (#11477).
     crate::atomic_file::ensure_report_output_contained(&options.root)?;
@@ -86,7 +100,7 @@ fn run_export(args: &[String]) -> Result<(), String> {
 
 pub(in crate::cli) fn parse_record_options(
     args: &[String],
-) -> Result<(RecordFeedbackOptions, bool), String> {
+) -> Result<(RecordFeedbackOptions, bool, bool), String> {
     let mut snapshot_id: Option<String> = None;
     let mut canonical_item: Option<String> = None;
     let mut route_digest: Option<String> = None;
@@ -140,7 +154,10 @@ pub(in crate::cli) fn parse_record_options(
             }
             "--reason" => {
                 i += 1;
-                reason = Some(FeedbackReason::parse(expect_value(args, i, "--reason")?)?);
+                reason = Some(
+                    FeedbackReason::parse(expect_value(args, i, "--reason")?)
+                        .map_err(|err| format!("feedback record --reason: {err}"))?,
+                );
             }
             "--judgment" => {
                 i += 1;
@@ -181,10 +198,16 @@ pub(in crate::cli) fn parse_record_options(
         i += 1;
     }
     let snapshot_id = snapshot_id.ok_or_else(|| {
-        "feedback record requires --snapshot; file and line are not a result identity".to_string()
+        crate::cli::usage_refusal::missing_required(
+            "--snapshot",
+            "feedback record requires --snapshot; file and line are not a result identity",
+        )
     })?;
     let reason = reason.ok_or_else(|| {
-        "feedback record requires --reason; add `--reason` to the command".to_string()
+        crate::cli::usage_refusal::missing_required(
+            "--reason",
+            "feedback record requires --reason; add `--reason` to the command",
+        )
     })?;
     let payload = FeedbackPayload {
         identity: ResultIdentity {
@@ -210,12 +233,13 @@ pub(in crate::cli) fn parse_record_options(
             live_identity: None,
         },
         json,
+        root_explicit,
     ))
 }
 
 pub(in crate::cli) fn parse_export_options(
     args: &[String],
-) -> Result<(ExportFeedbackOptions, bool, Option<PathBuf>), String> {
+) -> Result<(ExportFeedbackOptions, bool, Option<PathBuf>, bool), String> {
     let mut root = PathBuf::from(".");
     let mut root_explicit = false;
     let mut route_quality = None;
@@ -256,14 +280,17 @@ pub(in crate::cli) fn parse_export_options(
         },
         json,
         out,
+        root_explicit,
     ))
 }
 
 pub(in crate::cli) const FEEDBACK_HELP: &str = r#"Record local usefulness feedback against an immutable analysis result.
 
 Usage:
-  ripr feedback record --snapshot ID --reason CODE [--item ID] [--root PATH] [--json]
-  ripr feedback export [--root PATH] [--route-quality PATH] [--out PATH] [--json]
+  ripr feedback record --snapshot ID --reason CODE [--item ID] [--root PATH]
+                       [--json]
+  ripr feedback export [--root PATH] [--route-quality PATH] [--out PATH]
+                       [--json]
 
 `ripr feedback record` writes one versioned receipt under
 `target/ripr/feedback/`. Recording is explicit: analyze, hover, and packet
@@ -298,7 +325,8 @@ Run `ripr feedback record --help` or `ripr feedback export --help` for flags.
 pub(in crate::cli) const FEEDBACK_RECORD_HELP: &str = r#"Record one local usefulness-feedback receipt bound to an immutable result.
 
 Usage: ripr feedback record --snapshot ID --reason CODE [--item ID]
-                            [--route-digest DIGEST] [--attempt ID] [--receipt ID]
+                            [--route-digest DIGEST] [--attempt ID]
+                            [--receipt ID]
                             [--actor human|agent|unknown]
                             [--review unreviewed|reviewed_accepted|reviewed_rejected]
                             [--review-actor human|agent|unknown]
@@ -307,28 +335,45 @@ Usage: ripr feedback record --snapshot ID --reason CODE [--item ID]
                             [--root PATH] [--json]
 
 Options:
-  --snapshot ID         Immutable analysis snapshot or result identity. Required.
+  --snapshot ID         Immutable analysis snapshot or result identity.
+                        Required.
   --item ID             Optional canonical item / gap id. Omit for useful
                         limitations and intentional no-action without a gap.
   --route-digest DIGEST Optional repair-route digest or kind used by join.
-  --attempt ID          Optional RepairAttempt id. Historical after a later attempt.
+  --attempt ID          Optional RepairAttempt id. Historical after a later
+                        attempt.
   --receipt ID          Optional verify/receipt identity.
-  --actor KIND          Who recorded this: human, agent, or unknown. Default unknown.
-  --review STATUS       unreviewed (default), reviewed_accepted, or reviewed_rejected.
+  --actor KIND          Who recorded this: human, agent, or unknown. Default
+                        unknown.
+  --review STATUS       unreviewed (default), reviewed_accepted, or
+                        reviewed_rejected.
   --review-actor KIND   Required when --review is not unreviewed.
-  --reason CODE         Closed taxonomy (useful_actionable, useful_limitation,
-                        wrong_target, wrong_discriminator, false_actionable,
-                        unclear_explanation, too_slow, intentional_defensive_code,
-                        other, ...). `other` requires --note and --judgment.
+  --reason CODE         Closed taxonomy of 25 codes:
+                        useful_actionable, useful_limitation,
+                        correct_target, correct_discriminator,
+                        clear_explanation, wrong_target,
+                        wrong_discriminator, false_actionable,
+                        duplicate_item, already_covered,
+                        incorrect_causal_attribution, stale_result,
+                        missing_context, ambiguous_target,
+                        unclear_explanation, verify_command_failed,
+                        receipt_command_failed, route_too_broad,
+                        too_slow, too_noisy, unsupported_workflow,
+                        intentional_defensive_code,
+                        intentional_low_grip, manual_review_preferred,
+                        other. `other` requires --note and --judgment.
   --judgment CLASS      Required for --reason other. Must match the reason class
                         otherwise.
   --note TEXT           Optional bounded note (1024 bytes). Fail-closed on known
                         secret patterns. Best-effort, not a secret detector.
   --idempotency-key KEY Repeat of the same key and payload reuses one record.
                         A different payload with the same key is a conflict.
-  --root PATH           Repository root. Default `.`. Writes
-                        target/ripr/feedback/<key>.json.
-  --json                Print the receipt JSON, including policy_effects unchanged.
+  --root PATH           Repository root. Defaults to the current directory,
+                        then walks up to the enclosing workspace or package,
+                        or the git top level; `--root .` pins this directory.
+                        Writes <root>/target/ripr/feedback/<key>.json.
+  --json                Print the receipt JSON, including policy_effects
+                        unchanged.
   --file PATH           Rejected. Identity is --snapshot plus optional --item,
                         not a current file/line.
   --line N              Rejected. Identity is --snapshot plus optional --item,
@@ -341,16 +386,20 @@ accepted as identity.
 
 pub(in crate::cli) const FEEDBACK_EXPORT_HELP: &str = r#"Join local usefulness-feedback receipts onto existing route-quality rows.
 
-Usage: ripr feedback export [--root PATH] [--route-quality PATH] [--out PATH] [--json]
+Usage: ripr feedback export [--root PATH] [--route-quality PATH] [--out PATH]
+                            [--json]
 
 Options:
-  --root PATH             Repository root. Default `.`. Reads
-                          target/ripr/feedback/*.json.
+  --root PATH             Repository root. Defaults to the current
+                          directory, then walks up to the enclosing workspace or
+                          package, or the git top level; `--root .` pins this
+                          directory. Reads <root>/target/ripr/feedback/*.json.
   --route-quality PATH    Existing route-quality.json. Default
-                          target/ripr/reports/route-quality.json. Missing input
-                          still reports unmatched receipts; it does not invent
-                          objective movement.
-  --out PATH              Write the join JSON. Export is explicit and
+                          <root>/target/ripr/reports/route-quality.json.
+                          Missing input still reports unmatched receipts; it
+                          does not invent objective movement.
+  --out PATH              Write the join JSON; a relative path resolves against
+                          the resolved root. Export is explicit and
                           previewable: omitting --out prints the document.
   --json                  Print JSON even when --out is set.
 
@@ -361,221 +410,5 @@ human-approved. No network, process, or policy mutation.
 "#;
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::app::feedback::FEEDBACK_DIRECTORY;
-    use std::fs;
-    use std::sync::atomic::{AtomicU64, Ordering};
-    use std::time::{SystemTime, UNIX_EPOCH};
-
-    static COUNTER: AtomicU64 = AtomicU64::new(0);
-
-    fn unique_root(label: &str) -> Result<PathBuf, String> {
-        let stamp = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|duration| duration.as_nanos())
-            .unwrap_or(0);
-        let path = std::env::temp_dir().join(format!(
-            "ripr-feedback-cli-{label}-{}-{stamp}-{}",
-            std::process::id(),
-            COUNTER.fetch_add(1, Ordering::Relaxed)
-        ));
-        fs::create_dir_all(&path).map_err(|error| format!("create: {error}"))?;
-        Ok(path)
-    }
-
-    fn args(values: &[&str]) -> Vec<String> {
-        values.iter().map(|value| value.to_string()).collect()
-    }
-
-    #[test]
-    fn unknown_feedback_subcommand_suggests_record_for_recrod() {
-        assert_eq!(
-            run_feedback(&args(&["recrod"])),
-            Err(
-                "unknown feedback subcommand \"recrod\". Did you mean `record`? Accepted: record, export."
-                    .to_string()
-            )
-        );
-    }
-
-    // #7781: feedback export refuses a checked-in `target` link that escapes
-    // the workspace before it reads or writes anything under it.
-    #[cfg(unix)]
-    #[test]
-    fn export_refuses_target_symlink_escaping_the_workspace() -> Result<(), String> {
-        if std::env::var("RIPR_CACHE_DIR").is_ok_and(|value| !value.trim().is_empty()) {
-            return Ok(());
-        }
-        let base = unique_root("hostile-target")?;
-        let ws = base.join("ws");
-        let outside = base.join("outside");
-        fs::create_dir_all(&ws).map_err(|e| e.to_string())?;
-        fs::create_dir_all(&outside).map_err(|e| e.to_string())?;
-        std::os::unix::fs::symlink(&outside, ws.join("target")).map_err(|e| e.to_string())?;
-        let result = run_export(&args(&["--root", &ws.display().to_string()]));
-        let _ = fs::remove_dir_all(&base);
-        let error = result.err().ok_or("hostile target link must be refused")?;
-        assert!(error.contains("RIPR_CACHE_DIR"), "{error}");
-        Ok(())
-    }
-
-    #[test]
-    fn public_cli_records_idempotently_and_rejects_file_line_identity() -> Result<(), String> {
-        let root = unique_root("cli-record")?;
-        let root_s = root.to_string_lossy().into_owned();
-        run_feedback(&args(&[
-            "record",
-            "--root",
-            &root_s,
-            "--snapshot",
-            "snap-1",
-            "--reason",
-            "useful_limitation",
-            "--idempotency-key",
-            "cli-key",
-            "--actor",
-            "human",
-        ]))?;
-        run_feedback(&args(&[
-            "record",
-            "--root",
-            &root_s,
-            "--snapshot",
-            "snap-1",
-            "--reason",
-            "useful_limitation",
-            "--idempotency-key",
-            "cli-key",
-            "--actor",
-            "human",
-        ]))?;
-        let files: Vec<_> = fs::read_dir(root.join(FEEDBACK_DIRECTORY))
-            .map_err(|error| error.to_string())?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|error| error.to_string())?;
-        assert_eq!(files.len(), 1);
-
-        let file_line = run_feedback(&args(&[
-            "record",
-            "--file",
-            "src/lib.rs",
-            "--line",
-            "12",
-            "--reason",
-            "useful_actionable",
-        ]))
-        .err()
-        .ok_or_else(|| "file/line".to_string())?;
-        assert!(file_line.contains("not file/line"));
-
-        let mismatch = run_feedback(&args(&[
-            "record",
-            "--root",
-            &root_s,
-            "--snapshot",
-            "snap-2",
-            "--reason",
-            "wrong_target",
-            "--idempotency-key",
-            "cli-key",
-            "--actor",
-            "human",
-        ]))
-        .err()
-        .ok_or_else(|| "conflict".to_string())?;
-        assert!(mismatch.contains("idempotency conflict"));
-        let _ = fs::remove_dir_all(&root);
-        Ok(())
-    }
-
-    #[test]
-    fn public_cli_export_joins_without_network_or_policy_verbs() -> Result<(), String> {
-        let root = unique_root("cli-export")?;
-        let root_s = root.to_string_lossy().into_owned();
-        run_feedback(&args(&[
-            "record",
-            "--root",
-            &root_s,
-            "--snapshot",
-            "snap-1",
-            "--item",
-            "gap:alpha",
-            "--reason",
-            "intentional_defensive_code",
-            "--actor",
-            "human",
-            "--idempotency-key",
-            "no-action",
-        ]))?;
-        let out = root.join("join.json");
-        let out_s = out.to_string_lossy().into_owned();
-        run_feedback(&args(&[
-            "export", "--root", &root_s, "--out", &out_s, "--json",
-        ]))?;
-        let join: serde_json::Value =
-            serde_json::from_str(&fs::read_to_string(&out).map_err(|error| error.to_string())?)
-                .map_err(|error| error.to_string())?;
-        assert_eq!(join["kind"], "usefulness_feedback_join");
-        assert_eq!(join["denominators"]["receipts_total"], 1);
-        assert!(join["reviewed_human_useful_rate"].is_null());
-        assert!(!FEEDBACK_HELP.contains("http://"));
-        assert!(!FEEDBACK_HELP.contains("https://"));
-        assert!(FEEDBACK_HELP.contains("No network"));
-        assert!(FEEDBACK_HELP.contains("Non-effects"));
-        let _ = fs::remove_dir_all(&root);
-        Ok(())
-    }
-
-    #[test]
-    fn public_cli_rejects_other_without_judgment_and_mismatched_class() -> Result<(), String> {
-        let root = unique_root("cli-other")?;
-        let root_s = root.to_string_lossy().into_owned();
-        let missing_judgment = run_feedback(&args(&[
-            "record",
-            "--root",
-            &root_s,
-            "--snapshot",
-            "snap-1",
-            "--reason",
-            "other",
-            "--note",
-            "custom",
-        ]))
-        .err()
-        .ok_or_else(|| "other needs judgment".to_string())?;
-        assert!(missing_judgment.contains("--judgment"));
-
-        let mismatch = run_feedback(&args(&[
-            "record",
-            "--root",
-            &root_s,
-            "--snapshot",
-            "snap-1",
-            "--reason",
-            "useful_limitation",
-            "--judgment",
-            "incorrect",
-        ]))
-        .err()
-        .ok_or_else(|| "class mismatch".to_string())?;
-        assert!(mismatch.contains("--judgment"));
-        let _ = fs::remove_dir_all(&root);
-        Ok(())
-    }
-
-    #[test]
-    fn help_states_writes_privacy_output_and_non_effects() {
-        for body in [FEEDBACK_HELP, FEEDBACK_RECORD_HELP, FEEDBACK_EXPORT_HELP] {
-            assert!(body.contains("ripr feedback"));
-            assert!(body.contains("target/ripr/feedback"));
-        }
-        assert!(FEEDBACK_HELP.contains("schema_version 0.1"));
-        assert!(FEEDBACK_HELP.contains("usefulness_feedback_receipt"));
-        assert!(FEEDBACK_RECORD_HELP.contains("file/line"));
-        assert!(FEEDBACK_EXPORT_HELP.contains("success percentages"));
-        assert!(FEEDBACK_RECORD_HELP.contains("does not suppress"));
-        assert!(FEEDBACK_RECORD_HELP.contains("--file PATH"));
-        assert!(FEEDBACK_RECORD_HELP.contains("--line N"));
-    }
-}
+#[path = "feedback_tests.rs"]
+mod tests;

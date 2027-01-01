@@ -11,32 +11,50 @@
 
 use super::*;
 
+mod new_default;
 mod spy;
+
+pub(crate) use new_default::{Changes, Modules, OwnerModule};
 
 /// The facts rule 1 reads from one changed line.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct MockCallFacts {
     owner_name: String,
     /// Calls on the changed line made through an owner parameter that the
-    /// owner body mentions nowhere else.
+    /// owner uses for nothing else.
     calls: Vec<ParameterCall>,
     /// Rule 4: changed-line calls on an exported module object.
     module_calls: Vec<spy::ModuleObjectCall>,
+    /// Rule 7: the changed call gains a literal default.
+    new_default: Option<new_default::NewDefault>,
     /// Rule 4: related test files that may spy on a `module_calls` object.
     spy_targets: Vec<spy::SpyTarget>,
     /// The changed line has no removed counterpart, so it adds a call and a
     /// mock call count can see the change (RIPR-SPEC-0243 decision 22).
     line_added: bool,
+    separated: SeparatedTests,
 }
 
-/// A call `p(...)` or `p.m(...)` through the owner parameter `p` at
-/// `index`.
+/// The tests whose call of the owner is shown to hand the parameter another
+/// call than before the change.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+enum SeparatedTests {
+    #[default]
+    None,
+    /// The old version did nothing with the parameter.
+    All,
+    These(Vec<*const TypeScriptTest>),
+}
+
+/// A call `p(...)` or `p.m(...)` through the owner parameter at `index`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct ParameterCall {
     parameter: String,
     index: usize,
     /// `None` for `p(...)`, `Some(m)` for `p.m(...)`.
     method: Option<String>,
+    /// The owner also asks whether the parameter is there (`if (p)`).
+    asked: bool,
 }
 
 /// Modules a rule 4 test file may import besides the owner's module.
@@ -45,6 +63,37 @@ const TEST_FRAMEWORK_MODULES: [&str; 2] = ["@jest/globals", "vitest"];
 impl MockCallFacts {
     pub(crate) fn mark_line_added(&mut self, line_added: bool) {
         self.line_added = line_added;
+    }
+
+    /// Records which tests tell the old call from the new one.
+    pub(crate) fn prove_separation(
+        &mut self,
+        old: Option<&str>,
+        new: &str,
+        before: &OldOwner,
+        owner: &TypeScriptOwner,
+        candidates: &[TypeScriptRelatedCandidate<'_>],
+    ) {
+        if self.calls.is_empty() {
+            return;
+        }
+        if self
+            .calls
+            .iter()
+            .all(|call| before.never_used(owner, &call.parameter))
+        {
+            self.separated = SeparatedTests::All;
+        } else if let Some(change) =
+            callback_argument::CallbackChange::read(old, new, before, owner)
+        {
+            self.separated = SeparatedTests::These(
+                candidates
+                    .iter()
+                    .filter(|candidate| change.is_separated_by(candidate.test))
+                    .map(|candidate| candidate.test as *const TypeScriptTest)
+                    .collect(),
+            );
+        }
     }
 
     pub(crate) fn line_added(&self) -> bool {
@@ -57,8 +106,9 @@ impl MockCallFacts {
     /// `toHaveBeenCalledWith` passes when ANY recorded call matches, so the
     /// changed call must be the only way the owner reaches the parameter:
     /// the parameter appears exactly twice in the owner (its declaration and
-    /// this call). A second call, `p.call(...)`, an alias, passing `p` on, or
-    /// an inner parameter shadowing it all add a mention and refuse. A loop or
+    /// this call), or else only to ask whether it is there (`if (p)`). A second call,
+    /// `p.call(...)`, an alias, passing `p` on, or an inner parameter
+    /// shadowing it all add a mention and refuse. A loop or
     /// recursion could run the changed call more than once (or never), so
     /// an owner body with either credits nothing. A nested function (arrow,
     /// `function`, method shorthand or class member) refuses too, unless
@@ -84,14 +134,18 @@ impl MockCallFacts {
                     _ => return None,
                 };
                 let index = owner_params.iter().position(|param| *param == call.root)?;
+                // `if (p) p(..)` only asks whether the callback is there.
+                let calls =
+                    callback_argument::calls_of_parameter(owner_body, &call.root, method.is_some());
                 // `arguments[i]` reaches a parameter without naming it.
-                (identifier_mentions(owner_body, &call.root) == 2
-                    && identifier_mentions(owner_body, "arguments") == 0)
-                    .then_some(ParameterCall {
-                        parameter: call.root,
-                        index,
-                        method,
-                    })
+                let named_twice = identifier_mentions(owner_body, &call.root) == 2
+                    && identifier_mentions(owner_body, "arguments") == 0;
+                (named_twice || calls == Some(1)).then_some(ParameterCall {
+                    parameter: call.root,
+                    index,
+                    method,
+                    asked: !named_twice,
+                })
             })
             .collect();
         Self {
@@ -129,7 +183,8 @@ impl MockCallFacts {
     }
 
     /// Rule 4: records, for each related test file that `read_file` can
-    /// read and that installs one spy and never reruns a test or replaces a
+    /// read and that installs one spy (in one of its tests, the others not
+    /// naming the spied object) and never reruns a test or replaces a
     /// module, every named import that `imports_owner_module` resolves to
     /// the owner's module and that binds a `module_calls` object.
     pub(crate) fn admit_spy_files<'t>(
@@ -147,9 +202,30 @@ impl MockCallFacts {
                 continue;
             }
             seen.push(&test.file);
-            if !read_file(&test.file)
-                .is_some_and(|source| spy::spy_safe_test_file(&source, source_type_for(&test.file)))
-            {
+            // A sibling test may name owner-module exports other than the
+            // spied objects freely, `expect`, `test` and `it` only as calls,
+            // and other framework imports only as `x.fn(` (#19430).
+            let mut siblings = spy::SiblingNames::default();
+            for import in &test.imports_in_file {
+                let local = import.local.as_str();
+                let imported = import.imported.as_deref().filter(|_| !import.namespace);
+                if TEST_FRAMEWORK_MODULES.contains(&import.source.as_str()) {
+                    if matches!(imported, Some("expect" | "test" | "it")) {
+                        siblings.call_only.push(local);
+                    } else {
+                        siblings.fn_only.push(local);
+                    }
+                } else if !imported.is_some_and(|imported| {
+                    imported != "default"
+                        && !self.module_calls.iter().any(|call| call.object == imported)
+                }) || !imports_owner_module(import, &test.file)
+                {
+                    siblings.reserved.push(local);
+                }
+            }
+            if !read_file(&test.file).is_some_and(|source| {
+                spy::spy_safe_test_file(&source, source_type_for(&test.file), &siblings)
+            }) {
                 continue;
             }
             // Importing a module runs its top level before the test body, so
@@ -182,18 +258,24 @@ impl MockCallFacts {
         }
     }
 
-    /// Rule 1 through [`Self::credits_with_factories`], or rule 4: a spy on
+    /// Rule 1 through [`Self::credits_payload`], or rule 4: a spy on
     /// a module object the changed line calls.
     pub(crate) fn credits_in_test(
         &self,
         payload: &TypeScriptMockPayload,
         test: &TypeScriptTest,
     ) -> bool {
-        self.credits_with_factories(
+        let separated = match &self.separated {
+            SeparatedTests::None => false,
+            SeparatedTests::All => true,
+            SeparatedTests::These(tests) => tests.contains(&(test as *const TypeScriptTest)),
+        };
+        self.credits_payload(
             payload,
             &test.body_text,
             &test.mock_factories_in_file,
             &test.mock_spread_sources_in_file,
+            separated,
         ) || (payload.kind == TypeScriptMockPayloadKind::CalledWith
             && !ts_mask_literals_and_comments(&payload.expected).contains('{')
             && spy::credits_spy(
@@ -203,10 +285,51 @@ impl MockCallFacts {
                 &test.file,
                 &test.body_text,
             ))
+            // Rule 7: a literal default the change adds.
+            || self
+                .new_default
+                .as_ref()
+                .is_some_and(|added| added.credits(payload, test))
+    }
+
+    /// Rule 7: reads a literal default the changed line adds to a call, and
+    /// the mocks that stand for the called method in each related test file.
+    pub(crate) fn read_new_default<'t>(
+        &mut self,
+        line_text: &str,
+        owner_source: Option<&str>,
+        owner: &OwnerModule<'_>,
+        test_files: impl IntoIterator<Item = &'t std::path::Path>,
+        read_file: impl Fn(&std::path::Path) -> Option<String>,
+    ) {
+        let Some(mut added) =
+            owner_source.and_then(|source| new_default::NewDefault::read(line_text, source, owner))
+        else {
+            return;
+        };
+        let mut seen = std::collections::HashSet::new();
+        let files = test_files
+            .into_iter()
+            .filter(|file| seen.insert(*file))
+            .filter_map(|file| Some((file, read_file(file)?)));
+        added.admit_files(files, owner);
+        self.new_default = Some(added);
+    }
+
+    /// Whether an assertion in `test` records the literal default the change
+    /// adds (rule 7).
+    pub(crate) fn sees_new_default_in(&self, test: &TypeScriptTest) -> bool {
+        self.new_default.as_ref().is_some_and(|added| {
+            test.assertions
+                .iter()
+                .filter_map(|assertion| assertion.mock_payload.as_ref())
+                .any(|payload| added.credits(payload, test))
+        })
     }
 
     /// `true` when `payload` is a primitive-literal `toHaveBeenCalledWith`
-    /// on a mock made in `test_body` under the parameter's own name, passed
+    /// on a mock made in `test_body` under the parameter's own name, or under any
+    /// name with `separated`, passed
     /// to the owner's one call in the test at the parameter's position, and
     /// mentioned nowhere else but `expect(...)`.
     #[cfg(test)]
@@ -216,12 +339,26 @@ impl MockCallFacts {
 
     /// [`Self::credits`], also reading `const p = f();` through the test
     /// file's mock factories (`TypeScriptTest::mock_factories_in_file`).
+    #[cfg(test)]
     pub(crate) fn credits_with_factories(
         &self,
         payload: &TypeScriptMockPayload,
         test_body: &str,
         factories: &[(String, String)],
         spread_sources: &[(String, String)],
+    ) -> bool {
+        self.credits_payload(payload, test_body, factories, spread_sources, false)
+    }
+
+    /// `separated`: this test is shown to see another call than before.
+    /// Without that, only a mock under the parameter's own name counts.
+    fn credits_payload(
+        &self,
+        payload: &TypeScriptMockPayload,
+        test_body: &str,
+        factories: &[(String, String)],
+        spread_sources: &[(String, String)],
+        separated: bool,
     ) -> bool {
         // Jest's recursive equality treats a property set to `undefined` as
         // absent, so an object payload does not pin every field.
@@ -232,24 +369,13 @@ impl MockCallFacts {
         }
         let segments: Vec<&str> = payload.target.split('.').collect();
         if let [local] = segments.as_slice()
-            && self.credits_object_argument(local, test_body)
+            && self.credits_object_argument(local, test_body, separated)
         {
             return true;
         }
-        let Some(call) = self
-            .calls
-            .iter()
-            .find(|call| match (segments.as_slice(), &call.method) {
-                ([name], None) => *name == call.parameter,
-                ([object, property], Some(method)) => {
-                    *object == call.parameter && property == method
-                }
-                _ => false,
-            })
-        else {
+        let Some(&local) = segments.first() else {
             return false;
         };
-        let local = call.parameter.as_str();
         // The mock is declared at the test callback's top level, so the
         // name passed to the owner and asserted on is that binding and not
         // an outer one a nested block shadows.
@@ -257,15 +383,22 @@ impl MockCallFacts {
         let Some(scope) = callback_scope(&masked_body) else {
             return false;
         };
-        let made_in_test = match &call.method {
-            None => test_local_mock_binding(scope, local),
-            Some(method) => {
-                test_local_mock_property(scope, local, method, factories, spread_sources)
-            }
-        };
-        made_in_test
-            && identifier_mentions_outside_expect(test_body, local) == 2
-            && owner_call_passes_at(test_body, &self.owner_name, local, call.index)
+        // The argument position links the mock to the parameter. A mock under
+        // another name counts when the test is shown to tell the two calls
+        // apart (#21918).
+        self.calls.iter().any(|call| {
+            let made_in_test = match (segments.as_slice(), &call.method) {
+                ([_], None) => test_local_mock_binding(scope, local),
+                ([_, property], Some(method)) if property == method => {
+                    test_local_mock_property(scope, local, method, factories, spread_sources)
+                }
+                _ => false,
+            };
+            made_in_test
+                && (separated || !call.asked && local == call.parameter)
+                && identifier_mentions_outside_expect(test_body, local) == 2
+                && owner_call_passes_at(test_body, &self.owner_name, local, call.index)
+        })
     }
 }
 
@@ -275,7 +408,7 @@ impl MockCallFacts {
     /// parameter's position (`checkout("ann", lines, { send })` for a
     /// changed `notifier.send(...)`), and mentions nowhere else but
     /// `expect(local)`.
-    fn credits_object_argument(&self, local: &str, test_body: &str) -> bool {
+    fn credits_object_argument(&self, local: &str, test_body: &str, separated: bool) -> bool {
         let masked_body = ts_mask_literals_and_comments(test_body);
         let Some(scope) = callback_scope(&masked_body) else {
             return false;
@@ -286,10 +419,11 @@ impl MockCallFacts {
             return false;
         }
         self.calls.iter().any(|call| {
-            call.method.as_deref().is_some_and(|method| {
-                owner_call_argument_at(test_body, &self.owner_name, call.index)
-                    .is_some_and(|argument| object_literal_binds(&argument, method, local))
-            })
+            (separated || !call.asked)
+                && call.method.as_deref().is_some_and(|method| {
+                    owner_call_argument_at(test_body, &self.owner_name, call.index)
+                        .is_some_and(|argument| object_literal_binds(&argument, method, local))
+                })
         })
     }
 }
@@ -530,11 +664,11 @@ const CALL_LIKE_KEYWORDS: [&str; 10] = [
 const MOCK_FACTORIES: [&str; 2] = ["jest.fn", "vi.fn"];
 
 fn is_identifier_start(c: char) -> bool {
-    c.is_ascii_alphabetic() || c == '_' || c == '$'
+    c.is_alphabetic() || c == '_' || c == '$'
 }
 
 pub(super) fn is_identifier_part(c: char) -> bool {
-    c.is_ascii_alphanumeric() || c == '_' || c == '$'
+    crate::analysis::is_name_letter(c) || c == '_' || c == '$'
 }
 
 /// `const send = jest.fn()` (or `let`, `var`, `vi.fn`, a type argument).
@@ -1414,129 +1548,4 @@ fn literal_body(text: &str) -> Option<&str> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn called_with(target: &str, expected: &str) -> TypeScriptMockPayload {
-        TypeScriptMockPayload {
-            target: target.to_string(),
-            expected: expected.to_string(),
-            kind: TypeScriptMockPayloadKind::CalledWith,
-        }
-    }
-
-    fn params(names: &[&str]) -> Vec<String> {
-        names.iter().map(|name| (*name).to_string()).collect()
-    }
-
-    fn nested_if_owner(depth: usize, inner: &str) -> String {
-        let mut src = String::from("function announce(id, send) {\n");
-        for _ in 0..depth {
-            src.push_str("  if (a) {\n");
-        }
-        src.push_str(inner);
-        src.push('\n');
-        for _ in 0..depth {
-            src.push_str("  }\n");
-        }
-        src.push('}');
-        src
-    }
-
-    fn announce_facts(owner: &str, line: &str) -> MockCallFacts {
-        MockCallFacts::read(line, Some(owner), "announce", &params(&["id", "send"]))
-    }
-
-    const SEND_LINE: &str = "  send(\"order \" + id);";
-    const SEND_TEST: &str = "const send = jest.fn(); announce(7, send); expect(send).toHaveBeenCalledWith(\"order 7\");";
-
-    fn measure_nested_if(depth: usize) -> Result<(bool, bool, usize), String> {
-        let owner = nested_if_owner(depth, SEND_LINE);
-        let body = masked_owner_body(&owner)
-            .ok_or_else(|| format!("nested-if owner of depth {depth} must open a body"))?;
-        let _ = take_brace_work();
-        let facts = announce_facts(&owner, SEND_LINE);
-        let work = take_brace_work();
-        let credits = facts.credits(&called_with("send", "\"order 7\""), SEND_TEST);
-        Ok((credits, has_method_like_block(&body), work))
-    }
-
-    #[test]
-    fn method_like_block_allowlist_matches_known_shapes() {
-        assert!(!has_method_like_block("  if (a) {\n  send(id);\n  }"));
-        assert!(!has_method_like_block("  else {\n  send(id);\n  }"));
-        assert!(!has_method_like_block(
-            "  try {\n  send(id);\n  } finally {\n  }"
-        ));
-        assert!(!has_method_like_block("  const o = { a: 1, b: [2] };"));
-        assert!(!has_method_like_block("  return { a: 1 };"));
-        assert!(!has_method_like_block("  log(`${id}`);"));
-        assert!(has_method_like_block(
-            "  const h = { run(x) {\n  send(id);\n  } };"
-        ));
-        assert!(has_method_like_block(
-            "  const h = { catch(e) {\n  send(id);\n  } };"
-        ));
-        assert!(has_method_like_block(
-            "  const h = { run(x): typeof cfg.try {\n  send(id);\n  } };"
-        ));
-        assert!(!has_method_like_block(
-            &("  if (a) {\n".repeat(8) + "  send(id);\n" + &"  }\n".repeat(8))
-        ));
-    }
-
-    #[test]
-    fn nested_if_owner_still_credits_a_literal_mock_payload() -> Result<(), String> {
-        let (credits, method_like, _) = measure_nested_if(8)?;
-        if method_like {
-            return Err("nested if blocks must not read as methods".into());
-        }
-        if !credits {
-            return Err("a once-run nested if owner must still credit".into());
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn nested_method_shorthand_still_refuses_credit() -> Result<(), String> {
-        let owner = nested_if_owner(
-            8,
-            "  const h = { run(x) {\n  send(\"order \" + id);\n  } };",
-        );
-        let body = masked_owner_body(&owner).ok_or("method-shorthand owner must open a body")?;
-        let facts = announce_facts(&owner, SEND_LINE);
-        if !has_method_like_block(&body) {
-            return Err("method shorthand inside nested ifs must stay method-like".into());
-        }
-        if facts.credits(&called_with("send", "\"order 7\""), SEND_TEST) {
-            return Err("a method shorthand that may rerun the call must not credit".into());
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn nested_if_method_like_scan_is_near_linear_in_depth() -> Result<(), String> {
-        let (credits_small, method_like_small, work_small) = measure_nested_if(500)?;
-        let (credits_large, method_like_large, work_large) = measure_nested_if(2000)?;
-        if method_like_small || method_like_large {
-            return Err("nested if blocks at large depth must not read as methods".into());
-        }
-        if !credits_small || !credits_large {
-            return Err("a once-run nested if owner must still credit at large depth".into());
-        }
-        if work_small == 0 || work_large <= work_small {
-            return Err(format!(
-                "the scan must record work at both depths (small={work_small}, large={work_large})"
-            ));
-        }
-        // 4× depth would be ~16× work if each `{` still walked every
-        // enclosing brace. A 6× cap leaves room for linear scan of a
-        // longer body without accepting the quadratic walk.
-        if work_large > work_small.saturating_mul(6) {
-            return Err(format!(
-                "work must stay near-linear: 500-deep={work_small}, 2000-deep={work_large}"
-            ));
-        }
-        Ok(())
-    }
-}
+mod tests;
