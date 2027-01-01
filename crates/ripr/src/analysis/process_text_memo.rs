@@ -5,8 +5,9 @@
 //! passes parse one file's text for an answer that depends on nothing else:
 //! the name scopes around a test, the file's `use .. as test` import. Every
 //! save asked again for every unchanged file. `ripr lsp` keeps those answers
-//! in memory. A reading that is as cheap as the lookup (a line scan) is not
-//! worth keeping: a hit hashes and compares the whole text.
+//! in memory, and so does `ripr mcp` between refreshes (#21685). A reading
+//! that is as cheap as the lookup (a line scan) is not worth keeping: a hit
+//! hashes and compares the whole text.
 //!
 //! The byte limit is an estimate, not a measurement: a text is charged its
 //! length and an answer what its reading's cheap count says, so the memory
@@ -18,8 +19,9 @@
 //! hit requires the text to compare equal byte for byte and the key to
 //! compare equal by value. The hash only picks the bucket.
 //!
-//! The memos are off unless the process enables them: `ripr lsp` does,
-//! one-shot commands and tests do not, so they read every file as before.
+//! The memos are off unless the process enables them: `ripr lsp` and
+//! `ripr mcp` do, one-shot commands and tests do not, so they read every
+//! file as before.
 
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
@@ -141,6 +143,7 @@ impl<K: Eq + Hash + Clone, V: Clone> ProcessTextMemo<K, V> {
             .ok()
             .and_then(|answers| answers.get(key).cloned())
         {
+            super::work_counts::record_process_text_memo_hit();
             return found;
         }
         let answer = read();
@@ -203,7 +206,7 @@ fn bucket(source: &str) -> u64 {
 static ENABLED: AtomicBool = AtomicBool::new(false);
 
 /// Turn on the process text memos for the rest of this process. Called once
-/// by `ripr lsp` before it serves.
+/// by `ripr lsp` and by `ripr mcp` before they serve.
 pub(crate) fn enable_process_text_memos() {
     ENABLED.store(true, Ordering::Release);
 }
