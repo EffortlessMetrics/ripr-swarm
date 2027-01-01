@@ -110,14 +110,18 @@ gate follow the same rule: `review-comments` and `baseline diff` and `update`
 for their range, input and output flags, and `baseline create` for `--out`
 (#21654).
 
-Every other command follows it for its own single-value flags: the flags that
-name a file or directory to read or write, a revision, or a value the command
-records. `evidence-health --out a --out b` and
+Every other command applies the rule to the flags that name a file or
+directory to read or write, a revision, or a value the command records, as
+listed in #23746. `evidence-health --out a --out b` and
 `pr-ledger record --gate a --gate b` are usage errors (exit 2) that name both
 values, and the same value twice is accepted. Alternate spellings of one flag,
-such as `--output-dir` and `--out-dir`, count as one flag. Tuning flags
-(`--mode`, `--format`, limits and timeouts) keep the last-wins override, and
-`--label`, `--path`, `--exclude` and `--proof` accumulate (#23746).
+such as `--output-dir` and `--out-dir`, count as one flag. A `--help` on the
+same line is still answered. Selectors and limits keep the last-wins override:
+`--mode`, `--format` where the command did not already refuse two formats,
+`--max-*`, `--top`, timeouts, `doctor --profile`, `init --ci`, and
+`reports ci-summary --upload-sarif` and `--comment-mode`. `--label`,
+`--labels`, `--exclude`, `--proof` and the scope `--path` of `explain` and
+`context` accumulate (#23746).
 
 The evaluator must not:
 

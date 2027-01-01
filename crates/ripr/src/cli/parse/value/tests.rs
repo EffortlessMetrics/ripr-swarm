@@ -97,9 +97,7 @@ fn identical_repeat_and_single_use_are_accepted() {
 }
 
 #[test]
-fn the_first_value_is_the_one_compared_against() {
-    // Three occurrences: the third is compared with the first, so a later
-    // return to the first spelling does not hide the conflict in between.
+fn a_later_return_to_the_first_value_does_not_hide_the_conflict() {
     let args = argv(&["--out", "a", "--out", "b", "--out", "a"]);
     assert_eq!(
         refuse_conflicting_repeats(&args, "outcome", &["--out"], &[]),
@@ -154,6 +152,28 @@ fn alternate_spellings_count_as_one_flag() {
 #[test]
 fn a_trailing_flag_without_a_value_is_left_to_the_parser() {
     let args = argv(&["--out", "a", "--out"]);
+    assert_eq!(
+        refuse_conflicting_repeats(&args, "outcome", &["--out"], &[]),
+        Ok(())
+    );
+}
+
+#[test]
+fn a_help_request_or_a_blank_value_is_left_to_the_parser() {
+    for help in ["--help", "-h"] {
+        let args = argv(&["--out", "a", "--out", "b", help]);
+        assert_eq!(
+            refuse_conflicting_repeats(&args, "explain", &["--out"], &[]),
+            Ok(())
+        );
+    }
+    // `--note --help` is a note, not a help request.
+    let args = argv(&["--note", "--help", "--out", "a", "--out", "b"]);
+    assert_eq!(
+        refuse_conflicting_repeats(&args, "explain", &["--out"], &["--note"]),
+        Err("explain takes --out once (got 'a' and 'b'); pass one of them".to_string())
+    );
+    let args = argv(&["--out", "", "--out", "b"]);
     assert_eq!(
         refuse_conflicting_repeats(&args, "outcome", &["--out"], &[]),
         Ok(())

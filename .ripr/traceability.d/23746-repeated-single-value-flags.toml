@@ -1,9 +1,11 @@
 # Every other command refuses a conflicting repeat of a single-value flag (#23746).
-[[extend]]
+[[extend]  "crates/ripr/tests/gate_repeated_input_flags.rs::a_help_request_still_prints_help_after_a_conflicting_repeat",
+]
 id = "RIPR-SPEC-0014"
 tests = [
   "crates/ripr/tests/gate_repeated_input_flags.rs::every_other_command_refuses_a_conflicting_repeat_of_each_single_value_flag",
   "crates/ripr/tests/gate_repeated_input_flags.rs::an_alternate_spelling_conflicts_with_the_canonical_flag",
   "crates/ripr/tests/gate_repeated_input_flags.rs::the_same_value_twice_is_not_a_repeat_refusal",
   "crates/ripr/tests/gate_repeated_input_flags.rs::every_value_flag_in_the_help_catalog_is_classified",
+  "crates/ripr/tests/gate_repeated_input_flags.rs::a_help_request_still_prints_help_after_a_conflicting_repeat",
 ]

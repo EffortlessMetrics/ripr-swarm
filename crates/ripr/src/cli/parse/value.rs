@@ -112,7 +112,8 @@ pub(crate) fn reconcile_value(
 /// flags that keep last-wins, flags that accumulate, and flags the parser
 /// already reconciles itself). Their values are skipped, so a value that
 /// happens to spell a flag is never read as one. A flag with nothing after
-/// it is left for the parser's own missing-value refusal.
+/// it or with a blank value is left for the parser's own refusal, and a
+/// `--help` or `-h` anywhere leaves the whole line to the parser.
 pub(crate) fn refuse_conflicting_repeats(
     args: &[String],
     command: &str,
@@ -135,20 +136,30 @@ pub(crate) fn refuse_conflicting_repeats_aliased(
     other_values: &[&str],
 ) -> Result<(), String> {
     let mut seen: Vec<(&str, &str)> = Vec::new();
+    let mut conflict = None;
     let mut index = 0usize;
     while let Some(arg) = args.get(index) {
         let arg = arg.as_str();
+        if arg == "--help" || arg == "-h" {
+            // A help request wins in the parsers that answer it themselves.
+            return Ok(());
+        }
         let flag = aliases
             .iter()
             .find(|(alternate, _)| *alternate == arg)
             .map_or(arg, |(_, canonical)| *canonical);
         if let Some(flag) = once.iter().copied().find(|known| *known == flag) {
             let Some(value) = args.get(index + 1) else {
-                return Ok(());
+                break;
             };
-            match seen.iter().find(|(earlier, _)| *earlier == flag) {
-                Some((_, previous)) => reconcile_value(Some(previous), flag, value, command)?,
-                None => seen.push((flag, value.as_str())),
+            // A blank value is the parser's own empty-value refusal.
+            if !value.trim().is_empty() && conflict.is_none() {
+                match seen.iter().find(|(earlier, _)| *earlier == flag) {
+                    Some((_, previous)) => {
+                        conflict = reconcile_value(Some(previous), flag, value, command).err();
+                    }
+                    None => seen.push((flag, value.as_str())),
+                }
             }
             index += 2;
         } else if other_values.contains(&flag) {
@@ -157,7 +168,7 @@ pub(crate) fn refuse_conflicting_repeats_aliased(
             index += 1;
         }
     }
-    Ok(())
+    conflict.map_or(Ok(()), Err)
 }
 
 /// Place an implicit default output under the selected root (#15378).

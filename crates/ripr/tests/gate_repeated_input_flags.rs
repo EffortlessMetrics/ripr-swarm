@@ -645,7 +645,7 @@ const ONCE_FLAGS: &[(&str, &[&str])] = &[
     ("continue", &["--attempt"]),
     ("status", &["--attempt"]),
     ("swarm ingest", &["--result"]),
-    ("swarm queue", &["--gap-ledger"]),
+    ("swarm queue", &["--gap-ledger", "--language"]),
 ];
 
 /// Alternate spellings `(command, alternate, canonical)`: the two count as
@@ -703,13 +703,15 @@ const NOT_ONCE_FLAGS: &[(&str, &[&str])] = &[
     ("reports ci-summary", &["--comment-mode", "--upload-sarif"]),
     ("rerun", &["--changed-test", "--gap"]),
     ("swarm ingest", &["--format"]),
-    ("swarm queue", &["--format", "--language", "--top"]),
+    ("swarm queue", &["--format", "--top"]),
 ];
 
-/// Commands whose repeated flags are decided outside [`ONCE_FLAGS`]: the
-/// `agent` family refuses every repeat, `check` (#17579), `gate`,
+/// Commands this table does not cover, so the catalog check below skips
+/// them: the `agent` family refuses every repeat, `check` (#17579), `gate`,
 /// `review-comments` and `baseline` (#21621, #21654) have their own tests,
-/// and the rest take only `--root` or tuning values.
+/// and the rest take `--root` plus a selector that keeps last-wins
+/// (`doctor --profile`, `init --ci`, `capabilities --language`). A new value
+/// flag on one of these is not caught here.
 const DECIDED_ELSEWHERE: &[&str] = &[
     "agent brief",
     "agent card",
@@ -826,11 +828,11 @@ fn the_same_value_twice_is_not_a_repeat_refusal() -> Result<(), String> {
     joined(failures)
 }
 
-/// Drift guard: a value flag added to any command has to be classified here.
-/// `ripr help --json` lists every command's flags, so a new single-value flag
-/// that is in neither table fails this test until someone decides whether a
-/// repeat is refused ([`ONCE_FLAGS`], plus the parser's pre-pass list) or
-/// kept ([`NOT_ONCE_FLAGS`]).
+/// Drift guard for the commands in [`ONCE_FLAGS`] and for new commands: a
+/// value flag that `ripr help --json` lists has to be in one of the two
+/// tables, so someone decides whether a repeat is refused ([`ONCE_FLAGS`],
+/// plus the parser's pre-pass list) or kept ([`NOT_ONCE_FLAGS`]). Hidden
+/// alternate spellings are not in the catalog and are not checked.
 #[test]
 fn every_value_flag_in_the_help_catalog_is_classified() -> Result<(), String> {
     let dir = scratch("catalog")?;
@@ -871,6 +873,23 @@ fn every_value_flag_in_the_help_catalog_is_classified() -> Result<(), String> {
             }
         }
     }
+    for (command, flags) in NOT_ONCE_FLAGS {
+        for flag in *flags {
+            let known = commands.iter().any(|entry| {
+                entry["path"].as_str() == Some(*command)
+                    && entry["flags"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .any(|listed| listed["name"].as_str() == Some(*flag))
+            });
+            if !known {
+                failures.push(format!(
+                    "NOT_ONCE_FLAGS names {command} {flag}, which help --json does not list"
+                ));
+            }
+        }
+    }
     // `start-here` shares the `first-pr` parser and has no flag list of its
     // own in the catalog; every other row has to be a real catalog flag.
     let expected: usize = ONCE_FLAGS
@@ -882,6 +901,28 @@ fn every_value_flag_in_the_help_catalog_is_classified() -> Result<(), String> {
         failures.push(format!(
             "ONCE_FLAGS names {expected} flags outside start-here, but help --json lists {seen_once} of them"
         ));
+    }
+    joined(failures)
+}
+
+#[test]
+fn a_help_request_still_prints_help_after_a_conflicting_repeat() -> Result<(), String> {
+    let dir = scratch("help")?;
+    let mut failures = Vec::new();
+    let cases: [&[&str]; 3] = [
+        &["explain", "--base", "a", "--base", "b", "--help"],
+        &["context", "--help", "--base", "a", "--base", "b"],
+        &["status", "--attempt", "a", "--attempt", "b", "-h"],
+    ];
+    for args in cases {
+        let output = ripr(&dir.0, args)?;
+        if output.status.code() != Some(0) || output.stdout.is_empty() {
+            failures.push(format!(
+                "{args:?}: expected help on stdout and exit 0, got {:?}:\n{}",
+                output.status.code(),
+                String::from_utf8_lossy(&output.stderr)
+            ));
+        }
     }
     joined(failures)
 }
