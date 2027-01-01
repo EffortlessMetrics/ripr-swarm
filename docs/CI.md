@@ -943,7 +943,7 @@ and single-platform CI was the root cause enabling both.
   checkout head, sidecar report-byte SHA-256, and packet oracle agree (#5044).
   The warm-up has the Cargo selection the facade step copies its executable
   from: a test-name filter chooses tests to run, not what Cargo compiles, and
-  `xtask` has no lib target so there are no doctests. Every `--workspace` step
+  `--no-run` compiles no doctests. Every `--workspace` step
   here selects a different test-mode feature graph (for example `tokio`
   `process` and `test-util` from `ripr` dev-dependencies; #12245), so a cold
   package selection builds outside the facade's wrapper instead of
