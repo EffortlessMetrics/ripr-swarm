@@ -927,7 +927,7 @@ fn review_comments_with_admission(
         &input.root,
         &receipt.head_sha,
         cancellation.remaining_budget(),
-        config.languages().enabled(),
+        config.languages(),
     );
     let worktree_head_warning = disclose_worktree_head_state(&mut receipt, worktree_head_state);
     if let Some(warning) = &worktree_head_warning {

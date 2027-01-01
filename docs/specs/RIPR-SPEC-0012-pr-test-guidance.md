@@ -215,10 +215,13 @@ the workspace walk still enters. Any such file is evidence the head commit
 does not contain, so the run records the same `worktree_differs_from_head`
 limitation, with a repair route that names the files (at most five, then a
 count), and stderr names them too (#20354). A file the run does not read is
-not listed: notes and data, a file in a language the run did not enable, an
-installed Python environment, build output, and anything under a directory
-the walk skips (a gitignored directory, a nested checkout). Git does not
-report files added inside a submodule, so those are not listed either. The tracked
+not listed: notes and data, a link, a file in a language the run did not
+enable, what the Python and TypeScript adapters refuse (an installed
+environment, their output and dependency folders, generated and minified
+names, configured exclusions), and anything under a directory the Rust walk
+skips, such as a gitignored directory no Cargo target or module declaration
+points into. Git does not report files added inside a submodule, so those are
+not listed either. The tracked
 comparison is
 git's own: paths git was told to skip
 (`assume-unchanged`, `skip-worktree`) or normalizes (line endings) read as

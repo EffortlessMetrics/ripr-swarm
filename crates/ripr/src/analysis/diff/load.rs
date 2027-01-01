@@ -3749,7 +3749,7 @@ pub(crate) fn worktree_tracked_content_matches_commit(
     root: &Path,
     commit: &str,
     deadline: Option<Duration>,
-    enabled_languages: &[LanguageId],
+    languages: &crate::config::LanguagesConfig,
 ) -> WorktreeCommitMatch {
     let started = std::time::Instant::now();
     let is_object_id =
@@ -3789,7 +3789,7 @@ pub(crate) fn worktree_tracked_content_matches_commit(
             Some(0) => untracked_evidence_files(
                 root,
                 deadline.map(|left| left.saturating_sub(started.elapsed())),
-                enabled_languages,
+                languages,
             ),
             // `--quiet` prints nothing for a real difference. Outside a
             // repository git falls back to its no-index mode and also exits
@@ -3822,19 +3822,33 @@ pub(crate) const UNTRACKED_EVIDENCE_FILES_NAMED: usize = 5;
 /// ([`discover_enabled_source_files`]), so a file is named only when an
 /// enabled adapter reads it; Git then says which of them are untracked.
 /// `--others` without an exclude flag lists gitignored files too, because an
-/// ignore rule for a single file does not stop the walk reading it. Git does
-/// not look inside a submodule, so a file added there is not seen. A listing
-/// that did not answer is `Unverified`, never a match.
+/// ignore rule for a single file does not stop the walk reading it. Git
+/// prints an untracked nested checkout as one directory entry, and every
+/// candidate under it is untracked. Git does not look inside a submodule, so
+/// a file added there is not seen. Paths are compared as bytes, so a name
+/// that is not UTF-8 is still found. A listing that did not answer is
+/// `Unverified`, never a match.
 ///
 /// [`discover_enabled_source_files`]: crate::analysis::workspace::discover_enabled_source_files
 fn untracked_evidence_files(
     root: &Path,
     deadline: Option<Duration>,
-    enabled_languages: &[LanguageId],
+    languages: &crate::config::LanguagesConfig,
 ) -> WorktreeCommitMatch {
-    let read_by_run: std::collections::BTreeSet<String> =
-        crate::analysis::workspace::discover_enabled_source_files(root, enabled_languages)
-            .into_iter()
+    let read_by_run: std::collections::BTreeSet<Vec<u8>> =
+        crate::analysis::workspace::discover_enabled_source_files(root, languages)
+            .iter()
+            .map(|relative| {
+                let mut bytes = relative.as_os_str().as_encoded_bytes().to_vec();
+                if std::path::MAIN_SEPARATOR != '/' {
+                    for byte in &mut bytes {
+                        if *byte == b'\\' {
+                            *byte = b'/';
+                        }
+                    }
+                }
+                bytes
+            })
             .collect();
     if read_by_run.is_empty() {
         return WorktreeCommitMatch::Matches;
@@ -3848,20 +3862,29 @@ fn untracked_evidence_files(
     );
     match listed {
         Ok(out) if out.status.success() => {
-            let mut files: Vec<String> = out
-                .stdout
-                .split(|byte| *byte == 0)
-                .filter_map(|raw| std::str::from_utf8(raw).ok())
-                .filter(|path| read_by_run.contains(*path))
-                .map(str::to_string)
-                .collect();
-            if files.is_empty() {
+            let mut untracked: std::collections::BTreeSet<&[u8]> =
+                std::collections::BTreeSet::new();
+            for entry in out.stdout.split(|byte| *byte == 0) {
+                if entry.ends_with(b"/") {
+                    untracked.extend(
+                        read_by_run
+                            .iter()
+                            .filter(|path| path.starts_with(entry))
+                            .map(Vec::as_slice),
+                    );
+                } else if let Some(path) = read_by_run.get(entry) {
+                    untracked.insert(path.as_slice());
+                }
+            }
+            if untracked.is_empty() {
                 return WorktreeCommitMatch::Matches;
             }
-            files.sort();
-            files.dedup();
-            let total = files.len();
-            files.truncate(UNTRACKED_EVIDENCE_FILES_NAMED);
+            let total = untracked.len();
+            let files = untracked
+                .into_iter()
+                .take(UNTRACKED_EVIDENCE_FILES_NAMED)
+                .map(|path| String::from_utf8_lossy(path).into_owned())
+                .collect();
             WorktreeCommitMatch::UntrackedEvidence { files, total }
         }
         Ok(out) => WorktreeCommitMatch::Unverified(format!(

@@ -360,7 +360,7 @@ impl ReviewCommentsReceiptRun {
     pub(crate) fn untracked_evidence_repair_route(&self, named: &str) -> String {
         format!(
             "commit the untracked files ({named}) and rerun review-comments with that commit \
-             as --head, or move them out of the checkout and rerun (a .gitignore entry does \
+             as --head, or move them out of the checkout and rerun (an ignore rule did \
              not stop them being read); or run `ripr check --root {root}` for findings on the working tree as it is",
             root = self.recovery_root,
         )

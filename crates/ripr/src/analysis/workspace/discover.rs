@@ -475,45 +475,66 @@ pub(crate) fn discover_routed_language_files(root: &Path) -> Vec<(LanguageId, Pa
     out
 }
 
-/// The source files a run with `enabled_languages` reads from the working
-/// tree, as `/`-separated paths relative to `root` (#20354). It is the same
-/// walk as [`discover_routed_language_files`], so a directory the walk never
-/// enters (build output, a gitignored tree, a nested checkout) contributes
-/// nothing, narrowed to what an enabled adapter reads: a language the run did
-/// not enable is left out, and so are Python files under an installed
-/// environment or tool cache. An entry that is not a readable regular file
-/// (an editor lock link that points nowhere) is not source either.
+/// The source files a run with `languages` reads from the working tree, as
+/// paths relative to `root` (#20354). It is the same walk as
+/// [`discover_routed_language_files`], so a directory the walk never enters
+/// (build output, a gitignored tree) contributes nothing, narrowed to what an
+/// enabled adapter reads: a language the run did not enable is left out, and
+/// so is what the Python and TypeScript adapters refuse (installed
+/// environments, output and dependency folders, generated names, configured
+/// exclusions) unless the configuration declares the file hand-written. A
+/// link is not listed: the walks read regular files only.
 pub(crate) fn discover_enabled_source_files(
     root: &Path,
-    enabled_languages: &[LanguageId],
-) -> Vec<String> {
-    let adapter_enabled = |language: LanguageId| match language {
+    languages: &crate::config::LanguagesConfig,
+) -> Vec<PathBuf> {
+    let enabled = languages.enabled();
+    let typescript_enabled =
+        enabled.contains(&LanguageId::TypeScript) || enabled.contains(&LanguageId::JavaScript);
+    let read_by_adapter = |language: LanguageId, relative: &Path| match language {
         LanguageId::TypeScript | LanguageId::JavaScript => {
-            enabled_languages.contains(&LanguageId::TypeScript)
-                || enabled_languages.contains(&LanguageId::JavaScript)
+            typescript_enabled
+                && !crate::config::is_detectable_generated_typescript_path(relative)
+                && !crate::config::path_matches_preview_excluded_patterns(
+                    &languages.typescript.excluded_file_patterns,
+                    relative,
+                )
+                && (!crate::config::is_detectable_excluded_typescript_path(relative)
+                    || crate::config::is_declared_handwritten_typescript_path(
+                        &languages.typescript.handwritten_files,
+                        relative,
+                    ))
         }
-        other => enabled_languages.contains(&other),
+        LanguageId::Python => {
+            enabled.contains(&LanguageId::Python)
+                && !crate::config::is_detectable_generated_python_path(relative)
+                && !crate::config::path_matches_preview_excluded_patterns(
+                    &languages.python.excluded_file_patterns,
+                    relative,
+                )
+                && !under_python_environment(root, relative)
+                && (!crate::config::is_detectable_excluded_python_path(relative)
+                    || crate::config::is_declared_handwritten_python_path(
+                        &languages.python.handwritten_files,
+                        relative,
+                    ))
+        }
+        other => enabled.contains(&other),
     };
     discover_routed_language_files(root)
         .into_iter()
-        .filter(|(language, _)| adapter_enabled(*language))
-        .filter(|(language, relative)| {
-            *language != LanguageId::Python || !under_python_vendor_dir(root, relative)
-        })
+        .filter(|(language, relative)| read_by_adapter(*language, relative))
         .filter(|(_, relative)| {
-            std::fs::metadata(root.join(relative)).is_ok_and(|meta| meta.is_file())
+            std::fs::symlink_metadata(root.join(relative)).is_ok_and(|meta| meta.is_file())
         })
-        .filter_map(|(_, relative)| {
-            relative
-                .to_str()
-                .map(|text| text.replace(std::path::MAIN_SEPARATOR, "/"))
-        })
+        .map(|(_, relative)| relative)
         .collect()
 }
 
-/// Whether any directory above `relative` is one the Python walks skip
-/// ([`is_vendored_dir`]).
-fn under_python_vendor_dir(root: &Path, relative: &Path) -> bool {
+/// Whether any directory above `relative` is an installed environment or
+/// tool cache the Python walks skip ([`is_vendored_dir`]), a custom-named
+/// virtualenv included.
+fn under_python_environment(root: &Path, relative: &Path) -> bool {
     relative.ancestors().skip(1).any(|dir| {
         dir.file_name()
             .and_then(|name| name.to_str())

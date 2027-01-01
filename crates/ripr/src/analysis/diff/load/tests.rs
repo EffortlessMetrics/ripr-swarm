@@ -4598,11 +4598,11 @@ fn worktree_commit_match_tells_the_head_commit_from_every_other_tracked_state()
     fs::write(dir.join("README"), "second\n")?;
     run_git_checked(&dir, &["commit", "-am", "second"])?;
     let second = rev("HEAD")?;
-    let every = [LanguageId::Rust, LanguageId::TypeScript, LanguageId::Python];
+    let every = languages_enabling(&[LanguageId::Rust, LanguageId::TypeScript, LanguageId::Python]);
+    let rust = languages_enabling(&[LanguageId::Rust]);
     let probe = |commit: &str| worktree_tracked_content_matches_commit(&dir, commit, None, &every);
-    let rust_only = |commit: &str| {
-        worktree_tracked_content_matches_commit(&dir, commit, None, &[LanguageId::Rust])
-    };
+    let rust_only =
+        |commit: &str| worktree_tracked_content_matches_commit(&dir, commit, None, &rust);
 
     assert_eq!(probe(&second), WorktreeCommitMatch::Matches);
     // The checkout is at `second`, so it is not the content of `first`.
@@ -4656,11 +4656,27 @@ fn worktree_commit_match_tells_the_head_commit_from_every_other_tracked_state()
     }
     assert_eq!(probe(&second), WorktreeCommitMatch::Matches);
 
-    // An installed Python environment is not the repository's source, with
-    // or without an ignore rule.
-    fs::create_dir_all(dir.join(".venv/lib"))?;
-    fs::write(dir.join(".venv/lib/installed.py"), "\n")?;
+    // What the Python and TypeScript adapters refuse is not evidence, with
+    // or without an ignore rule: an installed environment, output and
+    // dependency folders, a minified bundle.
+    for refused in [
+        ".venv/lib/installed.py",
+        "build/lib/out.py",
+        "vendor/dep/mod.py",
+        "dist/bundle.js",
+        "coverage/report.js",
+        "web/app.min.js",
+    ] {
+        let path = dir.join(refused);
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::write(path, "\n")?;
+    }
     assert_eq!(probe(&second), WorktreeCommitMatch::Matches);
+    for folder in [".venv", "build", "vendor", "dist", "coverage", "web"] {
+        ignore_remove_dir_all(&dir.join(folder));
+    }
     // A gitignored file in a folder merely named like a dependency folder is
     // still read by the walk, so it is still named.
     fs::create_dir_all(dir.join("tests/vendor"))?;
@@ -4674,13 +4690,15 @@ fn worktree_commit_match_tells_the_head_commit_from_every_other_tracked_state()
         }
     );
     ignore_remove_dir_all(&dir.join("tests"));
-    ignore_remove_dir_all(&dir.join(".venv"));
-    // An editor lock link that points nowhere is not a source file.
+    // A link is not read as source, whether it points nowhere (an editor
+    // lock) or at a file.
     #[cfg(unix)]
     {
         std::os::unix::fs::symlink("nobody@nowhere.1", dir.join(".#lock.rs"))?;
+        std::os::unix::fs::symlink("README", dir.join("linked.rs"))?;
         assert_eq!(probe(&second), WorktreeCommitMatch::Matches);
         fs::remove_file(dir.join(".#lock.rs"))?;
+        fs::remove_file(dir.join("linked.rs"))?;
     }
 
     fs::write(dir.join("README"), "edited\n")?;
@@ -4756,7 +4774,14 @@ fn worktree_commit_match_reads_through_autocrlf_conversion_warnings() -> std::io
         std::io::Error::new(std::io::ErrorKind::NotFound, "HEAD was not resolved")
     })?;
     let head = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    let probe = || worktree_tracked_content_matches_commit(&dir, &head, None, &[LanguageId::Rust]);
+    let probe = || {
+        worktree_tracked_content_matches_commit(
+            &dir,
+            &head,
+            None,
+            &languages_enabling(&[LanguageId::Rust]),
+        )
+    };
 
     fs::write(dir.join("README"), "edited\n")?;
     // The fixture reaches the warning path: plain git reports it on stderr.

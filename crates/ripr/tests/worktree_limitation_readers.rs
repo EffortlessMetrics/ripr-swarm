@@ -724,5 +724,37 @@ fn an_untracked_source_file_is_not_the_head_commit() -> Result<(), String> {
             && stderr.contains("`tests/vendor/extra_local.rs`")
             && !stderr.contains("local/extra.rs`,"),
         || format!("gitignored source file: exit {exit:?}\n{stderr}\n{decision:#}"),
+    )?;
+    std::fs::remove_file(root.join("tests/vendor/extra_local.rs"))
+        .map_err(|error| format!("remove tests/vendor/extra_local.rs: {error}"))?;
+
+    // A workspace member that is an untracked checkout of its own. Git lists
+    // it as one directory, and the walk reads its files, so they are named.
+    let manifest = root.join("Cargo.toml");
+    let mut text =
+        std::fs::read_to_string(&manifest).map_err(|error| format!("read Cargo.toml: {error}"))?;
+    text.push_str("\n[workspace]\nmembers = [\"helper\"]\n");
+    std::fs::write(&manifest, text).map_err(|error| format!("write Cargo.toml: {error}"))?;
+    fixture_git_ok(root, &["add", "Cargo.toml"]).map_err(|error| format!("git add: {error}"))?;
+    commit(root, "declare helper member")?;
+    let helper = root.join("helper");
+    std::fs::create_dir_all(helper.join("tests"))
+        .map_err(|error| format!("create helper: {error}"))?;
+    std::fs::create_dir_all(helper.join("src"))
+        .map_err(|error| format!("create helper/src: {error}"))?;
+    std::fs::write(
+        helper.join("Cargo.toml"),
+        "[package]\nname = \"helper\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    )
+    .map_err(|error| format!("write helper/Cargo.toml: {error}"))?;
+    std::fs::write(helper.join("src/lib.rs"), "")
+        .map_err(|error| format!("write helper/src/lib.rs: {error}"))?;
+    std::fs::write(helper.join("tests/extra.rs"), extra)
+        .map_err(|error| format!("write helper/tests/extra.rs: {error}"))?;
+    fixture_git_ok(&helper, &["init"]).map_err(|error| format!("git init helper: {error}"))?;
+    let (exit, stderr, decision) = gate_check(root)?;
+    require(
+        says_differs(&decision) && stderr.contains("`helper/tests/extra.rs`"),
+        || format!("untracked member checkout: exit {exit:?}\n{stderr}\n{decision:#}"),
     )
 }
