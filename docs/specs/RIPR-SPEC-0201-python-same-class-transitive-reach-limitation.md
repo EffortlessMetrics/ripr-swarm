@@ -323,19 +323,36 @@ method follows its class as before.
 
 ### A method run through `getattr(self, name)` (#23809)
 
-`func = getattr(self, "_process_" + kind)` in a method names none of the
-methods it may run. The walk above reads such a lookup, on `self` or `cls`
-with a name that is not a string literal, as a possible use of every method of
-the class that is not a dunder, and of the methods those call. A string
-literal names the one method it spells. So a method run that way, and what it
-calls, reads as the method holding the lookup does: `static_unknown` with
-`python_transitive_reach_unresolved` where tested code leads to that method,
-and `no_static_path` where none does. The lookup counts where it stands in
-the method's own class or in a class that extends it; a lookup in a base class
-does not reach the methods a subclass adds, and one on another object
-(`getattr(other, name)`) reaches none. As above, no test is related and no
-credit follows.
+`func = getattr(self, "_process_" + kind)` then `func(item)` names none of
+the methods it may run. Where the walk above finds no test for a changed
+method, it is asked once more with one reading added: a call of what
+`getattr(self, name)` or `getattr(cls, name)` gives, with a name that is not a
+string literal, is a possible use of every method of the class that is not a
+dunder, and of what those call. The call is `getattr(self, name)(..)` or a
+call of a local that the same function assigns from such a lookup; a lookup
+whose result is returned, stored or passed on (a data attribute read by name)
+counts for nothing. A string literal names the one attribute it spells, in
+both readings.
 
+So a method run that way, and what it calls, reads as the method holding the
+lookup does: `static_unknown` with `python_transitive_reach_unresolved` where
+tested code leads to that method, and `no_static_path` where none does. The
+finding says the way there runs through such a lookup and that ripr cannot
+tell whether it ever runs the changed method. The lookup counts where it
+stands in the method's own class or in a class that extends it; a lookup in a
+base class does not reach the methods a subclass adds, and one on another
+object (`getattr(other, name)`) reaches none. As above, no test is related
+and no credit follows.
+
+The second reading has its own bounds and remembers its own dead ends, and is
+asked only where the first finds nothing, so a finding the first reading
+settles is the same with or without lookups in the workspace. It is skipped
+where no file spells `getattr(self` or `getattr(cls`.
+
+Known limits: `self` is read by name, so a nested function, a lambda or a
+`@staticmethod` with a parameter of that name, or a method that rebinds it,
+counts as the object; a local is matched by name anywhere in the function.
+Both only turn `no_static_path` into "cannot tell".
 
 ### When not found
 

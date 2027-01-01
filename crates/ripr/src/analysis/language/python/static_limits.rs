@@ -2959,6 +2959,15 @@ pub(super) fn caller_reach_limit(
     reach: &super::caller_reach::CallerReach,
 ) -> PythonStaticLimit {
     let test = super::source_utils::normalized_path(&reach.test_file);
+    // #23809: which method such a lookup runs is not known.
+    let lookup = if reach.by_lookup {
+        format!(
+            " The way there runs through a `getattr(self, name)` call with a name worked out at run time, so ripr cannot tell either whether that call ever runs `{}`.",
+            owner.qualified_name
+        )
+    } else {
+        String::new()
+    };
     // #21884: a class is named in one place and a method of it is called by
     // name in another, on an object nothing ties to the class.
     if let Some(apart) = &reach.apart {
@@ -2976,7 +2985,7 @@ pub(super) fn caller_reach_limit(
                 reach.caller
             ),
             missing: format!(
-                "Static limit `python_transitive_reach_unresolved`: No test calls `{}` directly, but{through} `{test}` uses `{}`, whose code leads to class `{class}`, and `{called_in}` calls a method named `{method}` on some object. ripr cannot tell whether that object is an instance of `{class}`, or whether that test would notice this change.",
+                "Static limit `python_transitive_reach_unresolved`: No test calls `{}` directly, but{through} `{test}` uses `{}`, whose code leads to class `{class}`, and `{called_in}` calls a method named `{method}` on some object. ripr cannot tell whether that object is an instance of `{class}`, or whether that test would notice this change.{lookup}",
                 owner.qualified_name, reach.caller
             ),
         };
@@ -2988,7 +2997,7 @@ pub(super) fn caller_reach_limit(
             reach.caller, owner.qualified_name
         ),
         missing: format!(
-            "Static limit `python_transitive_reach_unresolved`: No test calls `{}` directly, but `{test}` uses `{}`, whose code leads to it. ripr cannot tell whether that test would notice this change.",
+            "Static limit `python_transitive_reach_unresolved`: No test calls `{}` directly, but `{test}` uses `{}`, whose code leads to it. ripr cannot tell whether that test would notice this change.{lookup}",
             owner.qualified_name, reach.caller
         ),
     }

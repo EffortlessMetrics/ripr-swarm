@@ -60,6 +60,10 @@ pub(super) struct CallerReach {
     /// Set where the test's code leads to a class on the way and, apart from
     /// that, to a call of one of its methods' names on some object (#21884).
     pub(super) apart: Option<Apart>,
+    /// Set where the way there runs through a call of what
+    /// `getattr(self, name)` gives, with a name worked out at run time
+    /// (#23809).
+    pub(super) by_lookup: bool,
 }
 
 /// A class that tested code names, and a call of a method's name that nothing
@@ -116,8 +120,9 @@ struct Uses {
     reads: BTreeSet<(String, String)>,
     /// Attributes read on `self` or `cls`.
     own: BTreeSet<String>,
-    /// `getattr(self, name)` with a name worked out at run time: any
-    /// attribute of the object may be the one read (#23809).
+    /// `getattr(self, name)(..)` with a name worked out at run time, or a
+    /// local bound to such a lookup and called: any method of the object may
+    /// be the one run (#23809).
     own_by_text: bool,
     /// Of `attributes`, those called on something other than `self` or `cls`.
     others: BTreeSet<String>,
@@ -138,6 +143,19 @@ struct Imported {
     module: String,
     /// `None` for the module object, `Some("*")` for a star import.
     name: Option<String>,
+}
+
+/// The name `getattr(self, name)` or `getattr(cls, name)` asks for.
+fn own_lookup(call: &ast::ExprCall) -> Option<&Expr> {
+    let lookup = matches!(call.func.as_ref(), Expr::Name(name) if name.id.as_str() == "getattr");
+    let on_own = matches!(call.args.first(), Some(Expr::Name(base))
+        if matches!(base.id.as_str(), "self" | "cls"));
+    call.args.get(1).filter(|_| lookup && on_own)
+}
+
+/// Such a lookup by a name that is not written out.
+fn by_text_lookup(call: &ast::ExprCall) -> bool {
+    own_lookup(call).is_some_and(|name| string_literal(name).is_none())
 }
 
 /// A name in a file that leads to the owner, and the attribute of it that does.
@@ -176,6 +194,21 @@ pub(super) struct CallerReachIndex<'a> {
     /// The `conftest.py` files that mention a patch or a mock.
     conftests: Vec<&'a PathBuf>,
     read: RefCell<HashMap<PathBuf, Rc<ModuleNames>>>,
+    /// What the searches remember and count: one for the reading that follows
+    /// only uses it can name, one for the reading that also follows a lookup
+    /// of a method by a name worked out at run time (#23809). The second is
+    /// asked only where the first finds nothing, and shares no bound or memo
+    /// with it, so it cannot take an answer from the first.
+    lanes: [Lane; 2],
+    /// Which of the two is being read.
+    by_text: Cell<bool>,
+    /// Whether any file has such a lookup at all.
+    any_lookup: bool,
+}
+
+/// The memo and the counts of one reading.
+#[derive(Default)]
+struct Lane {
     /// Places that an earlier search followed to the end without a test, with
     /// the places that use each: a later search passes over them unread.
     dead_ends: RefCell<HashMap<Place, Rc<Using>>>,
@@ -272,12 +305,16 @@ impl<'a> CallerReachIndex<'a> {
                 .map(|(file, _)| file)
                 .collect(),
             read: RefCell::default(),
-            dead_ends: RefCell::default(),
-            followed: Cell::new(0),
-            followed_apart: Cell::new(0),
-            passed_over: Cell::new(0),
-            class_tests: RefCell::default(),
+            lanes: Default::default(),
+            by_text: Cell::new(false),
+            any_lookup: sources
+                .values()
+                .any(|source| source.contains("getattr(self") || source.contains("getattr(cls")),
         }
+    }
+
+    fn lane(&self) -> &Lane {
+        &self.lanes[usize::from(self.by_text.get())]
     }
 
     fn module(&self, file: &Path) -> Option<Rc<ModuleNames>> {
@@ -303,6 +340,20 @@ impl<'a> CallerReachIndex<'a> {
     /// for a method no such code names with its class, a test file that leads
     /// to both apart.
     pub(super) fn reach(&self, owner: &PythonOwner) -> Option<CallerReach> {
+        self.by_text.set(false);
+        if let Some(found) = self.reach_in_lane(owner) {
+            return Some(found);
+        }
+        if !self.any_lookup {
+            return None;
+        }
+        self.by_text.set(true);
+        let found = self.reach_in_lane(owner);
+        self.by_text.set(false);
+        found
+    }
+
+    fn reach_in_lane(&self, owner: &PythonOwner) -> Option<CallerReach> {
         let mut methods = Vec::new();
         if let Some(found) = self.reach_together(owner, &mut methods) {
             return Some(found);
@@ -355,6 +406,7 @@ impl<'a> CallerReachIndex<'a> {
                     method: member.to_string(),
                     called_in,
                 }),
+                by_lookup: self.by_text.get(),
             })
         };
         // A test file that calls the name itself.
@@ -445,11 +497,14 @@ impl<'a> CallerReachIndex<'a> {
     /// method asks again.
     fn tests_of(&self, start: Place, own: &BTreeSet<String>) -> ClassTests {
         let key = (start.clone(), own.iter().cloned().collect());
-        if let Some(known) = self.class_tests.borrow().get(&key) {
+        if let Some(known) = self.lane().class_tests.borrow().get(&key) {
             return known.clone();
         }
         let tests = self.tests_from(start, own).map(Rc::new);
-        self.class_tests.borrow_mut().insert(key, tests.clone());
+        self.lane()
+            .class_tests
+            .borrow_mut()
+            .insert(key, tests.clone());
         tests
     }
 
@@ -465,13 +520,15 @@ impl<'a> CallerReachIndex<'a> {
         let mut seen: Seen = HashMap::from([(start.clone(), None)]);
         let mut queue = VecDeque::from([start]);
         while let Some(place) = queue.pop_front() {
-            if self.dead_ends.borrow().contains_key(&place) {
+            if self.lane().dead_ends.borrow().contains_key(&place) {
                 continue;
             }
-            if self.followed_apart.get() >= MAX_APART_PLACES {
+            if self.lane().followed_apart.get() >= MAX_APART_PLACES {
                 return None;
             }
-            self.followed_apart.set(self.followed_apart.get() + 1);
+            self.lane()
+                .followed_apart
+                .set(self.lane().followed_apart.get() + 1);
             let mut own = carried.clone();
             own.extend(place.member.iter().cloned());
             let mut at = seen.get(&place).and_then(Option::as_ref);
@@ -547,16 +604,19 @@ impl<'a> CallerReachIndex<'a> {
             .collect();
         while let Some(place) = queue.pop_front() {
             // No test is behind it, but a method read apart may be.
-            let known = self.dead_ends.borrow().get(&place).cloned();
+            let known = self.lane().dead_ends.borrow().get(&place).cloned();
             if let Some(known) = known {
                 // Only the nearest methods are read, and only so much is
                 // passed over in one run.
-                if passed.len() >= MAX_APART_METHODS || self.passed_over.get() >= MAX_APART_PLACES {
+                if passed.len() >= MAX_APART_METHODS
+                    || self.lane().passed_over.get() >= MAX_APART_PLACES
+                {
                     continue;
                 }
                 // One that nothing uses costs nothing.
-                self.passed_over
-                    .set(self.passed_over.get() + usize::from(!known.is_empty()));
+                self.lane()
+                    .passed_over
+                    .set(self.lane().passed_over.get() + usize::from(!known.is_empty()));
                 for (next, same) in known.iter() {
                     if !seen.contains_key(next) {
                         if seen.len() > MAX_PLACES {
@@ -569,10 +629,10 @@ impl<'a> CallerReachIndex<'a> {
                 }
                 continue;
             }
-            if self.followed.get() >= MAX_RUN_PLACES {
+            if self.lane().followed.get() >= MAX_RUN_PLACES {
                 return None;
             }
-            self.followed.set(self.followed.get() + 1);
+            self.lane().followed.set(self.lane().followed.get() + 1);
             let mut tests = Vec::new();
             // Methods the same object runs on the way: a subclass that replaces
             // one runs its own.
@@ -627,6 +687,7 @@ impl<'a> CallerReachIndex<'a> {
                     }),
                     test_file,
                     apart: None,
+                    by_lookup: self.by_text.get(),
                 });
             }
         }
@@ -650,7 +711,7 @@ impl<'a> CallerReachIndex<'a> {
             }
         }));
         if settled {
-            let mut dead_ends = self.dead_ends.borrow_mut();
+            let mut dead_ends = self.lane().dead_ends.borrow_mut();
             for place in seen.into_keys().filter(|place| !place.owner) {
                 let users = using.remove(&place).unwrap_or_default();
                 dead_ends.entry(place).or_insert_with(|| Rc::new(users));
@@ -867,7 +928,7 @@ impl<'a> CallerReachIndex<'a> {
             };
             let mut runs = inherits && is_run_by_name(member) && !self.is_idle(file, defined);
             for (key, uses) in &defined.members {
-                let by_text = uses.own_by_text && !is_dunder(member);
+                let by_text = self.by_text.get() && uses.own_by_text && !is_dunder(member);
                 if key != member && (uses.own.contains(member) || by_text) {
                     runs |= is_run_by_name(key) && !self.never_runs(file, defined, key);
                     users.push(place_in(file, &defined.name, Some(key), true));
@@ -1798,6 +1859,8 @@ struct Loads {
     called: HashSet<TextSize>,
     /// Where a name only says a type.
     typed: HashSet<TextSize>,
+    /// The bare names that are called.
+    called_names: HashSet<String>,
 }
 
 /// The expressions of a statement that only say a type.
@@ -1839,14 +1902,25 @@ impl Uses {
     /// bind for themselves.
     fn of(file: &Path, statements: &[Stmt]) -> Self {
         let (mut uses, mut loads) = (Self::default(), Loads::default());
+        let mut looked_up: Vec<String> = Vec::new();
         visit_statements(statements, &mut |statement| {
             for hint in type_hints(statement) {
                 note_names(hint, &mut loads.typed);
+            }
+            if let Stmt::Assign(assign) = statement
+                && let [Expr::Name(target)] = assign.targets.as_slice()
+                && let Expr::Call(lookup) = assign.value.as_ref()
+                && by_text_lookup(lookup)
+            {
+                looked_up.push(target.id.to_string());
             }
         });
         visit_exprs_in_statements(statements, &mut |expression| {
             uses.note(expression, &mut loads);
         });
+        uses.own_by_text |= looked_up
+            .iter()
+            .any(|name| loads.called_names.contains(name));
         uses.settle(loads, &Bound::of(file, statements));
         uses
     }
@@ -1866,22 +1940,22 @@ impl Uses {
                     loads.called.insert(called.range().end());
                 }
                 Expr::Name(lookup) if lookup.id.as_str() == "getattr" => {
-                    let on_own = matches!(call.args.first(), Some(Expr::Name(base))
-                        if matches!(base.id.as_str(), "self" | "cls"));
-                    match call.args.get(1) {
-                        Some(name) if on_own => match string_literal(name) {
-                            Some(name) => {
-                                self.own.insert(name);
-                            }
-                            None => self.own_by_text = true,
-                        },
-                        _ => {}
+                    // A literal name reads that attribute, as `self.name`
+                    // does.
+                    if let Some(name) = own_lookup(call).and_then(string_literal) {
+                        self.own.insert(name);
                     }
                 }
+                // `getattr(self, name)(..)`: what the lookup gives is called.
+                Expr::Call(lookup) if by_text_lookup(lookup) => self.own_by_text = true,
                 Expr::Name(check) if matches!(check.id.as_str(), "isinstance" | "issubclass") => {
                     if let Some(types) = call.args.get(1) {
                         note_names(types, &mut loads.typed);
                     }
+                }
+                // `run = getattr(self, name)` ... `run(..)`.
+                Expr::Name(called) => {
+                    loads.called_names.insert(called.id.to_string());
                 }
                 _ => {}
             }

@@ -1160,11 +1160,28 @@ const RUN_TEST: &str = "from pipeline import Pipeline\nfrom steps import build\n
 #[test]
 fn given_a_method_run_through_a_lookup_by_name_then_cannot_tell() -> Result<(), String> {
     let literal = LOOKUP_STEPS.replace("\"_on_\" + type(text).__name__", "\"_on_str\"");
-    let cases: &[(&str, &str)] = &[
-        ("the name is worked out at run time", LOOKUP_STEPS),
-        ("the name is written out", &literal),
+    let lookup = "return getattr(self, \"_on_\" + type(text).__name__)(text)";
+    let kept = LOOKUP_STEPS.replace(
+        lookup,
+        "run = getattr(self, \"_on_\" + type(text).__name__)\n        return run(text)",
+    );
+    let on_class = LOOKUP_STEPS.replace(
+        &format!("    def process(self, text):\n        {lookup}"),
+        "    @classmethod\n    def process(cls, text):\n        return getattr(cls, \"_on_\" + type(text).__name__)(cls(), text)",
+    );
+    // `__getattr__` and the like run without a call that names them.
+    let in_dunder = LOOKUP_STEPS.replace(
+        &format!("    def process(self, text):\n        {lookup}\n"),
+        &format!("    def process(self, text):\n        return self.missing\n\n    def __getattr__(self, text):\n        {lookup}\n"),
+    );
+    let cases: &[(&str, &str, bool)] = &[
+        ("the name is worked out at run time", LOOKUP_STEPS, true),
+        ("the name is written out", &literal, false),
+        ("the method is kept under a name first", &kept, true),
+        ("the lookup is on `cls`", &on_class, true),
+        ("the lookup is in a method Python calls", &in_dunder, true),
     ];
-    for (name, steps) in cases {
+    for (name, steps, said) in cases {
         let (class, missing, related) = finding(&[
             ("steps.py", steps),
             ("pipeline.py", PIPELINE),
@@ -1174,6 +1191,12 @@ fn given_a_method_run_through_a_lookup_by_name_then_cannot_tell() -> Result<(), 
         assert_eq!(related, 0, "{name}");
         assert!(
             missing.contains("tests/test_pipeline.py"),
+            "{name}: {missing}"
+        );
+        // The finding says the lookup is why, where it is.
+        assert_eq!(
+            missing.contains("`getattr(self, name)` call with a name worked out at run time"),
+            *said,
             "{name}: {missing}"
         );
     }
@@ -1193,8 +1216,11 @@ fn given_a_lookup_that_does_not_lead_to_the_method_then_no_test_path() -> Result
     let other_name = LOOKUP_STEPS.replace(lookup, "getattr(self, \"_off_str\")(text)");
     let other_class = LOOKUP_STEPS.replace(
         &format!("    def process(self, text):\n        return {lookup}\n"),
-        &format!("    def process(self, text):\n        return text\n\n\nclass Other:\n    def process(self, text):\n        return {lookup}\n\n\nclass Late(Other):\n"),
-    );
+        &format!("    def process(self, text):\n        return text\n\n\nclass Other:\n    def process(self, text):\n        return {lookup}\n\n\nclass Late:\n"),
+    ).replace("return [Step()]", "return [Late(), Other()]");
+    // What the lookup gives is handed on or kept, never called: a plain read
+    // of a data attribute by name.
+    let not_called = LOOKUP_STEPS.replace(lookup, "getattr(self, \"_opt_\" + text, text)");
     let unused_method = LOOKUP_STEPS.replace(
         "    def process(self, text):",
         "    def process(self, text):\n        return text\n\n    def spare(self, text):",
@@ -1203,6 +1229,7 @@ fn given_a_lookup_that_does_not_lead_to_the_method_then_no_test_path() -> Result
         ("the lookup is on another object", &other_object, RUN_TEST),
         ("the lookup names another method", &other_name, RUN_TEST),
         ("the lookup is in another class", &other_class, RUN_TEST),
+        ("what the lookup gives is not called", &not_called, RUN_TEST),
         (
             "the lookup is in a method nothing calls",
             &unused_method,
