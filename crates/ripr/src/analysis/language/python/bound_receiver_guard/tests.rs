@@ -238,6 +238,11 @@ fn replacement_is_read_from_the_test_body() -> Result<(), String> {
         Ok(test_replaces_method(test, method))
     };
     assert!(replaces("    c.bump = lambda by: 5", "bump")?);
+    assert!(replaces("    c.__class__ = Fake", "bump")?);
+    assert!(replaces(
+        "    setattr(Counter.bump, '__code__', code)",
+        "bump"
+    )?);
     assert!(replaces("    monkeypatch.setattr(c, 'bump', f)", "bump")?);
     assert!(replaces(
         "    with patch.object(c, \"bump\"):\n        pass",
@@ -1034,8 +1039,33 @@ fn helper_index_offers_only_the_functions_a_text_names_as_calls() {
         ("    größe(c)\n", vec![502]),
         ("    unprepare(c)\n    prepare\n    prepared(c)\n", vec![]),
     ] {
-        assert_eq!(index.candidates(text), expected, "{text}");
+        assert_eq!(index.candidates("TestA", text), expected, "{text}");
     }
+    assert_eq!(index.candidates("TestB", "prepare(c)"), [501]);
+    assert_eq!(index.candidates("", "prepare(c)"), [501]);
+}
+
+#[test]
+fn repeated_method_names_only_compare_helpers_in_scope() -> Result<(), String> {
+    let source = (0..64).map(|n| format!(
+        "class Test{n}:\n    def prepare(self):\n        self.value = {n}\n    def test_same(self):\n        self.prepare()\n        assert self.value == {n}\n\n"
+    )).collect::<String>();
+    let path = Path::new("tests/test_classes.py");
+    let Ok(rustpython_parser::ast::Mod::Module(module)) =
+        super::super::source_facts::parse_module_result(path, &source)
+    else {
+        return Err("the generated classes must parse".to_string());
+    };
+    let mut tests = extract_tests(path, &source);
+    assert_eq!(tests.len(), 64);
+    super::HELPER_COMPARISONS.with(|seen| seen.set(0));
+    super::attach_replacing_helpers(&source, &module.body, &mut tests);
+    for (n, test) in tests.iter().enumerate() {
+        assert_eq!(test.replacing_helpers.len(), 1);
+        assert!(test.replacing_helpers[0].ends_with(&format!("self.value = {n}")));
+    }
+    assert_eq!(super::HELPER_COMPARISONS.with(std::cell::Cell::get), 64);
+    Ok(())
 }
 
 /// #17318: attaching helpers compares a test only with the functions it calls,

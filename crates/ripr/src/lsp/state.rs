@@ -524,6 +524,9 @@ impl AnalysisFailureKind {
 pub(super) struct AnalysisFailure {
     pub(super) kind: AnalysisFailureKind,
     pub(super) message: String,
+    /// One bounded step that can work in this repository, from its Git facts
+    /// (#21109); `None` when they name none.
+    pub(super) next_step: Option<String>,
 }
 
 /// Startup-window and lifecycle state of the server-originated
@@ -1231,6 +1234,12 @@ pub(super) struct AnalysisSnapshot {
     /// analysis scope, so the list is empty on every snapshot that analyzed
     /// something; empty never means "no untracked file exists".
     pub(super) untracked_routed_paths: Vec<String>,
+    /// The documents open in the editor that Git reports as untracked,
+    /// root-relative and `/`-separated (#20388). Read for open documents
+    /// only, so a scope with changed lines can name them without listing the
+    /// whole tree. A path absent here is tracked, ignored, not open or not
+    /// read; absence never claims a file is tracked.
+    pub(super) open_untracked_paths: BTreeSet<String>,
     /// Mixed-language completeness view of the run's sealed aggregate
     /// (#6475). The per-language disposition (a language the run did not
     /// select) is read from here, not re-derived from limitation text.
@@ -2827,6 +2836,11 @@ impl DocumentStore {
             })
             .filter(|path| path.extension().is_some_and(|extension| extension == "rs"))
             .collect()
+    }
+
+    /// The URIs of every document open in the editor.
+    pub(super) fn open_uris(&self) -> Vec<Uri> {
+        self.documents.keys().cloned().collect()
     }
 
     #[cfg(all(test, unix))]

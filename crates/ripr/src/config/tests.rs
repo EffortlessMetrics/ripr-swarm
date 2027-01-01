@@ -1569,6 +1569,7 @@ fn check_artifact_identity_fields_classify_every_config_field() -> Result<(), St
         "source_path",
         "source_text",
         "languages_enabled_explicit",
+        "suppressions_path_explicit",
         "load_warnings",
         "workspace_crates",
         "verification_contract_decision",
@@ -3261,6 +3262,9 @@ fn config_link_leaving_the_repository_is_refused_before_it_is_read() -> Result<(
                 Err(ConfigLoadFailure::Read(error)) => error,
                 Err(ConfigLoadFailure::Parse { .. }) => {
                     return Err(format!("{label}: the target was read and parsed"));
+                }
+                Err(ConfigLoadFailure::DetectedLanguageUnavailable { .. }) => {
+                    return Err(format!("{label}: the link was treated as absent"));
                 }
             };
             for leaked in [SENTINEL, "private-zq", "fifo-zq", outside_name.as_str()] {

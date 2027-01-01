@@ -28,6 +28,16 @@ fn fixture_command(root: &Path, role: &str) -> Result<Command, String> {
 
 fn fixture(role: &str) -> Result<(), String> {
     let root = PathBuf::from(std::env::var_os(FIXTURE_ROOT).ok_or("fixture root missing")?);
+    if role == "partial-packed" {
+        let result = ripr_help::candidate_binary_using(|command| {
+            assert_eq!(command.get_program(), "python3");
+            assert_eq!(command.get_args().last(), Some("select-guide".as_ref()));
+            Err("packed selector refused".into())
+        });
+        assert_eq!(result, Err("packed selector refused".to_string()));
+        println!("refused without Cargo");
+        return Ok(());
+    }
     if role == "answer" {
         println!("answered");
         return Ok(());
@@ -297,8 +307,20 @@ fn timeout_reaps_primary_and_terminates_descendant() -> Result<(), String> {
 #[test]
 fn timeout_retains_primary_and_every_cleanup_error() -> Result<(), String> {
     let mut failures = Vec::new();
-    for (group, reap) in [(true, false), (false, true), (true, true)] {
-        let error = timeout_control(false, group, reap)?;
+    // Each control waits out the whole budget in its own scratch root with
+    // its own fixture process, so the three waits run side by side.
+    let controls = [(true, false), (false, true), (true, true)];
+    let outcomes = std::thread::scope(|scope| {
+        let running =
+            controls.map(|(group, reap)| scope.spawn(move || timeout_control(false, group, reap)));
+        running.map(|control| {
+            control
+                .join()
+                .map_err(|_panic| "timeout control thread panicked".to_string())
+        })
+    });
+    for ((group, reap), outcome) in controls.into_iter().zip(outcomes) {
+        let error = outcome??;
         if !error.contains("help proof command exceeded 8s")
             || !error.contains("Ok(None)")
             || (group && !error.contains("injected group cleanup failure"))
@@ -552,6 +574,28 @@ fn guide_routes_preserve_cargo_arguments_and_validate_each_consumer() -> Result<
             assert_eq!(calls, 1);
             assert_eq!(result, Err("observed required Cargo validation".into()));
         }
+    }
+    Ok(())
+}
+
+#[test]
+fn partial_packed_guide_inputs_never_request_a_build() -> Result<(), String> {
+    let scratch = ripr_help::Scratch::new("partial-packed")?;
+    let markers = [
+        "RIPR_PACKED_TEST_PARTITION",
+        "RIPR_PACKED_CLI_SHA256",
+        "RIPR_PACKED_PARTITION_TMP",
+    ];
+    for marker in markers {
+        let mut child = fixture_command(&scratch.0, "partial-packed")?;
+        for key in markers {
+            child.env_remove(key);
+        }
+        child
+            .env_remove("RIPR_GUIDE_CANDIDATE_BINARY")
+            .env(marker, "present");
+        let output = ripr_help::require_success(ripr_help::run(child)?, marker)?;
+        assert!(String::from_utf8_lossy(&output.stdout).contains("refused without Cargo"));
     }
     Ok(())
 }
@@ -819,7 +863,7 @@ fn guide_prepared_help_handoff_requires_fresh_source_and_product() -> Result<(),
         "prepared guide help native fixture controls",
     )?;
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("Ran 24 tests in"), "{stderr}");
+    assert!(stderr.contains("Ran 26 tests in"), "{stderr}");
     assert!(stderr.contains("\nOK\n"), "{stderr}");
     Ok(())
 }

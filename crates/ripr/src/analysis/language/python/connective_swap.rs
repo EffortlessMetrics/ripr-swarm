@@ -24,8 +24,8 @@ use super::boundary::{
 use super::discriminators::python_string_literal_value;
 use super::module_constants::PythonModuleConstant;
 use super::related_tests::PythonRelatedCandidate;
+use crate::analysis::language::python::rustpython_substrate::{Mode, Tok, lexer::lex};
 use crate::domain::OwnerKind;
-use rustpython_parser::{Mode, Tok, lexer::lex};
 
 /// The swapped condition, and what the strong related calls make of it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -301,6 +301,18 @@ pub(super) fn compare(left: &str, operator: &str, right: &str) -> Option<bool> {
         || (quoted(right) && plain_string(right).is_none())
     {
         return None;
+    }
+    // Python orders strings by code point, as Rust does (#20411).
+    if let (Some(left), Some(right)) = (plain_string(left), plain_string(right)) {
+        return Some(match operator {
+            "==" => left == right,
+            "!=" => left != right,
+            "<" => left < right,
+            "<=" => left <= right,
+            ">" => left > right,
+            ">=" => left >= right,
+            _ => return None,
+        });
     }
     if let (Some(left), Some(right)) = (integer(left), integer(right)) {
         return Some(match operator {

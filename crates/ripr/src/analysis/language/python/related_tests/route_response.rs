@@ -215,7 +215,7 @@ pub(in super::super) fn withdraw_dict_annotated_routes(
 /// string (`patch`, `timeit`, `pdb`, `doctest`, `InteractiveConsole`,
 /// `resolve_name`, and the like) all count as a rebinding. An over-read only refuses.
 pub(in super::super) fn rebinds_builtin_dict(source: &str) -> bool {
-    use rustpython_parser::{Mode, Tok, lexer::lex};
+    use crate::analysis::language::python::rustpython_substrate::{Mode, Tok, lexer::lex};
     // Names that reach or write a namespace without spelling the bound
     // name, or run code or resolve a dotted target held in a string.
     const NAMESPACE_WRITERS: [&str; 48] = [
@@ -294,7 +294,7 @@ pub(in super::super) fn rebinds_builtin_dict(source: &str) -> bool {
             Tok::String { value, kind, .. }
                 if kind.is_any_fstring()
                     || value
-                        .split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+                        .split(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))
                         .any(|word| word == "dict" || NAMESPACE_WRITERS.contains(&word)) =>
             {
                 return true;
@@ -395,7 +395,7 @@ pub(in super::super) fn workspace_registers_routes_indirectly<'a>(
             .filter(|ch| !ch.is_whitespace())
             .collect()
     };
-    let identifier = |ch: char| ch.is_alphanumeric() || ch == '_';
+    let identifier = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
     let mut aliases: std::collections::BTreeSet<Vec<char>> = std::collections::BTreeSet::new();
     for source in sources.clone() {
         for line in source.lines() {

@@ -54,6 +54,7 @@ mod django_settings;
 mod import_scan;
 mod related_routes;
 mod root_venv;
+mod unittest_pytest_route;
 use crate::analysis::python_env::{
     VenvPytest, project_venv_pytest, project_venv_python, project_venv_site_packages,
 };
@@ -107,7 +108,7 @@ pub(super) fn owns_python_project(dir: &Path) -> bool {
 /// ([`owns_python_project`]) and contains `test_file`, as a root-relative
 /// POSIX path. `None` when the owning project is the root (or no directory
 /// below it owns one), so the command stays root-relative exactly as before.
-fn nested_project_dir(root: &Path, test_file: &str) -> Option<String> {
+pub(super) fn nested_project_dir(root: &Path, test_file: &str) -> Option<String> {
     let path = Path::new(test_file);
     let parts: Vec<&str> = path
         .components()
@@ -207,11 +208,9 @@ fn apply_at_on(root: &Path, findings: &mut [Finding], tests: &[super::PythonTest
             nested.as_ref().map(|(dir, _)| dir.as_str()),
         );
         let Some((dir, foreign)) = nested else {
-            root_decision.rewrite_evidence(&mut finding.evidence, &[]);
             if kept_at_root {
                 cap_confidence(&mut finding.evidence, "medium");
             }
-            cap_unestablished_src_import(root, None, &mut finding.evidence);
             let test_file = project_test_file(&finding.evidence, None);
             django_settings::route_through_manage_py(
                 root,
@@ -224,29 +223,46 @@ fn apply_at_on(root: &Path, findings: &mut [Finding], tests: &[super::PythonTest
                 test_file.as_deref(),
                 &mut finding.evidence,
             );
+            unittest_pytest_route::route_unittest_through_pytest(
+                root,
+                root,
+                &[],
+                &mut finding.evidence,
+                windows,
+            );
+            root_decision.rewrite_evidence(&mut finding.evidence, &[]);
+            cap_unestablished_src_import(root, None, &mut finding.evidence);
             root_decision.rewrite_unittest(&mut finding.evidence, &[]);
             continue;
         };
         let decision = decisions
             .entry(Some(dir.clone()))
             .or_insert_with(|| PytestVerifyInterpreter::at(&root.join(&dir)));
-        decision.rewrite_evidence(&mut finding.evidence, &foreign);
         if decision.venv_python.is_none() && root_decision.venv_python.is_some() {
             cap_confidence(&mut finding.evidence, "medium");
         }
-        cap_unestablished_src_import(&root.join(&dir), Some(&dir), &mut finding.evidence);
+        let project = root.join(&dir);
         let test_file = project_test_file(&finding.evidence, Some(&dir));
         django_settings::route_through_manage_py(
-            &root.join(&dir),
+            &project,
             test_file.as_deref(),
             &foreign,
             &mut finding.evidence,
         );
         django_settings::cap_unconfigured_django(
-            &root.join(&dir),
+            &project,
             test_file.as_deref(),
             &mut finding.evidence,
         );
+        unittest_pytest_route::route_unittest_through_pytest(
+            root,
+            &project,
+            &foreign,
+            &mut finding.evidence,
+            windows,
+        );
+        decision.rewrite_evidence(&mut finding.evidence, &foreign);
+        cap_unestablished_src_import(&project, Some(&dir), &mut finding.evidence);
         decision.rewrite_unittest(&mut finding.evidence, &foreign);
     }
 }
@@ -457,7 +473,7 @@ fn absorb_src_import_module(
         if depth >= LOCAL_HELPER_IMPORT_DEPTH || chain.contains(&path) {
             return SrcImportNeed::HelperBound;
         }
-        let helper_text = match std::fs::read_to_string(&path) {
+        let helper_text = match crate::bounded_input::read_repository_artifact(&path) {
             Ok(text) => text,
             Err(_) => return SrcImportNeed::Unreadable,
         };
@@ -1009,3 +1025,5 @@ fn strip_dir_from_unittest_selector(selector: &str, dir: &str) -> Option<String>
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod unittest_pytest_route_tests;

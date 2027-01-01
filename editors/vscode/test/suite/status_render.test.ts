@@ -63,11 +63,55 @@ suite('Passive stale status presentation (#5319)', () => {
 
   test('after-save deferred spot inventory is disclosed without warning styling (#17414)', () => {
     const text = statusText('analysisDeferred');
-    assert.strictEqual(text, '$(history) ripr: spots deferred');
+    assert.strictEqual(text, '$(history) ripr: changes checked');
     assert.ok(!text.includes('$(warning)'), text);
     assert.ok(!text.includes('$(check)'), 'deferred must not read as the healthy completed state');
     assert.strictEqual(statusBarColors('analysisDeferred'), undefined);
     assert.strictEqual(canProjectFirstUsefulAction('analysisDeferred'), false);
+  });
+
+  test('an empty diff does not claim that changes were checked', () => {
+    for (const outcomeKind of ['no_scope', 'no_changed_lines', 'no_behavioral_candidates']) {
+      for (const runStatus of ['seams_deferred', 'full']) {
+        const status = statusForRunStatus(runStatus, { outcomeKind });
+        assert.strictEqual(status.kind, 'analysisNothingToCheck', `${runStatus} ${outcomeKind}`);
+        assert.ok((status.detail ?? '').includes('not an all-clear'), status.detail);
+      }
+    }
+    // The payload is only shallowly validated.
+    for (const components of [{}, [null]]) {
+      const status = statusForRunStatus('full', { outcomeKind: 'no_scope', components: components as never });
+      assert.strictEqual(status.kind, 'analysisNothingToCheck', JSON.stringify(components));
+    }
+    assert.strictEqual(statusText('analysisNothingToCheck'), '$(dash) ripr: nothing to check');
+    assert.strictEqual(statusBarColors('analysisNothingToCheck'), undefined);
+    assert.strictEqual(canProjectFirstUsefulAction('analysisNothingToCheck'), false);
+    // A real answer, a degraded run, unsaved edits and an unread language keep
+    // their own states.
+    assert.strictEqual(
+      statusForRunStatus('seams_deferred', { outcomeKind: 'complete_no_findings' }).kind,
+      'analysisDeferred'
+    );
+    assert.strictEqual(statusForRunStatus('limited', { outcomeKind: 'no_scope' }).kind, 'analysisLimited');
+    assert.strictEqual(
+      statusForRunStatus('full', { outcomeKind: 'no_scope', dirtyRoutedDocuments: ['src/lib.rs'] }).kind,
+      'stale'
+    );
+    assert.strictEqual(
+      statusForRunStatus('full', { outcomeKind: 'no_scope', unavailableLanguages: [{ language: 'python' }] }).kind,
+      'languageNotEnabled'
+    );
+    // A finished spot inventory can list gaps in a clean checkout, so "nothing
+    // to check" would contradict the Problems panel. A deferred one did not run.
+    const inventory = (state: string) => [{ component: 'seam_inventory', state }];
+    assert.notStrictEqual(
+      statusForRunStatus('full', { outcomeKind: 'no_scope', components: inventory('complete') }).kind,
+      'analysisNothingToCheck'
+    );
+    assert.strictEqual(
+      statusForRunStatus('full', { outcomeKind: 'no_scope', components: inventory('unavailable') }).kind,
+      'analysisNothingToCheck'
+    );
   });
 
   test('a finding-level static limit is disclosed without warning styling (#19689)', () => {
@@ -83,7 +127,7 @@ suite('Passive stale status presentation (#5319)', () => {
 
   test('filtered findings keep a persistent distinct status', () => {
     assert.strictEqual(statusText('analysisFiltered'), '$(filter) ripr: findings hidden');
-    assert.ok(statusBarColors('analysisFiltered'));
+    assert.strictEqual(statusBarColors('analysisFiltered'), undefined, 'hidden findings can be the steady state');
     const filtered = statusForRunStatus('full', { withheldCount: 3 });
     assert.strictEqual(filtered.kind, 'analysisFiltered');
     assert.ok(filtered.summary.includes('3 finding(s) are hidden'));
@@ -112,7 +156,7 @@ suite('Passive stale status presentation (#5319)', () => {
     // malformed place is ignored.
     for (const [runStatus, input] of [
       ['stale', {}],
-      ['limited_partial_scope', {}],
+      ['limited_incomplete_input', {}],
       ['full', { dirtyRoutedDocuments: ['src/prefix.rs'] }]
     ] as const) {
       assert.deepStrictEqual(
@@ -120,6 +164,17 @@ suite('Passive stale status presentation (#5319)', () => {
         statusForRunStatus(runStatus, input)
       );
     }
+    // A run that covered part of a large change names the first finding of
+    // that part, and keeps the step that covers more.
+    const retryRecovery = 'raise RIPR_PARTIAL_DIFF_LINE_BUDGET to at least 1028';
+    assert.strictEqual(
+      statusForRunStatus('limited_partial_scope', { retryRecovery, startHere }).nextStep,
+      `Look at src/prefix.rs:203 first, of the part ripr analyzed. ${retryRecovery}`
+    );
+    assert.strictEqual(
+      statusForRunStatus('limited_partial_scope', { retryRecovery, dirtyRoutedDocuments: ['src/prefix.rs'], startHere }).kind,
+      'stale'
+    );
     assert.deepStrictEqual(
       statusForRunStatus('full', { startHere: { file: ' ', line: 3 } }),
       statusForRunStatus('full', {})
@@ -202,6 +257,7 @@ const MAIN_STATUS_BAR_VISIBILITY: Record<RiprStatusKind, boolean> = {
   ready: true,
   analysisRunning: true,
   analysisReady: true,
+  analysisNothingToCheck: true,
   analysisFiltered: true,
   analysisLimited: true,
   analysisDeferred: true,

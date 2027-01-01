@@ -7658,6 +7658,65 @@ fn changed_file_syntax_error_is_a_named_producer_failure_not_a_zero() -> Result<
     Ok(())
 }
 
+/// #22410: deleting the blank line at the end of a file is a common formatter
+/// edit. It must not withhold the file's findings, while a diff that does not
+/// match the source still does.
+#[test]
+fn a_deleted_blank_line_at_the_end_keeps_the_findings_of_the_file() -> Result<(), String> {
+    let line = |number: usize, text: &str| ChangedLine {
+        line: number,
+        text: text.to_string(),
+        new_side_line: number,
+    };
+    let body = "def add_one(amount):\n    return amount + 1\n";
+    let edit = (
+        line(2, "    return amount + 1"),
+        line(2, "    return amount"),
+    );
+    for (name, added, removed, findings, withheld) in [
+        (
+            "edit",
+            vec![edit.0.clone()],
+            vec![edit.1.clone(), line(3, "")],
+            1,
+            false,
+        ),
+        ("blank only", vec![], vec![line(3, "")], 0, false),
+        (
+            "two blanks",
+            vec![edit.0.clone()],
+            vec![edit.1.clone(), line(3, ""), line(4, "")],
+            1,
+            false,
+        ),
+        (
+            "text that is not in the file",
+            vec![line(2, "    return amount + 2")],
+            vec![edit.1.clone()],
+            0,
+            true,
+        ),
+    ] {
+        let root = unique_test_root("diff-deleted-last-blank");
+        std::fs::create_dir_all(&root).map_err(|err| format!("create root: {err}"))?;
+        write_repo_file(&root.join("pricing.py"), body)?;
+        let changed_files = vec![ChangedFile {
+            path: PathBuf::from("pricing.py"),
+            added_lines: added,
+            removed_lines: removed,
+        }];
+        let result = PythonAdapter::analyze_diff_with_limits(
+            &repo_options(&root),
+            &changed_files,
+            generous_walk_limits(),
+        )?;
+        std::fs::remove_dir_all(&root).map_err(|err| format!("remove root: {err}"))?;
+        assert_eq!(result.findings.len(), findings, "{name}");
+        assert_eq!(!result.limitations.is_empty(), withheld, "{name}");
+    }
+    Ok(())
+}
+
 /// Analyze a one-line diff in a module whose `except` line is `except_line`
 /// and return its single producer-failure limitation.
 fn except_clause_parse_limitation(
@@ -13693,4 +13752,15 @@ fn global_declarations_are_read_from_the_owner_scope_only() -> Result<(), String
         ]
     );
     Ok(())
+}
+
+/// #17514: a wide space in front of an operand still ends the operand.
+#[test]
+fn a_comparison_operand_is_read_after_a_wide_space() {
+    let text = "x\u{3000}limit < n";
+    let at = text.find('<').unwrap_or_default();
+    assert_eq!(
+        super::discriminators::comparison_operand_before(text, at),
+        super::discriminators::comparison_operand_before("x limit < n", 8)
+    );
 }

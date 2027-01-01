@@ -28,7 +28,6 @@ use crate::analysis::diagnostic_origin::ParserByteSpan;
 use crate::analysis::extract::mask_comments_and_strings;
 use crate::analysis::facts::cfg_predicates::{attributes_require_test, split_leading_attribute};
 use crate::analysis::language::changed_let_binding;
-use crate::analysis::syntax::{RaRustSyntaxAdapter, RustSyntaxAdapter};
 use crate::domain::{Probe, ProbeFamily, SourceLocation};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -94,8 +93,12 @@ pub(crate) fn probes_for_file_with_relations(
     // Rebuilt once per file and shared by every reader of the old file (#7637).
     let old_source = super::classify::old_source(index, changed);
     let old_source = old_source.as_deref();
+    // Reading the old file costs as much as reading the new one, so every
+    // reader below shares this one index.
+    let reconstructed_old_index =
+        super::classify::reconstructed_old_index(root, registrations, old_source, changed);
     let entirely_removed_function_old_lines =
-        entirely_removed_function_old_lines(root, registrations, old_source, changed);
+        entirely_removed_function_old_lines(reconstructed_old_index.as_ref(), changed);
     let build_context = ProbeBuildContext {
         root,
         changed,
@@ -481,14 +484,28 @@ pub(crate) fn probes_for_file_with_relations(
         .map(|facts| use_continuation_lines(&facts.source))
         .unwrap_or_default();
     let removed_use_lines = old_source.map(use_continuation_lines).unwrap_or_default();
-    let reconstructed_old_index =
-        super::classify::reconstructed_old_index(root, registrations, old_source, changed);
-    let removed_bounds = removed_type_bounds(root, registrations, old_source, changed);
-    let old_test_module_ranges = removed_bounds
-        .old_index
-        .as_ref()
+    let removed_bounds = removed_type_bounds(reconstructed_old_index.as_ref(), old_source, changed);
+    // Whether a removed line was test code is a question about the old file
+    // (#22044). A file only the lexical fallback could read answers nothing.
+    let old_roles = reconstructed_old_index.as_ref().filter(|old| {
+        find_file_facts(old, &changed.path).is_some_and(|facts| !facts.used_lexical_fallback)
+    });
+    let old_test_module_ranges = old_roles
         .map(|old| test_module_ranges_for(old, &changed.path))
         .unwrap_or_default();
+    // A line added in a test replaces no production line (#22044).
+    let added_test_lines = if changed.removed_lines.is_empty() {
+        BTreeSet::new()
+    } else {
+        changed
+            .added_lines
+            .iter()
+            .map(|added| added.new_side_line)
+            .filter(|line| {
+                changed_line_is_test_evidence(index, &changed.path, *line, &test_module_ranges)
+            })
+            .collect::<BTreeSet<_>>()
+    };
     let added_bounds = if changed.removed_lines.is_empty() {
         vec![false; changed.added_lines.len()]
     } else {
@@ -554,6 +571,24 @@ pub(crate) fn probes_for_file_with_relations(
             )
         })
         .unwrap_or_default();
+    // #21212: trait method declarations, empty traits and marker impls in
+    // the new source, which declare but do no work of their own.
+    let declaration_only_lines = {
+        let facts =
+            find_file_facts(index, &changed.path).filter(|facts| !facts.used_lexical_fallback);
+        super::declaration_only::DeclarationOnlyLines::of(
+            facts.as_ref().map(|facts| facts.source.as_ref()),
+        )
+    };
+    // #21375 review: another file that spells a function's name may see a
+    // different item once that function's visibility changes (a glob import
+    // shadows the prelude only with the items it can see).
+    let spelled_elsewhere = |name: &str| {
+        index.files().iter().any(|(path, facts)| {
+            path.as_path() != changed.path.as_path()
+                && super::function_header::spells_word(&facts.source, name)
+        })
+    };
     let function_headers_for = |line: usize| {
         let function = find_owner_function(index, &changed.path, line)?;
         let open_line = signature_open_line(index, &changed.path, function, line, &signature_cx)?;
@@ -632,6 +667,17 @@ pub(crate) fn probes_for_file_with_relations(
         // #17366: a header git re-aligned but whose tokens match base (its
         // `where` clause included) is not a changed declaration.
         if headers.is_some_and(|headers| headers.is_unchanged_header_line(added.new_side_line)) {
+            continue;
+        }
+        // #21212: a header that changed only in visibility or lifetimes, or a
+        // line of a declaration-only item, gives a test nothing to observe.
+        if headers.is_some_and(|headers| {
+            headers.is_signature_only_header_line(added.new_side_line)
+                || headers
+                    .visibility_only_header_name(added.new_side_line)
+                    .is_some_and(|name| !spelled_elsewhere(name))
+        }) || declaration_only_lines.contains(added.new_side_line)
+        {
             continue;
         }
         if opens_new_function_with_added_body(index, changed, added_index, &signature_cx, headers) {
@@ -1289,29 +1335,34 @@ pub(crate) fn probes_for_file_with_relations(
         {
             continue;
         }
-        // Local bound roles use reconstructed old syntax rather than candidate
-        // line coincidences. External file context retains the index composer
-        // authority used by the existing test-evidence exclusion.
-        // Other families keep their existing candidate-coordinate handling.
-        let is_test_evidence = if removed_bounds.lines[removed_index]
-            || removed_bounds.field_declarations[removed_index]
-        {
-            file_is_composed_test_evidence(index, &changed.path)
-                || removed_bounds.old_index.as_ref().is_some_and(|old| {
-                    changed_line_is_test_evidence(
+        // Git places a deletion at a line of the new file, which can lie in a
+        // test added below it (#22044). External file context retains the
+        // index composer authority used by the test-evidence exclusion.
+        let is_test_evidence = match old_roles {
+            Some(old) => {
+                file_is_composed_test_evidence(index, &changed.path)
+                    || changed_line_is_test_evidence(
                         old,
                         &changed.path,
                         removed.line,
                         &old_test_module_ranges,
                     )
-                })
-        } else {
-            changed_line_is_test_evidence(
-                index,
-                &changed.path,
-                removed.new_side_line,
-                &test_module_ranges,
-            )
+            }
+            // Without the old file, a bound or a field stays production code.
+            None => {
+                let declaration = removed_bounds.lines[removed_index]
+                    || removed_bounds.field_declarations[removed_index];
+                if declaration {
+                    file_is_composed_test_evidence(index, &changed.path)
+                } else {
+                    changed_line_is_test_evidence(
+                        index,
+                        &changed.path,
+                        removed.new_side_line,
+                        &test_module_ranges,
+                    )
+                }
+            }
         };
         if is_test_evidence {
             continue;
@@ -1332,6 +1383,9 @@ pub(crate) fn probes_for_file_with_relations(
                 .iter()
                 .any(|added| added.text.trim() == text.trim()),
         ) {
+            continue;
+        }
+        if file_function_headers.removed_line_is_signature_only_header(text, spelled_elsewhere) {
             continue;
         }
         if removed_line_is_preserved_function_closer(
@@ -1374,6 +1428,14 @@ pub(crate) fn probes_for_file_with_relations(
         } else {
             classify_changed_line(text)
         };
+        // #21997: the last line of the function this line was deleted from,
+        // when that line is unchanged. An added line below it is other code,
+        // however close: a value deleted at the end of one function is not
+        // replaced by the header of a function appended after it.
+        let kept_end = find_owner_function(index, &changed.path, removed.new_side_line)
+            .filter(|owner| owner.start_line < removed.new_side_line)
+            .map(|owner| owner.end_line)
+            .filter(|end| !added_at.contains_key(end));
         for family in families {
             if family == ProbeFamily::StaticUnknown
                 && skip_removed_string_continuation(removed, text)
@@ -1388,7 +1450,9 @@ pub(crate) fn probes_for_file_with_relations(
                 &family,
                 changed,
                 &added_static_only,
+                &added_test_lines,
                 &added_run_starts,
+                kept_end,
             ) || represented_short_lines.contains(&(removed.line, family.as_str())))
                 && (!removed_bounds.lines[removed_index]
                     || probes
@@ -1411,7 +1475,13 @@ pub(crate) fn probes_for_file_with_relations(
                 continue;
             }
             if family == ProbeFamily::StaticUnknown
-                && has_adjacent_reordered_added_line(removed, changed, &added_run_starts)
+                && has_adjacent_reordered_added_line(
+                    removed,
+                    changed,
+                    &added_test_lines,
+                    &added_run_starts,
+                    kept_end,
+                )
                 && probes
                     .iter()
                     .any(|seeded| seeded.probe.before.as_deref() == Some(text))
@@ -1487,8 +1557,35 @@ pub(crate) fn probes_for_file_with_relations(
         }
     }
 
+    // #21334: a line the diff only re-indented into or out of a block that
+    // carries its own probe is not an edit of its own.
+    if let (Some(facts), Some(old_source)) = (find_file_facts(index, &changed.path), old_source) {
+        let guards = super::reindented_lines::Guards {
+            new: &[&added_position, &added_token_macros, &added_custom_macros],
+            old: &[
+                &removed_position,
+                &removed_token_macros,
+                &removed_custom_macros,
+            ],
+            new_strings: &added_string_continuations,
+            old_strings: &removed_string_continuations,
+        };
+        super::reindented_lines::drop_reindented_line_probes(
+            changed,
+            &facts.source,
+            old_source,
+            &guards,
+            &mut probes,
+        );
+    }
+
     // Post-hoc collision de-dup: if two probes got the same id, append .2, .3, …
     // to the 2nd+ occurrences (the first keeps its id as-is, i.e. ordinal 1).
+    // Opening lines whose contents are all probed (#22053, #22051) go before
+    // that, so they take no ordinal.
+    if let Some(facts) = find_file_facts(index, &changed.path) {
+        super::opening_lines::drop_opening_line_probes(changed, &facts.source, &mut probes);
+    }
     dedup_probe_ids(&mut probes);
 
     probes
@@ -1624,7 +1721,9 @@ fn bare_literal_body(text: &str) -> Option<&str> {
             .next()
             .is_some_and(|first| first.is_ascii_digit())
         && digits.chars().all(|character| {
-            character.is_ascii_alphanumeric() || character == '_' || character == '.'
+            crate::analysis::name_letter::is_settled_name_letter(character)
+                || character == '_'
+                || character == '.'
         });
     numeric.then_some(body)
 }
@@ -2016,10 +2115,9 @@ fn canonical_integer_literals(text: &str) -> String {
     let mut at = 0;
     while at < bytes.len() {
         let byte = bytes[at];
-        let free_start = text[..at]
-            .chars()
-            .next_back()
-            .is_none_or(|prev| !(prev.is_alphanumeric() || matches!(prev, '_' | '.')));
+        let free_start = text[..at].chars().next_back().is_none_or(|prev| {
+            !(crate::analysis::is_name_letter(prev) || matches!(prev, '_' | '.'))
+        });
         if !(byte.is_ascii_digit() && free_start) {
             let ch = text[at..].chars().next().unwrap_or(' ');
             out.push(ch);
@@ -2048,7 +2146,7 @@ fn canonical_integer_literals(text: &str) -> String {
             .copied()
             .unwrap_or("");
         let after = rest[suffix.len()..].chars().next();
-        let boundary = after.is_none_or(|ch| !(ch.is_alphanumeric() || ch == '_'))
+        let boundary = after.is_none_or(|ch| !(crate::analysis::is_name_letter(ch) || ch == '_'))
             && !(rest.starts_with('.') && rest[1..].starts_with(|ch: char| ch.is_ascii_digit()));
         let value = u128::from_str_radix(&digits, radix).ok();
         match value {
@@ -2367,7 +2465,7 @@ fn use_continuation_lines(source: &str) -> std::collections::BTreeSet<usize> {
                         break 'scan Some(text[offset + 1..].trim().is_empty());
                     }
                     ':' | ',' | '*' | '_' | '#' | '$' => {}
-                    ch if ch.is_alphanumeric() || ch.is_whitespace() => {}
+                    ch if crate::analysis::is_name_letter(ch) || ch.is_whitespace() => {}
                     _ => break 'scan None,
                 }
             }
@@ -2607,7 +2705,8 @@ fn custom_macro_lines(source: &str) -> std::collections::BTreeSet<usize> {
                 let start = skip_rust_whitespace(&masked, after + 1);
                 let mut end = start;
                 while end < bytes.len()
-                    && (bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_')
+                    && ((bytes[end].is_ascii_alphanumeric() || !bytes[end].is_ascii())
+                        || bytes[end] == b'_')
                 {
                     end += 1;
                 }
@@ -2625,12 +2724,14 @@ fn custom_macro_lines(source: &str) -> std::collections::BTreeSet<usize> {
     let mut at = 0usize;
     while at < bytes.len() {
         let byte = bytes[at];
-        if !(byte.is_ascii_alphabetic() || byte == b'_') {
+        if !((byte.is_ascii_alphabetic() || !byte.is_ascii()) || byte == b'_') {
             at += 1;
             continue;
         }
         let start = at;
-        while at < bytes.len() && (bytes[at].is_ascii_alphanumeric() || bytes[at] == b'_') {
+        while at < bytes.len()
+            && ((bytes[at].is_ascii_alphanumeric() || !bytes[at].is_ascii()) || bytes[at] == b'_')
+        {
             at += 1;
         }
         let name = &masked[start..at];
@@ -2829,10 +2930,9 @@ fn neutral_spelling(line: &str) -> String {
                 while let Some(at) = rest.find(&from) {
                     // Only a free-standing path: a longer path or identifier
                     // ending in `core`/`std` resolves differently.
-                    let free = rest[..at]
-                        .chars()
-                        .next_back()
-                        .is_none_or(|ch| !(ch.is_alphanumeric() || ch == '_' || ch == ':'));
+                    let free = rest[..at].chars().next_back().is_none_or(|ch| {
+                        !(crate::analysis::is_name_letter(ch) || ch == '_' || ch == ':')
+                    });
                     rewritten.push_str(&rest[..at]);
                     rewritten.push_str(if free { &to } else { &from });
                     rest = &rest[at + from.len()..];
@@ -3201,7 +3301,8 @@ fn helper_call_open_paren_index(call: &str, helper: &str) -> Option<usize> {
     while let Some(rel) = call[search_from..].find(&suffix) {
         let start = search_from + rel;
         let valid_callee = start == 0
-            || (!call.as_bytes()[start - 1].is_ascii_alphanumeric()
+            || (call.as_bytes()[start - 1].is_ascii()
+                && !call.as_bytes()[start - 1].is_ascii_alphanumeric()
                 && call.as_bytes()[start - 1] != b'_');
         if valid_callee {
             return Some(start + helper.len());
@@ -3240,7 +3341,7 @@ fn expression_significant_literals(expression: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut token = String::new();
     for character in masked.chars() {
-        if character.is_ascii_alphanumeric() || character == '_' || character == '.' {
+        if crate::analysis::is_name_letter(character) || character == '_' || character == '.' {
             token.push(character);
         } else {
             push_literal_token(&token, &mut out);
@@ -3278,10 +3379,9 @@ fn declares_fn_named(text: &str, name: &str) -> bool {
         keyword_starts
             && rest.len() != declared.len()
             && declared.starts_with(name)
-            && !declared[name.len()..]
-                .bytes()
-                .next()
-                .is_some_and(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+            && !declared[name.len()..].bytes().next().is_some_and(|byte| {
+                (byte.is_ascii_alphanumeric() || !byte.is_ascii()) || byte == b'_'
+            })
     })
 }
 
@@ -3705,37 +3805,15 @@ struct ProbeBuildContext<'a> {
 /// removed. A removed-only probe on such a line must not borrow a neighbour
 /// through the projected new-side coordinate (#9168).
 fn entirely_removed_function_old_lines(
-    root: &Path,
-    registrations: &[crate::config::TestHarnessRegistration],
-    old_source: Option<&str>,
+    old_index: Option<&RustIndex>,
     changed: &ChangedFile,
 ) -> BTreeSet<usize> {
     let mut ownerless = BTreeSet::new();
-    let Some(source) = old_source else {
+    let Some(file_facts) = old_index.and_then(|old| find_file_facts(old, &changed.path)) else {
         return ownerless;
     };
-    if changed.removed_lines.is_empty() {
-        return ownerless;
-    }
     let removed_old_lines: BTreeSet<usize> =
         changed.removed_lines.iter().map(|line| line.line).collect();
-    let Ok(facts) = RaRustSyntaxAdapter.summarize_file(&changed.path, source) else {
-        return ownerless;
-    };
-    let mut old_index = RustIndex::default();
-    old_index.insert_file(changed.path.clone(), facts, true);
-    if crate::analysis::facts::normalize_reconstructed_source_roles(
-        &mut old_index,
-        root,
-        registrations,
-    )
-    .is_err()
-    {
-        return ownerless;
-    }
-    let Some(file_facts) = find_file_facts(&old_index, &changed.path) else {
-        return ownerless;
-    };
     for function in &file_facts.functions {
         let span = function.start_line..=function.end_line;
         if span.clone().all(|line| removed_old_lines.contains(&line)) {
@@ -3941,7 +4019,7 @@ fn added_run_start(
 /// line, so they are operands of one comparison (#14132).
 fn bindings_share_a_comparison(predicate_line: &str, first: &str, second: &str) -> bool {
     let names = |term: &str, name: &str| {
-        term.split(|c: char| !(c.is_alphanumeric() || c == '_'))
+        term.split(|c: char| !(crate::analysis::is_name_letter(c) || c == '_'))
             .any(|word| word == name)
     };
     // Comment and string text is not an operand: `a < lo && c < hi { // a`.
@@ -3956,11 +4034,18 @@ fn has_matching_added_line(
     removed_family: &ProbeFamily,
     changed: &ChangedFile,
     added_static_only: &[bool],
+    added_test_lines: &BTreeSet<usize>,
     added_run_starts: &std::collections::BTreeMap<usize, usize>,
+    kept_end: Option<usize>,
 ) -> bool {
     let removed_tokens = extract_identifier_tokens(&removed_line.text);
     !removed_tokens.is_empty()
         && changed.added_lines.iter().enumerate().any(|(index, line)| {
+            if kept_end.is_some_and(|end| line.new_side_line > end)
+                || added_test_lines.contains(&line.new_side_line)
+            {
+                return false;
+            }
             let run_start = added_run_start(line.new_side_line, added_run_starts);
             if !lines_are_adjacent(removed_line.new_side_line, line.new_side_line)
                 && !lines_are_adjacent(removed_line.new_side_line, run_start)
@@ -4019,7 +4104,7 @@ fn represented_short_replacements(
         let Some(removed) = counterparts.get(&probe.location.line) else {
             continue;
         };
-        if !extract_identifier_tokens(&removed.text).is_empty() {
+        if holds_long_name(&removed.text) {
             continue;
         }
         let Some(added) = added_at.get(&probe.location.line) else {
@@ -4040,6 +4125,16 @@ fn represented_short_replacements(
     represented
 }
 
+/// Whether [`has_matching_added_line`] could pair `text` by a name. A number of
+/// three or more digits is no name: `n >= 100` moved to `n >= 200` shares no
+/// token, and would otherwise count as one removed and one added condition
+/// (#23132).
+fn holds_long_name(text: &str) -> bool {
+    extract_identifier_tokens(text)
+        .iter()
+        .any(|token| !token.starts_with(|first: char| first.is_ascii_digit()))
+}
+
 /// #6675: a removed line whose adjacent added replacement holds exactly the
 /// same non-whitespace characters only reorders them (an operand swap such
 /// as `(hi << 8) | lo` -> `lo | (hi << 8)`). The added line's own probe
@@ -4056,7 +4151,9 @@ fn represented_short_replacements(
 fn has_adjacent_reordered_added_line(
     removed_line: &ChangedLine,
     changed: &ChangedFile,
+    added_test_lines: &BTreeSet<usize>,
     added_run_starts: &std::collections::BTreeMap<usize, usize>,
+    kept_end: Option<usize>,
 ) -> bool {
     if has_unpaired_quote_literal(&removed_line.text) {
         return false;
@@ -4065,8 +4162,10 @@ fn has_adjacent_reordered_added_line(
     !removed.is_empty()
         && changed.added_lines.iter().any(|line| {
             let run_start = added_run_start(line.new_side_line, added_run_starts);
-            (lines_are_adjacent(removed_line.new_side_line, line.new_side_line)
-                || lines_are_adjacent(removed_line.new_side_line, run_start))
+            kept_end.is_none_or(|end| line.new_side_line <= end)
+                && !added_test_lines.contains(&line.new_side_line)
+                && (lines_are_adjacent(removed_line.new_side_line, line.new_side_line)
+                    || lines_are_adjacent(removed_line.new_side_line, run_start))
                 && !has_unpaired_quote_literal(&line.text)
                 && sorted_code_characters(&line.text) == removed
         })
@@ -4167,10 +4266,9 @@ pub(crate) fn same_connectives(after: &str, before: &str) -> bool {
             // (#7943 review).
             let ends_with_word = |word: &str| {
                 before.strip_suffix(word).is_some_and(|head| {
-                    !head
-                        .chars()
-                        .next_back()
-                        .is_some_and(|ch| ch.is_alphanumeric() || ch == '_' || ch == '#')
+                    !head.chars().next_back().is_some_and(|ch| {
+                        crate::analysis::is_name_letter(ch) || ch == '_' || ch == '#'
+                    })
                 })
             };
             before.is_empty()
@@ -4558,6 +4656,9 @@ fn nearby_removed_line(
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod removed_beside_test_tests;
 
 #[cfg(test)]
 mod source_currentness_tests;

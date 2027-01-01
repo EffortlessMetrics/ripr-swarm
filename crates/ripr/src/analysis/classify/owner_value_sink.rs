@@ -31,7 +31,8 @@
 //! `Reaches` reading says the syntax carries the value, not that the test
 //! would fail.
 
-use super::super::rust_index::{OracleFact, RustIndex, TestSummary};
+use super::super::rust_index::{FunctionSummary, OracleFact, RustIndex, TestSummary};
+use super::call_identity::test_file_answer;
 use super::reveal::contains_as_whole_word;
 use crate::analysis::extract::{assertion_oracle_text, mask_comments_and_strings};
 use crate::analysis::syntax::parse_clean_source_file_memoized;
@@ -355,23 +356,6 @@ pub(in crate::analysis) fn owner_field_value_flow(
     test_index: Option<&RustIndex>,
     helper_ignores_argument: &dyn Fn(&str) -> bool,
 ) -> OwnerValueFlow {
-    if owner.is_empty() {
-        return OwnerValueFlow::Absent;
-    }
-    let Some(operands) = assertion_oracle_text(&assertion.text) else {
-        return OwnerValueFlow::Absent;
-    };
-    // The operand text is the assertion macro with its message arguments
-    // dropped: `assert_eq!(a, b)`.
-    let Some(ast::Expr::MacroExpr(invocation)) = parse_expression(&operands) else {
-        return OwnerValueFlow::Absent;
-    };
-    let Some(operands) = invocation
-        .macro_call()
-        .and_then(|call| macro_arguments(&call))
-    else {
-        return OwnerValueFlow::Absent;
-    };
     let reader = Reader {
         test,
         owner,
@@ -382,7 +366,63 @@ pub(in crate::analysis) fn owner_field_value_flow(
         test_index,
         assertion: Some(assertion),
         helper_ignores_argument,
+        helper_answer: &|_| None,
         owner_aliases: OnceCell::new(),
+    };
+    operands_flow(&reader, assertion, owner)
+}
+
+/// #20329: whether `assertion` reads only the shape of what a helper of the
+/// test's file builds around the owner's value (`wrap(over(10)).is_ok()`,
+/// `ids(vec![over(10)]).len()`), with `helper_answer` reading the helper.
+pub(in crate::analysis) fn owner_value_masked_by_wrapping_helper(
+    test: &TestSummary,
+    assertion: &OracleFact,
+    owner: &str,
+    helper_answer: &dyn Fn(&str) -> Option<HelperAnswer>,
+) -> bool {
+    let reader = Reader {
+        test,
+        owner,
+        kept_field: None,
+        kept_tuple_index: None,
+        credit: false,
+        strict: false,
+        test_index: None,
+        assertion: Some(assertion),
+        helper_ignores_argument: &|_| false,
+        helper_answer,
+        owner_aliases: OnceCell::new(),
+    };
+    // Only a read of the shape itself is withheld. Any other read of the
+    // wrapper (`.map(|v| !v)`, `.iter().any(..)`, `[0]`) may show the value.
+    operands_flow(&reader, assertion, owner) == OwnerValueFlow::Masked
+        && compared_operands(assertion).is_some_and(|operands| {
+            operands.iter().all(|operand| {
+                parse_expression(operand).is_some_and(|operand| {
+                    reader.sink(&operand, 0) == Sink::Absent || reader.reads_helper_shape(&operand)
+                })
+            })
+        })
+}
+
+/// The compared operands of `assertion`: its macro's arguments without the
+/// message.
+fn compared_operands(assertion: &OracleFact) -> Option<Vec<String>> {
+    let operands = assertion_oracle_text(&assertion.text)?;
+    let ast::Expr::MacroExpr(invocation) = parse_expression(&operands)? else {
+        return None;
+    };
+    macro_arguments(&invocation.macro_call()?)
+}
+
+/// What the compared operands of `assertion` read of the owner's value.
+fn operands_flow(reader: &Reader<'_>, assertion: &OracleFact, owner: &str) -> OwnerValueFlow {
+    if owner.is_empty() {
+        return OwnerValueFlow::Absent;
+    }
+    let Some(operands) = compared_operands(assertion) else {
+        return OwnerValueFlow::Absent;
     };
     let mut flow = OwnerValueFlow::Absent;
     for operand in &operands {
@@ -430,6 +470,7 @@ pub(in crate::analysis) fn owner_tuple_component_read_masked_anywhere(
         test_index: None,
         assertion: None,
         helper_ignores_argument: helper_masks_kept_tuple_component,
+        helper_answer: &|_| None,
         owner_aliases: OnceCell::new(),
     };
     operands
@@ -482,6 +523,7 @@ pub(in crate::analysis) fn owner_record_read_masked_anywhere(
         test_index: None,
         assertion: None,
         helper_ignores_argument: &|_| false,
+        helper_answer: &|_| None,
         owner_aliases: OnceCell::new(),
     };
     // A sub-expression the operand's own reading never visits (a closure
@@ -557,7 +599,7 @@ pub(in crate::analysis) fn bool_field_assertion(
     };
     // A nested `fn owner` or a local named `owner` (`let opts = |n| ..;`)
     // makes `owner(..)` in the test another function.
-    if super::reveal::test_body_shadows_owner(test, owner) {
+    if super::arm_selection::test_shadows_owner(test, owner) {
         return false;
     }
     if read
@@ -578,9 +620,28 @@ pub(in crate::analysis) fn bool_field_assertion(
         test_index: None,
         assertion: None,
         helper_ignores_argument: &|_| false,
+        helper_answer: &|_| None,
         owner_aliases: OnceCell::new(),
     };
     reader.inner(read.expr(), 0) == Sink::Record
+}
+
+/// [`source_may_rebind_owner`] for the indexed file `test_file`.
+pub(in crate::analysis) fn use_may_rebind_owner(
+    test_file: &std::path::Path,
+    owner: &FunctionSummary,
+    index: &RustIndex,
+) -> bool {
+    let question = format!("use may rebind {}", owner.id.0);
+    test_file_answer(index, test_file, &question, |source| {
+        source_may_rebind_owner(
+            source,
+            &owner.name,
+            &owner.file,
+            owner.start_line,
+            test_file,
+        )
+    })
 }
 
 /// #14701: whether a `use` in `source` (the file `test_file`) may bind the
@@ -597,7 +658,7 @@ pub(in crate::analysis) fn bool_field_assertion(
 /// `src/main.rs`); a rename to the name, an import from a deeper module, and
 /// a glob below the crate root (`use crate::rival::*`) may bind another
 /// function. Source that does not parse refuses.
-pub(in crate::analysis) fn use_may_rebind_owner(
+fn source_may_rebind_owner(
     source: &str,
     owner: &str,
     owner_file: &std::path::Path,
@@ -816,7 +877,7 @@ fn binds_mutable_reference(root: &ra_ap_syntax::SyntaxNode, name: &str) -> bool 
 
 fn has_identifier(text: &str, name: &str) -> bool {
     mask_comments_and_strings(text)
-        .split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+        .split(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))
         .any(|part| part == name)
 }
 
@@ -984,6 +1045,9 @@ struct Reader<'a> {
     /// #17066: whether a bare one-argument call of this name runs a helper
     /// that never reads its argument ([`helper_ignores_its_argument`]).
     helper_ignores_argument: &'a dyn Fn(&str) -> bool,
+    /// #20329: what a bare one-argument call of this name hands back, when its
+    /// body shows it ([`helper_answer`]).
+    helper_answer: &'a dyn Fn(&str) -> Option<HelperAnswer>,
     owner_aliases: OnceCell<BTreeSet<String>>,
 }
 
@@ -1056,7 +1120,8 @@ impl Reader<'_> {
         }
         let masked = mask_comments_and_strings(text);
         let bytes = masked.as_bytes();
-        let is_ident = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_';
+        let is_ident =
+            |byte: u8| (byte.is_ascii_alphanumeric() || !byte.is_ascii()) || byte == b'_';
         masked.match_indices(self.owner).any(|(start, name)| {
             let end = start + name.len();
             let before = start.checked_sub(1).and_then(|at| bytes.get(at));
@@ -1100,7 +1165,7 @@ impl Reader<'_> {
                 // Opaque macro inputs have tokens rather than parsed paths.
                 ast::TokenTree::cast(child).is_some_and(|tree| {
                     let text = mask_comments_and_strings(&tree.syntax().text().to_string());
-                    text.split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+                    text.split(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))
                         .any(|word| self.owner_connected_locals().contains(word))
                 })
             });
@@ -1161,7 +1226,19 @@ impl Reader<'_> {
             }
             ast::Expr::CastExpr(inner) => self.inner(inner.expr(), depth),
             ast::Expr::TryExpr(inner) => self.inner(inner.expr(), depth),
-            ast::Expr::AwaitExpr(inner) => self.inner(inner.expr(), depth),
+            ast::Expr::AwaitExpr(inner) => {
+                let value = self.inner(inner.expr(), depth);
+                match inner.expr() {
+                    Some(ast::Expr::MethodCallExpr(mapped))
+                        if value.reaches()
+                            && async_wrapper::discarding_body(&mapped)
+                                .is_some_and(|body| self.sink(&body, depth) == Sink::Absent) =>
+                    {
+                        Sink::Masked
+                    }
+                    _ => value,
+                }
+            }
             ast::Expr::TupleExpr(tuple) => {
                 self.container(tuple.fields().map(|field| self.sink(&field, depth)))
             }
@@ -1447,6 +1524,19 @@ impl Reader<'_> {
         {
             return Sink::Masked;
         }
+        // #20329: a helper whose body is its argument, or a variant or list
+        // around it, hands back that and not the bare value.
+        if let [part] = parts.as_slice()
+            && *part != Sink::Absent
+            && callee.qualifier().is_none()
+            && !self.body_may_bind(bare)
+            && let Some(answer) = (self.helper_answer)(bare)
+        {
+            return match answer {
+                HelperAnswer::Argument => *part,
+                HelperAnswer::Wrapped => self.container([*part]),
+            };
+        }
         // #16006: a helper or closure that receives the whole owner tuple may
         // answer from any field (`snd`, `|p| p.1`), so the kept component is
         // not observed at the comparison.
@@ -1466,6 +1556,93 @@ impl Reader<'_> {
             return self.any_value(parts);
         }
         self.unfollowed(expr.syntax())
+    }
+
+    /// #20329: whether `expr` is a read of the variant or the number of
+    /// elements of what a helper returned, bound to an unchanged local or not:
+    /// `wrap(over(10)).is_ok()`, `listed(over(10)).len()`, alone, negated or
+    /// compared with something that does not name the owner.
+    fn reads_helper_shape(&self, expr: &ast::Expr) -> bool {
+        match expr {
+            ast::Expr::ParenExpr(inner) => inner.expr(),
+            ast::Expr::PrefixExpr(inner) => inner.expr(),
+            ast::Expr::RefExpr(inner) => inner.expr(),
+            ast::Expr::BinExpr(compared)
+                if matches!(compared.op_kind(), Some(ast::BinaryOp::CmpOp(_))) =>
+            {
+                return compared
+                    .lhs()
+                    .zip(compared.rhs())
+                    .is_some_and(|(left, right)| {
+                        [(&left, &right), (&right, &left)]
+                            .into_iter()
+                            .any(|(read, other)| {
+                                self.reads_helper_shape(read) && self.sink(other, 0) == Sink::Absent
+                            })
+                    });
+            }
+            ast::Expr::MethodCallExpr(read) => {
+                let Some(name) = read.name_ref() else {
+                    return false;
+                };
+                if read
+                    .arg_list()
+                    .is_none_or(|list| list.args().next().is_some())
+                {
+                    return false;
+                }
+                let receiver = match name.text() {
+                    "is_ok" | "is_err" | "is_some" | "is_none" | "len" | "is_empty" => {
+                        read.receiver()
+                    }
+                    "count" => match read.receiver() {
+                        Some(ast::Expr::MethodCallExpr(elements))
+                            if elements.name_ref().is_some_and(|name| {
+                                matches!(name.text(), "iter" | "into_iter")
+                            }) =>
+                        {
+                            elements.receiver()
+                        }
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                return receiver.is_some_and(|receiver| self.is_helper_result(receiver));
+            }
+            _ => None,
+        }
+        .is_some_and(|inner| self.reads_helper_shape(&inner))
+    }
+
+    /// Whether `expr` is the result of a helper [`helper_answer`] reads, or a
+    /// local bound once to it and never changed.
+    fn is_helper_result(&self, mut expr: ast::Expr) -> bool {
+        for _ in 0..LET_DEPTH * 2 {
+            let inner = match &expr {
+                ast::Expr::ParenExpr(inner) => inner.expr(),
+                ast::Expr::RefExpr(inner) => inner.expr(),
+                ast::Expr::AwaitExpr(inner) => inner.expr(),
+                ast::Expr::PathExpr(path) => {
+                    let name = path.syntax().text().to_string();
+                    (self.immutably_bound(&name) == Some(true))
+                        .then(|| self.single_let_initializer(&name))
+                        .flatten()
+                }
+                ast::Expr::CallExpr(call) => {
+                    return call.expr().is_some_and(|callee| {
+                        let callee = callee.syntax().text().to_string();
+                        let name = callee.trim_start_matches("r#");
+                        (self.helper_answer)(name).is_some() && !self.body_may_bind(name)
+                    });
+                }
+                _ => None,
+            };
+            match inner {
+                Some(inner) => expr = inner,
+                None => return false,
+            }
+        }
+        false
     }
 
     fn method_call(&self, call: &ast::MethodCallExpr, expr: &ast::Expr, depth: usize) -> Sink {
@@ -1584,7 +1761,7 @@ impl Reader<'_> {
     /// bound once, selects one element by its literal position, like
     /// `(over(10), 7).1` does. An element the owner call did not fill masks
     /// the call; the selected element itself is read as usual. Any other
-    /// shape (`[x; 3]`, a computed index, a `mut` or rebound array, a
+    /// shape (`[x; 3]`, a computed index, a `mut` array, a
     /// position past the end) is `None` and keeps the general index reading.
     fn literal_array_element(&self, index: &ast::IndexExpr, depth: usize) -> Option<Sink> {
         let position = match index.index()? {
@@ -1614,10 +1791,7 @@ impl Reader<'_> {
                     .and_then(|segment| segment.name_ref())?
                     .text()
                     .to_string();
-                if self.immutably_bound(&name) != Some(true) {
-                    return None;
-                }
-                match self.single_let_initializer(&name)? {
+                match self.fixed_initializer(&name, depth)? {
                     ast::Expr::ArrayExpr(array) => (array, depth + 1),
                     _ => return None,
                 }
@@ -1642,6 +1816,77 @@ impl Reader<'_> {
             Sink::Absent => Some(Sink::Absent),
             _ => Some(Sink::Masked),
         }
+    }
+
+    /// #20189: the element that `P { v: over(10), w: 7 }.v` selects, or that
+    /// `p.v` and `p.0` select when `p` is an immutable local holding a record
+    /// or tuple literal. An element the owner call did not fill masks the
+    /// call. Any other base is `None` and keeps the general field reading.
+    fn literal_part(
+        &self,
+        field: &ast::FieldExpr,
+        base: Option<&ast::Expr>,
+        depth: usize,
+    ) -> Option<Sink> {
+        if self.credit || self.strict || self.test_index.is_some() {
+            return None;
+        }
+        let (literal, depth) = match base? {
+            ast::Expr::PathExpr(path) if depth + 1 < LET_DEPTH => {
+                let name = path
+                    .path()
+                    .filter(|path| path.qualifier().is_none())
+                    .and_then(|path| path.segment())
+                    .filter(|segment| segment.generic_arg_list().is_none())
+                    .and_then(|segment| segment.name_ref())?
+                    .text()
+                    .to_string();
+                (self.fixed_initializer(&name, depth)?, depth + 1)
+            }
+            record @ ast::Expr::RecordExpr(_) => (record.clone(), depth),
+            _ => return None,
+        };
+        let wanted = field.name_ref()?.text().to_string();
+        let selected = match &literal {
+            ast::Expr::TupleExpr(tuple) => tuple.fields().nth(wanted.parse().ok()?)?,
+            ast::Expr::RecordExpr(record) => record
+                .record_expr_field_list()?
+                .fields()
+                .find(|part| {
+                    part.field_name()
+                        .is_some_and(|name| name.text() == wanted.as_str())
+                })?
+                .expr()?,
+            _ => return None,
+        };
+        Some(match self.sink(&selected, depth) {
+            sink if sink.reaches() => sink,
+            _ => self.unfollowed(literal.syntax()),
+        })
+    }
+
+    /// The initializer `name` still holds where the assertion reads it: the
+    /// body's one immutable plain `let`, or the one in scope when several
+    /// bind the name.
+    fn fixed_initializer(&self, name: &str, depth: usize) -> Option<ast::Expr> {
+        if self.immutably_bound(name) == Some(true)
+            && let Some(initializer) = self.single_let_initializer(name)
+        {
+            return Some(initializer);
+        }
+        if depth != 0 {
+            return None;
+        }
+        self.let_read_by_assertion(name)?.initializer()
+    }
+
+    /// [`Self::let_read_at`] for the plain diff reading, which is the only
+    /// one that takes a binding the body does not name once.
+    fn let_read_by_assertion(&self, name: &str) -> Option<ast::LetStmt> {
+        if self.credit || self.strict || self.test_index.is_some() {
+            return None;
+        }
+        self.let_read_at(self.assertion?, name)
     }
 
     /// Whether the test body's one plain `let` of `name` binds it without
@@ -1687,6 +1932,9 @@ impl Reader<'_> {
                 Some(sink) if sink.reaches() => sink,
                 _ => self.unfollowed(expr.syntax()),
             };
+        }
+        if let Some(selected) = self.literal_part(field, base.as_ref(), depth) {
+            return selected;
         }
         let base = self.inner(base, depth);
         // #14562: of the whole record, only the changed field carries it.
@@ -1854,7 +2102,9 @@ impl Reader<'_> {
                     pending.push(local.as_str());
                 }
                 let masked = mask_comments_and_strings(source);
-                for word in masked.split(|ch: char| !(ch.is_alphanumeric() || ch == '_')) {
+                for word in
+                    masked.split(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))
+                {
                     if let Some((key, _)) = initializers.get_key_value(word) {
                         reverse.entry(key.as_str()).or_default().push(local);
                     }
@@ -1900,7 +2150,7 @@ impl Reader<'_> {
                     .syntax()
                     .text()
                     .to_string()
-                    .split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+                    .split(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))
                     .any(|word| unstable.contains(word));
                 if !reads_unstable {
                     return self.same_value_key(&initializer, depth + 1);
@@ -1964,7 +2214,7 @@ impl Reader<'_> {
                     .syntax()
                     .text()
                     .to_string()
-                    .split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+                    .split(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))
                     .find(|word| !word.is_empty())
             {
                 unstable.insert(name.to_string());
@@ -2006,6 +2256,58 @@ impl Reader<'_> {
         }
     }
 
+    /// The plain, immutable `let name = ..;` that `name` means at `assertion`:
+    /// the last one before it in the innermost block around it that binds the
+    /// name. A `let` in a sibling block, a closure or a macro's own block is
+    /// out of scope there. `None` when a pattern, a parameter or a loop around
+    /// the assertion may bind the name instead.
+    fn let_read_at(&self, assertion: &OracleFact, name: &str) -> Option<ast::LetStmt> {
+        let parse = parse_clean_source_file_memoized(&self.test.body)?;
+        let call = super::builder_override::assertion_macro_at_line(
+            &parse.tree(),
+            &crate::analysis::syntax::ra::LineIndex::new(&self.test.body),
+            self.test,
+            assertion,
+        )?;
+        let at = call.syntax().text_range().start();
+        let binds = |node: &ra_ap_syntax::SyntaxNode| {
+            node.descendants()
+                .filter_map(ast::IdentPat::cast)
+                .filter_map(|pattern| pattern.name())
+                .any(|bound| bound.text().trim_start_matches("r#") == name)
+        };
+        for around in call.syntax().ancestors() {
+            if let Some(block) = ast::StmtList::cast(around.clone()) {
+                let latest = block
+                    .statements()
+                    .filter_map(|statement| match statement {
+                        ast::Stmt::LetStmt(bound) => Some(bound),
+                        _ => None,
+                    })
+                    .filter(|bound| bound.syntax().text_range().end() <= at)
+                    .filter(|bound| bound.pat().is_some_and(|pattern| binds(pattern.syntax())))
+                    .last();
+                if let Some(bound) = latest {
+                    let plain = matches!(
+                        bound.pat(),
+                        Some(ast::Pat::IdentPat(pattern))
+                            if pattern.pat().is_none()
+                                && pattern.mut_token().is_none()
+                                && pattern.ref_token().is_none()
+                    );
+                    return (plain && bound.let_else().is_none()).then_some(bound);
+                }
+            } else if !(ast::BlockExpr::can_cast(around.kind())
+                || ast::ExprStmt::can_cast(around.kind())
+                || ast::MacroExpr::can_cast(around.kind())
+                || ast::MacroCall::can_cast(around.kind()))
+            {
+                return None;
+            }
+        }
+        None
+    }
+
     /// A bare name the test body binds exactly once with a plain `let`.
     fn binding(&self, path: &ast::PathExpr, depth: usize) -> Sink {
         let Some(name) = path
@@ -2024,6 +2326,14 @@ impl Reader<'_> {
             .iter()
             .filter(|binding| binding.name == name)
             .count();
+        // #20189: several `let`s bind the name, and scoping names the one the
+        // assertion reads.
+        if depth == 0
+            && lets > 1
+            && let Some(statement) = self.let_read_by_assertion(&name)
+        {
+            return self.inner(statement.initializer(), depth + 1);
+        }
         // #14726: under `strict`, a local bound by a `let` this module
         // cannot follow may hold the owner's record, so it masks.
         let default_unfollowed = if self.strict && lets > 0 {
@@ -2310,9 +2620,86 @@ pub(in crate::analysis) fn helper_tuple_projection_masks_kept_component(
 /// path segment spelled the same) answers `false`. A helper that reads its
 /// parameter and still answers a constant is not recognised here.
 pub(in crate::analysis) fn helper_ignores_its_argument(source: &str, name: &str) -> bool {
-    let Some(parse) = parse_clean_source_file_memoized(source) else {
+    let Some((param, body)) = one_argument_helper(source, name) else {
         return false;
     };
+    match param.pat() {
+        Some(ast::Pat::WildcardPat(_)) => true,
+        Some(ast::Pat::IdentPat(pattern))
+            if pattern.pat().is_none() && pattern.ref_token().is_none() =>
+        {
+            pattern
+                .name()
+                .is_some_and(|bound| !body_reads_name(&body, bound.text().trim_start_matches("r#")))
+        }
+        _ => false,
+    }
+}
+
+/// What a one-argument helper hands back, read from its body.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::analysis) enum HelperAnswer {
+    /// `fn ids(v: Vec<bool>) -> Vec<bool> { v }`.
+    Argument,
+    /// `fn wrap(v: bool) -> Result<bool, ()> { Ok(v) }`, or a list of it.
+    Wrapped,
+}
+
+/// #20329: the answer of the only `fn name` in `source`, when its body is one
+/// expression: the parameter (awaited or not), or `Some`, `Ok`, `Err`, an array
+/// or `vec!` of it. A body that chooses the variant from the value
+/// (`if v { Some(v) } else { None }`) answers `None`, since the shape shows the
+/// value there.
+pub(in crate::analysis) fn helper_answer(source: &str, name: &str) -> Option<HelperAnswer> {
+    let (param, body) = one_argument_helper(source, name)?;
+    let Some(ast::Pat::IdentPat(pattern)) = param.pat() else {
+        return None;
+    };
+    let bound = pattern.name()?.text().to_string();
+    let is_param = |expr: &ast::Expr| {
+        let expr = match expr {
+            ast::Expr::AwaitExpr(awaited) => awaited.expr(),
+            other => Some(other.clone()),
+        };
+        matches!(expr, Some(ast::Expr::PathExpr(path)) if path.syntax().text() == bound.as_str())
+    };
+    if body.statements().next().is_some() {
+        return None;
+    }
+    let tail = body.tail_expr()?;
+    if is_param(&tail) {
+        return Some(HelperAnswer::Argument);
+    }
+    let held: Vec<ast::Expr> = match &tail {
+        ast::Expr::CallExpr(call)
+            if call.expr().is_some_and(|callee| {
+                let callee = callee.syntax().text();
+                callee == "Some" || callee == "Ok" || callee == "Err"
+            }) =>
+        {
+            call.arg_list()?.args().collect()
+        }
+        ast::Expr::ArrayExpr(array) => array.exprs().collect(),
+        ast::Expr::MacroExpr(call) => {
+            let call = call.macro_call()?;
+            if call.path()?.syntax().text() != "vec" {
+                return None;
+            }
+            macro_arguments(&call)?
+                .iter()
+                .map(|argument| parse_expression(argument))
+                .collect::<Option<_>>()?
+        }
+        _ => return None,
+    };
+    matches!(held.as_slice(), [only] if is_param(only)).then_some(HelperAnswer::Wrapped)
+}
+
+/// The parameter and body of the one-argument free `fn name` that a bare call
+/// `name(..)` in `source` runs, when nothing else in the file may supply the
+/// name.
+fn one_argument_helper(source: &str, name: &str) -> Option<(ast::Param, ast::BlockExpr)> {
+    let parse = parse_clean_source_file_memoized(source)?;
     let tree = parse.tree();
     let mut helpers = tree
         .syntax()
@@ -2323,7 +2710,7 @@ pub(in crate::analysis) fn helper_ignores_its_argument(source: &str, name: &str)
                 .is_some_and(|bound| bound.text().trim_start_matches("r#") == name)
         });
     let (Some(helper), None) = (helpers.next(), helpers.next()) else {
-        return false;
+        return None;
     };
     // #17066 review: a `use` that binds the name (`use crate::fwd::ignore;`,
     // `use x::y as ignore;`) may be what the test calls, with the declared
@@ -2346,7 +2733,7 @@ pub(in crate::analysis) fn helper_ignores_its_argument(source: &str, name: &str)
                 }
         })
     {
-        return false;
+        return None;
     }
     // #17276: a glob import may bring a forwarding `name` from another file
     // while the declared helper sits unused in some other module. Only
@@ -2359,39 +2746,25 @@ pub(in crate::analysis) fn helper_ignores_its_argument(source: &str, name: &str)
         .filter_map(ast::UseTree::cast)
         .any(|leaf| leaf.star_token().is_some() && !same_file_super_glob(&leaf))
     {
-        return false;
+        return None;
     }
     if helper
         .syntax()
         .parent()
         .is_some_and(|parent| ast::AssocItemList::can_cast(parent.kind()))
     {
-        return false;
+        return None;
     }
-    let Some(params) = helper.param_list() else {
-        return false;
-    };
+    let params = helper.param_list()?;
     if params.self_param().is_some() {
-        return false;
+        return None;
     }
     let mut each = params.params();
     let (Some(param), None) = (each.next(), each.next()) else {
-        return false;
+        return None;
     };
-    let Some(body) = helper.body() else {
-        return false;
-    };
-    match param.pat() {
-        Some(ast::Pat::WildcardPat(_)) => true,
-        Some(ast::Pat::IdentPat(pattern))
-            if pattern.pat().is_none() && pattern.ref_token().is_none() =>
-        {
-            pattern
-                .name()
-                .is_some_and(|bound| !body_reads_name(&body, bound.text().trim_start_matches("r#")))
-        }
-        _ => false,
-    }
+    let body = helper.body()?;
+    Some((param, body))
 }
 
 /// [`Reader::body_may_bind`] over the test body text.
@@ -2463,7 +2836,7 @@ fn binding_scope(pattern: &ast::IdentPat) -> Option<ra_ap_syntax::SyntaxNode> {
 /// by `(` or a `::` turbofish. A mention in a string counts too, which only
 /// keeps the binding (fail closed).
 fn calls_name(text: &str, name: &str) -> bool {
-    let is_ident = |ch: char| ch.is_ascii_alphanumeric() || ch == '_';
+    let is_ident = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
     text.match_indices(name).any(|(start, _)| {
         let before = text[..start].strip_suffix("r#").unwrap_or(&text[..start]);
         let after = text[start + name.len()..].trim_start();

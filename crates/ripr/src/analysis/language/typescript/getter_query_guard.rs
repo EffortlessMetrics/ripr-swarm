@@ -37,7 +37,7 @@ pub(super) fn unwitnessed_string_branch(
         let (receiver, comparisons) =
             observed_string_entries(&test.file, &test.body_text, &owner.name, &field)?;
         for (method, property) in comparisons {
-            if super::method_replacement_guard::method_replaced_in_test(test, &method)
+            if super::method_replacement_guard::method_replaced_in_test(test, &method, Vec::new)
                 || !returns_compared_property(owner, owners, &method, &property)
             {
                 return None;
@@ -450,7 +450,7 @@ fn passive_value(expr: &Expression<'_>, receiver: &str, getter: &str, strings: &
     }
 }
 
-fn assertion<'s, 'a>(
+pub(super) fn assertion<'s, 'a>(
     stmt: &'s Statement<'a>,
     matchers: &[&str],
 ) -> Option<(&'s Expression<'a>, &'s Expression<'a>)> {

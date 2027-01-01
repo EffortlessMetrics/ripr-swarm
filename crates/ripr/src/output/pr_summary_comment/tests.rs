@@ -955,6 +955,35 @@ fn only_cards_with_no_test_to_suggest_is_neither_weak_nor_clean() -> Result<(), 
 }
 
 #[test]
+fn a_changed_line_no_test_reaches_asks_for_a_first_test() -> Result<(), String> {
+    // #20297: a project without tests was told only to review by hand.
+    let mut unreached = no_suggestion_row(12);
+    unreached["grip_class"] = json!("ungripped");
+    unreached["owner"] = json!("src/parse.rs::Parser::next");
+    let body = body_of(vec![unreached.clone()])?;
+    assert!(
+        body.contains(
+            "RIPR found no test that reaches 1 changed-behavior spot. First: `src/parse.rs:12`"
+        ),
+        "{body}"
+    );
+    assert!(
+        body.contains(". Add a test that runs `next`, or check by hand that one already does.\n"),
+        "{body}"
+    );
+    assert!(!body.contains("no test to suggest"), "{body}");
+    assert!(!body.contains("found no weak-evidence"), "{body}");
+
+    // Beside a card with another reason, each group keeps its own step.
+    let body = body_of(vec![no_suggestion_row(20), unreached])?;
+    assert!(
+        body.contains("already does.\n\nRIPR has no test to suggest for 1 changed-behavior spot. First: `src/parse.rs:20`"),
+        "{body}"
+    );
+    Ok(())
+}
+
+#[test]
 fn a_report_without_an_analysis_outcome_is_not_called_incomplete() -> Result<(), String> {
     // #20520: `review-comments` without `--check-output` records no outcome.
     // That is not an analysis that did not complete, and not an unreadable report.
@@ -1020,4 +1049,12 @@ fn a_report_without_an_analysis_outcome_is_not_called_incomplete() -> Result<(),
         "{body}"
     );
     Ok(())
+}
+
+/// #21981: a template literal must not read as a quoted string.
+#[test]
+fn a_label_keeps_its_backticks_and_pipes() {
+    assert_eq!(super::label_code("`b${n}`"), "`` `b${n}` ``");
+    assert_eq!(super::label_code("a || b"), "`a || b`");
+    assert_eq!(super::label_code("x"), "`x`");
 }

@@ -201,8 +201,8 @@ The same transaction with explicit phases:
   # edit one focused test outside RIPR
   ripr agent repair --attempt ID --phase after
 
-From a Rust `ripr check` finding, `ripr agent stub --at FILE:LINE` (the location
-the finding prints) gives a ready-to-run test for that gap in one step. Stub
+From a Rust `ripr check` finding, the `ripr agent stub --at FILE:LINE` command
+the finding prints gives a ready-to-run test for that gap in one step. Stub
 generation supports Rust files only; a Python or TypeScript path exits `3`.
 
 `--seam-id` takes a repair ID from `ripr pilot --root .` or `ripr agent status`,
@@ -708,15 +708,23 @@ Examples:
 Write a compiling Rust test stub for one gap, ready to fill and run (Rust files only).
 
 Usage: ripr agent stub [--root PATH]
-                       (--seam-id ID | --at FILE:LINE [--kind FAMILY]) [--write]
-                       [--json]
+                       (--seam-id ID | --at FILE:LINE [--kind FAMILY])
+                       [--nearest] [--was CONDITION] [--write] [--json]
 
 Options:
   --root PATH      Workspace root. Defaults to the current directory, then
                    walks up to the enclosing workspace or package, or the git
                    top level; `--root .` pins this directory.
   --seam-id ID     Select one visible seam by ID.
-  --at FILE:LINE   Select the gap at a `ripr check` finding location.
+  --at FILE:LINE   Select the gap at this line, as in the command a
+                   `ripr check` finding prints.
+  --nearest        With --at: when no stubbable gap is at FILE:LINE, stub
+                   the nearest one in the same function instead. Without it
+                   that case is refused as `no_gap_at_line` (exit `3`),
+                   naming the nearest gap, and nothing is written. The
+                   commands `ripr check` prints never need it. It has no
+                   effect with `--kind return_value`, which never
+                   substitutes another line's gap.
   --kind FAMILY    With --at: the finding's probe family (`predicate`,
                    `return_value`, `error_path`, `match_arm`,
                    `call_deletion`, `field_construction`, `side_effect`).
@@ -726,8 +734,15 @@ Options:
                    that kind on one line are refused with their seam IDs.
                    `ripr check` prints it. Without it, --at considers only
                    the file's reported gaps; when existing tests already pin
-                   the seam, the refusal says no reported gap is in the
-                   function. Pass --kind FAMILY or --seam-id ID instead.
+                   the seam, the refusal says no gap ripr can stub is in
+                   the function. Pass --kind FAMILY or --seam-id ID instead.
+  --was CONDITION  The old condition a changed comparison replaced, such as
+                   'value >= 10', so the inputs tell the two apart. Pass
+                   `false` when the change added the comparison as a guard
+                   or `||` operand, and `true` for an `&&` operand.
+                   `ripr check` prints it when the inputs depend on it.
+                   Without it they sit on the new condition's boundary,
+                   which can pass on both versions.
   --write          Apply the stub: insert it into the owner file's inline
                    `#[cfg(test)]` module (or a new one), or create the
                    proposed `tests/` file. Refuses when the file changed
@@ -735,7 +750,7 @@ Options:
                    second --write for the same seam reports the stub already
                    written instead of suffixing a `_2` duplicate.
   --json           Emit one `rust_test_stub` JSON document (schema_version
-                   `0.4`) with the placement, test name, exact text, the
+                   `0.5`) with the placement, test name, exact text, the
                    `todo!()` fill-ins, derived inputs, run command, and
                    inventory `grip_class` plus check `classification`
                    when known. A strongly_gripped seam stays `state:
@@ -747,7 +762,8 @@ Options:
                    start command, the repair packet's admitted edit
                    surface, and — when the stub's placement differs from
                    that surface — a `placement_divergence` naming both
-                   files.
+                   files. It is absent once the stub is in its file: a
+                   repair starts from the committed test file.
 
 Stub generation supports Rust `.rs` paths only. Other --at paths receive
 `unsupported_language` (exit `3`), including with --write. For a reported
@@ -757,10 +773,12 @@ with `ripr check`. No stub is written for an unsupported language.
 
 The stub calls the changed function with its real receiver and parameters,
 fills a boundary input when the changed comparison names one (for a `&str`
-length boundary such as `s.len() > 3`, a string of that length), copies a
-free function's other inputs from the first call with all-literal arguments
-in an existing test of its inline test module, when the copied values do not
-steer the function away from the changed comparison, fills the input
+length boundary such as `s.len() > 3`, a string of that length), copies
+the other inputs from the first call with all-literal arguments in an existing
+test of its inline test module (a free function, or a method or associated
+function of an inherent impl whose receiver is provably that type) or, for a
+crate-root free function, of the `tests/` file it is appended to, when the copied
+values do not steer it away from the changed comparison, fills the input
 a changed match arm's own pattern names (`Event::Fail`, `2`), builds a method's
 receiver from a constructor when the impl has one (the first literal-argument
 call an existing test in that module makes, else a no-argument `new`, `empty`
@@ -1118,7 +1136,10 @@ Create options:
 Diff options:
   --baseline PATH    Required. Reviewed baseline ledger, for example
                      .ripr/gate-baseline.json.
-  --current PATH     Current gate-decision JSON from `ripr gate evaluate`.
+  --current PATH     Current evidence: gate-decision JSON from `ripr gate
+                     evaluate`, or, for a baseline made with --from-check, the
+                     same whole-repository check run again, without --path
+                     or --exclude.
   --root PATH        Repository root. Defaults to the current directory, then
                      walks up to the enclosing workspace or package, or the git
                      top level; `--root .` pins this directory. The default and
@@ -1136,9 +1157,12 @@ Update options:
   --baseline PATH               Reviewed baseline ledger to refresh. Read as
                                 typed from the current directory; without --out
                                 it is rewritten in place.
-  --current PATH                Current gate-decision JSON from `ripr gate
-                                evaluate`. A decision with status config_error
-                                is refused.
+  --current PATH                Current evidence: gate-decision JSON from `ripr
+                                gate evaluate`, or, for a baseline made with
+                                --from-check, the same whole-repository check
+                                run again. A decision with status config_error
+                                or a scoped or incomplete check is refused,
+                                and so is one narrowed by --path or --exclude.
   --remove-resolved             Shrink-only mode; remove identities absent from
                                 current evidence.
   --migrate-legacy-identities   Replace reviewed legacy fallback identities with
@@ -1198,6 +1222,10 @@ Examples:
   ripr zero status --delta target/ripr/reports/baseline-debt-delta.json --baseline .ripr/gate-baseline.json --gate target/ripr/reports/gate-decision.json
   # 4. drop resolved entries after a burn-down PR
   ripr baseline update --baseline .ripr/gate-baseline.json --current target/ripr/reports/gate-decision.json --remove-resolved
+  # or baseline the whole repository, and shrink it with the same check
+  ripr check --candidate-tree HEAD --format json > check.json
+  ripr baseline create --from-check check.json
+  ripr baseline update --baseline .ripr/gate-baseline.json --current check.json --remove-resolved
 
 `create` writes `reviewed: false`, `owner: null` and `review_after: null` on each
 entry, and `ripr zero status` then warns about missing review metadata. No
@@ -1268,7 +1296,10 @@ Usage:
 Diff options:
   --baseline PATH    Required. Reviewed baseline ledger, for example
                      .ripr/gate-baseline.json.
-  --current PATH     Current gate-decision JSON from `ripr gate evaluate`.
+  --current PATH     Current evidence: gate-decision JSON from `ripr gate
+                     evaluate`, or, for a baseline made with --from-check, the
+                     same whole-repository check run again, without --path
+                     or --exclude.
   --root PATH        Repository root. Defaults to the current directory, then
                      walks up to the enclosing workspace or package, or the git
                      top level; `--root .` pins this directory. The default and
@@ -1318,9 +1349,12 @@ Update options:
   --baseline PATH               Reviewed baseline ledger to refresh. Read as
                                 typed from the current directory; without --out
                                 it is rewritten in place.
-  --current PATH                Current gate-decision JSON from `ripr gate
-                                evaluate`. A decision with status config_error
-                                is refused.
+  --current PATH                Current evidence: gate-decision JSON from `ripr
+                                gate evaluate`, or, for a baseline made with
+                                --from-check, the same whole-repository check
+                                run again. A decision with status config_error
+                                or a scoped or incomplete check is refused,
+                                and so is one narrowed by --path or --exclude.
   --remove-resolved             Shrink-only mode; remove identities absent from
                                 current evidence.
   --migrate-legacy-identities   Replace reviewed legacy fallback identities with
@@ -1785,9 +1819,8 @@ Options:
                            or malformed policy fails the run. Every other
                            format (json-terse, badge and repo formats)
                            refuses the flag as a usage error. Without the
-                           flag, sarif,
-                           sarif-compact, badge-json, badge-shields and the
-                           badge-plus formats read [suppressions] path from
+                           flag, sarif, sarif-compact, every badge format and
+                           repo-exposure-summary-json read [suppressions] path from
                            ripr.toml (default .ripr/suppressions.toml); the
                            flag replaces that file for sarif.
   --output-dir DIR         With a named --diff file, write native badge.json,
@@ -1866,7 +1899,9 @@ Progress:
   github, missed-txt) keep stdout byte-clean. With json, json-compact, sarif,
   missed-txt, badge-*
   or agent selected and stderr not a terminal, the stream is off by default;
-  `RIPR_PROGRESS=1` restores it. A terminal keeps it. A human format on a
+  `RIPR_PROGRESS=1` restores it. Piped machine `check` with an explicit
+  `--base` (and no `--diff` / candidate tree) may turn the stream on without
+  `RIPR_PROGRESS`; `--quiet` and `RIPR_QUIET` still suppress it. A terminal keeps it. A human format on a
   non-terminal stderr holds it for the first 2s, so a run that finishes
   sooner prints nothing; `RIPR_PROGRESS=1` makes those lines immediate. Unknown totals
   never become a percentage or ETA. Progress does not mean analysis is faster
@@ -2934,7 +2969,10 @@ Evaluate options:
                                       supplied, gate candidates come from
                                       repairable GapRecord projection targets.
   --sarif-policy PATH                 Optional SARIF policy JSON input.
-  --labels-json PATH                  Optional JSON array or object with labels.
+  --labels-json PATH                  Optional JSON labels: an array, or an
+                                      object with a `labels` array. Each label
+                                      is a string or an object with `name`
+                                      (the `gh pr view --json labels` shape).
   --label LABEL                       Repeatable current PR label input.
   --agent-verify PATH                 Optional agent verify JSON input.
   --agent-receipt PATH                Optional agent receipt JSON input.
@@ -3351,6 +3389,8 @@ Progress:
   stream. `--quiet` turns this stream off.
 
 Environment variables:
+  RIPR_PILOT_MAX_COLD_FILES     Maximum selected Rust files on a classified cache miss.
+                                 Unset by default. An exact cache hit can serve any size.
   RIPR_PILOT_SEAM_BUDGET        Maximum gaps written to pilot artifacts (repo-exposure.json,
                                  agent-seam-packets.json). Default: 2000. Set to 0 to disable
                                  the budget and write all gaps (may produce very large files).
@@ -3574,8 +3614,13 @@ History options:
   --current PATH                        Policy-operations JSON from `ripr policy
                                         operations`.
   --history PATH                        Optional policy history JSONL.
-  --commit REV                          Optional current snapshot commit
-                                        identity.
+  --commit REV                          Optional current snapshot commit. A
+                                        full 40- or 64-character commit id is
+                                        recorded as typed, even if not held
+                                        locally. A branch, tag, short id or
+                                        HEAD is recorded as the full id it
+                                        names in the Git repository at the root,
+                                        and refused if it names no commit.
   --pr-number NUMBER                    Optional current snapshot PR number.
   --out PATH                            JSON output path. Defaults to
                                         target/ripr/reports/policy-history.json.
@@ -3731,8 +3776,13 @@ History options:
   --current PATH                        Policy-operations JSON from `ripr policy
                                         operations`.
   --history PATH                        Optional policy history JSONL.
-  --commit REV                          Optional current snapshot commit
-                                        identity.
+  --commit REV                          Optional current snapshot commit. A
+                                        full 40- or 64-character commit id is
+                                        recorded as typed, even if not held
+                                        locally. A branch, tag, short id or
+                                        HEAD is recorded as the full id it
+                                        names in the Git repository at the root,
+                                        and refused if it names no commit.
   --pr-number NUMBER                    Optional current snapshot PR number.
   --out PATH                            JSON output path. Defaults to
                                         target/ripr/reports/policy-history.json.
@@ -4365,7 +4415,7 @@ Options:
 Outputs:
   target/ripr/pr/repo-exposure.json  — PR evidence JSON packet
   target/ripr/pr/repo-exposure.md   — PR evidence Markdown panel
-  target/ripr/pr/pr.diff          — analyzed PR diff
+  target/ripr/pr/pr.diff          — repository-wide PR diff
 
 This packet is diff-scoped and advisory. It does not post review
 comments, edit source, or change gate semantics.
@@ -4752,6 +4802,7 @@ Usage:
                      [--agent-dir PATH] [--pilot-dir PATH] [--ci-dir PATH]
                      [--out PATH] [--out-md PATH]
   ripr reports ci-packet [--root PATH] [--step NAME]... [--quiet]
+                         [--suppression-policy PATH]
   ripr reports ci-summary [--full] [--root PATH] [--base-ref REF]
                           [--upload-sarif VALUE] [--gate-baseline VALUE]
                           [--comment-mode MODE]
@@ -4802,6 +4853,10 @@ CI packet options:
                         condition, to reproduce one step locally.
   --quiet               Run every step with RIPR_QUIET=1, dropping their
                         progress and `wrote <path>` lines.
+  --suppression-policy PATH
+                        Suppression policy for check, review-comments and SARIF
+                        steps. Overrides RIPR_SUPPRESSION_POLICY and the
+                        configured [suppressions] path from ripr.toml.
 
 CI summary options:
   --full                Preview the detailed report sections locally from the
@@ -4960,6 +5015,7 @@ Run the generated CI workflow's RIPR steps and write its artifact packet.
 
 Usage:
   ripr reports ci-packet [--root PATH] [--step NAME]... [--quiet]
+                         [--suppression-policy PATH]
 
 CI packet options:
   --root PATH           Checkout to analyze and write target/ripr and target/ci
@@ -4968,6 +5024,10 @@ CI packet options:
                         condition, to reproduce one step locally.
   --quiet               Run every step with RIPR_QUIET=1, dropping their
                         progress and `wrote <path>` lines.
+  --suppression-policy PATH
+                        Suppression policy for check, review-comments and SARIF
+                        steps. Overrides RIPR_SUPPRESSION_POLICY and the
+                        configured [suppressions] path from ripr.toml.
 
 The CI packet runs the RIPR steps of the `ripr init --ci github` workflow:
 pilot, the agent-loop start, the PR diff capture and guidance, the inline

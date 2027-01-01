@@ -7,10 +7,12 @@ one says nothing about workloads it does not measure (#12906).
 
 | Axis | Guard | Subject | Signal | Runs |
 | --- | --- | --- | --- | --- |
-| Startup | `cli_smoke::startup_budget` | `--version`, `--help`, `check --help`, `capabilities` | the process's own CPU time and peak resident memory (#5213 receipt); best-of-five wall time against a loose ceiling; identical output from an unparsable working directory | with the `ripr` test suite |
+| Startup | `cli_smoke::startup_budget` | `--version`, `--help`, `check --help`, `capabilities` | the process's own CPU time (#5213 receipt) and the memory it owns when it ends (#21259); best-of-five wall time against a loose ceiling; identical output from an unparsable working directory | with the `ripr` test suite |
 | Output size | `cli_smoke::agent_output_budget` | one five-gap Rust diff through the outputs an agent reads | bytes and lines per output (#13673) | with the `ripr` test suite |
 | Run time, classifier work | `cli_smoke::check_work_budget` | the same five-gap Rust diff, one worker | indexed reads the classifier reports per probe (`RIPR_PROBE_READ_TRACE`), summed (#15049) | with the `ripr` test suite |
 | Run time, parse work | `cli_smoke::parse_work_budget` | one five-gap diff each in Rust, TypeScript and Python, one worker | real (memo-missing) parses per language and TypeScript parse workers started, from the `ripr_work_counts` trace line (#17484) | with the `ripr` test suite |
+| Run time, large test file | `cli_smoke::large_test_file_work` | one changed line beside 300 and 600 Rust tests in one module, one worker | bytes of Rust text parsed, masked or walked for name scopes, from the `ripr_work_counts` trace line (#21393) | with the `ripr` test suite |
+| Run time, changed Python lines | `cli_smoke::python_changed_lines_work` | one Python file of 200 functions with 10 and with 40 changed lines, one worker | bytes of Python text parsed, lexed for strings or scanned whole, from the `ripr_work_counts` trace line (#20592) | with the `ripr` test suite |
 | Run time, agent loop | `cli_smoke::agent_loop_work_budget` | the five-gap Rust diff through check, warm check, `explain` and `context`; the repair-route fixture through `agent card`, `agent repair --phase before` and `ripr continue`; one worker | real Rust parses per step; classifier calls and indexed reads of each single-gap step against the whole check (#17612) | with the `ripr` test suite |
 | Run time, MCP refresh work | `mcp_refresh_work_budget` | one `ripr_refresh` after one edit, in a repository of 10,406 seams (inside the default-cut widen band), one worker | seams handed to evidence passes and to the compact path (`evidence_seams_evaluated`, `compact_evidence_seams_evaluated`) from the `ripr_work_counts` trace line (#18584) | with the `ripr` test suite |
 | Run time, Git processes and file reads | `cli_smoke::repo_growth_work` | one project per language (Rust, TypeScript, Python) at 4 and 24 source files, with 1 and 8 of them changed | Git processes started (`GIT_TRACE`), and on Linux the most times one source or test file is opened (inotify) (#21212) | with the `ripr` test suite |
@@ -23,22 +25,25 @@ one says nothing about workloads it does not measure (#12906).
 The four startup commands do no analysis, so what they cost is what every
 invocation pays before it starts work. The test runs each five times from this
 repository's root with `RIPR_REPO_EXPOSURE_LATENCY_TRACE` set and reads the
-`ripr_resource_cost_receipt` line. It fails when:
+`ripr_resource_cost_receipt` and `ripr_private_memory` lines. It fails when:
 
-- the largest peak resident memory is over the command's ceiling (48 MiB for
-  `--version` and `--help`, 64 MiB for `check --help` and `capabilities`);
+- a command owns more than 8 MiB when it ends;
 - CPU time summed over the five runs is over 100 ms;
 - the fastest of the five runs takes longer than two seconds;
-- a receipt is missing, repeated, reports a number as unavailable, or reports a
-  peak under 1 MiB. A measurement that was not taken does not pass as zero.
+- a line is missing, repeated, reports a number as unavailable, or reports
+  under 1 MiB. A measurement that was not taken does not pass as zero.
 
-CPU time and peak memory do not rise when the runner is busy, which is why they
-carry the signal and wall time only catches a gross regression. Measured on
-2026-11-11 (Linux x86_64, dev profile, 100 runs per command): peaks of 23.0 to
-25.3 MiB and 31.4 to 36.4 MiB, CPU time under one 10 ms clock tick in every
-run, wall time 5 to 14 ms. With 40 MiB of touched memory and a CPU loop added
-ahead of command dispatch the test failed on `--version` at 64.0 MiB and
-11,060 ms; the judge and the receipt reader have their own refusal tests.
+Owned memory is the heap, the stack and zero-initialized statics: the anonymous
+pages of mappings no file backs, from `/proc/self/smaps`. The peak resident set,
+which this guard judged before, is mostly pages of the `ripr` program file. It
+moved between 41 and 58 MiB for one unchanged file with the state of the page
+cache, and failed queue runs that had not touched startup (#21259). CPU time and
+owned memory do not rise when the runner is busy, which is why they carry the
+signal and wall time only catches a gross regression. Measured on 2026-12-25
+(Linux x86_64, dev profile): 4.1 to 4.2 MiB for every command, within 0.1 MiB in
+every run, CPU time under one 10 ms clock tick, wall time about 10 ms. Negative
+experiment, red: with a 5 MiB table built ahead of command dispatch the test
+fails on `--version`.
 
 A second test starts the same commands in a directory whose `ripr.toml`,
 `Cargo.toml` and source do not parse and requires the same output as from an
@@ -48,13 +53,13 @@ and errors are both discarded leaves the output unchanged and passes this test.
 
 Limits:
 
-- The memory and CPU ceilings are judged on Linux only. The receipt is also
-  observed on Windows, but no Windows measurement backs these ceilings.
+- The memory and CPU ceilings are judged on Linux only.
+- Memory given back before the command ends is not seen, nor is a larger program
+  file.
 - A run with `LLVM_PROFILE_FILE` set (coverage instrumentation) prints that it
   was not judged and passes.
-- The ceilings have about 1.75x headroom, so a few megabytes of added startup
-  memory pass. CPU time under one clock tick per run is invisible on a kernel
-  that samples it.
+- An added startup allocation under about 3.8 MiB passes. CPU time under one
+  clock tick per run is invisible on a kernel that samples it.
 - Dev-profile numbers. A release binary starts smaller; the ceilings are upper
   bounds for both.
 
@@ -103,6 +108,50 @@ Limits:
 `cargo test -p ripr --test cli_smoke -- check_work_budget --nocapture` prints
 the `check-work-budget` line.
 
+## Large test file
+
+A pass over the whole file that runs once per test makes a check quadratic in
+the size of a test module (#15185: 4,000 tests took 38 seconds in a release
+build). A time limit caught that only on an idle runner and failed queue runs
+for unrelated changes on a busy one, so this guard counts text instead. The
+same one-line change is checked beside 300 and 600 tests, cold and on one
+worker, and `rust_text_bytes_read` is compared. It fails when twice the tests
+read more than 2.5 times the bytes, or when the smaller run reads its source
+more than 384 times over, or fewer than 8, which means the counter stopped.
+Measured on 2026-12-25: 255 times over and 2.05 times the bytes, the same on
+every run. Negative experiment, red: with the name scopes read from the whole
+file once per test (the shape before #15185) the runs read 1,154 times over and
+3.6 times the bytes.
+
+`fuzz_inprocess::large_test_module_regression_finishes_within_the_deadline`
+still checks the answer on 1,000 tests; its five-minute limit only ends a hang.
+
+Limits: parses, the comment and string mask and the name-scope walks are
+counted. Any other whole-file pass per test is not, and neither is time spent
+on text already read.
+
+## Changed Python lines
+
+A pass over the whole file that runs once per changed line makes a Python
+check grow with file size times changed lines. Between 25 and 30 December 2026
+several new checks each added one, and a repeat check of pandas went from 13.5
+to 23.7 seconds (#20592). The parse budget did not see it, because it counts
+parses and a one-line snippet counts the same as the file. So this guard counts
+text. One file of 200 functions is checked with 10 and with 40 changed lines,
+cold and on one worker, and `python_text_bytes_read` is compared. It fails when
+an extra changed line reads more than 4.5 times the file, or when the smaller
+run reads its source more than 120 times over, or fewer than 4, which means the
+counter stopped. Measured on 2026-12-30 on main: 4.05 times the file per extra
+line and 66 times over, the same on every run. With the open fixes of #20592
+it is 0.05 times the file; the limit drops to half a file per line when they
+have landed. Negative experiment, red: with the lex for strings that cross a
+line run once more per call, an extra line read 8.05 times the file.
+
+Limits: parses, the string lex, the module-constant scan for namespace writes
+and the reach name walk are counted. Any other whole-file pass per line is not,
+and neither is time spent on text already read, such as a walk of every
+function of the project per caller.
+
 ## Parse work budget
 
 `check_work_budget` does not count parsing, and covers Rust only. The worst
@@ -114,7 +163,7 @@ Each language has one small subject: five functions with a changed
 comparison each, plus unchanged tests. The test checks it once with
 `RIPR_REPO_EXPOSURE_LATENCY_TRACE` set and `RAYON_NUM_THREADS=1` and reads the
 end-of-run `ripr_work_counts` line. The counters are relaxed process-wide
-atomics at each language's shared parse entry (`analysis/work_counts.rs`):
+atomics at each language's shared parse entry (`ripr-contract` `analysis/work_counts.rs`):
 
 - `rust_file_parses`: calls that miss the per-thread Rust parse memo, and
   `rust_syntax_parses`, the edition parses those calls ran;
@@ -155,7 +204,7 @@ Limits:
 
 - Snippet parses outside each language's shared parser are not counted (a few
   Rust snippet parses, TypeScript discovery and table-row parses, Python body
-  parses). `analysis/work_counts.rs` names them.
+  parses). `ripr-contract` `analysis/work_counts.rs` names them.
 - Time inside one parse, index construction and every other kind of work are
   not counted. A quadratic scan over one parsed tree passes.
 - One small diff per language. Costs that appear only with many files are left
@@ -171,24 +220,30 @@ one `parse-work-budget` line per language.
 One changed line should start as many Git processes in a large repository as in
 a small one, and open each file as often. This guard compares cold
 `check --base HEAD~1` runs of the same generated project at two sizes instead
-of pinning a count, so an added fixed cost passes and a cost per file fails:
+of pinning a count, so an added fixed cost passes and a cost per file fails.
+The uncommitted case below uses `check --base HEAD --worktree`:
 
 - 24 source files against 4, one changed: the number of Git processes must be
   equal, and the most opened file may be opened at most four times more often
   (worker threads race to fill shared memos, which moves the count by one or
   two);
 - 8 changed files against 1, in 24: the number of Git processes must be equal.
+- 8 uncommitted Rust files against 2, beside a finding whose repair start has a
+  commit step: the number of Git processes must be equal (#22092). In both
+  runs, immediately before reading HEAD for that step, the route asks Git
+  once about a nested root and the edit cage verifies the root again (#21209).
 
-Every run must report one finding per changed file. Negative experiment, red:
+Every committed run must report one finding per changed file, and the
+uncommitted runs must reach the commit-step check. Negative experiment, red:
 with Git asked about the cache folder once per changed Rust file, as before
 #21212, the Rust subject started more Git processes for 8 changed files than
 for 1.
 
 Limits:
 
-- It does not judge how many Git processes a check starts, only that the number
-  does not grow. Rust routes look at no more than 21 findings, so growth past
-  that window is not seen.
+- The guard compares total Git starts across sizes. Only the two root reads
+  before the commit check have a fixed count. Rust routes look at no more than
+  21 findings, so growth past that window is not seen.
 - File opens are judged on Linux only, and count Git's own opens. How often a
   file is opened as more files *change* is not judged.
 
@@ -297,6 +352,12 @@ Limits:
 
 `cargo test -p ripr --test cli_smoke -- agent_loop_work_budget --nocapture`
 prints one `agent-loop-work-budget` line per step.
+
+For an all-no-path Rust change, the human check report can name unlinked
+Python tests (#6340). The single-finding `explain` output never shows that
+note. `cargo test -p ripr --lib -- explain_skips_the_human_check_python_test_walk`
+counts the extra workspace walk on the human check and requires no additional
+walk for that note when explaining the same change (#17656).
 
 ## Local Cargo edit measurements
 

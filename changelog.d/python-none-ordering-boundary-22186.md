@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Python: a lone changed ordering comparison whose operands are both `None` (for example `low < high` to `low <= high` with default `None` arguments) no longer reads `exposed`; both versions raise `TypeError` at that point, so equal `None` operands are not credited as an ordering boundary (#22186).

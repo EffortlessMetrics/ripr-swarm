@@ -2490,7 +2490,7 @@ fn typescript_literal_threshold_packet_is_complete_and_controls_fail_closed() ->
         decoy_untouched(&vdecoy)?;
         let projected = out.contains("the repair packet is complete");
         if fails_closed {
-            need(&out, "repair packet is not ready", variant)?;
+            need(&out, "No repair is started for this finding", variant)?;
             if projected {
                 return Err(format!("{variant} projected a delegatable packet:\n{out}"));
             }

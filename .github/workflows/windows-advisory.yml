@@ -42,9 +42,11 @@ concurrency:
 # The contract is narrower than "never fails", which the lane's own first run
 # disproved by being broken:
 #
-#   - **Test outcomes are advisory.** A failing test does not fail this job and
-#     does not gate merges. Known failures (#2419, #2430) will show up as
-#     verdicts in the summary while the job stays green.
+#   - **Known failures are advisory.** Nothing here gates merges. A failure
+#     that `policy/windows-known-failures.txt` names leaves the job green. A
+#     test that failed in both runs and is not named there fails the job, and
+#     so does a named test that passed in both: the job once stayed green over
+#     57 failures, and nobody could see a new one (#19665).
 #   - **Evidence generation is not advisory.** A missing log, a missing captured
 #     exit status, a summarizer crash, or a broken workflow fails the job. A lane
 #     that reports success while proving nothing is the false-confidence
@@ -80,8 +82,8 @@ concurrency:
 #
 #   - `windows-advisory-integration` (three jobs): every integration target of
 #     the workspace, by first letter of its name, twice;
-#   - `windows-advisory`: unit targets (`--lib --bins`, the one `test = true`
-#     example) and doctests, twice, then the verdict over all parts.
+#   - `windows-advisory`: unit targets (`--lib --bins`, the `test = true`
+#     examples) and doctests, twice, then the verdict over all parts.
 #
 # The three name expressions are complementary, so no integration target can
 # fall between them. The summarizer still does not take the split on trust:
@@ -117,9 +119,9 @@ jobs:
     name: windows-advisory-integration-${{ matrix.part }}
     if: ${{ !inputs.runner_probe_only && (github.event_name != 'pull_request' || (contains(github.event.pull_request.labels.*.name, 'merge-ready') && (github.event.action == 'labeled' && github.event.label.name == 'merge-ready'))) && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || contains(github.event.pull_request.labels.*.name, 'windows-ci') || contains(github.event.pull_request.labels.*.name, 'full-ci')) }}
     runs-on: windows-latest
-    # Above the step deadlines below (15+5+45+30+65+65+45), which bound the work.
+    # Above the step deadlines below (15+5+45+30+65+65+65), which bound the work.
     # Measured on 2026-11-21, a slow night: 19 to 23 minutes per sample.
-    timeout-minutes: 280
+    timeout-minutes: 300
     strategy:
       fail-fast: false
       matrix:
@@ -240,12 +242,14 @@ jobs:
       # `target/debug/ripr.exe` for the Rust-only build cannot reach them.
       # `windows-advisory` runs the unit targets and doctests of the same
       # feature set and reports every part's row.
+      # On 2026-12-30 part d-o reached its 40 minutes inside its last
+      # program, so every part has 60.
       - name: Test this part's integration targets with --no-default-features (advisory)
         if: ${{ !cancelled() }}
-        timeout-minutes: 45
+        timeout-minutes: 65
         shell: bash
         run: |
-          mkdir -p target; target/advisory-run/xtask.exe windows-advisory-run --timeout-minutes 40 --log "target/nofeatures-test-$PART.log" --status "target/nofeatures-test-$PART.status" -- cargo test -p ripr --no-default-features --features lang-rust --no-fail-fast ${RIPR_TEST_ARGS:?} -- $ACL_SKIPS || echo "windows-advisory-run failed ($?); the missing status is reported by the summarizer"; exit 0
+          mkdir -p target; target/advisory-run/xtask.exe windows-advisory-run --timeout-minutes 60 --log "target/nofeatures-test-$PART.log" --status "target/nofeatures-test-$PART.status" -- cargo test -p ripr --no-default-features --features lang-rust --no-fail-fast ${RIPR_TEST_ARGS:?} -- $ACL_SKIPS || echo "windows-advisory-run failed ($?); the missing status is reported by the summarizer"; exit 0
 
       # `always()`, so a cancelled or cut job still hands over what it wrote:
       # the summarizer then names the missing or truncated part itself.
@@ -439,7 +443,7 @@ jobs:
           # recompiles `ripr` after a `--no-run` here) in the retained log.
           CARGO_LOG: cargo::core::compiler::fingerprint=info
         run: |
-          mkdir -p target; target/advisory-run/xtask.exe windows-advisory-run --timeout-minutes 110 --log target/windows-run1.log --status target/windows-run1.status -- cargo test --workspace --no-fail-fast --lib --bins --example contabo_product_proof --example resident_session -- $ACL_SKIPS || echo "windows-advisory-run failed ($?); the missing status is reported by the summarizer"; exit 0
+          mkdir -p target; target/advisory-run/xtask.exe windows-advisory-run --timeout-minutes 110 --log target/windows-run1.log --status target/windows-run1.status -- cargo test --workspace --no-fail-fast --lib --bins --example contabo_product_proof --example resident_session --example cargo_edit_report -- $ACL_SKIPS || echo "windows-advisory-run failed ($?); the missing status is reported by the summarizer"; exit 0
 
       - name: Run workspace tests (advisory, run 2)
         if: ${{ !cancelled() }}
@@ -450,7 +454,7 @@ jobs:
           # recompiles `ripr` after a `--no-run` here) in the retained log.
           CARGO_LOG: cargo::core::compiler::fingerprint=info
         run: |
-          mkdir -p target; target/advisory-run/xtask.exe windows-advisory-run --timeout-minutes 90 --log target/windows-run2.log --status target/windows-run2.status -- cargo test --workspace --no-fail-fast --lib --bins --example contabo_product_proof --example resident_session -- $ACL_SKIPS || echo "windows-advisory-run failed ($?); the missing status is reported by the summarizer"; exit 0
+          mkdir -p target; target/advisory-run/xtask.exe windows-advisory-run --timeout-minutes 90 --log target/windows-run2.log --status target/windows-run2.status -- cargo test --workspace --no-fail-fast --lib --bins --example contabo_product_proof --example resident_session --example cargo_edit_report -- $ACL_SKIPS || echo "windows-advisory-run failed ($?); the missing status is reported by the summarizer"; exit 0
 
       # The artifact upload retains file-policy.md with if-no-files-found: ignore,
       # so upload success alone cannot establish provenance. Run the real facade
@@ -622,7 +626,7 @@ jobs:
         if: ${{ !cancelled() }}
         shell: bash
         run: |
-          cargo xtask windows-advisory-summary --run1 target/windows-run1.log --run1-status target/windows-run1.status --run2 target/windows-run2.log --run2-status target/windows-run2.status --run1-part target/windows-doc-run1.log target/windows-doc-run1.status --run1-part target/integration/windows-integration-a-c-run1.log target/integration/windows-integration-a-c-run1.status --run1-part target/integration/windows-integration-d-o-run1.log target/integration/windows-integration-d-o-run1.status --run1-part target/integration/windows-integration-rest-run1.log target/integration/windows-integration-rest-run1.status --run2-part target/windows-doc-run2.log target/windows-doc-run2.status --run2-part target/integration/windows-integration-a-c-run2.log target/integration/windows-integration-a-c-run2.status --run2-part target/integration/windows-integration-d-o-run2.log target/integration/windows-integration-d-o-run2.status --run2-part target/integration/windows-integration-rest-run2.log target/integration/windows-integration-rest-run2.status --expected-targets target/windows-build.log target/windows-build.status | tee target/windows-verdict.md | tee -a "$GITHUB_STEP_SUMMARY"
+          cargo xtask windows-advisory-summary --run1 target/windows-run1.log --run1-status target/windows-run1.status --run2 target/windows-run2.log --run2-status target/windows-run2.status --run1-part target/windows-doc-run1.log target/windows-doc-run1.status --run1-part target/integration/windows-integration-a-c-run1.log target/integration/windows-integration-a-c-run1.status --run1-part target/integration/windows-integration-d-o-run1.log target/integration/windows-integration-d-o-run1.status --run1-part target/integration/windows-integration-rest-run1.log target/integration/windows-integration-rest-run1.status --run2-part target/windows-doc-run2.log target/windows-doc-run2.status --run2-part target/integration/windows-integration-a-c-run2.log target/integration/windows-integration-a-c-run2.status --run2-part target/integration/windows-integration-d-o-run2.log target/integration/windows-integration-d-o-run2.status --run2-part target/integration/windows-integration-rest-run2.log target/integration/windows-integration-rest-run2.status --expected-targets target/windows-build.log target/windows-build.status --known-failures policy/windows-known-failures.txt | tee target/windows-verdict.md | tee -a "$GITHUB_STEP_SUMMARY"
 
       # A missing status file is `not_run`, never silence: a lane that drops a
       # row it did not execute reads as if nothing was wrong. A part cut by
@@ -798,6 +802,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
         with:
           toolchain: 1.100.0
+          # RUSTUP_TOOLCHAIN above bypasses `rust-toolchain.toml`, so its
+          # component list does not apply and Clippy must be named here.
+          components: clippy
 
       - name: Check selector storage boundaries without a product build
         shell: pwsh
@@ -1984,6 +1991,11 @@ jobs:
                   "Genuine fixture producer process boundary validates the deadline instead of silently disabling or overflowing it",
                   "Developer setup capability boundary a teardown kill of a process reaped after the liveness probe is not an error",
                   "Developer setup capability boundary reads changed source requirements and leaves execution capabilities unclaimed",
+                  "Developer setup capability boundary non-forcing Cargo defaults preserve the owned temporary directories including spaces",
+                  "Developer setup capability boundary non-forcing Cargo defaults retain the checkout fallback only for absent variables",
+                  "Developer setup capability boundary temporary directory precedence is evaluated independently for each Cargo variable",
+                  "Developer setup capability boundary unusable inherited temporary paths fail visibly instead of selecting another directory",
+                  "Developer setup capability boundary Windows temporary paths must name their drive or share",
                   "Developer setup capability boundary human guidance preserves every instruction alongside its command",
                   "Developer setup capability boundary reports Cargo target paths relative to the invoking directory",
                   "Developer setup capability boundary missing display and unsupported or oversized authorities fail visibly before downstream work",
@@ -2026,10 +2038,10 @@ jobs:
                   missing = sorted(expected_pending - set(pending))
                   unexpected = sorted(set(pending) - expected_pending)
                   raise SystemExit(f'fixture producer PASS skipped an unexpected set of POSIX-only controls; not pending: {missing}; newly pending: {unexpected}; observed {len(pending)} for {len(expected_pending)} expected')
-              if any(stats.get(key) != value for key, value in {'tests': 40, 'passes': 32, 'failures': 0, 'pending': 8}.items()):
+              if any(stats.get(key) != value for key, value in {'tests': 45, 'passes': 37, 'failures': 0, 'pending': 8}.items()):
                   observed_stats = {key: stats.get(key) for key in ['tests', 'passes', 'failures', 'pending']}
                   raise SystemExit(f'fixture producer PASS has an unexpected Windows denominator: observed {observed_stats}')
-              print('Verified 32 native process/setup controls; eight POSIX-only controls (three adapter, four procfs observation, one developer setup ESRCH) are pending.')
+              print('Verified 37 native process/setup controls; eight POSIX-only controls (three adapter, four procfs observation, one developer setup ESRCH) are pending.')
           PY
 
       - name: Require selector consumer receipt, log and native status

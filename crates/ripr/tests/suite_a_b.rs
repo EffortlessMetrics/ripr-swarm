@@ -10,6 +10,12 @@
 
 #[path = "actix_async_test_attribute.rs"]
 mod actix_async_test_attribute;
+#[path = "added_field_read_owner.rs"]
+mod added_field_read_owner;
+#[path = "added_module_owner.rs"]
+mod added_module_owner;
+#[path = "after_phase_check_reading.rs"]
+mod after_phase_check_reading;
 #[path = "agent_command_journey.rs"]
 mod agent_command_journey;
 #[path = "agent_compact_navigation.rs"]
@@ -46,6 +52,12 @@ mod agreeing_pushed_payload;
 mod array_row_argument_step;
 #[path = "artifact_reuse_properties.rs"]
 mod artifact_reuse_properties;
+#[path = "assert_ready_20595.rs"]
+mod assert_ready_20595;
+#[path = "asserted_error_next_step.rs"]
+mod asserted_error_next_step;
+#[path = "assertion_block_depth.rs"]
+mod assertion_block_depth;
 #[path = "assertion_helper_credit.rs"]
 mod assertion_helper_credit;
 #[path = "assertion_refusal_miss_split.rs"]
@@ -58,6 +70,10 @@ mod associated_call_beside_owner;
 mod associated_type_name_receiver;
 #[path = "async_hop_inherent_owner.rs"]
 mod async_hop_inherent_owner;
+#[path = "attempt_file_fifos.rs"]
+mod attempt_file_fifos;
+#[path = "awaited_async_test_helper.rs"]
+mod awaited_async_test_helper;
 #[path = "awaited_matches_pin.rs"]
 mod awaited_matches_pin;
 #[path = "backslash_file_name_repair_route.rs"]
@@ -66,10 +82,14 @@ mod backslash_file_name_repair_route;
 mod badge_json_schema;
 #[path = "base_owner_cfg_gates.rs"]
 mod base_owner_cfg_gates;
+#[path = "baseline_edited_by_change.rs"]
+mod baseline_edited_by_change;
 #[path = "baseline_owner_opt_out.rs"]
 mod baseline_owner_opt_out;
 #[path = "baseline_update_config_error.rs"]
 mod baseline_update_config_error;
+#[path = "binary_main_next_step.rs"]
+mod binary_main_next_step;
 #[path = "bitflags_trait_receiver.rs"]
 mod bitflags_trait_receiver;
 #[path = "bitwise_or_return_pin.rs"]
@@ -82,10 +102,18 @@ mod block_on_async_block_typed_receiver_reach;
 mod block_path_mod_libtest_credit;
 #[path = "block_value_item_owner_name.rs"]
 mod block_value_item_owner_name;
+#[path = "bool_assertion_of_parsed_value.rs"]
+mod bool_assertion_of_parsed_value;
 #[path = "bool_owner_next_step.rs"]
 mod bool_owner_next_step;
 #[path = "bool_truth_table_infection.rs"]
 mod bool_truth_table_infection;
+#[path = "both_versions_failure_21553.rs"]
+mod both_versions_failure_21553;
+#[path = "boundary_weak_oracle_owning_test.rs"]
+mod boundary_weak_oracle_owning_test;
+#[path = "branch_seam_crate_qualified_20682.rs"]
+mod branch_seam_crate_qualified_20682;
 #[path = "broken_manifest_limitation.rs"]
 mod broken_manifest_limitation;
 #[path = "build_env_macro_in_test.rs"]

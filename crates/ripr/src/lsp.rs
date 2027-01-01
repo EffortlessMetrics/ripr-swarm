@@ -68,6 +68,7 @@ const COPY_CONTEXT_COMMAND: &str = "ripr.copyContext";
 const COPY_AGENT_REPAIR_COMMAND: &str = "ripr.copyAgentRepairCommand";
 const COPY_AGENT_PACKET_COMMAND: &str = "ripr.copyAgentPacketCommand";
 const COPY_AGENT_BRIEF_COMMAND: &str = "ripr.copyAgentBriefCommand";
+const COPY_BEFORE_SNAPSHOT_COMMAND: &str = "ripr.copyBeforeSnapshotCommand";
 const COPY_AFTER_SNAPSHOT_COMMAND: &str = "ripr.copyAfterSnapshotCommand";
 const COPY_AGENT_VERIFY_COMMAND: &str = "ripr.copyAgentVerifyCommand";
 const COPY_AGENT_RECEIPT_COMMAND: &str = "ripr.copyAgentReceiptCommand";
@@ -88,6 +89,14 @@ pub fn serve() -> Result<(), String> {
     // Each save re-indexes the workspace; unchanged files' parse facts are
     // served from memory instead of being decoded from the disk cache again.
     crate::analysis::enable_process_fact_memo();
+    // Classifying a saved change reads whole test files for their
+    // assertions; unchanged files keep their reading between saves.
+    crate::analysis::enable_process_assertion_readings();
+    // Index passes that read one file's text for an answer keep it too.
+    crate::analysis::enable_process_text_memos();
+    // Every refresh runs on one analysis thread; its per-run syntax memo
+    // keeps the products that are pure in their text key between refreshes.
+    crate::analysis::keep_pure_run_products_between_runs();
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -181,7 +190,12 @@ where
     // #11439: `exit` and the end of stdin cancel in-flight analysis, so the
     // server does not wait out a refresh that can no longer be delivered.
     let session_end = session_end::SessionEnd::new(service.inner().session_end_hook());
-    parent_death_watchdog::spawn_parent_death_watchdog(session_end.clone(), watched_parent);
+    let analysis_thread = service.inner().analysis_thread();
+    parent_death_watchdog::spawn_parent_death_watchdog(
+        session_end.clone(),
+        Arc::clone(&analysis_thread),
+        watched_parent,
+    );
     let stdin = initialize_repair::InitializeRepairReader::new(stdin);
     // #14219: a well-framed body the codec refuses gets its error reply and
     // the session keeps serving the next frame.
@@ -198,6 +212,10 @@ where
             )),
         ))
         .await;
+    // #20780: `exit` stops serving without waiting for the refresh it just
+    // cancelled, and a Git child that refresh is waiting on outlives a process
+    // that ends first. A wait that fails to start changes nothing else.
+    let _ = tokio::task::spawn_blocking(move || analysis_thread.finish_cancelled_jobs()).await;
     if order.exit_without_shutdown() {
         return Err(
             "lsp: received `exit` without a prior `shutdown` request; LSP section exit requires a nonzero exit"

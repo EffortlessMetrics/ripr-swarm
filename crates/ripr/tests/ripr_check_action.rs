@@ -1068,6 +1068,43 @@ fn recording_git(bin: &Path) -> TestResult {
     )
 }
 
+/// A checkout made with `actions/checkout` `path:` is not the workspace, so
+/// both steps that touch the repository run in the `working-directory` input
+/// (#20398). The tests here run the blocks inside the clone, which is where
+/// the input puts them; the step keys themselves are pinned as text.
+#[test]
+fn the_repository_steps_run_in_the_working_directory_input() -> TestResult {
+    assert!(
+        ACTION.contains(
+            "  working-directory:\n    description: >-\n      Directory of the repository to check"
+        ),
+        "the input is declared"
+    );
+    for header in [
+        "    - name: Pick the ripr check base\n      id: base\n      if: inputs.install-only != 'true' || inputs.fetch-base == 'true'\n      shell: bash\n",
+        "    - name: Run ripr check\n      id: check\n      if: inputs.install-only != 'true'\n      shell: bash\n",
+    ] {
+        let start = ACTION.find(header).ok_or("step header")?;
+        let rest = &ACTION[start + header.len()..];
+        let run = rest.find("      run: |").ok_or("run block")?;
+        assert!(
+            rest[..run].contains("      working-directory: ${{ inputs.working-directory }}\n"),
+            "{header}"
+        );
+    }
+    let input = ACTION
+        .find("  working-directory:\n")
+        .map(|start| &ACTION[start..])
+        .ok_or("input")?;
+    let end = input.find("\n\n").ok_or("input end")?;
+    assert!(
+        input[..end].ends_with("    required: false\n    default: '.'"),
+        "the default is the workspace: {}",
+        &input[..end]
+    );
+    Ok(())
+}
+
 /// The base step alone, as `install-only` with `fetch-base` runs it.
 fn fetch_base_step(work: &Path, bin: &Path, env: &[(&str, &str)]) -> TestResult<Run> {
     let mut step_env = vec![
@@ -1407,7 +1444,219 @@ fn a_full_checkout_is_not_deepened() -> TestResult {
     Ok(())
 }
 
+/// Runs the check in a machine format with a stand-in `ripr` that prints
+/// `report`, and returns the run and the job summary (#20396).
+fn machine_summary(label: &str, format: &str, report: &str) -> TestResult<(Run, String)> {
+    let root = scratch(label)?;
+    let bin = tool_dir(&root)?;
+    stand_in(&bin, "ripr", &format!("cat <<'REPORT'\n{report}\nREPORT"))?;
+    let work = single_branch_clone(&root)?;
+    let (run, summary, output) = check_with_format(&work, &bin, format)?;
+    assert!(run.ok(), "{}", run.text());
+    assert!(
+        summary.contains(&format!("The {format} report is the step output `report`.")),
+        "{summary}"
+    );
+    assert!(output.contains("exit-code=0\n"), "{output}");
+    outcome_step(&work, &bin, format, &output)
+}
+
+/// Runs the `Report the analysis outcome` step on the check step's `report`
+/// output, appending to the same job summary file.
+fn outcome_step(work: &Path, bin: &Path, format: &str, output: &str) -> TestResult<(Run, String)> {
+    let report = output
+        .lines()
+        .find_map(|line| line.strip_prefix("report="))
+        .ok_or("no report output")?;
+    let summary = work.join("step-summary.md");
+    let summary_env = summary.to_str().ok_or("path")?.to_string();
+    let run = bash(
+        &run_block(ACTION, "Report the analysis outcome")?,
+        work,
+        bin,
+        &[
+            ("RIPR_REPORT", report),
+            ("RIPR_INPUT_FORMAT", format),
+            ("GITHUB_STEP_SUMMARY", &summary_env),
+        ],
+    )?;
+    assert!(run.ok(), "{}", run.text());
+    Ok((run, fs::read_to_string(&summary).unwrap_or_default()))
+}
+
+/// The leading `decoy` object holds a `kind` and a `finding_count` that a
+/// reader not anchored on `analysis_outcome` would pick up.
+const INCOMPLETE_JSON: &str = r#"{
+  "schema_version": "0.2",
+  "decoy": {
+    "kind": "wrong_kind",
+    "finding_count": 77
+  },
+  "analysis_outcome": {
+    "analysis_complete": false,
+    "outcome": {
+      "kind": "analysis_incomplete",
+      "counts": {
+        "changed_file_count": 2,
+        "finding_count": 0
+      },
+      "limitations": [{"kind": "unreadable_source", "path": "src/lib.rs"}]
+    }
+  },
+  "findings": []
+}"#;
+
+#[test]
+fn an_incomplete_json_report_is_not_summarized_as_a_clean_run() -> TestResult {
+    let (run, summary) = machine_summary("incomplete-json", "json", INCOMPLETE_JSON)?;
+    assert!(
+        summary.contains(
+            "**Analysis incomplete (`analysis_incomplete`): this is not a clean result.** \
+             The report names what was not analyzed under `limitations`; \
+             the analysis recorded 0 finding(s)."
+        ),
+        "{summary}"
+    );
+    assert!(!summary.contains("Analysis complete"), "{summary}");
+    assert!(!summary.contains("wrong_kind"), "{summary}");
+    assert!(
+        run.text().contains(
+            "::warning title=ripr check did not examine everything::The json report says the \
+             analysis was incomplete (analysis_incomplete); this is not a clean result."
+        ),
+        "{}",
+        run.text()
+    );
+    Ok(())
+}
+
+#[test]
+fn an_incomplete_one_line_sarif_report_is_not_summarized_as_a_clean_run() -> TestResult {
+    let report = r#"{"version":"2.1.0","runs":[{"tool":{"kind":"wrong_kind","finding_count":77},"properties":{"analysis_complete":false,"analysis_outcome":{"claim_boundary":"static","counts":{"finding_count":3},"kind":"analysis_incomplete","limitations":[]},"run_status":"incomplete"},"results":[{"kind":"review","properties":{"finding_count":9}}]}]}"#;
+    let (run, summary) = machine_summary("incomplete-sarif", "sarif-compact", report)?;
+    assert!(
+        summary.contains(
+            "**Analysis incomplete (`analysis_incomplete`): this is not a clean result.** \
+             The report names what was not analyzed under `limitations`; \
+             the analysis recorded 3 finding(s) (SARIF `results` can list fewer)."
+        ),
+        "{summary}"
+    );
+    assert!(
+        run.text().contains(
+            "::warning title=ripr check did not examine everything::The sarif-compact report"
+        ),
+        "{}",
+        run.text()
+    );
+    Ok(())
+}
+
+fn complete_json(kind: &str, findings: u32) -> String {
+    INCOMPLETE_JSON
+        .replace(
+            "\"analysis_complete\": false",
+            "\"analysis_complete\": true",
+        )
+        .replace("analysis_incomplete", kind)
+        .replace(
+            "\"finding_count\": 0",
+            &format!("\"finding_count\": {findings}"),
+        )
+}
+
+#[test]
+fn a_complete_json_report_states_its_outcome_and_finding_count() -> TestResult {
+    let report = complete_json("complete_with_findings", 4);
+    let (run, summary) = machine_summary("complete-json", "json", &report)?;
+    assert!(
+        summary.contains(
+            "Analysis complete (`complete_with_findings`): the analysis recorded 4 finding(s)."
+        ),
+        "{summary}"
+    );
+    assert!(!summary.contains("incomplete"), "{summary}");
+    assert!(!summary.contains("only part"), "{summary}");
+    assert!(!run.text().contains("::warning"), "{}", run.text());
+    Ok(())
+}
+
+/// A bounded document holds fewer findings than the analysis recorded, so
+/// the count must not read as the report's content.
+#[test]
+fn a_bounded_json_report_says_it_holds_only_part_of_the_findings() -> TestResult {
+    let report = complete_json("complete_with_findings", 4).replace(
+        "\"limitations\":",
+        "\"document_complete\": false,\n      \"limitations\":",
+    );
+    assert!(report.contains("\"document_complete\": false"), "{report}");
+    let (_, summary) = machine_summary("bounded-json", "json", &report)?;
+    assert!(
+        summary.contains(
+            "the analysis recorded 4 finding(s), and the report holds only part of them \
+             (`\"document_complete\": false`)."
+        ),
+        "{summary}"
+    );
+    Ok(())
+}
+
+/// An empty diff or a docs-only diff is a complete analysis of nothing; it
+/// must not read as "0 findings, all clear".
+#[test]
+fn a_run_with_nothing_to_examine_is_not_summarized_as_a_clean_run() -> TestResult {
+    let (run, summary) = machine_summary("no-scope", "json", &complete_json("no_scope", 0))?;
+    assert!(
+        summary.contains(
+            "**No changed behavior was checked (`no_scope`): zero findings here is not a clean result.**"
+        ),
+        "{summary}"
+    );
+    assert!(!summary.contains("Analysis complete"), "{summary}");
+    assert!(
+        run.text().contains(
+            "::warning title=ripr check did not examine everything::The json report says ripr \
+             had nothing to check (no_scope); zero findings is not a clean result."
+        ),
+        "{}",
+        run.text()
+    );
+
+    let report = complete_json("no_behavioral_candidates", 0);
+    let (run, summary) = machine_summary("docs-only", "json", &report)?;
+    assert!(
+        summary.contains("**No changed behavior was checked (`no_behavioral_candidates`):"),
+        "{summary}"
+    );
+    assert!(!run.text().contains("::warning"), "{}", run.text());
+    Ok(())
+}
+
+/// A report from a ripr that predates the outcome fields gets no outcome
+/// line, and neither does a human report that happens to quote the field.
+#[test]
+fn a_report_without_the_outcome_fields_adds_no_outcome_line() -> TestResult {
+    let (run, summary) = machine_summary("older-json", "json", r#"{"findings": []}"#)?;
+    assert!(!summary.contains("Analysis"), "{summary}");
+    assert!(!run.text().contains("::warning"), "{}", run.text());
+
+    let root = scratch("human-quoting-field")?;
+    let bin = tool_dir(&root)?;
+    stand_in(&bin, "ripr", r#"echo '"analysis_complete": false'"#)?;
+    let work = single_branch_clone(&root)?;
+    let (run, _, output) = check_with_files(&work, &bin)?;
+    assert!(run.ok(), "{}", run.text());
+    let (run, summary) = outcome_step(&work, &bin, "human", &output)?;
+    assert!(!summary.contains("Analysis incomplete"), "{summary}");
+    assert!(!run.text().contains("::warning"), "{}", run.text());
+    Ok(())
+}
+
 fn check_with_files(work: &Path, bin: &Path) -> TestResult<(Run, String, String)> {
+    check_with_format(work, bin, "human")
+}
+
+fn check_with_format(work: &Path, bin: &Path, format: &str) -> TestResult<(Run, String, String)> {
     let summary = work.join("step-summary.md");
     let output = work.join("step-output.txt");
     let summary_env = summary.to_str().ok_or("path")?.to_string();
@@ -1418,7 +1667,7 @@ fn check_with_files(work: &Path, bin: &Path) -> TestResult<(Run, String, String)
         &[
             ("RIPR_INPUT_BASE", "origin/feature~1"),
             ("RIPR_INPUT_MODE", "draft"),
-            ("RIPR_INPUT_FORMAT", "human"),
+            ("RIPR_INPUT_FORMAT", format),
             ("GITHUB_STEP_SUMMARY", &summary_env),
             ("GITHUB_OUTPUT", &output_env),
         ],
@@ -1665,6 +1914,71 @@ fn a_shallow_checkout_that_already_has_the_base_is_still_deepened() -> TestResul
         git_succeeds(&work, &["merge-base", "HEAD", "origin/main"])?,
         "{}",
         run.text()
+    );
+    Ok(())
+}
+
+/// #20408: a branch that shares no history with the base. Deepening soon
+/// makes the checkout complete; the loop must stop there instead of asking
+/// git to unshallow a complete repository and warning about the failure.
+#[test]
+fn a_branch_with_unrelated_history_does_not_warn_about_the_full_history() -> TestResult {
+    let root = scratch("unrelated-history")?;
+    let bin = tool_dir(&root)?;
+    stand_in(&bin, "ripr", "echo \"$@\" > \"$PWD/ripr.argv\"")?;
+    let origin = root.join("origin");
+    fs::create_dir_all(&origin)?;
+    git(&origin, &["init", "-q", "-b", "main"])?;
+    fs::write(origin.join("a.txt"), "main")?;
+    git(&origin, &["add", "."])?;
+    git(&origin, &["commit", "-qm", "main"])?;
+    git(&origin, &["checkout", "-q", "--orphan", "feature"])?;
+    for n in 0..2 {
+        fs::write(origin.join("a.txt"), format!("feature {n}"))?;
+        git(&origin, &["add", "."])?;
+        git(&origin, &["commit", "-qm", "feature"])?;
+    }
+    let work = root.join("work");
+    let url = format!("file://{}", origin.display());
+    git(
+        &root,
+        &[
+            "clone",
+            "-q",
+            "--depth",
+            "1",
+            "--single-branch",
+            "--branch",
+            "feature",
+            &url,
+            work.to_str().ok_or("path")?,
+        ],
+    )?;
+    assert!(
+        !git_succeeds(&work, &["rev-parse", "--verify", "--quiet", "HEAD~1"])?,
+        "fixture must start at depth 1"
+    );
+    let run = check(&work, &bin, "", Some("main"))?;
+    assert!(run.ok(), "{}", run.text());
+    assert!(
+        !git_succeeds(&work, &["merge-base", "HEAD", "origin/main"])?,
+        "fixture must keep the histories unrelated"
+    );
+    assert!(
+        git_succeeds(&work, &["rev-parse", "--verify", "--quiet", "HEAD~1"])?,
+        "the checkout was not deepened: {}",
+        run.text()
+    );
+    for unwanted in [
+        "could not fetch the full history",
+        "--unshallow",
+        "::warning::",
+    ] {
+        assert!(!run.text().contains(unwanted), "{}", run.text());
+    }
+    assert_eq!(
+        recorded_argv(&work)?,
+        "check --root . --mode draft --format human --base origin/main"
     );
     Ok(())
 }
@@ -1991,6 +2305,99 @@ fn a_push_to_the_default_branch_compares_with_the_commit_before_the_push() -> Te
         "{}",
         run.text()
     );
+    assert_eq!(
+        recorded_argv(&work)?,
+        format!("check --root . --mode draft --format human --base {before}")
+    );
+    Ok(())
+}
+
+/// A force push can leave `before` naming a commit the remote no longer
+/// has. No fetch brings it back, so the step compares with the default
+/// branch itself and says so, instead of failing with fetch advice (#20404).
+#[test]
+fn a_push_whose_before_commit_is_gone_compares_with_the_default_branch() -> TestResult {
+    let root = scratch("push-before-gone")?;
+    let bin = tool_dir(&root)?;
+    stand_in(&bin, "ripr", "echo \"$@\" > \"$PWD/ripr.argv\"")?;
+    let work = shallow_default_clone(&root)?;
+    let before = "1111111111111111111111111111111111111111";
+    assert!(
+        !git_succeeds(&work, &["cat-file", "-e", &format!("{before}^{{commit}}")])?,
+        "fixture must not hold the commit before the push"
+    );
+    let run = check_event(
+        &work,
+        &bin,
+        "",
+        &[
+            ("GITHUB_EVENT_NAME", "push"),
+            ("GITHUB_REF", "refs/heads/main"),
+            ("RIPR_DEFAULT_BRANCH", "main"),
+            ("RIPR_EVENT_BEFORE", before),
+        ],
+    )?;
+    assert!(run.ok(), "{}", run.text());
+    assert!(
+        run.text().contains(
+            "::warning::could not fetch the commit before this push; the remote no longer has \
+             it (a force push removes it), so this run compares with origin/main and has \
+             nothing to check"
+        ),
+        "{}",
+        run.text()
+    );
+    assert_eq!(
+        recorded_argv(&work)?,
+        "check --root . --mode draft --format human --base origin/main"
+    );
+    Ok(())
+}
+
+/// Control for #20404: a fetch that fails for any other reason (here an
+/// unreachable remote) must not turn into an empty comparison. The step
+/// keeps the commit as the base, so ripr reports the missing base.
+#[test]
+fn a_push_whose_before_commit_cannot_be_reached_keeps_it_as_the_base() -> TestResult {
+    let root = scratch("push-before-unreachable")?;
+    let bin = tool_dir(&root)?;
+    stand_in(&bin, "ripr", "echo \"$@\" > \"$PWD/ripr.argv\"")?;
+    let work = shallow_default_clone(&root)?;
+    let before = origin_rev(&root, "main~2")?;
+    assert!(
+        !git_succeeds(&work, &["cat-file", "-e", &format!("{before}^{{commit}}")])?,
+        "fixture must start without the commit before the push"
+    );
+    let nowhere = root.join("no-such-remote");
+    git(
+        &work,
+        &[
+            "remote",
+            "set-url",
+            "origin",
+            nowhere.to_str().ok_or("path")?,
+        ],
+    )?;
+    let run = check_event(
+        &work,
+        &bin,
+        "",
+        &[
+            ("GITHUB_EVENT_NAME", "push"),
+            ("GITHUB_REF", "refs/heads/main"),
+            ("RIPR_DEFAULT_BRANCH", "main"),
+            ("RIPR_EVENT_BEFORE", &before),
+        ],
+    )?;
+    assert!(
+        run.text().contains(
+            "::warning::could not fetch the commit before this push; ripr will report the \
+             missing base"
+        ),
+        "{}",
+        run.text()
+    );
+    assert!(!run.text().contains("nothing to check"), "{}", run.text());
     assert_eq!(
         recorded_argv(&work)?,
         format!("check --root . --mode draft --format human --base {before}")

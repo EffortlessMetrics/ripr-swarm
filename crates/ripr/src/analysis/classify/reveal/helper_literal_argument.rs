@@ -21,6 +21,9 @@
 //! withhold.
 
 use super::{literal_only_operand, mask_comments_and_strings, matching_parenthesis};
+use crate::analysis::body_memo::BodyMemo;
+use std::collections::BTreeSet;
+use std::rc::Rc;
 
 /// Whether `operand` is a parameter of the one same-file helper that holds
 /// `assertion` and that the test body calls, and every call of that helper in
@@ -45,10 +48,10 @@ pub(super) fn helper_parameter_bound_to_literals(
         return false;
     }
     let mut holders = Vec::new();
-    for name in free_call_names(&masked_test) {
-        let bodies = callee_bodies(&name);
+    for name in free_call_names(&masked_test).iter() {
+        let bodies = callee_bodies(name);
         if bodies.iter().any(|body| body.contains(assertion)) {
-            holders.push((name, bodies));
+            holders.push((name.clone(), bodies));
         }
     }
     // One helper holds the assertion, under a name with one body: a second
@@ -97,10 +100,10 @@ pub(super) fn same_file_helper_parameters(
         return None;
     }
     let mut holders = Vec::new();
-    for name in free_call_names(&masked_test) {
-        let bodies = callee_bodies(&name);
+    for name in free_call_names(&masked_test).iter() {
+        let bodies = callee_bodies(name);
         if bodies.iter().any(|body| body.contains(assertion)) {
-            holders.push((name, bodies));
+            holders.push((name.clone(), bodies));
         }
     }
     let [(helper, bodies)] = holders.as_slice() else {
@@ -160,7 +163,9 @@ fn bare_identifier(operand: &str) -> Option<&str> {
     }
     let identifier = !rest.is_empty()
         && !rest.starts_with(|ch: char| ch.is_ascii_digit())
-        && rest.chars().all(|ch| ch.is_alphanumeric() || ch == '_')
+        && rest
+            .chars()
+            .all(|ch| crate::analysis::name_letter::is_settled_name_letter(ch) || ch == '_')
         && !matches!(rest, "self" | "true" | "false");
     identifier.then_some(rest)
 }
@@ -170,7 +175,7 @@ fn words(masked: &str) -> Vec<(usize, usize)> {
     let mut out = Vec::new();
     let mut start = None;
     for (index, ch) in masked.char_indices() {
-        let word = ch.is_alphanumeric() || ch == '_';
+        let word = crate::analysis::is_name_letter(ch) || ch == '_';
         match (word, start) {
             (true, None) => start = Some(index),
             (false, Some(begin)) => {
@@ -191,9 +196,9 @@ fn words(masked: &str) -> Vec<(usize, usize)> {
 /// `x.check(..)`, `m::check(..)`, `check!(..)` or `fn check(..)`).
 fn free_call_open(masked: &str, start: usize, end: usize) -> Option<usize> {
     let before = masked[..start].trim_end();
-    let after_fn = before
-        .strip_suffix("fn")
-        .is_some_and(|rest| !rest.ends_with(|ch: char| ch.is_alphanumeric() || ch == '_'));
+    let after_fn = before.strip_suffix("fn").is_some_and(|rest| {
+        !rest.ends_with(|ch: char| crate::analysis::is_name_letter(ch) || ch == '_')
+    });
     if before.ends_with(['.', ':']) || after_fn {
         return None;
     }
@@ -203,15 +208,22 @@ fn free_call_open(masked: &str, start: usize, end: usize) -> Option<usize> {
 }
 
 /// The distinct names called as free functions in `masked`.
-fn free_call_names(masked: &str) -> Vec<String> {
+fn free_call_names(masked: &str) -> Rc<[String]> {
+    thread_local! {
+        static NAMES: BodyMemo<Rc<[String]>> = const { BodyMemo::new() };
+    }
+    NAMES.with(|memo| memo.get_or_read(masked, "", || read_free_call_names(masked).into()))
+}
+
+fn read_free_call_names(masked: &str) -> Vec<String> {
     let mut names: Vec<String> = Vec::new();
+    let mut seen = BTreeSet::new();
     for (start, end) in words(masked) {
         let name = &masked[start..end];
         if name.starts_with(|ch: char| ch.is_ascii_digit()) {
             continue;
         }
-        if free_call_open(masked, start, end).is_some() && !names.iter().any(|known| known == name)
-        {
+        if free_call_open(masked, start, end).is_some() && seen.insert(name) {
             names.push(name.to_owned());
         }
     }

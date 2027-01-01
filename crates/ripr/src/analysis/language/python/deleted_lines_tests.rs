@@ -30,7 +30,7 @@ fn analyze(
     analyze_with_test(label, source, CART_TEST_PY, added, removed)
 }
 
-fn analyze_with_test(
+pub(super) fn analyze_with_test(
     label: &str,
     source: &str,
     test_source: &str,
@@ -1000,6 +1000,44 @@ fn deleted_body_line_under_an_annotation_only_header_edit_keeps_its_owner() -> R
         vec![(2, "f".to_string(), SourceCurrentness::BaseDeleted)],
         "{findings:?}"
     );
+    Ok(())
+}
+
+/// A formatter joins the wrapped header in the edit that deletes the body
+/// line below it, so the deletion sits at the new header (#21315).
+#[test]
+fn deleted_body_line_under_a_joined_header_keeps_its_owner() -> Result<(), String> {
+    let source = "def g():\n    return 2\n\n\ndef f(x: str) -> str:\n    return x\n";
+    let findings = analyze(
+        "joined-header",
+        source,
+        &[5],
+        vec![
+            line(5, 5, "def f("),
+            line(6, 5, "    x: str,"),
+            line(7, 5, ") -> str:"),
+            line(8, 5, "    x = adjust(x)"),
+        ],
+    )?;
+    assert_eq!(
+        base_side(&findings),
+        vec![(5, "f".to_string(), SourceCurrentness::BaseDeleted)],
+        "{findings:?}"
+    );
+    // The function went, and another took its place: no owner is left.
+    let findings = analyze(
+        "replaced-function",
+        source,
+        &[5, 6],
+        vec![
+            line(5, 5, "def h("),
+            line(6, 5, "    x: str,"),
+            line(7, 5, ") -> str:"),
+            line(8, 5, "    x = adjust(x)"),
+            line(9, 5, "    return x"),
+        ],
+    )?;
+    assert_eq!(base_side(&findings), Vec::new(), "{findings:?}");
     Ok(())
 }
 
@@ -2672,5 +2710,34 @@ fn wrapped_import_row_replacing_a_row_keeps_its_pairing() -> Result<(), String> 
         vec![line(2, 2, "    dedent,")],
     )?;
     assert_eq!(base_side(&findings), Vec::new(), "{findings:?}");
+    Ok(())
+}
+
+/// #22550: the two multiline-string readers lexed the whole file again for
+/// each changed line. Only a line that a multiline string holds needs them.
+#[test]
+fn changed_lines_outside_a_string_do_not_scan_the_file_again() -> Result<(), String> {
+    let scans = |rows: usize| -> Result<usize, String> {
+        let mut source = String::from("def capped_total(prices):\n    total = 0\n");
+        let mut removed = Vec::new();
+        for row in 0..rows {
+            let number = row + 3;
+            source.push_str(&format!("    if total >= {row}: total += 1\n"));
+            removed.push(line(
+                number,
+                3,
+                &format!("    if total > {row}: total += 1"),
+            ));
+        }
+        source.push_str("    return total\n");
+        let added: Vec<usize> = (3..3 + rows).collect();
+        let before = super::no_behavior::STRING_LINE_SCANS.get();
+        let findings = analyze("string-scans", &source, &added, removed)?;
+        assert!(findings.len() >= rows, "{} findings", findings.len());
+        Ok(super::no_behavior::STRING_LINE_SCANS.get() - before)
+    };
+    let few = scans(4)?;
+    assert!(few > 0, "the adapter must run on this thread");
+    assert_eq!(few, scans(40)?);
     Ok(())
 }

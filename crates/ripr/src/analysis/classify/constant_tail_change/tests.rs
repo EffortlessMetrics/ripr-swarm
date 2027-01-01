@@ -938,3 +938,27 @@ fn a_whole_body_variant_tail_and_its_local_siblings_are_read() {
     let hand_eq = "#[derive(Debug)]\npub enum Lv {\n    Off,\n    Debug,\n}\nimpl PartialEq for Lv {\n    fn eq(&self, _: &Lv) -> bool {\n        true\n    }\n}\n";
     assert!(!distinct_local_unit_variants(hand_eq, "Lv", "Debug", "Off"));
 }
+
+#[test]
+fn a_nested_constant_is_searched_for_attributes_once() -> Result<(), String> {
+    let scans = |tail: &str| -> Result<usize, String> {
+        let text = format!("fn f() -> bool {{ {tail} }}");
+        let parse = crate::analysis::syntax::parse_clean_source_file(&text)
+            .ok_or_else(|| format!("{text} parses"))?;
+        let tail = parse
+            .tree()
+            .syntax()
+            .descendants()
+            .find_map(ast::StmtList::cast)
+            .and_then(|list| list.tail_expr())
+            .ok_or_else(|| format!("{text} has a tail"))?;
+        super::ATTRIBUTE_SCANS.with(|scans| scans.set(0));
+        assert!(super::fold(&tail, &mut false).is_some(), "{text} folds");
+        Ok(super::ATTRIBUTE_SCANS.with(std::cell::Cell::get))
+    };
+    assert_eq!(scans("true")?, 1);
+    assert_eq!(scans("!!!!!!true")?, 1);
+    // The elements of a `vec!` are parsed again, so they are searched again.
+    assert_eq!(scans("vec![vec![1], vec![2]]")?, 4);
+    Ok(())
+}

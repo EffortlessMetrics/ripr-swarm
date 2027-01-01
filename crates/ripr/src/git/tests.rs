@@ -2,6 +2,19 @@
 use super::*;
 use crate::analysis::cancellation::{AnalysisAbortKind, AnalysisCancellationToken, with_token};
 use serial_test::serial;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+#[cfg(unix)]
+fn unix_sh_command<I, S>(args: I) -> Command
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<std::ffi::OsStr>,
+{
+    let mut command = Command::new("sh");
+    command.args(args);
+    command
+}
 
 #[test]
 fn git_commands_disable_terminal_and_gcm_credential_prompts() {
@@ -1094,9 +1107,8 @@ fn poll_child_returns_promptly_for_a_fast_exiting_child() -> Result<(), String> 
         if best < bound {
             break;
         }
-        let mut command = Command::new("sh");
+        let mut command = unix_sh_command(["-c", "sleep 0.01"]);
         command
-            .args(["-c", "sleep 0.01"])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
@@ -1427,8 +1439,9 @@ fn drain_pipe_reader_reports_bounded_edge_states() -> Result<(), String> {
     let (sender, receiver) = mpsc::channel();
     drop(sender);
     let handle = std::thread::spawn(|| {});
+    let stop = Arc::new(AtomicBool::new(false));
     let disconnected = drain_pipe_reader(
-        Some((handle, receiver)),
+        Some((handle, receiver, stop)),
         false,
         Some(Instant::now()),
         "stderr",
@@ -1453,8 +1466,9 @@ fn drain_pipe_reader_reports_bounded_edge_states() -> Result<(), String> {
     let handle = std::thread::spawn(move || {
         let _ = release_receiver.recv();
     });
+    let stop = Arc::new(AtomicBool::new(false));
     let timed_out = drain_pipe_reader(
-        Some((handle, output_receiver)),
+        Some((handle, output_receiver, stop)),
         true,
         Some(Instant::now()),
         "stdout",
@@ -1471,8 +1485,9 @@ fn drain_pipe_reader_reports_bounded_edge_states() -> Result<(), String> {
     let handle = std::thread::spawn(move || {
         let _ = release_receiver.recv();
     });
+    let stop = Arc::new(AtomicBool::new(false));
     let completed = drain_pipe_reader(
-        Some((handle, output_receiver)),
+        Some((handle, output_receiver, stop)),
         false,
         Some(Instant::now()),
         "stderr",
@@ -1572,6 +1587,218 @@ fn deadline_kills_pipe_inheriting_descendants_without_blocking_the_reader() -> R
     // "exceeded the 20000ms deadline" assert above pins the 20s
     // discriminating input. An elapsed assert would only add flake
     // surface under parallel load.
+    Ok(())
+}
+
+/// Start a three-second helper that writes `marker` when it ends, re-parented
+/// away from the owned primary so #20786 parent-chain sweeps do not reap it.
+#[cfg(unix)]
+fn spawn_detached_pipe_holding_helper_script() -> &'static str {
+    // Double-fork plus `setsid()` orphans the sleeper so #20786 parent-chain
+    // sweeps do not reap it, while it keeps the inherited pipe descriptors.
+    r#"marker="$1"
+python3 -c 'import os,sys,time
+if os.fork():
+    sys.exit(0)
+os.setsid()
+if os.fork():
+    sys.exit(0)
+time.sleep(3)
+open(sys.argv[1],"w").close()' "$marker"
+exec sleep 30"#
+}
+
+/// #21208: a descendant that outlives the kill and holds the output pipes
+/// must not make a timed-out call wait for it. The descendant creates the
+/// marker when it ends, three seconds in: a collector that waits for the pipes
+/// to close returns after the marker exists. The marker must then appear, or
+/// no descendant outlived the kill and the fixture proved nothing. Since
+/// #20786 the helper starts in its own session so it still outlives the group
+/// kill while wrapper-style descendants in the same group are swept.
+#[cfg(unix)]
+#[test]
+fn timeout_does_not_wait_for_a_pipe_holding_descendant() -> Result<(), String> {
+    if reexec_harness() {
+        return Ok(());
+    }
+    let dir = tempfile::tempdir().map_err(|err| format!("create marker dir: {err}"))?;
+    let marker = dir.path().join("descendant-ended");
+    let mut command = unix_sh_command(["-c", spawn_detached_pipe_holding_helper_script(), "sh"]);
+    command.arg(&marker);
+    let result = collect_output_with_optional_deadline_and_limit(
+        command,
+        // One second, not a few tens of milliseconds: it gives `sh` room to
+        // fork the subshell before the kill on a stalled runner. The old
+        // five-second wait still fails here, since the pipes close at about
+        // three seconds, inside it.
+        Some(Duration::from_secs(1)),
+        64 * 1024,
+        "pipe-holding-descendant-test",
+    );
+    let descendant_ended = marker.exists();
+    let err = match result {
+        Err(err) => err,
+        Ok(_) => return Err("a hung invocation must fail, not collect output".to_string()),
+    };
+    if !err.is_git_invocation_timeout() {
+        return Err(format!("expected the named timeout error, got: {err}"));
+    }
+    if descendant_ended {
+        return Err(
+            "the timed-out call returned only after its pipe-holding descendant ended".to_string(),
+        );
+    }
+    let waited = Instant::now();
+    while !marker.exists() {
+        if waited.elapsed() > Duration::from_secs(30) {
+            return Err("no descendant outlived the timeout kill to create the marker".to_string());
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    Ok(())
+}
+
+/// #22079: when the direct child exits on its own but a background helper still
+/// holds stdout, the collector must not wait on `recv()` past the remaining call
+/// deadline.
+#[cfg(unix)]
+#[test]
+fn clean_exit_with_stdout_holding_descendant_respects_remaining_deadline() -> Result<(), String> {
+    if reexec_harness() {
+        return Ok(());
+    }
+    let started = Instant::now();
+    let result = collect_output_with_optional_deadline_and_limit(
+        unix_sh_command(["-c", "sleep 60 & exit 0"]),
+        Some(Duration::from_millis(200)),
+        64 * 1024,
+        "stdout-pipe-holding-after-exit",
+    );
+    if started.elapsed() > Duration::from_secs(2) {
+        return Err(format!(
+            "collector blocked for {:?} waiting on a pipe-holding descendant",
+            started.elapsed()
+        ));
+    }
+    let err = match result {
+        Err(err) => err,
+        Ok(_) => {
+            return Err(
+                "a pipe that never drains must fail after the remaining deadline".to_string(),
+            );
+        }
+    };
+    if !err.is_git_invocation_timeout() {
+        return Err(format!(
+            "expected the named git invocation timeout, got: {err}"
+        ));
+    }
+    Ok(())
+}
+
+/// #21635: detached uncapped readers must not keep growing buffers after drain gives up.
+#[test]
+fn pipe_reader_stops_buffering_after_drain_gives_up() -> Result<(), String> {
+    struct Flood {
+        read_calls: Arc<AtomicUsize>,
+    }
+
+    impl std::io::Read for Flood {
+        fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+            self.read_calls.fetch_add(1, Ordering::Relaxed);
+            buffer.fill(b'x');
+            Ok(buffer.len())
+        }
+    }
+
+    let read_calls = Arc::new(AtomicUsize::new(0));
+    let reader = spawn_pipe_reader(Flood {
+        read_calls: Arc::clone(&read_calls),
+    });
+    let drain_deadline = Instant::now() + Duration::from_millis(40);
+    let drained = drain_pipe_reader(
+        Some(reader),
+        true,
+        Some(drain_deadline),
+        "stdout",
+        "stop-buffering-test",
+    )?;
+    if !drained.is_empty() {
+        return Err("timed-out drain should return empty output".to_string());
+    }
+    let after_drain = read_calls.load(Ordering::Relaxed);
+    std::thread::sleep(Duration::from_millis(80));
+    let after_wait = read_calls.load(Ordering::Relaxed);
+    if after_wait > after_drain.saturating_add(2) {
+        return Err(format!(
+            "detached reader kept reading after drain gave up: {after_drain} -> {after_wait}"
+        ));
+    }
+    Ok(())
+}
+
+/// #22079: same bounded post-exit drain for stderr when the child exited cleanly.
+#[cfg(unix)]
+#[test]
+fn clean_exit_with_stderr_holding_descendant_respects_remaining_deadline() -> Result<(), String> {
+    if reexec_harness() {
+        return Ok(());
+    }
+    let started = Instant::now();
+    let result = collect_output_with_deadline(
+        unix_sh_command(["-c", "sleep 60 1>&2 & exit 0"]),
+        Some(Duration::from_millis(200)),
+        "stderr-pipe-holding-after-exit",
+    );
+    if started.elapsed() > Duration::from_secs(2) {
+        return Err(format!(
+            "collector blocked for {:?} waiting on a stderr-holding descendant",
+            started.elapsed()
+        ));
+    }
+    let err = match result {
+        Err(err) => err,
+        Ok(_) => {
+            return Err(
+                "a stderr pipe that never drains must fail after the remaining deadline"
+                    .to_string(),
+            );
+        }
+    };
+    if !err.is_git_invocation_timeout() {
+        return Err(format!(
+            "expected the named git invocation timeout, got: {err}"
+        ));
+    }
+    Ok(())
+}
+
+/// #22079: a fast clean exit with no pipe-holding descendant is unchanged.
+#[cfg(unix)]
+#[test]
+fn clean_fast_exit_with_deadline_still_collects_output() -> Result<(), String> {
+    if reexec_harness() {
+        return Ok(());
+    }
+    let started = Instant::now();
+    let output = collect_output_with_optional_deadline_and_limit(
+        unix_sh_command(["-c", "printf ok"]),
+        Some(Duration::from_millis(300)),
+        64 * 1024,
+        "fast-clean-exit",
+    )?;
+    if started.elapsed() > Duration::from_secs(1) {
+        return Err(format!(
+            "fast clean exit should return promptly, took {:?}",
+            started.elapsed()
+        ));
+    }
+    if !output.status.success() {
+        return Err(format!("expected success status, got {}", output.status));
+    }
+    if output.stdout != b"ok" {
+        return Err(format!("unexpected stdout: {:?}", output.stdout));
+    }
     Ok(())
 }
 
@@ -2470,6 +2697,279 @@ fn outside_changes_fixture(root_has_changes: bool) -> OutsideRootChanges {
         root_has_changes: false,
     }
     .with_root_changes(root_has_changes)
+}
+
+#[cfg(unix)]
+const WRAPPER_GIT_HANG_ARG: &str = "__ripr_wrapper_git_hang__";
+
+#[cfg(unix)]
+fn wrapper_git_scratch(label: &str) -> Result<PathBuf, String> {
+    let dir = std::env::temp_dir().join(format!(
+        "ripr-wrapper-git-{label}-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|elapsed| elapsed.as_nanos())
+            .unwrap_or(0)
+    ));
+    std::fs::create_dir_all(&dir).map_err(|error| format!("create {}: {error}", dir.display()))?;
+    Ok(dir)
+}
+
+#[cfg(unix)]
+fn install_executable(path: &Path, body: &str) -> Result<(), String> {
+    std::fs::write(path, body).map_err(|error| format!("write {}: {error}", path.display()))?;
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))
+        .map_err(|error| format!("chmod {}: {error}", path.display()))?;
+    Ok(())
+}
+
+#[cfg(unix)]
+/// Writes a PATH-front `git` wrapper that forwards to the real `git` on `PATH`,
+/// except when it sees [`WRAPPER_GIT_HANG_ARG`], where it starts a long
+/// `sleep` child and records that child's PID in `WRAPPER_MARKER` before
+/// waiting.
+#[cfg(unix)]
+fn system_git_executable() -> Result<PathBuf, String> {
+    let path = std::env::var_os("PATH").ok_or("PATH is unset")?;
+    for dir in std::env::split_paths(&path) {
+        let candidate = dir.join("git");
+        if std::fs::metadata(&candidate)
+            .map(|meta| meta.is_file())
+            .unwrap_or(false)
+        {
+            return Ok(candidate);
+        }
+    }
+    Err("no git executable found on PATH".to_string())
+}
+
+#[cfg(unix)]
+fn install_wrapper_git(shim_dir: &Path) -> Result<(), String> {
+    let real_git = system_git_executable()?;
+    let git = shim_dir.join("git");
+    let script = format!(
+        "#!/bin/sh\n\
+         marker=\"$WRAPPER_MARKER\"\n\
+         for arg in \"$@\"; do\n\
+           if [ \"$arg\" = {hang} ]; then\n\
+             sleep 120 &\n\
+             echo $! > \"$marker\"\n\
+             wait\n\
+             exit 0\n\
+           fi\n\
+         done\n\
+         exec {real_git:?} \"$@\"\n",
+        hang = WRAPPER_GIT_HANG_ARG,
+        real_git = real_git.display()
+    );
+    install_executable(&git, &script)
+}
+
+#[cfg(unix)]
+fn path_with_shim_first(shim_dir: &Path) -> Result<std::ffi::OsString, String> {
+    let mut parts = vec![shim_dir.to_path_buf()];
+    if let Some(path) = std::env::var_os("PATH") {
+        parts.extend(std::env::split_paths(&path));
+    }
+    std::env::join_paths(parts).map_err(|error| error.to_string())
+}
+
+#[cfg(unix)]
+fn wrapper_git_command(
+    root: &Path,
+    shim_dir: &Path,
+    marker: &Path,
+    args: &[&str],
+) -> Result<Command, String> {
+    let mut command = git_command(root, args);
+    command.env("PATH", path_with_shim_first(shim_dir)?);
+    command.env("WRAPPER_MARKER", marker);
+    Ok(command)
+}
+
+#[cfg(unix)]
+fn descendant_pid_from_marker(marker: &Path) -> Result<u32, String> {
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    loop {
+        match std::fs::read_to_string(marker) {
+            Ok(text) if !text.trim().is_empty() => {
+                return text
+                    .trim()
+                    .parse::<u32>()
+                    .map_err(|error| format!("invalid descendant pid `{text}`: {error}"));
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(format!("read {}: {error}", marker.display())),
+        }
+        if std::time::Instant::now() >= deadline {
+            return Err("wrapper never recorded a descendant pid".to_string());
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[cfg(unix)]
+fn descendant_still_running(pid: u32) -> Result<bool, String> {
+    match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+        Ok(stat) => {
+            let state = stat
+                .rsplit_once(')')
+                .and_then(|(_, tail)| tail.split_whitespace().next())
+                .ok_or_else(|| format!("malformed /proc/{pid}/stat"))?;
+            Ok(state != "Z" && state != "X")
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(format!("observe descendant {pid}: {error}")),
+    }
+}
+
+#[cfg(unix)]
+fn descendant_ended_within(pid: u32, budget: Duration) -> Result<bool, String> {
+    let deadline = std::time::Instant::now() + budget;
+    while descendant_still_running(pid)? {
+        if std::time::Instant::now() >= deadline {
+            return Ok(false);
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    Ok(true)
+}
+
+#[cfg(unix)]
+fn kill_descendant_if_needed(pid: u32) {
+    if descendant_still_running(pid) == Ok(true)
+        && let Some(pid) = i32::try_from(pid)
+            .ok()
+            .and_then(rustix::process::Pid::from_raw)
+    {
+        let _ = rustix::process::kill_process(pid, rustix::process::Signal::KILL);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn timed_out_wrapper_git_terminates_its_sleeping_descendant() -> Result<(), String> {
+    let shim_dir = wrapper_git_scratch("timeout-descendant")?;
+    let marker = shim_dir.join("descendant.pid");
+    let root = shim_dir.join("repo");
+    std::fs::create_dir_all(&root).map_err(|error| error.to_string())?;
+    install_wrapper_git(&shim_dir)?;
+    let command = wrapper_git_command(&root, &shim_dir, &marker, &[WRAPPER_GIT_HANG_ARG])?;
+    let descendant = std::thread::scope(|scope| {
+        let spawn = scope.spawn(|| {
+            collect_output_with_deadline_and_limit(
+                command,
+                Duration::from_millis(50),
+                8192,
+                "wrapper git hang probe",
+            )
+        });
+        let descendant = descendant_pid_from_marker(&marker)?;
+        let result = match spawn.join() {
+            Ok(result) => result,
+            Err(_panic) => return Err("collector thread panicked".to_string()),
+        };
+        Ok::<_, String>((descendant, result))
+    })?;
+    let (descendant, result) = descendant;
+    let error = result.err().ok_or("expected a git timeout error")?;
+    let message = error.to_string();
+    if !error.is_git_invocation_timeout()
+        || !message.contains("(process terminated)")
+        || !message.contains("exceeded the 50ms deadline")
+    {
+        kill_descendant_if_needed(descendant);
+        return Err(format!("unexpected timeout outcome: {message}"));
+    }
+    let ended = descendant_ended_within(descendant, Duration::from_secs(2))?;
+    kill_descendant_if_needed(descendant);
+    if !ended {
+        return Err(format!(
+            "descendant {descendant} kept running after the git timeout"
+        ));
+    }
+    let _ = std::fs::remove_dir_all(&shim_dir);
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn fast_wrapper_git_exits_without_timeout_termination() -> Result<(), String> {
+    let shim_dir = wrapper_git_scratch("fast-forward")?;
+    let marker = shim_dir.join("descendant.pid");
+    let root = shim_dir.join("repo");
+    std::fs::create_dir_all(&root).map_err(|error| error.to_string())?;
+    install_wrapper_git(&shim_dir)?;
+    let command = wrapper_git_command(&root, &shim_dir, &marker, &["--version"])?;
+    let output = collect_output_with_deadline_and_limit(
+        command,
+        Duration::from_secs(5),
+        8192,
+        "wrapper git --version",
+    )
+    .map_err(|error| error.to_string())?;
+    if !output.status.success() {
+        return Err(format!("wrapper git --version failed: {output:?}"));
+    }
+    if marker.is_file() {
+        return Err("a fast git call must not start the hang probe".to_string());
+    }
+    let _ = std::fs::remove_dir_all(&shim_dir);
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn mcp_scope_wrapper_git_timeout_still_terminates_descendants() -> Result<(), String> {
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicBool;
+
+    let shim_dir = wrapper_git_scratch("mcp-scope")?;
+    let marker = shim_dir.join("descendant.pid");
+    let root = shim_dir.join("repo");
+    std::fs::create_dir_all(&root).map_err(|error| error.to_string())?;
+    install_wrapper_git(&shim_dir)?;
+    let command = wrapper_git_command(&root, &shim_dir, &marker, &[WRAPPER_GIT_HANG_ARG])?;
+    let interrupted = Arc::new(AtomicBool::new(false));
+    let token = AnalysisCancellationToken::with_server_interrupt(interrupted);
+    let descendant = std::thread::scope(|scope| {
+        let spawn = scope.spawn(|| {
+            with_token(&token, || {
+                collect_output_with_deadline_and_limit(
+                    command,
+                    Duration::from_millis(50),
+                    8192,
+                    "mcp scoped wrapper git hang probe",
+                )
+            })
+        });
+        let descendant = descendant_pid_from_marker(&marker)?;
+        let result = match spawn.join() {
+            Ok(result) => result,
+            Err(_panic) => return Err("collector thread panicked".to_string()),
+        };
+        Ok::<_, String>((descendant, result))
+    })?;
+    let (descendant, result) = descendant;
+    let error = result
+        .err()
+        .ok_or("expected a git timeout error under MCP scope")?;
+    if !error.is_git_invocation_timeout() {
+        kill_descendant_if_needed(descendant);
+        return Err(format!("expected a typed git timeout, got: {error}"));
+    }
+    let ended = descendant_ended_within(descendant, Duration::from_secs(2))?;
+    kill_descendant_if_needed(descendant);
+    if !ended {
+        return Err(format!(
+            "descendant {descendant} was still running after the timeout under MCP process groups"
+        ));
+    }
+    let _ = std::fs::remove_dir_all(&shim_dir);
+    Ok(())
 }
 
 #[test]

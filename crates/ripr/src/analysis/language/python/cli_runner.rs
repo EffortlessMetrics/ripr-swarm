@@ -109,10 +109,13 @@ fn first_item_is(items: &str, name: &str) -> bool {
 /// calls `.invoke(` on a recognised fresh `CliRunner`. The command it passes is
 /// not followed, so the owner stays `no_static_path`; the test is only named so
 /// the repair text does not ask for a test the project may already have.
+/// A command-line test of another project in the repository imports the package
+/// too, but says nothing about the rest of it (#23116).
 /// The earliest such test by file and line, for a stable pointer.
 pub(super) fn runner_invoking_test<'a>(
     owner: &PythonOwner,
     tests: &'a [PythonTest],
+    in_scope: impl Fn(&PythonTest) -> bool,
 ) -> Option<&'a PythonTest> {
     tests
         .iter()
@@ -124,6 +127,7 @@ pub(super) fn runner_invoking_test<'a>(
                 .iter()
                 .any(|receiver| invokes_receiver(&test.body_text, receiver))
         })
+        .filter(|test| in_scope(test))
         .min_by(|a, b| (&a.file, a.line).cmp(&(&b.file, b.line)))
 }
 
@@ -315,7 +319,7 @@ fn invoke_at_boundary(body: &str, index: usize) -> bool {
         && body[..index]
             .chars()
             .next_back()
-            .is_none_or(|ch| !(ch.is_alphanumeric() || ch == '_' || ch == '.'))
+            .is_none_or(|ch| !(crate::analysis::is_name_letter(ch) || ch == '_' || ch == '.'))
 }
 
 fn invokes_receiver(body: &str, receiver: &str) -> bool {
@@ -329,5 +333,5 @@ fn is_identifier(text: &str) -> bool {
     chars
         .next()
         .is_some_and(|first| first == '_' || first.is_alphabetic())
-        && chars.all(|ch| ch == '_' || ch.is_alphanumeric())
+        && chars.all(|ch| ch == '_' || crate::analysis::is_name_letter(ch))
 }

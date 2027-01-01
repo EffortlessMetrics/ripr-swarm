@@ -27,9 +27,12 @@ fn wrapper_error_binding_gloss_has_no_whitespace_runs() {
     let gloss = StaticLimitKind::WrapperErrorBindingUnresolved.describe();
     assert!(!gloss.contains("  "), "{gloss}");
     assert!(
-        gloss.contains("boxed wrapper (`map_err(Into::into)`), so"),
+        gloss.contains("`map_err(Into::into)` or a `map_err` closure), so"),
         "{gloss}"
     );
+    // #20280: the converter may build a named variant directly, so the
+    // gloss names no boxing.
+    assert!(!gloss.contains("boxed"), "{gloss}");
 }
 
 #[test]
@@ -243,8 +246,8 @@ fn rust_markers_at_sees_cargo_toml_and_rs_and_ignores_nested_only_rust() -> Resu
     Ok(())
 }
 
-/// A crate one or two directories down keeps `rust` in an enablement
-/// tip; a deeper, hidden, vendored or build-output manifest does not.
+/// A crate below the root keeps `rust` in an enablement tip; a sample,
+/// hidden, vendored or build-output manifest does not.
 #[test]
 fn enablement_tip_keeps_rust_for_a_nested_crate() -> Result<(), String> {
     let root = std::env::temp_dir().join(format!(
@@ -264,7 +267,10 @@ fn enablement_tip_keeps_rust_for_a_nested_crate() -> Result<(), String> {
     std::fs::create_dir_all(&root).map_err(|err| format!("mkdir root: {err}"))?;
     assert!(!enablement_tip_keeps_rust(&root), "empty root");
     for skipped in [
-        "a/b/c",
+        "py/tests/data/crate",
+        "a/b/fixtures/crate",
+        "tests/data/deep/crate",
+        "1/2/3/4/5/6/7/8/9",
         ".hidden",
         "target/package",
         "node_modules/dep",
@@ -275,11 +281,16 @@ fn enablement_tip_keeps_rust_for_a_nested_crate() -> Result<(), String> {
     }
     assert!(
         !enablement_tip_keeps_rust(&root),
-        "too deep, hidden, vendored and build-output manifests"
+        "too deep, sample, hidden, vendored and build-output manifests"
     );
     manifest("services/api")?;
     assert!(enablement_tip_keeps_rust(&root), "a grandchild crate");
     std::fs::remove_dir_all(root.join("services")).map_err(|err| err.to_string())?;
+    assert!(!enablement_tip_keeps_rust(&root), "control: removed again");
+    // #21979: a Tauri crate sits three directories down.
+    manifest("apps/desktop/src-tauri")?;
+    assert!(enablement_tip_keeps_rust(&root), "a deeper crate");
+    std::fs::remove_dir_all(root.join("apps/desktop")).map_err(|err| err.to_string())?;
     assert!(!enablement_tip_keeps_rust(&root), "control: removed again");
     manifest("backend")?;
     assert!(enablement_tip_keeps_rust(&root), "a child crate");
@@ -390,6 +401,10 @@ fn static_limit_kind_wire_strings_are_stable() {
         "rust_log_capture_unresolved"
     );
     assert_eq!(
+        StaticLimitKind::RustReceiverStateUnresolved.as_str(),
+        "rust_receiver_state_unresolved"
+    );
+    assert_eq!(
         StaticLimitKind::RustPanicOutcomeUnresolved.as_str(),
         "rust_panic_outcome_unresolved"
     );
@@ -461,55 +476,12 @@ fn static_limit_kind_wire_strings_are_stable() {
 
 #[test]
 fn static_limit_kind_describe_is_present_and_distinct() {
-    let kinds = [
-        StaticLimitKind::DynamicDispatch,
-        StaticLimitKind::Metaprogramming,
-        StaticLimitKind::MissingImportGraph,
-        StaticLimitKind::DecoratorIndirection,
-        StaticLimitKind::MockedModule,
-        StaticLimitKind::OpaqueCustomAssertionHelper,
-        StaticLimitKind::PropertyBasedTest,
-        StaticLimitKind::UnresolvedPytestFixture,
-        StaticLimitKind::UnsupportedSyntax,
-        StaticLimitKind::CrossLanguageOracleVisibilityUnresolved,
-        StaticLimitKind::RustTransitiveReachUnresolved,
-        StaticLimitKind::RustIntegrationPublicApiPathUnresolved,
-        StaticLimitKind::RustTraitDispatchUnresolved,
-        StaticLimitKind::RustMacroReachUnresolved,
-        StaticLimitKind::RustMacroWrappedTestCallUnresolved,
-        StaticLimitKind::RustMacroWrappedAssertionUnresolved,
-        StaticLimitKind::RustValuePropagationUnresolved,
-        StaticLimitKind::RustFieldMatchSelectorUnresolved,
-        StaticLimitKind::RustSubprocessBinaryReachUnresolved,
-        StaticLimitKind::WrapperErrorBindingUnresolved,
-        StaticLimitKind::PythonTransitiveReachUnresolved,
-        StaticLimitKind::RustAssertionContextUnresolved,
-        StaticLimitKind::RustLogCaptureUnresolved,
-        StaticLimitKind::RustPanicOutcomeUnresolved,
-        StaticLimitKind::RustDebugAssertionProfileUnresolved,
-        StaticLimitKind::RustCallFactBudget,
-        StaticLimitKind::RustFrameworkOracleUnresolved,
-        StaticLimitKind::RustPinnedShapeUnresolved,
-        StaticLimitKind::RustImplicitCallUnresolved,
-        StaticLimitKind::RustIndirectOwnerCallUnresolved,
-        StaticLimitKind::RustCallerLoopSelectorUnresolved,
-        StaticLimitKind::ProofHarnessNotEvaluated,
-        StaticLimitKind::RustInherentReceiverUnestablished,
-        StaticLimitKind::TypescriptWorkspaceDiscoveryTruncated,
-        StaticLimitKind::TypescriptWorkspaceReadLimited,
-        StaticLimitKind::RustFutureNeverPolled,
-        StaticLimitKind::ActivationBoundaryInputUnresolved,
-        StaticLimitKind::RustGatedDoctestUnread,
-        StaticLimitKind::RustUnownedLiteralReaderUnresolved,
-        StaticLimitKind::TestActivationUnresolved,
-        StaticLimitKind::RustComputedArmInput,
-    ];
     // Every variant has a non-empty, distinct explanation. Conservative
     // static-language vocabulary is enforced repo-wide by
     // `cargo xtask check-static-language` (which scans this prose too), so it
     // is not re-checked here with literal forbidden terms.
     let mut seen = std::collections::HashSet::new();
-    for kind in kinds {
+    for kind in StaticLimitKind::ALL {
         let described = kind.describe();
         assert!(described.len() > 20, "describe too short for {kind:?}");
         assert!(

@@ -1,8 +1,9 @@
 //! Function identity and per-owner gates on the two sides of a diff.
 
 use super::{
-    ModuleDeclarations, OwnerChanges, OwnerSource, cfg_gated_node, is_cfg_attr, is_list,
-    lookup::Functions, own_inner_attribute_holders, owner_chain, owner_names, unraw,
+    ModuleDeclarations, OwnerChanges, OwnerSource, cfg_attr_only_lints_or_docs, cfg_gated_node,
+    has_word, is_cfg_attr, is_list, lookup::Functions, own_inner_attribute_holders, owner_chain,
+    owner_names, unraw,
 };
 use crate::analysis::syntax::ra::LineIndex;
 use ra_ap_syntax::{
@@ -80,7 +81,7 @@ pub(crate) fn verified_base_owner(
     let new_fn = functions.enclosing(name, start_line, end_line)?;
     let chain = owner_chain(owner_file, &new_fn);
     let names = owner_names(&new_fn, name);
-    if modules.chain_changed(owner_file, &chain, &names) {
+    if modules.chain_changed(owner_file, &chain, &names, false) {
         return None;
     }
     let new_path = qualified_path(new_source, &new_fn)?;
@@ -160,6 +161,54 @@ pub(crate) fn owner_may_be_swapped(
     end_line: usize,
     may_be_enabled: impl FnOnce() -> Option<BTreeSet<String>>,
 ) -> bool {
+    let lines = (start_line, end_line);
+    swaps(
+        current,
+        owner_file,
+        modules,
+        name,
+        lines,
+        false,
+        may_be_enabled,
+    )
+}
+
+/// [`owner_may_be_swapped`] for an owner the diff adds (#22220). A plain
+/// `mod item;` the diff also adds declares a file that no declaration of
+/// that name reached before, so it swaps nothing for such an owner. Every
+/// other touched declaration still counts.
+pub(crate) fn added_owner_may_be_swapped(
+    current: &OwnerSource<'_>,
+    owner_file: &Path,
+    modules: &ModuleDeclarations,
+    name: &str,
+    start_line: usize,
+    end_line: usize,
+    may_be_enabled: impl FnOnce() -> Option<BTreeSet<String>>,
+) -> bool {
+    let lines = (start_line, end_line);
+    swaps(
+        current,
+        owner_file,
+        modules,
+        name,
+        lines,
+        true,
+        may_be_enabled,
+    )
+}
+
+/// The decision of [`owner_may_be_swapped`], or with `owner_added` of
+/// [`added_owner_may_be_swapped`].
+fn swaps(
+    current: &OwnerSource<'_>,
+    owner_file: &Path,
+    modules: &ModuleDeclarations,
+    name: &str,
+    (start_line, end_line): (usize, usize),
+    owner_added: bool,
+    may_be_enabled: impl FnOnce() -> Option<BTreeSet<String>>,
+) -> bool {
     let name = unraw(name);
     let new_source = current.text;
     let Some(functions) = current.functions() else {
@@ -173,7 +222,7 @@ pub(crate) fn owner_may_be_swapped(
     // (`ModuleDeclarations::declares`) is not applied here (#15037).
     let chain = owner_chain(owner_file, &function);
     let names = owner_names(&function, name);
-    if modules.chain_changed(owner_file, &chain, &names)
+    if modules.chain_changed(owner_file, &chain, &names, owner_added)
         || modules.chain_gated(owner_file, &chain, &names)
     {
         return true;
@@ -242,7 +291,9 @@ fn without_qualifiers(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(at) = rest.find("::") {
-        out.push_str(rest[..at].trim_end_matches(|c: char| c.is_alphanumeric() || c == '_'));
+        out.push_str(
+            rest[..at].trim_end_matches(|c: char| crate::analysis::is_name_letter(c) || c == '_'),
+        );
         rest = &rest[at + 2..];
     }
     out.push_str(rest);
@@ -278,23 +329,87 @@ pub(crate) fn function_gates_provably(
         .is_some_and(|function| gates_settle(function.syntax(), enabled, on))
 }
 
+/// #20462: whether every `cfg` on the innermost function `name` spanning
+/// `line` of `source` and on its enclosing items holds in the plain
+/// `cargo test` build: under the package's default features (`defaults`), or
+/// because only `possible` features may be on, as in
+/// [`function_gates_provably`]. A gate that names `test` is read by the
+/// second rule only: the library an integration test links is built without
+/// it. A `cfg_attr`, an unparsable source or no such function answers false.
+pub(crate) fn function_gates_hold_by_default(
+    source: &str,
+    name: &str,
+    line: usize,
+    possible: Option<&BTreeSet<String>>,
+    defaults: Option<&BTreeSet<String>>,
+) -> bool {
+    use crate::analysis::facts;
+    let name = unraw(name);
+    let Some(parse) = crate::analysis::syntax::parse_clean_source_file(source) else {
+        return false;
+    };
+    let root = parse.tree().syntax().clone();
+    let Some(function) = named_functions(&root, name).rfind(|function| {
+        node_lines(source, function.syntax())
+            .is_some_and(|(first, last)| first <= line && line <= last)
+    }) else {
+        return false;
+    };
+    let settling: Vec<String> = gate_attributes(function.syntax()).collect();
+    // Owner-pin nesting treats any `cfg_attr` as gated, but [`gate_attributes`]
+    // drops hint-only `cfg_attr` payloads. Those predicates still settle when
+    // provably on (`test`) or off (`feature = "inherent"`) in the default build.
+    let attributes = if settling.is_empty() {
+        hint_only_cfg_attr_attributes(function.syntax()).collect()
+    } else {
+        settling
+    };
+    if attributes.is_empty() {
+        return false;
+    }
+    attributes.into_iter().all(|attribute| {
+        possible.is_some_and(|possible| {
+            facts::cfg_predicates::attribute_availability_with_features_off(&attribute, possible)
+                == Some(true)
+        }) || facts::cfg_attr_hint_only_holds_by_default(&attribute, defaults)
+            || !has_word(&attribute, "test")
+                && facts::test_gate_is_default_enabled(&attribute, defaults)
+    })
+}
+
+/// The text of every `cfg`/`cfg_attr` on `node`, its enclosing items and its
+/// own inner attributes.
+fn gate_attributes(node: &SyntaxNode) -> impl Iterator<Item = String> + '_ {
+    node.ancestors()
+        .chain(own_inner_attribute_holders(node))
+        .filter_map(ast::AnyHasAttrs::cast)
+        .flat_map(|owner| ast::HasAttrs::attrs(&owner).collect::<Vec<_>>())
+        .filter(is_cfg_attr)
+        .map(|attr| attr.syntax().text().to_string())
+}
+
+fn hint_only_cfg_attr_attributes(node: &SyntaxNode) -> impl Iterator<Item = String> + '_ {
+    node.ancestors()
+        .chain(own_inner_attribute_holders(node))
+        .filter_map(ast::AnyHasAttrs::cast)
+        .flat_map(|owner| ast::HasAttrs::attrs(&owner).collect::<Vec<_>>())
+        .filter(|attr| {
+            matches!(attr.meta(), Some(ast::Meta::CfgAttrMeta(_)))
+                && cfg_attr_only_lints_or_docs(attr)
+        })
+        .map(|attr| attr.syntax().text().to_string())
+}
+
 /// #17464: with `want` true, whether every `cfg`/`cfg_attr` [`cfg_gated_node`]
 /// reads for `node` is provably on when only `enabled` features may be on
 /// (vacuously true without one); with `want` false, whether one of them is
 /// provably off.
 fn gates_settle(node: &SyntaxNode, enabled: &BTreeSet<String>, want: bool) -> bool {
-    let mut values = node
-        .ancestors()
-        .chain(own_inner_attribute_holders(node))
-        .filter_map(ast::AnyHasAttrs::cast)
-        .flat_map(|owner| ast::HasAttrs::attrs(&owner).collect::<Vec<_>>())
-        .filter(is_cfg_attr)
-        .map(|attr| {
-            crate::analysis::facts::cfg_predicates::attribute_availability_with_features_off(
-                &attr.syntax().text().to_string(),
-                enabled,
-            )
-        });
+    let mut values = gate_attributes(node).map(|attribute| {
+        crate::analysis::facts::cfg_predicates::attribute_availability_with_features_off(
+            &attribute, enabled,
+        )
+    });
     if want {
         values.all(|value| value == Some(true))
     } else {
@@ -302,7 +417,7 @@ fn gates_settle(node: &SyntaxNode, enabled: &BTreeSet<String>, want: bool) -> bo
     }
 }
 
-fn named_functions<'a>(
+pub(super) fn named_functions<'a>(
     root: &'a SyntaxNode,
     name: &'a str,
 ) -> impl DoubleEndedIterator<Item = ast::Fn> + 'a {

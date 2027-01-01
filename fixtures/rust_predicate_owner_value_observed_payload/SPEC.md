@@ -19,13 +19,14 @@ value carries the call's result.
 
 ## Then
 
-The predicate finding reads `exposed` with a strong exact-value oracle. This is
-the control for the masked fixtures: the #14206 gate withholds only when the
+Both findings on the line read `exposed` with a strong exact-value oracle: the
+wrapped call is compared whole, so the returned value is seen too (#22217). This
+is the control for the masked fixtures: the #14206 gate withholds only when the
 owner call's value does not reach the compared operand.
 
 ```expected-classes
 probe:src_lib.rs:predicate:63b83c61 -> exposed
-probe:src_lib.rs:return_value:23a22a72 -> weakly_exposed
+probe:src_lib.rs:return_value:23a22a72 -> exposed
 ```
 
 ## Must Not

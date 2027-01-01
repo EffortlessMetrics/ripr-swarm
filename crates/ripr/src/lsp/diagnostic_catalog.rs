@@ -457,7 +457,7 @@ const DELIVERY_QUARANTINE: CatalogMeta = CatalogMeta {
     unavailable_reason: None,
     default_visibility: CatalogProfileVisibility::Always,
     severity_source: CatalogSeveritySource::DeliveryLimitation,
-    default_severity: CatalogDefaultSeverity::Information,
+    default_severity: CatalogDefaultSeverity::Hint,
     preconditions: PRECOND_NONE,
     non_claims: NON_CLAIMS_DELIVERY,
 };
@@ -476,6 +476,17 @@ const DELIVERY_UNSUPPORTED: CatalogMeta = CatalogMeta {
 const DELIVERY_EMPTY_SCOPE: CatalogMeta = CatalogMeta {
     actionability: FixInstructionState::InspectOnly,
     recovery_kinds: RECOVERY_EMPTY_SCOPE,
+    unavailable_reason: None,
+    default_visibility: CatalogProfileVisibility::Always,
+    severity_source: CatalogSeveritySource::DeliveryLimitation,
+    default_severity: CatalogDefaultSeverity::Hint,
+    preconditions: PRECOND_COMPLETED,
+    non_claims: NON_CLAIMS_DELIVERY,
+};
+
+const DELIVERY_UNTRACKED_FILE: CatalogMeta = CatalogMeta {
+    actionability: FixInstructionState::InspectOnly,
+    recovery_kinds: RECOVERY_QUARANTINE,
     unavailable_reason: None,
     default_visibility: CatalogProfileVisibility::Always,
     severity_source: CatalogSeveritySource::DeliveryLimitation,
@@ -569,6 +580,7 @@ const CATALOG: &[CatalogEntry] = &[
         DELIVERY_UNSUPPORTED,
     ),
     entry("ripr-diagnostic-empty-scope", DELIVERY_EMPTY_SCOPE),
+    entry("ripr-diagnostic-untracked-file", DELIVERY_UNTRACKED_FILE),
     entry("ripr-diagnostic-preview-withheld", DELIVERY_WITHHELD),
 ];
 
@@ -596,13 +608,18 @@ pub(crate) const DIAGNOSTIC_ANALYSIS_FAILED_CODE: &str = "ripr-diagnostic-analys
 pub(crate) const DIAGNOSTIC_LANGUAGE_NOT_ANALYZED_CODE: &str =
     "ripr-diagnostic-language-not-analyzed";
 
-/// The Information marker served on every in-root document of a snapshot
+/// The Hint marker served on every in-root document of a snapshot
 /// whose analysis scope was empty (#13441) and that holds no row: Rust was
 /// analyzed, but the diff against the base held no behavior change to read, so
 /// an empty list is not an all-clear. It had shared the not-analyzed code,
 /// which named the wrong cause (#17338). Its recovery is a different base or a
 /// saved change, then a refresh.
 pub(crate) const DIAGNOSTIC_EMPTY_SCOPE_CODE: &str = "ripr-diagnostic-empty-scope";
+
+/// The Information marker on an open document Git does not track (#20388):
+/// the working-tree diff covers tracked files only, so its own lines were not
+/// analyzed. Its recovery is intent-to-add, then a refresh.
+pub(crate) const DIAGNOSTIC_UNTRACKED_FILE_CODE: &str = "ripr-diagnostic-untracked-file";
 
 /// The Hint marker on a changed file whose preview-language findings the
 /// actionable profile withheld (#11296): an empty list for that file would

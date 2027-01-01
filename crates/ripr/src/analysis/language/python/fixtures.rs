@@ -16,10 +16,10 @@ use super::owners_tests::{decorator_names, test_imports};
 use super::related_tests::{import_source_module_matches_owner, test_body_binds_local};
 use super::source_utils::{SourceText, text_for_range};
 use super::{PythonFixtureDef, PythonFramework, PythonImport, PythonOwner, PythonTest};
+use crate::analysis::language::python::rustpython_substrate::{Mode, parse};
 use crate::domain::OwnerKind;
 use rustpython_parser::ast::{Constant, Expr, Mod, Ranged, Stmt, UnaryOp};
 use rustpython_parser::text_size::TextRange;
-use rustpython_parser::{Mode, parse};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
@@ -750,7 +750,7 @@ struct ClientPatchSubject {
 
 /// HTTP calls a fixture may make through the client without changing which
 /// application serves the test's request.
-const CLIENT_REQUEST_METHODS: &[&str] = &[
+pub(super) const CLIENT_REQUEST_METHODS: &[&str] = &[
     "get", "post", "put", "patch", "delete", "head", "options", "request",
 ];
 
@@ -831,7 +831,7 @@ fn fixture_statements_text(body_text: &str) -> Option<&str> {
 /// request method call (`client.get(`) or as a whole `return`/`yield` value,
 /// which hands the test the client it already gets.
 fn client_uses_other_than_requests(body: &str, client: &str) -> bool {
-    let is_word = |ch: char| ch.is_alphanumeric() || ch == '_';
+    let is_word = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
     body.match_indices(client).any(|(start, _)| {
         let end = start + client.len();
         let whole_word = !body[..start].chars().next_back().is_some_and(is_word)
@@ -951,13 +951,6 @@ pub(super) fn mark_isolated_fixture_defs<'src>(
                             .chain(conftest_chain(&test_file))
                             .all(|file| {
                                 !is_unreadable_conftest(&file)
-                                    && *monkeypatch_files.entry(file.clone()).or_insert_with(|| {
-                                        read_source(&file).is_none_or(|source| {
-                                            super::environment_default::plain_fixture_scope(
-                                                &file, source,
-                                            )
-                                        })
-                                    })
                                     && side_by_file.get(&file).is_none_or(|side| {
                                         !side.opaque
                                             && !side.bound.iter().any(|name| name == "monkeypatch")
@@ -970,6 +963,14 @@ pub(super) fn mark_isolated_fixture_defs<'src>(
                                                     &module_files,
                                                 )
                                             })
+                                    })
+                                    // Last: this one parses the file.
+                                    && *monkeypatch_files.entry(file.clone()).or_insert_with(|| {
+                                        read_source(&file).is_none_or(|source| {
+                                            super::environment_default::plain_fixture_scope(
+                                                &file, source,
+                                            )
+                                        })
                                     })
                             })
                 });
@@ -1003,6 +1004,36 @@ pub(super) fn mark_isolated_fixture_defs<'src>(
                 )
             })
             .collect();
+        // A module-level client is patched the same ways (#20397).
+        if !test.constant_rebinding.module_route_clients.is_empty() {
+            let unreadable = conftest_chain(&test_file).any(|file| is_unreadable_conftest(&file));
+            let kept: Vec<_> = test
+                .constant_rebinding
+                .module_route_clients
+                .iter()
+                .filter(|client| {
+                    let subject = ClientPatchSubject {
+                        client: client.name.clone(),
+                        app_names: vec![client.application.spelled_name().to_string()],
+                        definitions: Vec::new(),
+                    };
+                    !unreadable
+                        && !test
+                            .fixture_defs
+                            .iter()
+                            .any(|other| subject.may_be_patched_by(other))
+                        && !autouse_may_patch_client(
+                            &test_file,
+                            &subject,
+                            defs_by_file,
+                            side_by_file,
+                            &module_files,
+                        )
+                })
+                .cloned()
+                .collect();
+            test.constant_rebinding.module_route_clients = std::sync::Arc::new(kept);
+        }
         for (def, patch) in test.fixture_defs.iter_mut().zip(client_patch) {
             if let Some(patch) = patch {
                 def.client_patch_possible = patch;
@@ -1636,7 +1667,8 @@ pub(super) fn conftest_chain(test_file: &Path) -> impl Iterator<Item = PathBuf> 
 /// it: an autouse fixture, a `pytest_runtest_*` hook, `pytest_plugins`, or a
 /// conftest RIPR could not read (#6657). A recognized assertion stays
 /// recognized; only a clean no-assertion state is downgraded, so a conftest
-/// can never grant `NoAssertionLike`.
+/// can never grant `NoAssertionLike`. The same conftest also ends the reading
+/// that a test's calls run a module-level stand-in.
 ///
 /// `implicit_conftests` are the workspace-relative conftest paths known to
 /// install implicit setup. `is_unreadable_conftest` answers for a chain
@@ -1648,13 +1680,20 @@ pub(super) fn taint_admission_by_conftest(
     mut is_unreadable_conftest: impl FnMut(&Path) -> bool,
 ) {
     for test in tests {
-        if test.assertion_admission != PythonAssertionAdmission::NoAssertionLike {
+        if test.assertion_admission != PythonAssertionAdmission::NoAssertionLike
+            && test.constant_rebinding.module_stand_ins.is_empty()
+        {
             continue;
         }
         if conftest_chain(&test.file).any(|conftest| {
             implicit_conftests.contains(&conftest) || is_unreadable_conftest(&conftest)
         }) {
-            test.assertion_admission = PythonAssertionAdmission::Unresolved;
+            if test.assertion_admission == PythonAssertionAdmission::NoAssertionLike {
+                test.assertion_admission = PythonAssertionAdmission::Unresolved;
+            }
+            // Such a conftest may put the imported function back
+            // (`request.module.fee = core.fee`, #21626).
+            test.constant_rebinding.module_stand_ins.clear();
         }
     }
 }
@@ -1717,9 +1756,6 @@ pub(super) fn record_bare_sibling_imports(
     let mut resolved: BTreeMap<(PathBuf, String), Option<PathBuf>> = BTreeMap::new();
     let mut dirs_by_file: BTreeMap<PathBuf, Vec<PathBuf>> = BTreeMap::new();
     for test in tests {
-        if test.assertion_admission != PythonAssertionAdmission::NoAssertionLike {
-            continue;
-        }
         let dirs = dirs_by_file
             .entry(test.file.clone())
             .or_insert_with(|| {

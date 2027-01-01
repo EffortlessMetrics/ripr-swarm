@@ -115,9 +115,11 @@ impl ShadowAuthority<'_> {
                     .is_some_and(|shadow_after| {
                         let_end_line(masked_body, shadow_after) <= body_line
                     }),
-                Self::ParserBodyFacts { let_bindings, .. } => let_bindings
-                    .iter()
-                    .any(|binding| binding.name == callee && binding.line <= body_line),
+                Self::ParserBodyFacts { let_bindings, .. } => let_bindings.iter().any(|binding| {
+                    binding.name == callee
+                        && binding.line <= body_line
+                        && binding.scope_end.is_none_or(|end| body_line <= end.line)
+                }),
             }
     }
 
@@ -190,10 +192,18 @@ pub(crate) fn fact_body_shadows_call_site(
     if fact_body_defines_callee_fn(nested_fn_names, callee) {
         return true;
     }
-    let matching: Vec<_> = let_bindings
-        .iter()
-        .filter(|binding| binding.name == callee)
-        .collect();
+    let mut matching = Vec::new();
+    for binding in let_bindings.iter().filter(|binding| binding.name == callee) {
+        match binding.scope_end {
+            Some(end) => {
+                let after = binding.shadow_after_offset as usize;
+                if (after..end.offset as usize).contains(&call_offset) {
+                    return true;
+                }
+            }
+            None => matching.push(binding),
+        }
+    }
     let offset_shadows = matching
         .iter()
         .filter_map(|binding| {
@@ -210,7 +220,9 @@ pub(crate) fn fact_body_shadows_call_site(
         .is_some_and(|line| call_body_line >= line)
 }
 
-/// Parser-fact twin of [`body_shadows_callee_at_line`] (#3727 Slice A).
+/// Parser-fact twin of [`body_shadows_callee_at_line`] (#3727 Slice A). A
+/// scoped pattern binding covers its scope's lines, first line included: the
+/// call may share it (`for f in fs { f(1) }`).
 pub(crate) fn fact_body_shadows_callee_at_line(
     nested_fn_names: &[String],
     let_bindings: &[LetBindingFact],
@@ -220,10 +232,17 @@ pub(crate) fn fact_body_shadows_callee_at_line(
     if fact_body_defines_callee_fn(nested_fn_names, callee) {
         return true;
     }
-    let bindings: Vec<_> = let_bindings
-        .iter()
-        .filter(|binding| binding.name == callee)
-        .collect();
+    let mut bindings = Vec::new();
+    for binding in let_bindings.iter().filter(|binding| binding.name == callee) {
+        match binding.scope_end {
+            Some(end) => {
+                if (binding.line..=end.line).contains(&body_line) {
+                    return true;
+                }
+            }
+            None => bindings.push(binding),
+        }
+    }
     let Some(line) = bindings.iter().map(|binding| binding.line).min() else {
         return false;
     };
@@ -320,7 +339,7 @@ pub(crate) fn direct_call_start_offset_in_body(
                 let direct = match trimmed[..at].chars().next_back() {
                     None => true,
                     Some(before) => {
-                        !before.is_ascii_alphanumeric()
+                        !crate::analysis::is_name_letter(before)
                             && before != '_'
                             && before != '.'
                             && before != ':'
@@ -357,7 +376,7 @@ pub(crate) fn extract_pattern_words(pattern: &str) -> Vec<String> {
     let mut words: Vec<String> = Vec::new();
     let mut current = String::new();
     for character in pattern.chars() {
-        if character.is_ascii_alphanumeric() || character == '_' {
+        if crate::analysis::is_name_letter(character) || character == '_' {
             current.push(character);
         } else if !current.is_empty() {
             // Clone-and-clear, not `mem::take`: `take` leaves a
@@ -437,9 +456,12 @@ pub(crate) fn test_body_let_shadow_line(body: &str, callee: &str) -> Option<usiz
             continue;
         };
         let pattern = region[..pattern_end].trim();
-        if !crate::analysis::syntax::ra::let_pattern_binding_names(pattern)
-            .iter()
-            .any(|name| name == callee)
+        // A bound name is spelled in its pattern, so a pattern without it is
+        // not parsed: this is asked for every call in a body.
+        if !pattern.contains(callee)
+            || !crate::analysis::syntax::ra::let_pattern_binding_names(pattern)
+                .iter()
+                .any(|name| name == callee)
         {
             continue;
         }
@@ -515,7 +537,7 @@ pub(crate) fn test_body_defines_callee_fn(body: &str, callee: &str) -> bool {
                 && after_name
                     .chars()
                     .next()
-                    .is_none_or(|ch| !(ch.is_ascii_alphanumeric() || ch == '_'))
+                    .is_none_or(|ch| !(crate::analysis::is_name_letter(ch) || ch == '_'))
             {
                 return true;
             }
@@ -558,7 +580,8 @@ fn match_arm_pattern_region(pre_arrow: &str) -> &str {
     for index in 0..bytes.len() {
         if depth == 0 && bytes[index] == b'i' && pre_arrow[index..].starts_with("if ") {
             let before_ok = index == 0
-                || !(bytes[index - 1].is_ascii_alphanumeric() || bytes[index - 1] == b'_');
+                || !((bytes[index - 1].is_ascii_alphanumeric() || !bytes[index - 1].is_ascii())
+                    || bytes[index - 1] == b'_');
             if before_ok {
                 return pre_arrow[..index].trim();
             }
@@ -735,7 +758,7 @@ fn identifier_boundary_before(body: &str, index: usize) -> bool {
         return true;
     }
     let before = body.as_bytes()[index - 1];
-    !(before.is_ascii_alphanumeric() || before == b'_')
+    !((before.is_ascii_alphanumeric() || !before.is_ascii()) || before == b'_')
 }
 
 /// Parameter list of a nested `fn name(..)` item, not `run_fn` plus a later `(`.
@@ -749,7 +772,10 @@ fn nested_fn_parameter_slice(body: &str, fn_keyword_start: usize) -> Option<&str
         cursor += 1;
     }
     let name_start = cursor;
-    while cursor < bytes.len() && (bytes[cursor].is_ascii_alphanumeric() || bytes[cursor] == b'_') {
+    while cursor < bytes.len()
+        && ((bytes[cursor].is_ascii_alphanumeric() || !bytes[cursor].is_ascii())
+            || bytes[cursor] == b'_')
+    {
         cursor += 1;
     }
     if cursor == name_start {
@@ -837,7 +863,9 @@ fn find_for_in_separator(text: &str) -> Option<usize> {
             }
             if bytes[index] == b'i' && text[index..].starts_with("in ") {
                 let before_ok = index == 0
-                    || !(bytes[index - 1].is_ascii_alphanumeric() || bytes[index - 1] == b'_');
+                    || !((bytes[index - 1].is_ascii_alphanumeric()
+                        || !bytes[index - 1].is_ascii())
+                        || bytes[index - 1] == b'_');
                 if before_ok {
                     return Some(index);
                 }
@@ -991,7 +1019,10 @@ fn preceding_word_start(body: &str, end: usize) -> Option<usize> {
         index -= 1;
     }
     let word_end = index;
-    while index > 0 && (bytes[index - 1].is_ascii_alphanumeric() || bytes[index - 1] == b'_') {
+    while index > 0
+        && ((bytes[index - 1].is_ascii_alphanumeric() || !bytes[index - 1].is_ascii())
+            || bytes[index - 1] == b'_')
+    {
         index -= 1;
     }
     (word_end > index).then_some(index)
@@ -1013,10 +1044,12 @@ fn pattern_contains_word(text: &str, word: &str) -> bool {
     while let Some(offset) = text[search..].find(word) {
         let start = search + offset;
         let end = start + word.len();
-        let before_ok =
-            start == 0 || !(bytes[start - 1].is_ascii_alphanumeric() || bytes[start - 1] == b'_');
-        let after_ok =
-            end >= bytes.len() || !(bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_');
+        let before_ok = start == 0
+            || !((bytes[start - 1].is_ascii_alphanumeric() || !bytes[start - 1].is_ascii())
+                || bytes[start - 1] == b'_');
+        let after_ok = end >= bytes.len()
+            || !((bytes[end].is_ascii_alphanumeric() || !bytes[end].is_ascii())
+                || bytes[end] == b'_');
         if before_ok && after_ok {
             return true;
         }

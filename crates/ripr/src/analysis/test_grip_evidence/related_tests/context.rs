@@ -170,6 +170,9 @@ thread_local! {
     /// `Some(false)` when it computed them in line.
     static LAST_CONTEXT_TESTS_FAN_OUT: std::cell::Cell<Option<bool>> =
         const { std::cell::Cell::new(None) };
+    /// How many calls `DirectOwnerCalls::read` judged on this thread.
+    static DIRECT_OWNER_CALL_JUDGMENTS: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(0) };
 }
 
 /// Whether the context's per-test facts map over the rayon pool. A context
@@ -1868,6 +1871,7 @@ pub(in crate::analysis::test_grip_evidence) fn helper_owner_calls_by_file_with_f
             .filter(|call| call_text_may_call_free_function(&call.text, &call.name))
             .map(|call| call.name.clone())
             .collect();
+        let direct_owner_calls = std::cell::OnceCell::new();
         let mut owner_calls = function
             .calls
             .iter()
@@ -1883,6 +1887,7 @@ pub(in crate::analysis::test_grip_evidence) fn helper_owner_calls_by_file_with_f
                             local_function_names,
                             external_owner_names,
                             allow_fanout_wrappers,
+                            &direct_owner_calls,
                         ))
                     && call_text_contains_named_call(&call.text, &call.name)
                     // `fn route<helpers: Trait>() { helpers::read() }` calls the
@@ -2760,7 +2765,7 @@ fn body_import_may_rebind(masked: &str, line: usize, name: &str) -> bool {
             text.split(';')
                 .filter_map(|statement| statement.rsplit_once("use "))
                 .any(|(_, tree)| {
-                    tree.split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+                    tree.split(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))
                         .any(|word| word == name)
                 })
         })
@@ -2775,7 +2780,9 @@ fn body_import_may_rebind(masked: &str, line: usize, name: &str) -> bool {
 fn body_declares_value_item(body: &str, name: &str) -> bool {
     let masked = crate::analysis::extract::mask_comments_and_strings(body);
     let mut words = masked
-        .split(|ch: char| !(ch.is_alphanumeric() || ch == '_' || ch == '#' || ch == ':'))
+        .split(|ch: char| {
+            !(crate::analysis::is_name_letter(ch) || ch == '_' || ch == '#' || ch == ':')
+        })
         .filter(|word| !word.is_empty())
         .peekable();
     while let Some(word) = words.next() {
@@ -3116,7 +3123,7 @@ pub(in crate::analysis::test_grip_evidence) fn direct_function_import_aliases(
 
 fn segment_declares_module(segment: &str) -> bool {
     segment
-        .split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+        .split(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))
         .any(|token| token == "mod")
 }
 
@@ -3651,12 +3658,60 @@ pub(in crate::analysis::test_grip_evidence) fn production_owner_names(
         .collect()
 }
 
-pub(in crate::analysis::test_grip_evidence) fn helper_directly_delegates_to_specific_owner(
-    function: &FunctionSummary,
+/// Which calls of one helper may be the owner call it delegates to, and their
+/// names. The answer is the helper's, the same for each of its calls.
+struct DirectOwnerCalls<'a> {
+    /// One answer per `function.calls` entry.
+    may_be_owner_call: Vec<bool>,
+    names: BTreeSet<&'a str>,
+}
+
+impl<'a> DirectOwnerCalls<'a> {
+    fn read(
+        function: &'a FunctionSummary,
+        local_function_names: &BTreeSet<String>,
+        external_owner_names: Option<&BTreeSet<String>>,
+    ) -> Self {
+        let may_be_owner_call: Vec<bool> = function
+            .calls
+            .iter()
+            .map(|candidate| {
+                #[cfg(test)]
+                DIRECT_OWNER_CALL_JUDGMENTS.with(|count| count.set(count.get() + 1));
+                candidate.name != function.name
+                    && supported_helper_owner_call_name(
+                        &candidate.name,
+                        local_function_names,
+                        external_owner_names,
+                    )
+                    && call_text_contains_named_call(&candidate.text, &candidate.name)
+                    && owner_token_is_specific_enough(&candidate.name.to_ascii_lowercase())
+            })
+            .collect();
+        let names = function
+            .calls
+            .iter()
+            .zip(&may_be_owner_call)
+            .filter(|(_, may)| **may)
+            .map(|(candidate, _)| candidate.name.as_str())
+            .collect();
+        Self {
+            may_be_owner_call,
+            names,
+        }
+    }
+}
+
+/// `direct_owner_calls` holds the reading of `function` once the first of its
+/// calls needs it: judging every call again for each call cost the square of
+/// a long helper (#11613).
+fn helper_directly_delegates_to_specific_owner<'a>(
+    function: &'a FunctionSummary,
     call: &CallFact,
     local_function_names: Option<&BTreeSet<String>>,
     external_owner_names: Option<&BTreeSet<String>>,
     allow_fanout_wrappers: bool,
+    direct_owner_calls: &std::cell::OnceCell<DirectOwnerCalls<'a>>,
 ) -> bool {
     if call.name == function.name {
         return false;
@@ -3672,37 +3727,24 @@ pub(in crate::analysis::test_grip_evidence) fn helper_directly_delegates_to_spec
         return false;
     }
 
-    let mut direct_local_owner_call_names = BTreeSet::new();
+    let direct = direct_owner_calls.get_or_init(|| {
+        DirectOwnerCalls::read(function, local_function_names, external_owner_names)
+    });
     let mut delegates_to_call = false;
     let mut has_disallowed_extra_call = false;
-    for candidate in &function.calls {
-        if candidate.name == function.name {
+    for (candidate, may_be_owner_call) in function.calls.iter().zip(&direct.may_be_owner_call) {
+        if candidate.line != call.line || candidate.name == function.name {
             continue;
         }
-        if supported_helper_owner_call_name(
-            &candidate.name,
-            local_function_names,
-            external_owner_names,
-        ) && call_text_contains_named_call(&candidate.text, &candidate.name)
-            && owner_token_is_specific_enough(&candidate.name.to_ascii_lowercase())
-        {
-            direct_local_owner_call_names.insert(candidate.name.clone());
-            delegates_to_call |= candidate.name == call.name
-                && candidate.line == call.line
-                && candidate.text == call.text;
-        } else if candidate.line == call.line
-            && !direct_delegate_extra_call_is_allowed(candidate, call)
-        {
+        if *may_be_owner_call {
+            delegates_to_call |= candidate.name == call.name && candidate.text == call.text;
+        } else if !direct_delegate_extra_call_is_allowed(candidate, call) {
             has_disallowed_extra_call = true;
         }
     }
 
-    let owner_call_is_unique_or_same_file_fanout = if allow_fanout_wrappers {
-        direct_local_owner_call_names.contains(&call.name)
-    } else {
-        direct_local_owner_call_names.len() == 1
-            && direct_local_owner_call_names.contains(&call.name)
-    };
+    let owner_call_is_unique_or_same_file_fanout = direct.names.contains(call.name.as_str())
+        && (allow_fanout_wrappers || direct.names.len() == 1);
 
     owner_call_is_unique_or_same_file_fanout && delegates_to_call && !has_disallowed_extra_call
 }
@@ -3931,11 +3973,11 @@ pub(in crate::analysis::test_grip_evidence) fn direct_receiver_method_prefix_is_
     !receiver.is_empty()
         && receiver
             .chars()
-            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+            .all(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
         && receiver
             .chars()
             .next()
-            .is_some_and(|ch| ch.is_ascii_alphabetic() || ch == '_')
+            .is_some_and(|ch| ch.is_alphabetic() || ch == '_')
 }
 
 pub(in crate::analysis::test_grip_evidence) fn direct_receiver_method_condition_receiver(
@@ -3954,7 +3996,7 @@ pub(in crate::analysis::test_grip_evidence) fn direct_receiver_method_condition_
 pub(in crate::analysis::test_grip_evidence) fn trailing_rust_identifier(text: &str) -> String {
     text.chars()
         .rev()
-        .take_while(|ch| ch.is_ascii_alphanumeric() || *ch == '_')
+        .take_while(|ch| crate::analysis::is_name_letter(ch) || *ch == '_')
         .collect::<String>()
         .chars()
         .rev()
@@ -3978,7 +4020,7 @@ fn every_named_call_is_type_parameter_qualified(
 ) -> bool {
     let masked = crate::analysis::extract::mask_comments_and_strings(body);
     let header = format!("fn {function_name}");
-    let word = |ch: char| ch.is_ascii_alphanumeric() || ch == '_';
+    let word = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
     // Match the declaration on identifier boundaries so `fn route_more<..>`
     // is not read as `fn route`.
     let Some(at) = masked.match_indices(&header).map(|(at, _)| at).find(|at| {
@@ -4031,7 +4073,7 @@ pub(in crate::analysis::test_grip_evidence) fn call_text_contains_named_call(
             return false;
         }
         let before = text[..start].chars().next_back();
-        if before.is_some_and(|ch| ch.is_ascii_alphanumeric() || ch == '_') {
+        if before.is_some_and(|ch| crate::analysis::is_name_letter(ch) || ch == '_') {
             return false;
         }
         let after = &text[start + name.len()..];
@@ -4125,7 +4167,7 @@ pub(in crate::analysis::test_grip_evidence) fn direct_delegate_post_owner_method
     let cleaned = strip_comments_and_strings(text);
     cleaned.match_indices(owner_name).any(|(start, _)| {
         let before = cleaned[..start].chars().next_back();
-        if before.is_some_and(|ch| ch.is_ascii_alphanumeric() || ch == '_') {
+        if before.is_some_and(|ch| crate::analysis::is_name_letter(ch) || ch == '_') {
             return false;
         }
         let after_name = &cleaned[start + owner_name.len()..];
@@ -4157,7 +4199,7 @@ pub(in crate::analysis::test_grip_evidence) fn direct_delegate_std_identity_call
             return false;
         }
         let before_owner = cleaned[..start].chars().next_back();
-        if before_owner.is_some_and(|ch| ch.is_ascii_alphanumeric() || ch == '_') {
+        if before_owner.is_some_and(|ch| crate::analysis::is_name_letter(ch) || ch == '_') {
             return false;
         }
         cleaned[start + owner_name.len()..]
@@ -4214,7 +4256,7 @@ pub(in crate::analysis::test_grip_evidence) fn owner_token_is_specific_enough(
 }
 
 pub(in crate::analysis::test_grip_evidence) fn is_helper_token_boundary(ch: Option<char>) -> bool {
-    ch.is_none_or(|ch| ch == '_' || !ch.is_alphanumeric())
+    ch.is_none_or(|ch| ch == '_' || !crate::analysis::is_name_letter(ch))
 }
 
 pub(in crate::analysis::test_grip_evidence) fn common_helper_owner_calls(
@@ -4446,7 +4488,7 @@ pub(in crate::analysis::test_grip_evidence) fn code_contains_qualified_helper_ca
 }
 
 pub(in crate::analysis::test_grip_evidence) fn is_rust_path_identifier_char(ch: char) -> bool {
-    ch == '_' || ch == ':' || ch.is_ascii_alphanumeric()
+    ch == '_' || ch == ':' || crate::analysis::is_name_letter(ch)
 }
 
 pub(in crate::analysis::test_grip_evidence) fn helper_owner_call_names_from_unique_helpers(
@@ -4507,9 +4549,9 @@ pub(in crate::analysis::test_grip_evidence) fn ambiguous_owner_call_names_from_p
 fn call_text_contains_unqualified_named_call(text: &str, name: &str) -> bool {
     text.match_indices(name).any(|(start, _)| {
         let before = text[..start].chars().next_back();
-        if before
-            .is_some_and(|ch| ch == ':' || ch == '.' || ch.is_ascii_alphanumeric() || ch == '_')
-        {
+        if before.is_some_and(|ch| {
+            ch == ':' || ch == '.' || crate::analysis::is_name_letter(ch) || ch == '_'
+        }) {
             return false;
         }
         text[start + name.len()..].trim_start().starts_with('(')

@@ -48,6 +48,11 @@ mod process_observation;
 #[path = "support/mcp_scope_contract.rs"]
 mod scope_contract;
 
+#[path = "support/mcp_followed_recovery.rs"]
+mod followed_recovery;
+#[cfg(feature = "lang-rust")]
+#[path = "support/mcp_index_reuse.rs"]
+mod index_reuse;
 #[path = "support/mcp_renamed_tool_call.rs"]
 mod renamed_tool_call;
 #[cfg(feature = "lang-rust")]
@@ -71,7 +76,7 @@ fn worktree_ripr() -> Command {
 }
 
 fn run_mcp(root: &Path, chunks: &[&[u8]]) -> Result<Output, String> {
-    run_mcp_with_input_custody(root, chunks, false, None)
+    run_mcp_with_input_custody(root, chunks, false, None, None)
 }
 
 fn run_mcp_with_observation_retention(
@@ -79,7 +84,7 @@ fn run_mcp_with_observation_retention(
     chunks: &[&[u8]],
     retention_directory: &Path,
 ) -> Result<Output, String> {
-    run_mcp_with_input_custody(root, chunks, false, Some(retention_directory))
+    run_mcp_with_input_custody(root, chunks, false, Some(retention_directory), None)
 }
 
 fn run_mcp_with_input_custody(
@@ -87,11 +92,18 @@ fn run_mcp_with_input_custody(
     chunks: &[&[u8]],
     hold_input_until_exit: bool,
     retention_directory: Option<&Path>,
+    git_ceiling: Option<&Path>,
 ) -> Result<Output, String> {
     let (executable, executable_sha256) =
         Observation::executable_custody(Path::new(env!("CARGO_BIN_EXE_ripr")))?;
     let launched = Instant::now();
-    let mut child = worktree_ripr()
+    let mut command = worktree_ripr();
+    // A marker-less fixture must not be answered for by an enclosing checkout
+    // (#20434): the cargo config points the temp directory inside this one.
+    if let Some(ceiling) = git_ceiling {
+        command.env("GIT_CEILING_DIRECTORIES", ceiling);
+    }
+    let mut child = command
         .args(["mcp", "--stdio", "--root"])
         .arg(root)
         // The default listing must not depend on the caller's environment.
@@ -2579,7 +2591,8 @@ fn unavailable_workspace_evidence_names_restart_before_any_refresh() -> Result<(
             "jsonrpc": "2.0", "id": "survivor", "method": "tools/call",
             "params": { "_meta": current_meta(), "name": "ripr_workspace_status", "arguments": {} }
         }))?);
-        let output = run_mcp(root, &[&requests.concat()])?;
+        let output =
+            run_mcp_with_input_custody(root, &[&requests.concat()], false, None, Some(&temp))?;
         let responses = response_lines_with_root_warning(&output)?;
         if responses.len() != 19 {
             return Err(format!(
@@ -3174,6 +3187,47 @@ fn install_b4_repair_ready_fixture() -> Result<PathBuf, String> {
     Ok(root)
 }
 
+/// #22115: committed `main` holds `10 <= value`, `journey` narrows to
+/// `11 <= value`, with no `tests/` layout — the shape exercised over MCP
+/// stdio for moved-threshold stub `--was` parity.
+#[cfg(feature = "lang-rust")]
+fn install_moved_threshold_no_tests_fixture() -> Result<PathBuf, String> {
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|error| format!("clock before Unix epoch: {error}"))?
+        .as_nanos();
+    let root = std::env::temp_dir().join(format!(
+        "ripr-mcp-stdio-moved-threshold-was-{}-{stamp}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("src")).map_err(|error| error.to_string())?;
+    std::fs::write(
+        root.join("Cargo.toml"),
+        "[package]\nname = \"mcp_moved_threshold_fixture\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n[lib]\nname = \"mcp_moved_threshold_fixture\"\npath = \"src/lib.rs\"\n\n[workspace]\n",
+    )
+    .map_err(|error| error.to_string())?;
+    std::fs::write(
+        root.join("src/lib.rs"),
+        "pub fn gate(value: u32) -> bool {\n    10 <= value\n}\n",
+    )
+    .map_err(|error| error.to_string())?;
+    std::fs::write(root.join(".gitignore"), "target/\n.ripr/\n")
+        .map_err(|error| error.to_string())?;
+    fixture_git_ok(&root, &["-c", "init.defaultBranch=main", "init", "-q"])?;
+    fixture_git_ok(&root, &["config", "user.name", "ripr fixture"])?;
+    fixture_git_ok(&root, &["config", "user.email", "fixture@ripr.invalid"])?;
+    fixture_git_ok(&root, &["config", "core.autocrlf", "false"])?;
+    commit_fixture(&root, "open threshold")?;
+    std::fs::write(
+        root.join("src/lib.rs"),
+        "pub fn gate(value: u32) -> bool {\n    11 <= value\n}\n",
+    )
+    .map_err(|error| error.to_string())?;
+    commit_fixture(&root, "raised threshold")?;
+    Ok(root)
+}
+
 /// Real committed multi-item input for RIPR-SPEC-0211 / #7464. The two
 /// pricing boundaries have strong test sites; the uncovered Rust predicates
 /// and (when compiled) Python predicate provide distinct excluded subjects.
@@ -3714,6 +3768,9 @@ exec '{git}' "$@"
     if repeated.pointer("/result/isError") != Some(&json!(true))
         || repeated.pointer("/result/structuredContent/failure/code")
             != Some(&json!("analysis_in_flight"))
+        // #21903: the remedy names the tool to poll, not the refused one.
+        || repeated.pointer("/result/structuredContent/failure/remedy/tool")
+            != Some(&json!("ripr_workspace_status"))
     {
         return Err(format!(
             "a repeated refresh was not refused in flight: {repeated}"
@@ -6051,6 +6108,8 @@ fn unusable_root_warns_once_on_stderr_and_keeps_stdout_clean() -> Result<(), Str
     let base =
         std::env::temp_dir().join(format!("ripr-mcp-root-warn-{}-{stamp}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
+    // The cargo config points TMPDIR inside this checkout, so the run is
+    // ceilinged at `base` to leave the plain directory in no repository.
     let plain_dir = base.join("plain");
     let git_dir = base.join("repo");
     std::fs::create_dir_all(&plain_dir).map_err(|error| error.to_string())?;
@@ -6068,6 +6127,7 @@ fn unusable_root_warns_once_on_stderr_and_keeps_stdout_clean() -> Result<(), Str
         worktree_ripr()
             .args(["mcp", "--stdio", "--root"])
             .arg(root)
+            .env("GIT_CEILING_DIRECTORIES", &base)
             .stdin(Stdio::null())
             .output()
             .map_err(|error| error.to_string())
@@ -6694,7 +6754,13 @@ fn shallow_clone_without_merge_base_recovers_by_fetching_history() -> Result<(),
     // The whole spaced root arrives quoted as one `-C` argument.
     // On Windows the command spells the root as every printed command does:
     // forward slashes and no verbatim prefix (#15601).
-    let clone_text = clone.display().to_string();
+    // The server prints the canonical root, not a short name like `RUNNER~1`.
+    let clone_text = clone
+        .canonicalize()
+        .map_err(|error| error.to_string())?
+        .display()
+        .to_string();
+    let clone_text = clone_text.trim_start_matches(r"\\?\").to_string();
     let quoted_root = if cfg!(windows) {
         format!("\"{}\"", clone_text.replace('\\', "/"))
     } else {
@@ -6914,6 +6980,101 @@ fn cli_repair_refusal(root: &Path, finding_id: &str) -> Result<Option<String>, S
         return Ok(None);
     }
     Ok(Some(String::from_utf8_lossy(&output.stderr).into_owned()))
+}
+
+/// #22115: over stdio, `ripr_prepare_repair` on a moved threshold names
+/// input `10` and keeps `--was '10 <= value'` on the manual stub route the
+/// server actually produces — not the new `11` condition without `--was`.
+#[cfg(feature = "lang-rust")]
+#[test]
+fn mcp_prepare_repair_names_was_and_ten_on_moved_threshold() -> Result<(), String> {
+    const REFRESH_TIMEOUT: Duration = Duration::from_mins(3);
+    const REPLY_TIMEOUT: Duration = Duration::from_mins(1);
+    let root = install_moved_threshold_no_tests_fixture()?;
+    let _guard = FixtureGuard { root: root.clone() };
+    let mut session = SequentialStdio::spawn(&root)?;
+    session.call("discover", "server/discover", json!({}), REPLY_TIMEOUT)?;
+    let refresh = session.call_tool(
+        "refresh",
+        "ripr_refresh",
+        json!({ "base": "HEAD~1" }),
+        REFRESH_TIMEOUT,
+    )?;
+    let refresh = structured_tool_success(&refresh, "ripr_refresh moved-threshold")?;
+    if refresh["attempt"]["state"] != "completed" {
+        return Err(format!("refresh must complete: {refresh}"));
+    }
+    let list = session.call_tool("list", "ripr_list_gaps", json!({}), REPLY_TIMEOUT)?;
+    let list = structured_tool_success(&list, "ripr_list_gaps moved-threshold")?;
+    let items = list["items"].as_array().ok_or("list omitted items")?;
+    let item = items
+        .iter()
+        .find(|item| {
+            item["class"].as_str() != Some("exposed")
+                && item["canonical_id"]
+                    .as_str()
+                    .is_some_and(|id| id.contains("predicate") || id.contains("gate"))
+        })
+        .ok_or_else(|| format!("fixture must yield a non-exposed predicate gap: {list}"))?;
+    let canonical_id = item["canonical_id"]
+        .as_str()
+        .ok_or("item omitted canonical_id")?;
+    let prepare = session.call_tool(
+        "prepare-moved-threshold",
+        "ripr_prepare_repair",
+        json!({ "canonical_id": canonical_id }),
+        REPLY_TIMEOUT,
+    )?;
+    let prepare = structured_prepare_document(&prepare, "ripr_prepare_repair moved-threshold")?;
+    if prepare["repair_packet_ready"] != false {
+        return Err(format!("moved-threshold prepare must refuse: {prepare}"));
+    }
+    let reason = prepare["ineligibility"]["reason"]
+        .as_str()
+        .ok_or_else(|| format!("prepare must name an ineligibility reason: {prepare}"))?;
+    if reason != "seam_gate_refused" {
+        return Err(format!(
+            "moved-threshold uses the shared gate refusal on this fixture, got {reason}: {prepare}"
+        ));
+    }
+    let command = prepare["next"]["stub_route"]["command"]
+        .as_str()
+        .ok_or_else(|| format!("prepare must carry stub_route.command: {prepare}"))?;
+    let expected_command = if cfg!(windows) {
+        "ripr agent stub --at src/lib.rs:2 --kind predicate --was \"10 <= value\""
+    } else {
+        "ripr agent stub --at src/lib.rs:2 --kind predicate --was '10 <= value'"
+    };
+    if command != expected_command {
+        return Err(format!(
+            "prepare must name the exact stub command\nexpected: {expected_command}\ngot: {command}"
+        ));
+    }
+    let stub = worktree_ripr()
+        .current_dir(&root)
+        .args([
+            "agent",
+            "stub",
+            "--at",
+            "src/lib.rs:2",
+            "--kind",
+            "predicate",
+            "--was",
+            "10 <= value",
+        ])
+        .output()
+        .map_err(|error| format!("spawn stub command: {error}"))?;
+    let stdout = String::from_utf8_lossy(&stub.stdout);
+    if !stdout.contains("Inputs from the changed code: value = 10") {
+        return Err(format!(
+            "the stub the server named must suggest input 10, not 11:\n{stdout}\n{}",
+            String::from_utf8_lossy(&stub.stderr)
+        ));
+    }
+    if stdout.contains("value = 11") {
+        return Err(format!("stub must not suggest 11:\n{stdout}"));
+    }
+    Ok(())
 }
 
 /// #8717: `ripr_prepare_repair`, the `ripr_list_gaps` summary and
@@ -8922,6 +9083,196 @@ fn refresh_source_worktree_discloses_untracked_input_and_the_intent_to_add_remed
     Ok(())
 }
 
+/// #20437: a working-tree refresh reads a test file Git does not hold, so its
+/// test can close a gap. The answers name the file as read instead of calling
+/// it invisible, a committed refresh lists the gap again, and intent-to-add
+/// leaves an ordinary all-gripped answer.
+#[cfg(feature = "lang-rust")]
+#[test]
+fn worktree_refresh_names_an_untracked_test_file_that_closes_a_gap() -> Result<(), String> {
+    const TIMEOUT: Duration = Duration::from_mins(3);
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|error| format!("clock before Unix epoch: {error}"))?
+        .as_nanos();
+    let root = std::env::temp_dir().join(format!(
+        "ripr-mcp-stdio-untracked-test-{}-{stamp}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&root);
+    let _cleanup = FixtureGuard { root: root.clone() };
+    let write = |relative: &str, body: &str| {
+        let path = root.join(relative);
+        path.parent()
+            .map_or(Ok(()), std::fs::create_dir_all)
+            .and_then(|()| std::fs::write(&path, body))
+            .map_err(|error| format!("write {relative}: {error}"))
+    };
+    write(
+        "Cargo.toml",
+        "[package]\nname = \"untracked-test-fixture\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n[lib]\nname = \"untracked_test_fixture\"\npath = \"src/lib.rs\"\n\n[workspace]\n",
+    )?;
+    write(".gitignore", "/target/\n")?;
+    let label = |text: &str| {
+        format!(
+            "pub fn label(n: u32) -> &'static str {{\n    if n > 10 {{\n        return \"{text}\";\n    }}\n    \"small\"\n}}\n"
+        )
+    };
+    write("src/lib.rs", &label("big"))?;
+    write(
+        "tests/a.rs",
+        "use untracked_test_fixture::label;\n\n#[test]\nfn small() {\n    assert_eq!(label(1), \"small\");\n}\n",
+    )?;
+    fixture_git_ok(&root, &["-c", "init.defaultBranch=main", "init", "-q"])?;
+    fixture_git_ok(&root, &["config", "user.name", "ripr fixture"])?;
+    fixture_git_ok(&root, &["config", "user.email", "fixture@ripr.invalid"])?;
+    fixture_git_ok(&root, &["config", "core.autocrlf", "false"])?;
+    commit_fixture(&root, "big label")?;
+    fixture_git_ok(&root, &["checkout", "-q", "-b", "probe"])?;
+    write("src/lib.rs", &label("huge"))?;
+    commit_fixture(&root, "huge label")?;
+    write(
+        "tests/new.rs",
+        "use untracked_test_fixture::label;\n\n#[test]\nfn big() {\n    assert_eq!(label(11), \"huge\");\n}\n",
+    )?;
+
+    let mut session = SequentialStdio::spawn(&root)?;
+    session.call("discover", "server/discover", json!({}), TIMEOUT)?;
+    let mut refresh_and_list = |call: &str, source: &str| -> Result<(Value, Value), String> {
+        let reply = session.call_tool(
+            &format!("{call}-refresh"),
+            "ripr_refresh",
+            json!({ "source": source }),
+            TIMEOUT,
+        )?;
+        let refresh = structured_tool_success(&reply, "ripr_refresh")?.clone();
+        let reply = session.call_tool(
+            &format!("{call}-list"),
+            "ripr_list_gaps",
+            json!({}),
+            TIMEOUT,
+        )?;
+        Ok((
+            refresh,
+            structured_tool_success(&reply, "ripr_list_gaps")?.clone(),
+        ))
+    };
+    let names_the_file = |list: &Value| {
+        list["limitations"].as_array().is_some_and(|all| {
+            all.iter().filter_map(Value::as_str).any(|text| {
+                text.contains("tests in untracked files (tests/new.rs) were read")
+                    && text.contains("git add")
+            })
+        })
+    };
+
+    let (refresh, list) = refresh_and_list("untracked", "worktree")?;
+    let remedy = refresh
+        .pointer("/scope/untracked_edits/remedy")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    if !remedy.contains("tests in untracked files (tests/new.rs) were read")
+        || remedy.contains("invisible")
+    {
+        return Err(format!(
+            "the refresh must say the untracked test was read: {refresh}"
+        ));
+    }
+    if list["items"]
+        .as_array()
+        .is_none_or(|items| !items.is_empty())
+        || !names_the_file(&list)
+        || list
+            .pointer("/outcome/label")
+            .and_then(Value::as_str)
+            .is_none_or(|label| !label.contains("untracked") || label.contains("existing tests"))
+    {
+        return Err(format!(
+            "the empty list must name the untracked test file: {list}"
+        ));
+    }
+
+    // Control: Git's own content does not hold the test, so the gap is listed.
+    let (_, list) = refresh_and_list("committed", "committed")?;
+    if list["items"]
+        .as_array()
+        .is_none_or(|items| items.len() != 1)
+        || names_the_file(&list)
+    {
+        return Err(format!(
+            "a committed refresh must list the gap and name no read file: {list}"
+        ));
+    }
+
+    // Control: once Git knows the file, the plain all-gripped answer returns.
+    fixture_git_ok(&root, &["add", "-N", "tests/new.rs"])?;
+    let (refresh, list) = refresh_and_list("intent", "worktree")?;
+    if refresh.pointer("/scope/untracked_edits").is_some()
+        || names_the_file(&list)
+        || list.pointer("/outcome/label")
+            != Some(&json!(
+                "no test gap found: every finding is already gripped by existing tests"
+            ))
+    {
+        return Err(format!(
+            "an intent-to-add test file is an ordinary test: {refresh} {list}"
+        ));
+    }
+
+    // Control: a committed refresh reads `HEAD`, so a test `HEAD` holds is
+    // never named as untracked, even with the file out of the index.
+    commit_fixture(&root, "add the closing test")?;
+    fixture_git_ok(&root, &["rm", "-q", "--cached", "tests/new.rs"])?;
+    let (_, list) = refresh_and_list("out-of-index", "committed")?;
+    if names_the_file(&list) {
+        return Err(format!(
+            "a committed refresh must not name a file HEAD holds: {list}"
+        ));
+    }
+
+    // More related tests than a finding keeps: the untracked file's test may
+    // be one the list dropped, so the answer names the file and says a test
+    // there may count, instead of calling it unread.
+    for index in 1..=11 {
+        write(
+            &format!("tests/a{index:02}.rs"),
+            "use untracked_test_fixture::label;\n\n#[test]\nfn small() {\n    assert_eq!(label(1), \"small\");\n}\n",
+        )?;
+    }
+    fixture_git_ok(
+        &root,
+        &["add", "tests/a01.rs", "tests/a02.rs", "tests/a03.rs"],
+    )?;
+    fixture_git_ok(
+        &root,
+        &["add", "tests/a04.rs", "tests/a05.rs", "tests/a06.rs"],
+    )?;
+    fixture_git_ok(
+        &root,
+        &["add", "tests/a07.rs", "tests/a08.rs", "tests/a09.rs"],
+    )?;
+    fixture_git_ok(&root, &["add", "tests/a10.rs", "tests/a11.rs"])?;
+    let (refresh, list) = refresh_and_list("capped", "worktree")?;
+    let may_count = |text: &str| {
+        text.contains("tests/new.rs")
+            && text.contains("a test there may still count toward this snapshot")
+            && text.contains("git add")
+    };
+    let remedy = refresh
+        .pointer("/scope/untracked_edits/remedy")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let listed = list["limitations"]
+        .as_array()
+        .is_some_and(|all| all.iter().filter_map(Value::as_str).any(may_count));
+    if !may_count(remedy) || !listed {
+        return Err(format!(
+            "a capped related-test list must say the untracked test may count: {refresh} {list}"
+        ));
+    }
+    Ok(())
+}
+
 /// #15240: `ripr_prepare_repair` re-verifies the consumed-source custody the
 /// repair card re-verifies, so it never mints a ready transaction over source
 /// that changed (edited source, edited test, deleted file) after the snapshot
@@ -10214,6 +10565,373 @@ fn ready_packet_routes_the_test_edit_to_a_gap_close_out() -> Result<(), String> 
     Ok(())
 }
 
+/// #20431: `tally` with its two guards rewritten on the `journey` branch.
+/// `second` is the second comparison: `>=` repeats the first guard's text,
+/// `<=` differs while normalizing to the same canonical id.
+fn install_shared_id_fixture(second: &str) -> Result<PathBuf, String> {
+    let root = install_b4_repair_ready_fixture()?;
+    let source = format!(
+        "pub fn tally(x: i32, limit: i32) -> i32 {{\n    if x >= limit {{\n        return 1;\n    }}\n    if x {second} limit {{\n        return 10;\n    }}\n    0\n}}\n"
+    );
+    std::fs::write(root.join("src/lib.rs"), &source).map_err(|error| error.to_string())?;
+    std::fs::write(
+        root.join("tests/pricing.rs"),
+        "use mcp_journey_fixture::tally;\n\n#[test]\nfn below() {\n    assert_eq!(tally(5, 10), 10);\n}\n\n#[test]\nfn above() {\n    assert_eq!(tally(50, 10), 1);\n}\n",
+    )
+    .map_err(|error| error.to_string())?;
+    std::fs::write(root.join(".gitignore"), ".ripr/\ntarget/\n")
+        .map_err(|error| error.to_string())?;
+    commit_fixture(&root, "shared id baseline")?;
+    fixture_git_ok(&root, &["update-ref", "refs/heads/main", "HEAD"])?;
+    let narrowed = source
+        .replace("x >= limit", "x > limit")
+        .replace("x <= limit", "x < limit");
+    std::fs::write(root.join("src/lib.rs"), narrowed).map_err(|error| error.to_string())?;
+    commit_fixture(&root, "narrow both guards")?;
+    Ok(root)
+}
+
+/// Call one tool and return its structured document, error or not.
+fn shared_id_call(
+    session: &mut SequentialStdio,
+    id: &str,
+    name: &str,
+    arguments: Value,
+) -> Result<Value, String> {
+    let reply = session.call_tool(id, name, arguments, Duration::from_secs(120))?;
+    reply
+        .pointer("/result/structuredContent")
+        .cloned()
+        .ok_or_else(|| format!("{name} omitted structuredContent: {reply}"))
+}
+
+/// The two listed rows of one shared canonical id, as
+/// `(canonical_id, [(finding_id, line)])`.
+fn shared_id_rows(list: &Value) -> Result<(String, Vec<(String, u64)>), String> {
+    let items = list["items"]
+        .as_array()
+        .filter(|items| items.len() == 2)
+        .ok_or_else(|| format!("expected two rows: {list}"))?;
+    let canonical = items[0]["canonical_id"]
+        .as_str()
+        .ok_or_else(|| format!("row without canonical_id: {list}"))?
+        .to_string();
+    let mut rows = Vec::new();
+    for item in items {
+        if item["canonical_id"] != json!(canonical) || item["canonical_gap_group_size"] != 2 {
+            return Err(format!("rows are not one disclosed group: {list}"));
+        }
+        let finding = item["finding_id"]
+            .as_str()
+            .ok_or_else(|| format!("shared row without an address: {item}"))?;
+        rows.push((finding.to_string(), item["line"].as_u64().unwrap_or(0)));
+    }
+    if rows[0].0 == rows[1].0 {
+        return Err(format!("the row addresses must differ: {list}"));
+    }
+    Ok((canonical, rows))
+}
+
+/// #20431: for every listed item, the list row, the repair card and
+/// `ripr_prepare_repair` give one readiness answer. Returns how many are ready.
+fn assert_list_card_prepare_agree(
+    session: &mut SequentialStdio,
+    list: &Value,
+) -> Result<usize, String> {
+    let items = list["items"]
+        .as_array()
+        .filter(|items| !items.is_empty())
+        .ok_or_else(|| format!("no listed items: {list}"))?;
+    let mut ready_items = 0;
+    for item in items {
+        let id = item["finding_id"]
+            .as_str()
+            .or_else(|| item["canonical_id"].as_str())
+            .ok_or_else(|| format!("row without an address: {item}"))?;
+        let listed = item["repair_packet_ready"] == true;
+        let card = shared_id_call(
+            session,
+            &format!("agree-card-{id}"),
+            "ripr_get_repair_card",
+            json!({ "canonical_id": id }),
+        )?;
+        let prepared = shared_id_call(
+            session,
+            &format!("agree-prepare-{id}"),
+            "ripr_prepare_repair",
+            json!({ "canonical_id": id }),
+        )?;
+        let card_ready = card["card"]["readiness"]["repair_ready"] == true;
+        assert_eq!(card_ready, listed, "row {item} card {card}");
+        assert_eq!(card["repair_route"].is_object(), listed, "{card}");
+        assert_eq!(
+            prepared["repair_packet_ready"] == true,
+            listed,
+            "row {item} prepare {prepared}"
+        );
+        ready_items += usize::from(listed);
+    }
+    Ok(ready_items)
+}
+
+/// #20431: a canonical id that names several items is refused by every
+/// single-item tool that cannot list them, with the finding ids to pick from.
+fn assert_shared_id_refused(
+    session: &mut SequentialStdio,
+    canonical: &str,
+    rows: &[(String, u64)],
+) -> Result<(), String> {
+    let members = rows.iter().map(|(finding, _)| finding).collect::<Vec<_>>();
+    for tool in [
+        "ripr_get_repair_card",
+        "ripr_get_top_limitation",
+        "ripr_prepare_repair",
+    ] {
+        let refused = shared_id_call(
+            session,
+            &format!("shared-{tool}"),
+            tool,
+            json!({ "canonical_id": canonical }),
+        )?;
+        assert_eq!(refused["failure"]["code"], "invalid_argument", "{refused}");
+        assert_eq!(
+            refused["failure"]["data"]["allowed"],
+            json!(members),
+            "{refused}"
+        );
+        assert!(refused.get("card").is_none(), "{refused}");
+        assert!(refused["attempt"].is_null(), "{refused}");
+        for member in &members {
+            assert!(refused.to_string().contains(member.as_str()), "{refused}");
+        }
+    }
+    for (index, uri) in [
+        format!("ripr://repair-card/{canonical}"),
+        format!("ripr://gap/{canonical}/limitation"),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let reply = session.call(
+            &format!("shared-resource-{index}"),
+            "resources/read",
+            json!({ "uri": uri }),
+            Duration::from_secs(60),
+        )?;
+        assert_eq!(
+            reply.pointer("/error/data/code"),
+            Some(&json!("invalid_argument")),
+            "{reply}"
+        );
+    }
+    Ok(())
+}
+
+/// #20431: two findings that share one canonical id are each addressable,
+/// a read by the shared id names the group, and a re-check counts each one.
+#[test]
+fn shared_canonical_id_rows_are_addressable_and_counted_per_item() -> Result<(), String> {
+    let root = install_shared_id_fixture(">=")?;
+    let _guard = FixtureGuard { root: root.clone() };
+    let mut session = SequentialStdio::spawn(&root)?;
+    let base = json!({ "base": "main" });
+    shared_id_call(&mut session, "refresh", "ripr_refresh", base.clone())?;
+    let list = shared_id_call(&mut session, "list", "ripr_list_gaps", json!({}))?;
+    let (canonical, rows) = shared_id_rows(&list)?;
+
+    let shared = shared_id_call(
+        &mut session,
+        "shared",
+        "ripr_get_gap",
+        json!({ "canonical_id": canonical }),
+    )?;
+    assert_eq!(shared["item"]["location"]["line"], rows[0].1, "{shared}");
+    assert_eq!(
+        shared["shared_id"]["members"],
+        json!([
+            { "finding_id": rows[0].0, "line": rows[0].1 },
+            { "finding_id": rows[1].0, "line": rows[1].1 },
+        ]),
+        "{shared}"
+    );
+    assert_eq!(shared["shared_id"]["served_finding_id"], rows[0].0.as_str());
+
+    for (finding, line) in &rows {
+        let gap = shared_id_call(
+            &mut session,
+            finding,
+            "ripr_get_gap",
+            json!({ "canonical_id": finding }),
+        )?;
+        assert_eq!(gap["item"]["location"]["line"], *line, "{gap}");
+        assert_eq!(gap["item"]["canonical_id"], canonical.as_str(), "{gap}");
+        assert!(gap.get("shared_id").is_none(), "{gap}");
+        assert_eq!(
+            gap["item"]["links"]["gap"],
+            format!("ripr://gap/{finding}"),
+            "{gap}"
+        );
+        let resource = read_resource_document(
+            &mut session,
+            &format!("resource-{finding}"),
+            &format!("ripr://gap/{finding}"),
+            Duration::from_secs(60),
+        )?;
+        assert_eq!(resource["item"]["location"]["line"], *line, "{resource}");
+    }
+
+    assert_shared_id_refused(&mut session, &canonical, &rows)?;
+    // Identical guard text: the shared gate resolves each finding to both
+    // seams, so no surface may call either item ready.
+    for item in list["items"].as_array().into_iter().flatten() {
+        assert_eq!(item["repair_ineligibility"], "seam_ambiguous", "{list}");
+    }
+    assert_eq!(assert_list_card_prepare_agree(&mut session, &list)?, 0);
+
+    // A text-only host sees the addresses and the group too.
+    let mut brief = SequentialStdio::spawn_with_env(&root, &[("RIPR_MCP_TEXT_CONTENT", "brief")])?;
+    shared_id_call(&mut brief, "refresh", "ripr_refresh", base.clone())?;
+    let timeout = Duration::from_secs(60);
+    let list_reply = brief.call_tool("list", "ripr_list_gaps", json!({}), timeout)?;
+    let gap_reply = brief.call_tool(
+        "gap",
+        "ripr_get_gap",
+        json!({ "canonical_id": canonical }),
+        timeout,
+    )?;
+    for reply in [&list_reply, &gap_reply] {
+        let text = reply
+            .pointer("/result/content/0/text")
+            .and_then(Value::as_str)
+            .ok_or_else(|| format!("brief reply without text: {reply}"))?;
+        for (finding, _) in &rows {
+            assert!(text.contains(finding.as_str()), "{text}");
+        }
+    }
+
+    let again = shared_id_call(&mut session, "again", "ripr_refresh", base)?;
+    let since = &again["since_previous"];
+    assert_eq!(since["unchanged"], 2, "{again}");
+    assert_eq!(since["added_total"], 0, "{again}");
+    assert_eq!(since["removed_total"], 0, "{again}");
+
+    // Revert only the first guard: one of the two items goes away.
+    let source =
+        std::fs::read_to_string(root.join("src/lib.rs")).map_err(|error| error.to_string())?;
+    std::fs::write(
+        root.join("src/lib.rs"),
+        source.replacen("x > limit", "x >= limit", 1),
+    )
+    .map_err(|error| error.to_string())?;
+    let reverted = shared_id_call(
+        &mut session,
+        "reverted",
+        "ripr_refresh",
+        json!({ "base": "main", "source": "worktree" }),
+    )?;
+    let since = &reverted["since_previous"];
+    assert_eq!(since["removed"], json!([canonical]), "{reverted}");
+    assert_eq!(since["removed_total"], 1, "{reverted}");
+    assert_eq!(since["added_total"], 0, "{reverted}");
+    assert_eq!(since["class_changed_total"], 0, "{reverted}");
+    assert_eq!(since["unchanged"], 1, "{reverted}");
+
+    // Control: the lone survivor keeps the unshared row and read shapes.
+    let list = shared_id_call(&mut session, "list-one", "ripr_list_gaps", json!({}))?;
+    let row = &list["items"][0];
+    assert_eq!(row["line"], rows[1].1, "{list}");
+    assert!(row.get("finding_id").is_none(), "{list}");
+    assert!(row.get("canonical_gap_group_size").is_none(), "{list}");
+    let gap = shared_id_call(
+        &mut session,
+        "lone",
+        "ripr_get_gap",
+        json!({ "canonical_id": canonical }),
+    )?;
+    assert!(gap.get("shared_id").is_none(), "{gap}");
+    assert_eq!(
+        gap["item"]["links"]["gap"],
+        format!("ripr://gap/{canonical}")
+    );
+    Ok(())
+}
+
+/// #20431: each member of a shared id binds its own seam. Keyed by canonical
+/// id the two claims cancelled out, so a ready row refused its card and its
+/// repair start; each now gets its own transaction.
+#[test]
+fn shared_canonical_id_members_bind_their_own_seams() -> Result<(), String> {
+    let root = install_shared_id_fixture("<=")?;
+    let _guard = FixtureGuard { root: root.clone() };
+    let mut session = SequentialStdio::spawn(&root)?;
+    shared_id_call(
+        &mut session,
+        "refresh",
+        "ripr_refresh",
+        json!({ "base": "main" }),
+    )?;
+    let list = shared_id_call(&mut session, "list", "ripr_list_gaps", json!({}))?;
+    let (canonical, rows) = shared_id_rows(&list)?;
+    assert_shared_id_refused(&mut session, &canonical, &rows)?;
+    assert_eq!(assert_list_card_prepare_agree(&mut session, &list)?, 2);
+    let mut attempts = Vec::new();
+    for ((finding, _), comparison) in rows.iter().zip(["x > limit", "x < limit"]) {
+        let card = shared_id_call(
+            &mut session,
+            &format!("card-{finding}"),
+            "ripr_get_repair_card",
+            json!({ "canonical_id": finding }),
+        )?;
+        assert_eq!(card["item"]["finding_id"], finding.as_str(), "{card}");
+        let other = if comparison == "x > limit" {
+            "x < limit"
+        } else {
+            "x > limit"
+        };
+        let card_text = card["card"].to_string();
+        assert!(
+            card_text.contains(comparison) && !card_text.contains(other),
+            "the card for {finding} must name only {comparison}: {card}"
+        );
+        let prepared = shared_id_call(
+            &mut session,
+            &format!("prepare-{finding}"),
+            "ripr_prepare_repair",
+            json!({ "canonical_id": finding }),
+        )?;
+        assert_eq!(prepared["repair_packet_ready"], true, "{prepared}");
+        assert_eq!(
+            prepared["attempt"]["finding_id"],
+            finding.as_str(),
+            "{prepared}"
+        );
+        assert_eq!(
+            prepared["next"]["close_out"]["mcp"]["arguments"]["canonical_id"],
+            finding.as_str(),
+            "{prepared}"
+        );
+        attempts.push((finding, prepared["attempt"]["attempt_id"].clone()));
+    }
+    assert_ne!(attempts[0].1, attempts[1].1, "{attempts:?}");
+    for (finding, attempt) in &attempts {
+        let gap = shared_id_call(
+            &mut session,
+            &format!("linked-{finding}"),
+            "ripr_get_gap",
+            json!({ "canonical_id": finding }),
+        )?;
+        assert_eq!(
+            gap["item"]["links"]["repair_attempt"],
+            format!(
+                "ripr://repair-attempt/{}",
+                attempt.as_str().unwrap_or_default()
+            ),
+            "{gap}"
+        );
+    }
+    Ok(())
+}
+
 /// #10760: the whole-row Vitest boundary that fails in the native control
 /// must yield the same producer decision in the digest, JSON and MCP.
 #[cfg(feature = "lang-typescript")]
@@ -10313,6 +11031,558 @@ fn vitest_for_projects_the_boundary_through_check_and_mcp() -> Result<(), String
     }
     assert_eq!(item["readiness"]["repair_packet_ready"], false);
     Ok(())
+}
+
+/// One throwaway repository for #20432: `main` holds the
+/// base, the checked-out `change` branch changes one predicate in `source`,
+/// `test` calls that function and `unrelated` is read by no item.
+struct PreviewRepo {
+    source: &'static str,
+    before: &'static str,
+    after: &'static str,
+    test: (&'static str, &'static str),
+    manifest: &'static [(&'static str, &'static str)],
+}
+
+#[cfg(feature = "lang-python")]
+const PYTHON_PREVIEW_REPO: PreviewRepo = PreviewRepo {
+    source: "pkg/core.py",
+    before: "def label(n):\n    if n > 10:\n        return \"big\"\n    return \"small\"\n",
+    after: "def label(n):\n    if n >= 10:\n        return \"big\"\n    return \"small\"\n",
+    test: (
+        "tests/test_core.py",
+        "from pkg.core import label\n\n\ndef test_label():\n    assert label(50) == \"big\"\n",
+    ),
+    manifest: &[
+        (
+            "pyproject.toml",
+            "[project]\nname = \"pkg\"\nversion = \"0.0.0\"\n",
+        ),
+        ("pkg/__init__.py", ""),
+        ("ripr.toml", "[languages]\nenabled = [\"python\"]\n"),
+    ],
+};
+
+/// CRLF source: the digest compares the bytes on disk, not the folded text
+/// the adapter parsed, so an untouched CRLF file still reads normally.
+#[cfg(feature = "lang-typescript")]
+const TYPESCRIPT_PREVIEW_REPO: PreviewRepo = PreviewRepo {
+    source: "src/label.ts",
+    before: "export function label(n: number): string {\r\n  if (n > 10) return \"big\";\r\n  return \"small\";\r\n}\r\n",
+    after: "export function label(n: number): string {\r\n  if (n >= 10) return \"big\";\r\n  return \"small\";\r\n}\r\n",
+    test: (
+        "test/label.test.ts",
+        "import { expect, test } from \"vitest\";\nimport { label } from \"../src/label\";\n\ntest(\"label\", () => {\n  expect(label(50)).toBe(\"big\");\n});\n",
+    ),
+    manifest: &[
+        ("package.json", "{\"name\":\"mini\",\"type\":\"module\"}\n"),
+        ("tsconfig.json", "{}\n"),
+        ("ripr.toml", "[languages]\nenabled = [\"typescript\"]\n"),
+    ],
+};
+
+impl PreviewRepo {
+    fn install(&self, label: &str) -> Result<PathBuf, String> {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(|error| format!("clock before Unix epoch: {error}"))?
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "ripr-mcp-stdio-preview-custody-{label}-{}-{stamp}",
+            std::process::id()
+        ));
+        let files = self.manifest.iter().copied().chain([
+            (self.source, self.before),
+            self.test,
+            ("notes.txt", "unrelated\n"),
+            (".gitignore", ".ripr/\ntarget/\n"),
+        ]);
+        for (file, text) in files {
+            let path = root.join(file);
+            let parent = path.parent().ok_or("fixture file has no parent")?;
+            std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+            std::fs::write(path, text).map_err(|error| error.to_string())?;
+        }
+        fixture_git_ok(&root, &["-c", "init.defaultBranch=main", "init", "-q"])?;
+        fixture_git_ok(&root, &["config", "core.autocrlf", "false"])?;
+        commit_fixture(&root, "base")?;
+        fixture_git_ok(&root, &["checkout", "-qb", "change"])?;
+        std::fs::write(root.join(self.source), self.after).map_err(|error| error.to_string())?;
+        commit_fixture(&root, "change")?;
+        Ok(root)
+    }
+}
+
+const PREVIEW_TIMEOUT: Duration = Duration::from_mins(3);
+
+fn preview_refresh(
+    session: &mut SequentialStdio,
+    call_id: &str,
+    source: &str,
+) -> Result<String, String> {
+    let reply = session.call_tool(
+        &format!("{call_id}-refresh"),
+        "ripr_refresh",
+        json!({ "source": source }),
+        PREVIEW_TIMEOUT,
+    )?;
+    structured_tool_success(&reply, "ripr_refresh")?;
+    let listed = session.call_tool(
+        &format!("{call_id}-list"),
+        "ripr_list_gaps",
+        json!({}),
+        PREVIEW_TIMEOUT,
+    )?;
+    let listed = structured_tool_success(&listed, "ripr_list_gaps")?;
+    listed["items"][0]["canonical_id"]
+        .as_str()
+        .map(str::to_string)
+        .ok_or_else(|| format!("the changed predicate must yield an item: {listed}"))
+}
+
+/// The gap and limitation reads serve the item, and the gap document carries
+/// `currentness`.
+fn require_preview_reads_served(
+    session: &mut SequentialStdio,
+    call_id: &str,
+    id: &str,
+    currentness: &str,
+) -> Result<(), String> {
+    let arguments = json!({ "canonical_id": id });
+    let reply = session.call_tool(
+        &format!("{call_id}-gap"),
+        "ripr_get_gap",
+        arguments.clone(),
+        PREVIEW_TIMEOUT,
+    )?;
+    let gap = structured_tool_success(&reply, call_id)?;
+    if gap
+        .pointer("/item/source_currentness")
+        .and_then(Value::as_str)
+        != Some(currentness)
+    {
+        return Err(format!("{call_id}: expected {currentness}: {gap}"));
+    }
+    let reply = session.call_tool(
+        &format!("{call_id}-limitation"),
+        "ripr_get_top_limitation",
+        arguments,
+        PREVIEW_TIMEOUT,
+    )?;
+    structured_tool_success(&reply, call_id)?;
+    Ok(())
+}
+
+fn require_preview_reads_refused(
+    session: &mut SequentialStdio,
+    call_id: &str,
+    id: &str,
+) -> Result<(), String> {
+    for (tool, suffix) in [
+        ("ripr_get_gap", "gap"),
+        ("ripr_get_top_limitation", "limitation"),
+        ("ripr_prepare_repair", "prepare"),
+    ] {
+        let reply = session.call_tool(
+            &format!("{call_id}-{suffix}"),
+            tool,
+            json!({ "canonical_id": id }),
+            PREVIEW_TIMEOUT,
+        )?;
+        let result = reply.get("result").ok_or("reply lost its result")?;
+        if result.pointer("/isError") != Some(&json!(true))
+            || result.pointer("/structuredContent/failure/code") != Some(&json!("stale_snapshot"))
+            || !result.to_string().contains("changed on disk")
+            || !result.to_string().contains("run ripr_refresh")
+        {
+            return Err(format!(
+                "{call_id}: {tool} must refuse as stale_snapshot: {reply}"
+            ));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(any(feature = "lang-python", feature = "lang-typescript"))]
+fn preview_reads_refuse_changed_source(repo: &PreviewRepo, label: &str) -> Result<(), String> {
+    let root = repo.install(label)?;
+    let _cleanup = FixtureGuard { root: root.clone() };
+    let mut session = SequentialStdio::spawn(&root)?;
+    session.call("discover", "server/discover", json!({}), PREVIEW_TIMEOUT)?;
+    let write = |file: &str, text: &str| {
+        std::fs::write(root.join(file), text).map_err(|error| error.to_string())
+    };
+
+    for source in ["committed", "worktree"] {
+        // A worktree refresh needs a saved tracked edit to analyze.
+        if source == "worktree" {
+            write("notes.txt", "saved edit\n")?;
+        }
+        let id = preview_refresh(&mut session, &format!("{label}-{source}"), source)?;
+        require_preview_reads_served(
+            &mut session,
+            &format!("{source}-untouched"),
+            &id,
+            "candidate_current",
+        )?;
+        write("notes.txt", "another unrelated edit\n")?;
+        require_preview_reads_served(
+            &mut session,
+            &format!("{source}-unrelated"),
+            &id,
+            "candidate_current",
+        )?;
+        // The changed source file, then the related test, then the change
+        // gone altogether (the branch switch from the report).
+        for (case, file, text) in [
+            ("source", repo.source, repo.before.to_string()),
+            ("related-test", repo.test.0, format!("{}\n", repo.test.1)),
+        ] {
+            let path = root.join(file);
+            let original = std::fs::read(&path).map_err(|error| error.to_string())?;
+            write(file, &text)?;
+            require_preview_reads_refused(&mut session, &format!("{source}-{case}"), &id)?;
+            std::fs::write(&path, original).map_err(|error| error.to_string())?;
+            require_preview_reads_served(
+                &mut session,
+                &format!("{source}-{case}-restored"),
+                &id,
+                "candidate_current",
+            )?;
+        }
+        write("notes.txt", "unrelated\n")?;
+    }
+
+    // A committed refresh over an already-edited file analyzes `HEAD`, not the
+    // file on disk: nothing compares it, so the read does not claim it.
+    write(repo.source, &format!("{}\n", repo.after))?;
+    let id = preview_refresh(&mut session, &format!("{label}-dirty"), "committed")?;
+    require_preview_reads_served(&mut session, "committed-dirty", &id, "not_checked")?;
+    Ok(())
+}
+
+/// Plain JavaScript goes through the TypeScript adapter.
+#[cfg(feature = "lang-typescript")]
+const JAVASCRIPT_PREVIEW_REPO: PreviewRepo = PreviewRepo {
+    source: "src/label.js",
+    before: "export function label(n) {\n  if (n > 10) return \"big\";\n  return \"small\";\n}\n",
+    after: "export function label(n) {\n  if (n >= 10) return \"big\";\n  return \"small\";\n}\n",
+    test: (
+        "test/label.test.js",
+        "import { expect, test } from \"vitest\";\nimport { label } from \"../src/label\";\n\ntest(\"label\", () => {\n  expect(label(50)).toBe(\"big\");\n});\n",
+    ),
+    manifest: &[
+        ("package.json", "{\"name\":\"mini\",\"type\":\"module\"}\n"),
+        ("ripr.toml", "[languages]\nenabled = [\"javascript\"]\n"),
+    ],
+};
+
+const RUST_CUSTODY_REPO: PreviewRepo = PreviewRepo {
+    source: "src/lib.rs",
+    before: "pub fn label(n: u32) -> &'static str {\n    if n > 10 {\n        return \"big\";\n    }\n    \"small\"\n}\n",
+    after: "pub fn label(n: u32) -> &'static str {\n    if n >= 10 {\n        return \"big\";\n    }\n    \"small\"\n}\n",
+    test: (
+        "tests/label.rs",
+        "use mini::label;\n\n#[test]\nfn labels() {\n    assert_eq!(label(50), \"big\");\n}\n",
+    ),
+    manifest: &[(
+        "Cargo.toml",
+        "[package]\nname = \"mini\"\nversion = \"0.0.0\"\nedition = \"2021\"\n",
+    )],
+};
+
+/// Every read of the item says its source was not compared, and prepare names
+/// a step that compares it.
+fn require_not_checked(
+    session: &mut SequentialStdio,
+    call_id: &str,
+    id: &str,
+    path: &str,
+) -> Result<(), String> {
+    require_preview_reads_served(session, call_id, id, "not_checked")?;
+    let arguments = json!({ "canonical_id": id });
+    let reply = session.call_tool(
+        &format!("{call_id}-marked-limitation"),
+        "ripr_get_top_limitation",
+        arguments.clone(),
+        PREVIEW_TIMEOUT,
+    )?;
+    let limitation = structured_tool_success(&reply, call_id)?;
+    // The limitation schema is closed: the disclosure is a `limitations`
+    // line and no property the schema does not declare.
+    let disclosed = limitation["limitations"].as_array().is_some_and(|all| {
+        all.iter()
+            .filter_map(Value::as_str)
+            .any(|text| text.contains(&format!("source custody is not checked for `{path}`")))
+    });
+    if !disclosed || limitation.get("source_currentness").is_some() {
+        return Err(format!(
+            "{call_id}: limitation lacks the custody line: {limitation}"
+        ));
+    }
+    let reply = session.call_tool(
+        &format!("{call_id}-prepare"),
+        "ripr_prepare_repair",
+        arguments,
+        PREVIEW_TIMEOUT,
+    )?;
+    // An ineligible prepare document is served with `isError`.
+    let packet = reply
+        .pointer("/result/structuredContent")
+        .ok_or_else(|| format!("{call_id}: prepare reply has no document: {reply}"))?;
+    let note = format!("source custody is not checked for `{path}`");
+    let noted = packet["limitations"].as_array().is_some_and(|all| {
+        all.iter().filter_map(Value::as_str).any(|text| {
+            text.contains(&note) && text.contains("source: \"worktree\"") && text.contains("commit")
+        })
+    });
+    if !noted {
+        return Err(format!(
+            "{call_id}: prepare lacks the note for {path}: {packet}"
+        ));
+    }
+    Ok(())
+}
+
+/// A committed refresh over an edited `dirty` file compares nothing for it:
+/// the item is never served as current, and the worktree refresh the note
+/// names compares it.
+fn committed_over_dirty_file_reads_not_checked(
+    repo: &PreviewRepo,
+    label: &str,
+    dirty: &str,
+    later_edit: &str,
+) -> Result<(), String> {
+    let root = repo.install(label)?;
+    let _cleanup = FixtureGuard { root: root.clone() };
+    let mut session = SequentialStdio::spawn(&root)?;
+    session.call("discover", "server/discover", json!({}), PREVIEW_TIMEOUT)?;
+    let path = root.join(dirty);
+    let mut edited = std::fs::read_to_string(&path).map_err(|error| error.to_string())?;
+    edited.push('\n');
+    std::fs::write(&path, edited).map_err(|error| error.to_string())?;
+
+    let id = preview_refresh(&mut session, &format!("{label}-dirty"), "committed")?;
+    require_not_checked(&mut session, "dirty", &id, dirty)?;
+    std::fs::write(&path, later_edit).map_err(|error| error.to_string())?;
+    require_not_checked(&mut session, "edited-again", &id, dirty)?;
+
+    let id = preview_refresh(&mut session, &format!("{label}-worktree"), "worktree")?;
+    require_preview_reads_served(&mut session, "worktree", &id, "candidate_current")
+}
+
+#[test]
+fn rust_reads_without_card_custody_are_not_checked() -> Result<(), String> {
+    let repo = &RUST_CUSTODY_REPO;
+    let edited = repo.after.replace("\"small\"", "\"tiny\"");
+    committed_over_dirty_file_reads_not_checked(repo, "rust-source", repo.source, &edited)?;
+
+    // Control: a clean committed refresh and a worktree refresh both compare.
+    let root = repo.install("rust-control")?;
+    let _cleanup = FixtureGuard { root: root.clone() };
+    let mut session = SequentialStdio::spawn(&root)?;
+    session.call("discover", "server/discover", json!({}), PREVIEW_TIMEOUT)?;
+    let id = preview_refresh(&mut session, "rust-clean", "committed")?;
+    require_preview_reads_served(&mut session, "rust-clean", &id, "candidate_current")
+}
+
+/// #21582: a Rust item's related test file edited after the refresh refuses
+/// the three reads and serves again once restored, for an item bound to a
+/// seam and for one that binds none (the case the fix is for).
+#[test]
+fn rust_reads_refuse_a_related_test_changed_after_the_snapshot() -> Result<(), String> {
+    let repo = &RUST_CUSTODY_REPO;
+    let root = repo.install("rust-related-test")?;
+    let _cleanup = FixtureGuard { root: root.clone() };
+    let mut session = SequentialStdio::spawn(&root)?;
+    session.call("discover", "server/discover", json!({}), PREVIEW_TIMEOUT)?;
+    for source in ["committed", "worktree"] {
+        if source == "worktree" {
+            std::fs::write(root.join("notes.txt"), "saved edit\n")
+                .map_err(|error| error.to_string())?;
+        }
+        let id = preview_refresh(&mut session, &format!("rust-related-{source}"), source)?;
+        related_test_edit_refuses_then_serves(
+            &mut session,
+            &root,
+            source,
+            &id,
+            repo.test.0,
+            &repo.test.1.replace("label(50)", "label(10)"),
+        )?;
+        std::fs::write(root.join("notes.txt"), "unrelated\n").map_err(|error| error.to_string())?;
+    }
+
+    // A changed `println!` text binds no seam: before #21582 only the item
+    // file and the fix site were compared for it. Two related test files, so
+    // at least one is not the fix site.
+    let repo = &RUST_UNBOUND_REPO;
+    let root = repo.install("rust-unbound")?;
+    let _guard = FixtureGuard { root: root.clone() };
+    let second = (
+        "tests/second.rs",
+        "use mini::announce;\n\n#[test]\nfn announces_again() {\n    assert_eq!(announce(7), 8);\n}\n",
+    );
+    std::fs::write(root.join(second.0), second.1).map_err(|error| error.to_string())?;
+    commit_fixture(&root, "second related test file")?;
+    let mut session = SequentialStdio::spawn(&root)?;
+    session.call("discover", "server/discover", json!({}), PREVIEW_TIMEOUT)?;
+    let id = preview_refresh(&mut session, "rust-unbound", "committed")?;
+    let reply = session.call_tool(
+        "unbound-card",
+        "ripr_get_repair_card",
+        json!({ "canonical_id": id }),
+        PREVIEW_TIMEOUT,
+    )?;
+    // Fixture construction: the item is bound to no seam.
+    if reply.pointer("/result/structuredContent/failure/code") != Some(&json!("seam_not_found")) {
+        return Err(format!("the item must bind no seam: {reply}"));
+    }
+    let reply = session.call_tool(
+        "unbound-related",
+        "ripr_get_gap",
+        json!({ "canonical_id": id }),
+        PREVIEW_TIMEOUT,
+    )?;
+    let gap = structured_tool_success(&reply, "ripr_get_gap")?;
+    for (test, text) in [repo.test, second] {
+        if !gap["item"]["related_tests"].to_string().contains(test) {
+            return Err(format!("{test} must be a listed related test file: {gap}"));
+        }
+        related_test_edit_refuses_then_serves(
+            &mut session,
+            &root,
+            "unbound",
+            &id,
+            test,
+            &text.replace("7), 8)", "0), 1)"),
+        )?;
+    }
+    Ok(())
+}
+
+const RUST_UNBOUND_REPO: PreviewRepo = PreviewRepo {
+    source: "src/lib.rs",
+    before: "pub fn announce(n: u32) -> u32 {\n    println!(\"n is {n}\");\n    n + 1\n}\n",
+    after: "pub fn announce(n: u32) -> u32 {\n    println!(\"the number is {n}\");\n    n + 1\n}\n",
+    test: (
+        "tests/announce.rs",
+        "use mini::announce;\n\n#[test]\nfn announces() {\n    assert_eq!(announce(7), 8);\n}\n",
+    ),
+    manifest: RUST_CUSTODY_REPO.manifest,
+};
+
+/// The reads serve `id` as current, an unrelated edit changes nothing, an
+/// edit to the related `test` file refuses all three, and the restored file
+/// serves again.
+fn related_test_edit_refuses_then_serves(
+    session: &mut SequentialStdio,
+    root: &Path,
+    call_id: &str,
+    id: &str,
+    test: &str,
+    edited: &str,
+) -> Result<(), String> {
+    let write = |file: &str, text: &[u8]| {
+        std::fs::write(root.join(file), text).map_err(|error| error.to_string())
+    };
+    let original = std::fs::read(root.join(test)).map_err(|error| error.to_string())?;
+    require_preview_reads_served(session, call_id, id, "candidate_current")?;
+    write("unrelated-notes.txt", b"an edit no item reads\n")?;
+    require_preview_reads_served(session, call_id, id, "candidate_current")?;
+    std::fs::remove_file(root.join("unrelated-notes.txt")).map_err(|error| error.to_string())?;
+    write(test, edited.as_bytes())?;
+    require_preview_reads_refused(session, &format!("{call_id}-edited"), id)?;
+    write(test, &original)?;
+    require_preview_reads_served(session, call_id, id, "candidate_current")
+}
+
+#[cfg(feature = "lang-python")]
+#[test]
+fn python_dirty_related_test_under_committed_is_not_checked() -> Result<(), String> {
+    committed_over_dirty_file_reads_not_checked(
+        &PYTHON_PREVIEW_REPO,
+        "python-dirty-test",
+        PYTHON_PREVIEW_REPO.test.0,
+        "from pkg.core import label\n\n\ndef test_label():\n    assert label(10) == \"big\"\n",
+    )
+}
+
+#[cfg(feature = "lang-typescript")]
+#[test]
+fn typescript_dirty_related_test_under_committed_is_not_checked() -> Result<(), String> {
+    let later = TYPESCRIPT_PREVIEW_REPO
+        .test
+        .1
+        .replace("label(50)", "label(10)");
+    committed_over_dirty_file_reads_not_checked(
+        &TYPESCRIPT_PREVIEW_REPO,
+        "typescript-dirty-test",
+        TYPESCRIPT_PREVIEW_REPO.test.0,
+        &later,
+    )
+}
+
+#[cfg(feature = "lang-typescript")]
+#[test]
+fn javascript_gap_reads_refuse_source_changed_after_the_snapshot() -> Result<(), String> {
+    preview_reads_refuse_changed_source(&JAVASCRIPT_PREVIEW_REPO, "javascript")
+}
+
+#[cfg(feature = "lang-python")]
+#[test]
+fn python_gap_resources_refuse_and_a_refresh_clears_the_refusal() -> Result<(), String> {
+    let repo = &PYTHON_PREVIEW_REPO;
+    let root = repo.install("python-resources")?;
+    let _cleanup = FixtureGuard { root: root.clone() };
+    let mut session = SequentialStdio::spawn(&root)?;
+    session.call("discover", "server/discover", json!({}), PREVIEW_TIMEOUT)?;
+    let id = preview_refresh(&mut session, "first", "committed")?;
+    let uris = [
+        format!("ripr://gap/{id}"),
+        format!("ripr://gap/{id}/limitation"),
+    ];
+    for (index, uri) in uris.iter().enumerate() {
+        let reply = session.call(
+            &format!("served-{index}"),
+            "resources/read",
+            json!({ "uri": uri }),
+            PREVIEW_TIMEOUT,
+        )?;
+        if reply.pointer("/result/contents/0/text").is_none() {
+            return Err(format!("{uri} must be served: {reply}"));
+        }
+    }
+    std::fs::write(root.join(repo.test.0), format!("{}\n", repo.test.1))
+        .map_err(|error| error.to_string())?;
+    for (index, uri) in uris.iter().enumerate() {
+        let reply = session.call(
+            &format!("refused-{index}"),
+            "resources/read",
+            json!({ "uri": uri }),
+            PREVIEW_TIMEOUT,
+        )?;
+        let error = reply.get("error").map(Value::to_string).unwrap_or_default();
+        if !error.contains("stale_snapshot") || !error.contains("changed on disk") {
+            return Err(format!("{uri} must refuse as stale_snapshot: {reply}"));
+        }
+    }
+    require_preview_reads_refused(&mut session, "before-refresh", &id)?;
+    // The edit stays; the refresh the refusal names clears it.
+    let id = preview_refresh(&mut session, "second", "worktree")?;
+    require_preview_reads_served(&mut session, "refreshed", &id, "candidate_current")
+}
+
+#[cfg(feature = "lang-python")]
+#[test]
+fn python_gap_reads_refuse_source_changed_after_the_snapshot() -> Result<(), String> {
+    preview_reads_refuse_changed_source(&PYTHON_PREVIEW_REPO, "python")
+}
+
+#[cfg(feature = "lang-typescript")]
+#[test]
+fn typescript_gap_reads_refuse_source_changed_after_the_snapshot() -> Result<(), String> {
+    preview_reads_refuse_changed_source(&TYPESCRIPT_PREVIEW_REPO, "typescript")
 }
 
 /// #20514: a committed snapshot whose findings and seam inventory read

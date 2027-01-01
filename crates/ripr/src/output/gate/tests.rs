@@ -406,6 +406,72 @@ created_at = "2026-01-01"
     Ok(())
 }
 
+/// #21201: a row past its review date still applies, but the run says so, and a
+/// row that names the blocking gap without matching it is named with the reason.
+#[test]
+fn gate_acknowledgement_rows_that_need_attention_are_named_in_warnings() -> Result<(), String> {
+    let row = |extra: &str| {
+        format!(
+            r#"
+schema_version = 1
+[[acknowledgements]]
+acknowledgement_id = "ack-pricing-threshold"
+canonical_gap_id = "gap:dedf923a13a00573"
+reason = "accepted for this PR"
+actor = "reviewer"
+created_at = "2026-01-01"
+{extra}
+"#
+        )
+    };
+    let today = crate::output::suppressions::current_iso_date();
+    let run = |extra: &str| -> Result<(String, Vec<String>), String> {
+        let (_fixture, mut input) = fixture_input(GateMode::Acknowledgeable)?;
+        let name = "rows-needing-attention-acknowledgements.toml";
+        fs::write(input.root.join(name), row(extra))
+            .map_err(|err| format!("write acknowledgements ledger: {err}"))?;
+        input.acknowledgements = Some(PathBuf::from(name));
+        let report = build_gate_decision_report(&input)?;
+        let named = report
+            .warnings
+            .into_iter()
+            .filter(|warning| warning.contains("`ack-pricing-threshold`"))
+            .collect();
+        Ok((report.status, named))
+    };
+
+    for due in ["2020-01-01", today.as_str()] {
+        let (status, named) = run(&format!("review_after = \"{due}\""))?;
+        assert_eq!(status, "acknowledged", "{named:?}");
+        assert!(
+            named.len() == 1 && named[0].contains(&format!("due for review on {due}")),
+            "{named:?}"
+        );
+    }
+    let (status, named) = run("review_after = \"2999-01-01\"")?;
+    assert_eq!(
+        (status.as_str(), named.len()),
+        ("acknowledged", 0),
+        "{named:?}"
+    );
+
+    for (extra, reason) in [
+        ("seam_id = \"deadbeef\"", "its `seam_id` is `deadbeef`"),
+        (
+            "repository = \"/elsewhere\"",
+            "its `repository` is `/elsewhere`",
+        ),
+    ] {
+        let (status, named) = run(extra)?;
+        assert_eq!(status, "blocked", "{named:?}");
+        assert!(
+            named.len() == 1 && named[0].contains("was not applied") && named[0].contains(reason),
+            "{named:?}"
+        );
+    }
+    Ok(())
+}
+
 #[test]
 fn gate_malformed_structured_acknowledgement_is_config_error() -> Result<(), String> {
     let (_fixture, mut input) = fixture_input(GateMode::Acknowledgeable)?;
@@ -2283,6 +2349,78 @@ fn gate_labels_json_acknowledges_candidate() -> Result<(), String> {
     Ok(())
 }
 
+/// #21198: `gh pr view --json labels` and the GitHub REST pull request object
+/// list labels as objects with a `name`. Those used to load as no labels with
+/// no warning, so a waived pull request blocked for a label the file held.
+#[test]
+fn gate_labels_json_reads_github_label_objects() -> Result<(), String> {
+    for document in [
+        r#"[{"name":"ripr-waive"}]"#,
+        r#"{"labels":[{"id":7,"name":"ripr-waive","color":"ededed"}]}"#,
+        r#"["other",{"name":"ripr-waive"}]"#,
+    ] {
+        let dir = temp_dir("gate-labels-json-objects")?;
+        let labels = dir.join("labels.json");
+        fs::write(&labels, document).map_err(|err| format!("write labels failed: {err}"))?;
+        let (_fixture_input, mut input) = fixture_input(GateMode::Acknowledgeable)?;
+        input.labels_json = Some(labels);
+        let report = build_gate_decision_report(&input)?;
+        assert_eq!(report.status, "acknowledged", "{document}");
+        assert!(
+            report.inputs.labels.contains(&"ripr-waive".to_string()),
+            "{document}: {:?}",
+            report.inputs.labels
+        );
+        assert!(
+            !report
+                .warnings
+                .iter()
+                .any(|warning| warning.contains("labels_json")),
+            "{document}: {:?}",
+            report.warnings
+        );
+        ignore_remove_dir_all(dir);
+    }
+    Ok(())
+}
+
+/// #21198: a labels document in a shape the gate does not read still blocks
+/// (no label is invented), and the decision says the file was not read as
+/// labels instead of only naming the "missing" label.
+#[test]
+fn gate_labels_json_warns_about_entries_it_cannot_read() -> Result<(), String> {
+    for (document, needle) in [
+        (
+            r#"{"labels":"ripr-waive"}"#,
+            "is neither a JSON array of labels",
+        ),
+        (r#"{}"#, "is neither a JSON array of labels"),
+        (r#""ripr-waive""#, "is neither a JSON array of labels"),
+        (r#"[null,5]"#, "that entry was ignored"),
+        (r#"[{"label":"ripr-waive"}]"#, "that entry was ignored"),
+        (r#"{"labels":[{"name":7}]}"#, "that entry was ignored"),
+    ] {
+        let dir = temp_dir("gate-labels-json-unread")?;
+        let labels = dir.join("labels.json");
+        fs::write(&labels, document).map_err(|err| format!("write labels failed: {err}"))?;
+        let (_fixture_input, mut input) = fixture_input(GateMode::Acknowledgeable)?;
+        input.labels_json = Some(labels);
+        let report = build_gate_decision_report(&input)?;
+        assert_eq!(report.status, "blocked", "{document}");
+        assert!(report.inputs.labels.is_empty(), "{document}");
+        assert!(
+            report
+                .warnings
+                .iter()
+                .any(|warning| warning.contains("optional labels_json") && warning.contains(needle)),
+            "{document}: {:?}",
+            report.warnings
+        );
+        ignore_remove_dir_all(dir);
+    }
+    Ok(())
+}
+
 #[test]
 fn gate_baseline_check_keeps_existing_candidate_advisory() -> Result<(), String> {
     let dir = temp_dir("gate-baseline-existing")?;
@@ -2515,6 +2653,41 @@ fn gate_baseline_fallback_only_match_discloses_warning_and_match_kind() -> Resul
         markdown.contains("matched baseline evidence by fallback path/line/static_class"),
         "fallback disclosure must be visible in human output"
     );
+    ignore_remove_dir_all(dir);
+    Ok(())
+}
+
+/// #21195: `baseline diff` counted these entries as invalid; the gate said
+/// nothing about them.
+#[test]
+fn gate_baseline_entries_that_name_no_gap_are_warned_about() -> Result<(), String> {
+    let dir = temp_dir("gate-baseline-nameless-entries")?;
+    for (extra, expected) in [
+        (r#""junk", 1, null, {"note": "x"},"#, Some("4 of its")),
+        ("", None),
+    ] {
+        let baseline = write_temp_json(
+            &dir,
+            "baseline.json",
+            &format!(
+                r#"{{"schema_version": "0.1", "kind": "gate_baseline", "entries": [{extra}
+                  {{"identity": {{"fallback": "src/pricing.rs:88:weakly_gripped"}}}}]}}"#
+            ),
+        )?;
+        let (_fixture_input, mut input) = fixture_input(GateMode::BaselineCheck)?;
+        input.baseline = Some(baseline);
+        let report = build_gate_decision_report(&input)?;
+        // The entry that names a gap still counts.
+        assert_eq!(report.summary.blocking, 0);
+        let warning = report
+            .warnings
+            .iter()
+            .find(|warning| warning.contains("name no gap"));
+        assert_eq!(warning.is_some(), expected.is_some(), "{warning:?}");
+        if let (Some(warning), Some(expected)) = (warning, expected) {
+            assert!(warning.contains(expected), "{warning}");
+        }
+    }
     ignore_remove_dir_all(dir);
     Ok(())
 }
@@ -3112,12 +3285,11 @@ fn gate_summary_only_and_suppressed_candidates_remain_visible() -> Result<(), St
             .iter()
             .any(|decision| decision.gate_reason.contains("summary-only"))
     );
-    assert!(
-        report
-            .decisions
-            .iter()
-            .any(|decision| decision.gate_reason.contains("configured-hidden"))
-    );
+    assert!(report.decisions.iter().any(|decision| {
+        decision
+            .gate_reason
+            .contains("switched off by severity settings")
+    }));
     ignore_remove_dir_all(dir);
     Ok(())
 }
@@ -4704,6 +4876,7 @@ fn given_candidate_without_any_identity_then_baseline_identity_uses_path_line_cl
         suppressed: false,
         configured_off: false,
         suppression_reason: None,
+        suppression_detail: None,
         summary_reason: None,
         why_not_actionable: None,
         gap_ledger_gate_candidate: false,
@@ -4774,7 +4947,7 @@ fn given_calibrated_gate_with_mutation_keeps_advisory_then_gate_reason_cites_mut
 }
 
 #[test]
-fn given_calibrated_gate_without_any_calibration_then_gate_reason_falls_through_to_default_advisory()
+fn given_calibrated_gate_without_any_calibration_then_gate_reason_names_the_missing_input()
 -> Result<(), String> {
     let dir = temp_dir("gate-calibrated-no-calibration-default")?;
     let baseline = write_temp_json(&dir, "baseline.json", r#"{"decisions":[]}"#)?;
@@ -4784,9 +4957,13 @@ fn given_calibrated_gate_without_any_calibration_then_gate_reason_falls_through_
     let report = build_gate_decision_report(&input)?;
     assert_eq!(report.status, "advisory");
     assert_eq!(report.decisions[0].decision, "advisory");
-    assert_eq!(
-        report.decisions[0].gate_reason, "candidate remains advisory under current policy inputs",
-        "with neither calibration available the default advisory reason applies",
+    let reason = &report.decisions[0].gate_reason;
+    assert!(
+        reason.contains("no calibration result was supplied")
+            && reason.contains("`--recommendation-calibration PATH`")
+            && reason.contains("`--mutation-calibration PATH`")
+            && reason.contains("`--mode baseline-check`"),
+        "with neither calibration available the reason names both inputs, got {reason:?}",
     );
     ignore_remove_dir_all(dir);
     Ok(())
@@ -5597,6 +5774,73 @@ fn new_unsuppressed_excludes_advisory_candidates_with_incomplete_repair_routes()
     Ok(())
 }
 
+/// A card read against its diff offers no receipt, because the receipt reads
+/// the head source alone (#20561). Its route is complete without one, so the
+/// gate decides it as before; the same card without the marker stays limited.
+#[test]
+fn a_card_read_against_its_diff_has_a_complete_route_without_a_receipt() -> Result<(), String> {
+    let source = read_repo_fixture(Path::new(
+        "fixtures/boundary_gap/expected/pr-guidance/exact-line/comments.json",
+    ))?;
+    for (label, read_from, limited) in [
+        ("gate-diff-read-route", Some("diff"), false),
+        ("gate-no-receipt-route", None, true),
+    ] {
+        let dir = temp_dir(label)?;
+        let mut guidance: Value = serde_json::from_str(&source)
+            .map_err(|err| format!("parse current PR-guidance fixture: {err}"))?;
+        let card = guidance
+            .pointer_mut("/comments/0")
+            .and_then(Value::as_object_mut)
+            .ok_or_else(|| "current PR-guidance fixture lacks a card".to_string())?;
+        if card.remove("receipt_command").is_none() {
+            return Err("current PR-guidance fixture lacks a receipt command".to_string());
+        }
+        if let Some(read_from) = read_from {
+            card.insert("boundary_read_from".to_string(), Value::from(read_from));
+        }
+        let guidance_text = serde_json::to_string_pretty(&guidance)
+            .map_err(|err| format!("render PR guidance: {err}"))?;
+        let guidance_path = write_temp_json(&dir, "comments.json", &guidance_text)?;
+        let (_fixture_input, mut input) = fixture_input(GateMode::Acknowledgeable)?;
+        input.root = dir.clone();
+        input.pr_guidance = Some(
+            guidance_path
+                .strip_prefix(&dir)
+                .map_err(|err| err.to_string())?
+                .to_path_buf(),
+        );
+
+        let report = build_gate_decision_report(&input)?;
+        let decision = report
+            .decisions
+            .first()
+            .ok_or_else(|| format!("{label}: expected one gate decision"))?;
+        let missing = decision
+            .repair_route
+            .limitation
+            .as_ref()
+            .map(|limitation| limitation.missing_fields.clone())
+            .unwrap_or_default();
+        let expected_missing: Vec<String> = if limited {
+            vec!["receipt_command".to_string()]
+        } else {
+            Vec::new()
+        };
+        if missing != expected_missing {
+            return Err(format!("{label}: unexpected missing fields {missing:?}"));
+        }
+        if (report.new_unsuppressed.count == 0) != limited {
+            return Err(format!(
+                "{label}: unexpected policy-eligible count {}",
+                report.new_unsuppressed.count
+            ));
+        }
+        ignore_remove_dir_all(dir);
+    }
+    Ok(())
+}
+
 /// `config_error` MUST produce `basis=null, count=0, reason=<disclosure>`.
 /// This is the fail-closed sentinel: count=0 on analysis failure must NOT
 /// look like a clean pass to a downstream thresholder.
@@ -5652,7 +5896,9 @@ fn gate_matrix_evaluations_root_outside_the_live_repo() -> Result<(), String> {
     Ok(())
 }
 
-fn fixture_input(mode: GateMode) -> Result<(Arc<HermeticGateFixture>, GateEvaluateInput), String> {
+pub(super) fn fixture_input(
+    mode: GateMode,
+) -> Result<(Arc<HermeticGateFixture>, GateEvaluateInput), String> {
     // #3742 class (b): matrix evaluations root at a hermetic corpus copy,
     // never the live repo, so ambient generated state cannot leak into
     // decisions or receipt fields. Relative input strings are unchanged
@@ -6303,6 +6549,7 @@ fn e2e_review_comments_doc_with_outcome(
         unevaluated_seams: 0,
         budget_stopped_seams: 0,
         absent_changed_files: Vec::new(),
+        config_scope: Default::default(),
         downstream_consumable: true,
         limitation: "review_comments_diff_scope_only",
         repair_route: "analysis/diff-scoped-large-repo-review-fast-path",
@@ -6320,6 +6567,8 @@ fn e2e_review_comments_doc_with_outcome(
         fully_judged_changed_functions: Vec::new(),
         omitted_static_limited: 0,
         omitted_strongly_gripped: 0,
+        omitted_unresolved_owners: Default::default(),
+        omitted_unresolved_new_owners: Default::default(),
     };
     let config = crate::config::RiprConfig::default();
     let context = ReviewCommentsRenderContext {
@@ -6329,6 +6578,7 @@ fn e2e_review_comments_doc_with_outcome(
         mode: &Mode::Draft,
         config: &config,
         suppression: None,
+        check_findings: &[],
     };
     let rendered = render_review_comments_json_with_scope(
         &context,
@@ -6747,6 +6997,7 @@ fn e2e_real_review_render(lib_source: &str, markdown: bool) -> Result<String, St
         mode: &crate::app::Mode::Draft,
         config: &config,
         suppression: None,
+        check_findings: &[],
     };
     let doc = if markdown {
         crate::output::review_comments::render_review_comments_markdown_with_scope(
@@ -6940,6 +7191,38 @@ fn parser_declined_scope_warning_follows_the_disclosed_list() -> Result<(), Stri
         );
     }
 
+    // #21218: the same list rule for languages ripr does not read.
+    let with_excluded = |value: Value| -> Result<Value, String> {
+        let mut doc: Value = serde_json::from_str(&clean_doc).map_err(|e| e.to_string())?;
+        doc["analysis_scope"]["excluded_languages"] = value;
+        let doc = serde_json::to_string(&doc).map_err(|e| e.to_string())?;
+        let report = e2e_gate_report_with_files(Some(&doc), None, None, &[])?;
+        // The console names what was not judged whenever the report does.
+        assert_eq!(
+            gate_decision_unjudged_files(&report).is_empty(),
+            report.status == "pass"
+        );
+        serde_json::from_str(&render_gate_decision_json(&report)?).map_err(|e| e.to_string())
+    };
+    assert_eq!(with_excluded(json!([]))?["status"], "pass");
+    for (value, named) in [
+        (
+            json!([{"language": "go"}, {"language": "java"}]),
+            "excluded_languages: `go`, `java`",
+        ),
+        (json!("go"), "malformed excluded_languages"),
+        (json!([{"language": " "}]), "malformed excluded_languages"),
+    ] {
+        let gate = with_excluded(value)?;
+        assert_eq!(gate["status"], "advisory", "{gate}");
+        assert!(
+            gate["warnings"][0]
+                .as_str()
+                .is_some_and(|w| w.contains(named)),
+            "{gate}"
+        );
+    }
+
     // The same list rule for the static-limitation count: absent or zero is
     // silent, a positive count warns with the number, anything else is malformed.
     let with_limited = |value: Value| -> Result<Value, String> {
@@ -7044,6 +7327,145 @@ fn parser_declined_scope_warning_follows_the_disclosed_list() -> Result<(), Stri
             .as_str()
             .is_some_and(|w| w.contains("`src/other.rs`, `src/more.rs`")),
         "{sibling}"
+    );
+    Ok(())
+}
+
+/// #22086: one function holds the same comparison twice, so two seams share a
+/// canonical gap. A record decides only for its own seam, unless an edit may
+/// have moved the seam since the ledger was written.
+#[test]
+fn a_ledger_record_for_the_other_seam_of_a_gap_does_not_name_a_finding() {
+    let item = |seam: &str| json!({"seam_id": seam, "canonical_gap_id": "gap:rust:twice"});
+    let record = |seam: &str, suppressed: bool| {
+        let mut record = candidate_from_guidance_item("comments", &item(seam), suppressed);
+        record.source = "gap_decision_ledger".to_string();
+        record
+    };
+    let outcome = |findings: &[&str], records: &[GateCandidate]| {
+        let findings: Vec<Value> = findings.iter().map(|seam| item(seam)).collect();
+        let outside = guidance_candidates_outside_ledger(&json!({ "comments": findings }), records);
+        (
+            outside.unrecorded.len(),
+            outside.declined.len(),
+            outside.declined_records,
+        )
+    };
+    // The ledger judges neither record. Only the first is the finding's own;
+    // the second keeps its place in the decisions.
+    let both = [record("first", false), record("second", false)];
+    assert_eq!(outcome(&["first"], &both), (0, 1, vec![0]));
+    assert_eq!(outcome(&["first", "second"], &both), (0, 2, vec![0, 1]));
+    // A suppressed record hides its own finding, not the open one beside it.
+    let suppressed = [record("first", true)];
+    assert_eq!(outcome(&["first", "second"], &suppressed), (1, 0, vec![]));
+    // One finding and one record whose seams differ: the seam has moved.
+    assert_eq!(outcome(&["moved"], &suppressed), (0, 0, vec![]));
+}
+
+/// #21204: the gate judges only the seams the review listed, so a cap that
+/// may have dropped a changed-line seam is never a silent result. Absent or
+/// zero stays silent, and so does a producer statement that no dropped seam
+/// sits on a changed line; a positive count warns with the number, and a
+/// malformed count or statement warns too. The listed decisions are untouched.
+#[test]
+fn cap_omitted_scope_warning_follows_the_disclosed_count() -> Result<(), String> {
+    const STATEMENT: &str = "cap_omitted_seams_may_include_changed_lines";
+    let with_cap =
+        |doc: &str, count: Option<Value>, statement: Option<Value>| -> Result<Value, String> {
+            let mut doc: Value = serde_json::from_str(doc).map_err(|e| e.to_string())?;
+            let scope = doc["analysis_scope"]
+                .as_object_mut()
+                .ok_or("review document has no analysis_scope object")?;
+            scope.remove(STATEMENT);
+            match count {
+                Some(count) => scope.insert("cap_omitted_seams".to_string(), count),
+                None => scope.remove("cap_omitted_seams"),
+            };
+            if let Some(statement) = statement {
+                scope.insert(STATEMENT.to_string(), statement);
+            }
+            let doc = serde_json::to_string(&doc).map_err(|e| e.to_string())?;
+            serde_json::from_str(&e2e_gate_json(Some(&doc), None)?).map_err(|e| e.to_string())
+        };
+    let clean_doc = e2e_real_review_doc("pub fn unrelated() {}\n")?;
+    // The real producer always emits the count, zero when nothing was dropped.
+    let produced: Value = serde_json::from_str(&clean_doc).map_err(|e| e.to_string())?;
+    assert_eq!(
+        produced["analysis_scope"]["cap_omitted_seams"], 0,
+        "{produced}"
+    );
+
+    for (count, statement) in [
+        (None, None),
+        (Some(json!(0)), None),
+        (Some(json!(4)), Some(json!(false))),
+    ] {
+        let silent = with_cap(&clean_doc, count.clone(), statement.clone())?;
+        assert_eq!(
+            silent["status"], "pass",
+            "{count:?} {statement:?}: {silent}"
+        );
+        assert_eq!(
+            silent["warnings"],
+            json!([]),
+            "{count:?} {statement:?}: {silent}"
+        );
+    }
+
+    for statement in [None, Some(json!(true))] {
+        let capped = with_cap(&clean_doc, Some(json!(4)), statement.clone())?;
+        assert_eq!(capped["status"], "advisory", "{statement:?}: {capped}");
+        assert_eq!(
+            capped["warnings"].as_array().map(Vec::len),
+            Some(1),
+            "{statement:?}: {capped}"
+        );
+        assert!(
+            capped["warnings"][0].as_str().is_some_and(|w| {
+                w.contains("cap_omitted_seams: 4 seam(s)") && w.contains("split the change")
+            }),
+            "{statement:?}: {capped}"
+        );
+    }
+
+    for malformed in [json!("4"), json!(-1), json!(1.5), json!([4]), Value::Null] {
+        let gate = with_cap(&clean_doc, Some(malformed.clone()), None)?;
+        assert_eq!(gate["status"], "advisory", "{malformed}: {gate}");
+        assert!(
+            gate["warnings"][0]
+                .as_str()
+                .is_some_and(|w| w.contains("malformed cap_omitted_seams,")),
+            "{malformed}: {gate}"
+        );
+    }
+    // A malformed count is not rescued by the statement, and a statement that
+    // is not a boolean does not silence a positive count.
+    let unrescued = with_cap(&clean_doc, Some(json!("4")), Some(json!(false)))?;
+    assert_eq!(unrescued["status"], "advisory", "{unrescued}");
+    for malformed in [json!("false"), json!(0), Value::Null] {
+        let gate = with_cap(&clean_doc, Some(json!(4)), Some(malformed.clone()))?;
+        assert_eq!(gate["status"], "advisory", "{malformed}: {gate}");
+        assert!(
+            gate["warnings"][0].as_str().is_some_and(|w| {
+                w.contains("malformed cap_omitted_seams_may_include_changed_lines")
+            }),
+            "{malformed}: {gate}"
+        );
+    }
+
+    // The warning changes no decision: the listed candidates are judged as before.
+    let shallow_doc = e2e_real_review_doc("pub fn early(n: i32) -> bool { n >= 10 }\n")?;
+    let plain = with_cap(&shallow_doc, Some(json!(0)), None)?;
+    let capped = with_cap(&shallow_doc, Some(json!(4)), None)?;
+    assert!(plain["summary"]["evaluated"].as_u64() >= Some(1), "{plain}");
+    assert_eq!(capped["decisions"], plain["decisions"]);
+    assert_eq!(capped["summary"], plain["summary"]);
+    assert!(
+        capped["warnings"]
+            .to_string()
+            .contains("cap_omitted_seams: 4 seam(s)"),
+        "{capped}"
     );
     Ok(())
 }
@@ -8656,3 +9078,6 @@ fn e2e_repo_exposure_writes_the_portable_identity_captured_with_the_corpus_key()
     ignore_remove_dir_all(root);
     Ok(())
 }
+
+#[path = "producer_build_identity_tests.rs"]
+mod producer_build_identity_tests;

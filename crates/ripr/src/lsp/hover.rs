@@ -17,7 +17,9 @@ use crate::output::gap_decision_ledger::{GapRecord, preview_receipt_write_comman
 use crate::output::human::{plain_observation_wording, plain_stop_condition};
 use crate::output::markdown::{code_span, inline_prose_literal};
 use crate::output::placeholder_assertion::fill_in_note_line;
-use crate::output::preview_actionability::{PreviewActionability, preview_actionability_for};
+use crate::output::preview_actionability::{
+    PreviewActionability, is_preview_actionability_missing_summary, preview_actionability_for,
+};
 use crate::output::typescript_packet_projection::typescript_gap_record_for;
 use serde_json::Value;
 use std::path::Path;
@@ -67,8 +69,9 @@ pub(super) enum NoEvidenceState {
         kind: crate::analysis_outcome::AnalysisOutcomeKind,
         requested_base: Option<String>,
         /// The whole disclosure when the cause is known and a base retry
-        /// cannot help: the saved diff only deleted files (#16992), or
-        /// untracked routed files are the unread input (#20388).
+        /// cannot help: the saved diff only deleted files (#16992) or changed
+        /// only test evidence (#20489), or untracked routed files are the
+        /// unread input (#20388).
         definite_cause: Option<String>,
     },
     /// A snapshot committed; this position simply has no evidence.
@@ -121,19 +124,19 @@ pub(super) fn classify_unanalyzed_file(
 pub(super) fn unanalyzed_file_hover_route(cause: UnanalyzedFileCause) -> &'static str {
     match cause {
         UnanalyzedFileCause::NotOnDisk => {
-            "this file is not on disk, so ripr has no saved content to analyze; save it, then refresh (`ripr.refresh`)."
+            "this file is not on disk, so ripr has no saved content to analyze; save it, then run `ripr: Refresh Full Analysis` (`ripr.refresh`)."
         }
         UnanalyzedFileCause::AttemptInProgress => {
             "an analysis attempt is already queued or running; whether it covers this file is not yet known."
         }
         UnanalyzedFileCause::SnapshotDidNotRecordFile => {
-            "the latest committed analysis did not record this file's saved content; refresh (`ripr.refresh`) to ask again. ripr does not know why it was not recorded."
+            "the latest committed analysis did not record this file's saved content; run `ripr: Refresh Full Analysis` (`ripr.refresh`) to ask again. ripr does not know why it was not recorded."
         }
         UnanalyzedFileCause::LatestAttemptFailed => {
-            "the latest analysis attempt failed and no analysis has committed; resolve the reported failure, then refresh (`ripr.refresh`)."
+            "the latest analysis attempt failed and no analysis has committed; resolve the reported failure, then run `ripr: Refresh Full Analysis` (`ripr.refresh`)."
         }
         UnanalyzedFileCause::NoCommittedAnalysis => {
-            "no analysis has committed for this workspace, so ripr has not analyzed this file's saved content; refresh (`ripr.refresh`)."
+            "no analysis has committed for this workspace, so ripr has not analyzed this file's saved content; run `ripr: Refresh Full Analysis` (`ripr.refresh`)."
         }
     }
 }
@@ -193,7 +196,7 @@ pub(super) fn hover_response_without_evidence(
             "**ripr** analysis is in progress. ripr estimates static RIPR exposure for changed {language_text} behavior, and the result will appear here when the analysis completes (the first analysis of a large repository can take a while). No action is needed."
         ),
         NoEvidenceState::NotAnalyzed => format!(
-            "ripr estimates static RIPR exposure for changed {language_text} behavior, but has not analyzed this workspace yet. Run the `ripr.refresh` editor command (or `ripr check --format json`) to obtain findings."
+            "ripr estimates static RIPR exposure for changed {language_text} behavior, but has not analyzed this workspace yet. Run `ripr: Refresh Full Analysis` (`ripr.refresh`) (or `ripr check --format json`) to obtain findings."
         ),
     };
     markdown_hover(value)
@@ -254,18 +257,18 @@ pub(super) fn finding_hover_response_among(
 /// The removed findings among `others` that name an old-file line, as a
 /// bounded list. `None` when there are none, so an ordinary hover is unchanged.
 fn other_removed_code_note(others: &[&Finding]) -> Option<String> {
-    let removed: Vec<(usize, &Finding)> = others
+    let removed: Vec<(String, &Finding)> = others
         .iter()
         .filter(|finding| finding.source_currentness.is_base_side())
-        .filter_map(|finding| finding.base_line.map(|line| (line, *finding)))
+        .filter_map(|finding| finding.old_line_text().map(|old| (old, *finding)))
         .collect();
     if removed.is_empty() {
         return None;
     }
     let mut lines = vec!["## Other removed code at this position".to_string()];
-    for (line, finding) in removed.iter().take(MAX_LINE_HOVER_FINDINGS) {
+    for (old, finding) in removed.iter().take(MAX_LINE_HOVER_FINDINGS) {
         lines.push(format!(
-            "- old line {line}: {} ({}, finding {})",
+            "- {old}: {} ({}, finding {})",
             code_span(&finding.probe.expression),
             code_span(finding.class.as_str()),
             code_span(&finding.id)
@@ -282,6 +285,11 @@ fn other_removed_code_note(others: &[&Finding]) -> Option<String> {
 
 /// Bound on findings rendered in one line hover; the rest are counted.
 const MAX_LINE_HOVER_FINDINGS: usize = 5;
+
+/// How many related tests a finding hover lists, as the seam hover does. A
+/// changed line in a widely used function can have dozens, and the full list
+/// pushed every other section out of view.
+const HOVER_RELATED_TESTS: usize = 5;
 
 /// Actionable-profile guidance for a line that has snapshot findings but no
 /// published diagnostic. Names routes that exist for every LSP client: the
@@ -404,7 +412,7 @@ pub(super) fn hover_with_analysis_health(
         ) {
             "Wait for saved-workspace analysis to complete."
         } else {
-            "Resolve any reported analysis failure, then run `ripr.refresh` to obtain current saved-workspace evidence."
+            "Resolve any reported analysis failure, then run `ripr: Refresh Full Analysis` (`ripr.refresh`) to obtain current saved-workspace evidence."
         };
         content.value = format!(
             "**ripr retained evidence is not current** (latest attempt: `{}`, run status: `{}`). \
@@ -577,7 +585,7 @@ fn diagnostic_hover_markdown(diagnostic: &Diagnostic) -> String {
     let mut lines = vec![
         hover_header(&classification),
         String::new(),
-        diagnostic.message.clone(),
+        super::diagnostics::message_in_hover(&diagnostic.message),
     ];
     if let Some(data) = &diagnostic.data {
         if let Some(finding_id) = data.get("finding_id").and_then(|value| value.as_str()) {
@@ -850,7 +858,7 @@ fn finding_hover_markdown(root: &Path, diagnostic: &Diagnostic, finding: &Findin
         lines.push(String::new());
     }
     lines.extend([
-        diagnostic.message.clone(),
+        super::diagnostics::message_in_hover(&diagnostic.message),
         String::new(),
         "## RIPR Evidence".to_string(),
         stage_line("reach", &finding.ripr.reach),
@@ -883,7 +891,11 @@ fn finding_hover_markdown(root: &Path, diagnostic: &Diagnostic, finding: &Findin
         {
             witness.changed_expression = joined;
         }
-        push_diagnostic_witness(&mut lines, &witness);
+        push_diagnostic_witness(
+            &mut lines,
+            &witness,
+            super::diagnostics::FixSiteRole::of(finding, &witness),
+        );
         let summary = crate::domain::FixInstructionSummary::from_witness(&witness);
         // A blank line ends the witness list; without it Markdown folds this
         // line into the last bullet (#14464).
@@ -897,7 +909,7 @@ fn finding_hover_markdown(root: &Path, diagnostic: &Diagnostic, finding: &Findin
     if !finding.related_tests.is_empty() {
         lines.push(String::new());
         lines.push("## Related Tests".to_string());
-        for test in &finding.related_tests {
+        for test in finding.related_tests.iter().take(HOVER_RELATED_TESTS) {
             // #5344: a test that misses the change says why instead of
             // listing a `none` oracle grade.
             let why = crate::output::related_test_miss::related_test_miss_reason(
@@ -919,6 +931,9 @@ fn finding_hover_markdown(root: &Path, diagnostic: &Diagnostic, finding: &Findin
                 ),
                 (Some(why), None) => format!(" {label}: {why}"),
                 (why, Some(oracle)) => {
+                    // The assertion is source text: as plain Markdown a
+                    // wrapped call ends the list row, and `__name__` or `*args`
+                    // loses its characters to emphasis.
                     let mut text = format!(
                         " \u{2014} {}: {}",
                         crate::output::related_test_miss::oracle_projection(
@@ -926,10 +941,11 @@ fn finding_hover_markdown(root: &Path, diagnostic: &Diagnostic, finding: &Findin
                             &test.oracle_kind,
                             true,
                         ),
-                        oracle
+                        code_span(&crate::output::related_test_miss::checked_assertion_text(
+                            oracle
+                        ))
                     );
                     if let Some(why) = why {
-                        text.truncate(text.trim_end_matches(';').len());
                         text.push_str(&format!("; {label}: {why}"));
                     }
                     text
@@ -943,12 +959,35 @@ fn finding_hover_markdown(root: &Path, diagnostic: &Diagnostic, finding: &Findin
                 oracle_text
             ));
         }
+        // A Rust finding keeps only its first rows, so the matched total says
+        // how many are left out and whether `explain` still has them.
+        let total = finding.related_tests_total();
+        let omitted = total.saturating_sub(HOVER_RELATED_TESTS);
+        if omitted > 0 {
+            let tests = if omitted == 1 { "test" } else { "tests" };
+            lines.push(format!(
+                "- {omitted} more related {tests}{}",
+                if total == finding.related_tests.len() {
+                    "; `ripr explain` lists them all"
+                } else {
+                    " not shown"
+                }
+            ));
+        }
     }
 
-    if !finding.missing.is_empty() {
+    // The preview summary among them repeats the reason that "Preview
+    // Actionability" gives above, and adds a to-do for ripr's own developers
+    // (#20306).
+    let weaknesses: Vec<&String> = finding
+        .missing
+        .iter()
+        .filter(|item| !is_preview_actionability_missing_summary(item))
+        .collect();
+    if !weaknesses.is_empty() {
         lines.push(String::new());
         lines.push("## Weakness".to_string());
-        for item in &finding.missing {
+        for item in weaknesses {
             lines.push(format!("- {}", plain_observation_wording(item)));
         }
     }
@@ -976,9 +1015,7 @@ fn fix_instruction_label(
         // unresolved source) keeps the limitation label: pointing it at
         // related tests would offer a repair route the other surfaces
         // withhold (#11821).
-        FixInstructionState::StaticLimitation
-            if finding.static_limit_kind.is_some() || !finding.is_candidate_actionable() =>
-        {
+        state if super::diagnostics::is_static_limit_instruction(state, finding) => {
             "none — this is a limit of static analysis, so ripr offers no repair step"
         }
         FixInstructionState::StaticLimitation if finding.related_tests.is_empty() => {
@@ -995,7 +1032,11 @@ fn fix_instruction_label(
     .to_string()
 }
 
-fn push_diagnostic_witness(lines: &mut Vec<String>, witness: &DiagnosticWitness) {
+fn push_diagnostic_witness(
+    lines: &mut Vec<String>,
+    witness: &DiagnosticWitness,
+    role: super::diagnostics::FixSiteRole,
+) {
     lines.push(String::new());
     lines.push("## Missing check details".to_string());
     lines.push(format!("- kind: {}", code_span(&witness.kind)));
@@ -1033,7 +1074,8 @@ fn push_diagnostic_witness(lines: &mut Vec<String>, witness: &DiagnosticWitness)
     }
     if let Some(fix_site) = &witness.fix_site {
         lines.push(format!(
-            "- fix site: {} {}",
+            "- {}: {} {}",
+            role.hover_label(),
             code_span(&format!("{}:{}", fix_site.file, fix_site.line)),
             code_span(&fix_site.test_name)
         ));
@@ -1350,6 +1392,23 @@ fn producer_vocabulary_word_starts(text: &str) -> Vec<usize> {
     starts
 }
 
+/// A producer summary may close with the rule it follows, such as
+/// ` (RIPR-SPEC-0027).`. The number says nothing to a reader of the hover
+/// (#20306); JSON and the CLI keep it.
+fn without_spec_number(text: &str) -> &str {
+    // user-text-exempt: the spec suffix this function strips; never shown
+    const OPEN: &str = " (RIPR-SPEC-";
+    let Some((head, tail)) = text.rsplit_once(OPEN) else {
+        return text;
+    };
+    let number = tail.trim_end_matches('.').strip_suffix(')');
+    if number.is_some_and(|number| number.chars().all(|c| c.is_ascii_digit())) {
+        head
+    } else {
+        text
+    }
+}
+
 /// Hover-only glossary pass over a producer stage summary (#12213). The
 /// summary strings are shared with JSON, SARIF and the CLI Evidence line (which
 /// the glossary exempts), so they are not rewritten at the source; the editor
@@ -1362,6 +1421,7 @@ fn producer_vocabulary_word_starts(text: &str) -> Vec<usize> {
 /// their code does not contain. An unbalanced backtick means source text may
 /// hold a lone backtick, so the summary is then left verbatim.
 fn plain_hover_summary(text: &str) -> String {
+    let text = without_spec_number(text);
     if text.matches('`').count() % 2 == 1 {
         return text.to_string();
     }
@@ -1608,34 +1668,42 @@ fn selected_new_test_proposal(
 
 fn push_test_shape(lines: &mut Vec<String>, entry: &ClassifiedSeam) {
     let outline = targeted_test_brief_outline_for_classified_seam(entry);
-    lines.push(String::new());
-    lines.push("## Suggested test shape".to_string());
+    let mut shape = Vec::new();
     // #13204: the selected new-test proposal reads from the one shared
     // projection the repair card, agent packet and MCP also consume, so the
     // hover never names a different target than they do.
     if let Some(selected) = selected_new_test_proposal(entry) {
-        lines.push(format!("- proposed new test: {}", selected.statement()));
+        shape.push(format!("- proposed new test: {}", selected.statement()));
     }
-    lines.push(format!("- file: {}", code_span(&outline.suggested_file)));
-    lines.push(format!("- name: {}", code_span(&outline.suggested_name)));
-    if let Some(candidate) = outline.candidate_value {
-        lines.push(format!("- candidate value: {}", code_span(&candidate)));
-    }
-    lines.push(format!("- assertion shape: {}", outline.assertion_shape));
-    if let Some(note) = fill_in_note_line("  ", &outline.assertion_shape) {
-        lines.push(note);
+    let applicable = !outline.is_not_applicable();
+    if applicable {
+        shape.push(format!("- file: {}", code_span(&outline.suggested_file)));
+        shape.push(format!("- name: {}", code_span(&outline.suggested_name)));
+        if let Some(candidate) = &outline.candidate_value {
+            shape.push(format!("- candidate value: {}", code_span(candidate)));
+        }
+        shape.push(format!("- assertion shape: {}", outline.assertion_shape));
+        if let Some(note) = fill_in_note_line("  ", &outline.assertion_shape) {
+            shape.push(note);
+        }
     }
     // #9244 item 3: do not print a second "assertion template" line. That
     // label reads as unfilled template text; the outline already carries the
     // shape, and a distinct suggested assertion is still a shape, not a
     // paste-ready template.
     if let Some(assertion) = suggested_assertion_for_classified_seam(entry)
-        && assertion != outline.assertion_shape
+        && !(applicable && assertion == outline.assertion_shape)
     {
-        lines.push(format!("- assertion shape: {}", code_span(&assertion)));
+        shape.push(format!("- assertion shape: {}", code_span(&assertion)));
         if let Some(note) = fill_in_note_line("  ", &assertion) {
-            lines.push(note);
+            shape.push(note);
         }
+    }
+    // With nothing to suggest, the next step already says why.
+    if !shape.is_empty() {
+        lines.push(String::new());
+        lines.push("## Suggested test shape".to_string());
+        lines.extend(shape);
     }
 }
 
@@ -1739,6 +1807,10 @@ fn push_editor_commands(
     if !entry.class.is_static_limitation() {
         lines.push(format!("- brief: {}", code_span(&commands.brief)));
     }
+    lines.push(format!(
+        "- before snapshot (run before adding the test): {}",
+        code_span(&commands.before_snapshot)
+    ));
     lines.push(format!(
         "- after snapshot: {}",
         code_span(&commands.after_snapshot)
@@ -2096,3 +2168,6 @@ mod witness_change_lines_tests;
 
 #[cfg(test)]
 mod typescript_repair_hover_tests;
+
+#[cfg(test)]
+mod related_test_row_tests;

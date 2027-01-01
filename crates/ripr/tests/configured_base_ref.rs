@@ -4,6 +4,10 @@
 //! configured ref that does not resolve is refused with the key named, never
 //! replaced by the automatic search.
 
+#[path = "common/fixture_temp.rs"]
+mod fixture_temp;
+
+use fixture_temp::fixture_temp_dir;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -19,7 +23,7 @@ impl Repo {
     /// with one change committed on `feature`.
     fn develop_trunk(config: Option<&str>) -> Result<Self, String> {
         static NEXT: AtomicU64 = AtomicU64::new(0);
-        let dir = std::env::temp_dir().join(format!(
+        let dir = fixture_temp_dir().join(format!(
             "ripr-configured-base-{}-{}",
             std::process::id(),
             NEXT.fetch_add(1, Ordering::SeqCst)
@@ -367,7 +371,7 @@ fn advised_fetch_makes_the_configured_ref_resolve_in_a_single_branch_clone() -> 
     // The remote has `develop` and `feature`; the clone tracks only `feature`.
     let remote = Repo::develop_trunk(None)?;
     let clone_dir =
-        std::env::temp_dir().join(format!("ripr-configured-base-clone-{}", std::process::id()));
+        fixture_temp_dir().join(format!("ripr-configured-base-clone-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&clone_dir);
     let cloned = Command::new("git")
         .args(["clone", "-q", "--single-branch", "--branch", "feature"])
@@ -440,16 +444,382 @@ fn subdirectory_root_discovers_the_configured_base() -> Result<(), String> {
     Ok(())
 }
 
+// #21942: choosing a range must not decide whether the selected root's
+// configuration is usable. Exercise the installed producer and its verifier.
+fn pr_repo_with_gap() -> Result<Repo, String> {
+    let repo = Repo::develop_trunk(None)?;
+    repo.write(
+        "src/lib.rs",
+        &format!("{NEW_LIB}\npub fn above(n: u32) -> bool {{\n    n > 10\n}}\n"),
+    )?;
+    repo.git(&["commit", "-qam", "add a numeric comparison"])?;
+    Ok(repo)
+}
+
+fn pr_packet(repo: &Repo) -> Result<serde_json::Value, String> {
+    let bytes = std::fs::read(repo.0.join("target/ripr/pr/repo-exposure.json"))
+        .map_err(|err| err.to_string())?;
+    serde_json::from_slice(&bytes).map_err(|err| err.to_string())
+}
+
+#[test]
+fn pr_evidence_validates_the_config_for_an_explicit_range() -> Result<(), String> {
+    let repo = pr_repo_with_gap()?;
+    let args = ["pr-evidence", "--base", "develop", "--head", "HEAD"];
+    let run = || repo.ripr(&args);
+    let ordinary = run()?;
+    assert!(ordinary.status.success(), "{}", text(&ordinary.stderr));
+    let before = pr_packet(&repo)?;
+    assert_eq!(before["status"], "advisory");
+    assert_eq!(before["summary"]["changed_files"], 1);
+    assert_eq!(
+        before["summary"]["requires_targeted_mutation"], true,
+        "{before}"
+    );
+
+    let valid = "[analysis]\nbase_ref = \"missing-default\"\nmode = \"deep\"\n[languages]\nenabled = [\"rust\"]\n";
+    repo.write("ripr.toml", valid)?;
+    let configured = run()?;
+    assert!(configured.status.success(), "{}", text(&configured.stderr));
+    assert_eq!(pr_packet(&repo)?, before);
+
+    for broken in [
+        "[analysis\n# fixture-marker\n",
+        "[analysis]\nfixture_marker = 1\n",
+    ] {
+        repo.write("ripr.toml", broken)?;
+        let out = run()?;
+        assert_eq!(out.status.code(), Some(2), "{out:?}");
+        let refused = pr_packet(&repo)?;
+        assert_eq!(refused["status"], "error");
+        assert_eq!(refused["warnings"][0]["kind"], "tool_error");
+        assert_eq!(refused["summary"]["requires_targeted_mutation"], false);
+        assert!(
+            refused["artifacts"]
+                .as_array()
+                .is_some_and(|items| items.iter().any(|entry| {
+                    entry["path"] == "target/ripr/pr/pr.diff"
+                        && entry["label"] == "Repository PR diff"
+                }))
+        );
+        let warning = refused["warnings"][0]["message"]
+            .as_str()
+            .ok_or("missing warning")?;
+        assert!(
+            warning.contains("ripr.toml") && warning.contains("ripr config validate --root"),
+            "{warning}"
+        );
+        assert!(
+            !warning.contains("fixture-marker") && !warning.contains("fixture_marker"),
+            "{warning}"
+        );
+        assert_eq!(
+            refused["summary"]["changed_files_sha256"],
+            before["summary"]["changed_files_sha256"]
+        );
+        let verify = repo.ripr(&[
+            "pr-evidence",
+            "--base",
+            "develop",
+            "--head",
+            "HEAD",
+            "--check",
+        ])?;
+        assert_eq!(verify.status.code(), Some(2), "{verify:?}");
+        assert_eq!(pr_packet(&repo)?, refused);
+    }
+    let empty = repo.ripr(&["pr-evidence", "--base", "develop", "--head", "develop"])?;
+    assert_eq!(empty.status.code(), Some(2), "{empty:?}");
+    let packet = pr_packet(&repo)?;
+    assert_eq!(packet["status"], "error");
+    assert_eq!(packet["summary"]["changed_files"], 0);
+    repo.write("ripr.toml", valid)?;
+    assert!(run()?.status.success());
+    assert_eq!(pr_packet(&repo)?, before);
+    Ok(())
+}
+
+#[test]
+fn pr_evidence_checks_the_member_even_for_an_outside_only_range() -> Result<(), String> {
+    let repo = Repo::develop_trunk(None)?;
+    let member = repo.0.join("member");
+    std::fs::create_dir(&member).map_err(|err| err.to_string())?;
+    repo.write("member/ripr.toml", CONFIG_DEVELOP)?;
+    repo.git(&["add", "member"])?;
+    repo.git(&["commit", "-qm", "add member configuration"])?;
+    let run = || {
+        repo.ripr_at(
+            &member,
+            &["pr-evidence", "--base", "develop", "--head", "HEAD~1"],
+        )
+    };
+    repo.write("ripr.toml", "[analysis\n")?;
+    let valid_member = run()?;
+    assert!(valid_member.status.success(), "{valid_member:?}");
+    let prior = pr_packet(&repo)?;
+    assert_eq!(prior["status"], "incomplete");
+    assert_eq!(prior["warnings"][0]["path"], "src/lib.rs");
+    repo.write("ripr.toml", CONFIG_DEVELOP)?;
+    repo.write("member/ripr.toml", "[analysis\n")?;
+    let invalid_member = run()?;
+    assert_eq!(invalid_member.status.code(), Some(2), "{invalid_member:?}");
+    let packet = pr_packet(&repo)?;
+    assert_eq!(packet["status"], "error");
+    assert_eq!(packet["base"], "develop");
+    assert_eq!(packet["head"], "HEAD~1");
+    assert_eq!(packet["summary"]["changed_files"], 1);
+    assert_eq!(
+        packet["summary"]["changed_files_sha256"],
+        prior["summary"]["changed_files_sha256"]
+    );
+    Ok(())
+}
+
+fn check_and_packet(repo: &Repo) -> Result<(serde_json::Value, serde_json::Value), String> {
+    let check = repo.ripr(&["check", "--base", "develop", "--committed", "--json"])?;
+    assert!(check.status.success(), "{}", text(&check.stderr));
+    let json = serde_json::from_slice(&check.stdout).map_err(|err| err.to_string())?;
+    let run = repo.ripr(&["pr-evidence", "--base", "develop", "--head", "HEAD"])?;
+    assert!(run.status.success(), "{}", text(&run.stderr));
+    Ok((json, pr_packet(repo)?))
+}
+
+#[test]
+fn pr_evidence_counts_only_files_in_the_configured_language_scope() -> Result<(), String> {
+    let repo = pr_repo_with_gap()?;
+    let (_, ordinary) = check_and_packet(&repo)?;
+    let severe = ordinary["summary"]["severe_gaps"]
+        .as_u64()
+        .ok_or("missing count")?;
+    assert!(severe > 0, "{ordinary}");
+    repo.write(
+        "ripr.toml",
+        "[languages.rust]\ngenerated_file_patterns = [\"src/other.rs\"]\n",
+    )?;
+    assert_eq!(check_and_packet(&repo)?.1, ordinary);
+
+    repo.write(
+        "ripr.toml",
+        "[languages.rust]\ngenerated_file_patterns = [\"src/*.rs\"]\n",
+    )?;
+    let (check, scoped) = check_and_packet(&repo)?;
+    // The requested check scope is complete. A smaller scope is not
+    // evidence over the whole PR, whose inventory must stay intact.
+    assert_eq!(check["analysis_outcome"]["analysis_complete"], true);
+    assert_eq!(check["findings"], serde_json::json!([]));
+    assert_eq!(
+        check["analysis_outcome"]["outcome"]["limitations"][0]["kind"],
+        "requested_scope_excluded"
+    );
+    assert_eq!(scoped["summary"]["severe_gaps"], 0, "{scoped}");
+    assert_eq!(
+        scoped["summary"]["changed_files_sha256"],
+        ordinary["summary"]["changed_files_sha256"]
+    );
+    assert_eq!(scoped["status"], "incomplete");
+    assert_eq!(scoped["summary"]["routing_reason"], "analysis incomplete");
+    assert!(
+        scoped["warnings"][0]["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("generated_file_patterns")),
+        "{scoped}"
+    );
+    Ok(())
+}
+
+#[test]
+fn pr_evidence_reports_configured_exclusions_before_language_dispatch() -> Result<(), String> {
+    let repo = pr_repo_with_gap()?;
+    repo.write(".gitattributes", "src/lib.rs linguist-generated\n")?;
+    repo.git(&["add", ".gitattributes"])?;
+    repo.git(&["commit", "-qm", "record generated source"])?;
+    let (check, packet) = check_and_packet(&repo)?;
+    assert_eq!(check["analysis_outcome"]["analysis_complete"], true);
+    assert!(
+        check["analysis_outcome"]["outcome"]["limitations"]
+            .as_array()
+            .is_some_and(|notes| notes
+                .iter()
+                .any(|note| note["kind"] == "requested_scope_excluded"))
+    );
+    assert_eq!(packet["summary"]["severe_gaps"], 0);
+    assert_eq!(packet["status"], "incomplete", "{packet}");
+    assert_eq!(packet["summary"]["routing_reason"], "analysis incomplete");
+
+    repo.write(
+        "src/main.rs",
+        "fn main() {}\n\npub fn below(n: u32) -> bool {\n    n < 10\n}\n",
+    )?;
+    repo.git(&["add", "src/main.rs"])?;
+    repo.git(&["commit", "-qm", "add ordinary source"])?;
+    let (check, mixed) = check_and_packet(&repo)?;
+    assert_eq!(check["analysis_outcome"]["analysis_complete"], true);
+    assert_eq!(mixed["status"], "incomplete");
+    assert_eq!(
+        mixed["summary"]["requires_targeted_mutation"], true,
+        "{mixed}"
+    );
+    assert_eq!(mixed["summary"]["changed_files"], 3);
+    Ok(())
+}
+
+#[cfg(feature = "lang-python")]
+#[test]
+fn pr_evidence_selects_the_enabled_language_and_discloses_missing_coverage() -> Result<(), String> {
+    let repo = pr_repo_with_gap()?;
+    repo.write("ripr.toml", "[languages]\nenabled = [\"python\"]\n")?;
+    let (check, rust) = check_and_packet(&repo)?;
+    assert_eq!(check["analysis_outcome"]["analysis_complete"], false);
+    assert_eq!(check["findings"], serde_json::json!([]));
+    assert_eq!(rust["summary"]["severe_gaps"], 0, "{rust}");
+    assert_eq!(rust["status"], "incomplete");
+    assert_eq!(rust["summary"]["routing_reason"], "analysis incomplete");
+
+    // A positive control rules out treating a configured language as
+    // unavailable or returning a fixed zero whenever Rust is absent.
+    repo.write("logic.py", "def above(n):\n    return n > 10\n")?;
+    repo.git(&["add", "logic.py"])?;
+    repo.git(&["commit", "-qm", "add a Python comparison"])?;
+    let (check, mixed) = check_and_packet(&repo)?;
+    let findings = check["findings"].as_array().ok_or("missing findings")?;
+    assert_eq!(findings.len(), 1, "{check}");
+    assert_eq!(findings[0]["language"], "python");
+    assert_eq!(findings[0]["source_currentness"], "candidate_current");
+    assert_eq!(findings[0]["classification"], "no_static_path");
+    assert_eq!(mixed["summary"]["changed_files"], 2);
+    assert_eq!(mixed["status"], "incomplete");
+    assert_eq!(
+        mixed["summary"]["requires_targeted_mutation"], true,
+        "{mixed}"
+    );
+    assert_eq!(mixed["summary"]["severe_gaps"], 1);
+    let route = &mixed["summary"]["targeted_mutation_route"];
+    assert_eq!(route["status"], "static_limitation", "{route}");
+    assert_eq!(route["candidates"], serde_json::json!([]));
+    assert_eq!(route["limitations"][0]["kind"], "no_safe_candidate");
+
+    repo.write(
+        "ripr.toml",
+        "[languages]\nenabled = [\"rust\", \"python\"]\n",
+    )?;
+    let (_, both) = check_and_packet(&repo)?;
+    assert_eq!(both["status"], "advisory", "{both}");
+    let route = &both["summary"]["targeted_mutation_route"];
+    assert_eq!(route["status"], "candidate");
+    let candidates = route["candidates"].as_array().ok_or("missing candidates")?;
+    assert!(!candidates.is_empty());
+    assert!(
+        candidates.iter().all(|candidate| candidate["file"]
+            .as_str()
+            .is_some_and(|file| file.ends_with("lib.rs"))),
+        "{route}"
+    );
+    Ok(())
+}
+
+#[cfg(not(feature = "lang-python"))]
+#[test]
+fn pr_evidence_keeps_an_inherited_adapter_limitation() -> Result<(), String> {
+    let repo = Repo::develop_trunk(Some("[languages]\nenabled = [\"rust\", \"python\"]\n"))?;
+    let member = repo.0.join("member");
+    std::fs::create_dir(&member).map_err(|err| err.to_string())?;
+    repo.write("member/example.py", "def value():\n    return 1\n")?;
+    repo.git(&["add", "member"])?;
+    repo.git(&["commit", "-qm", "add member file"])?;
+    let out = repo.ripr_at(
+        &member,
+        &["pr-evidence", "--base", "HEAD~1", "--head", "HEAD"],
+    )?;
+    assert!(out.status.success(), "{out:?}");
+    let packet = pr_packet(&repo)?;
+    assert_eq!(packet["summary"]["changed_files"], 1);
+    assert_eq!(packet["status"], "incomplete", "{packet}");
+    assert_eq!(packet["summary"]["severe_gaps"], 0);
+    assert_eq!(packet["summary"]["routing_reason"], "analysis incomplete");
+    Ok(())
+}
+
+#[cfg(not(feature = "lang-python"))]
+#[test]
+fn pr_evidence_reports_a_missing_adapter_without_blaming_a_missing_config() -> Result<(), String> {
+    let repo = Repo::develop_trunk(None)?;
+    repo.write("pyproject.toml", "[project]\nname = \"sample\"\n")?;
+    let out = repo.ripr(&["pr-evidence", "--base", "develop", "--head", "HEAD"])?;
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    let packet = pr_packet(&repo)?;
+    assert_eq!(packet["status"], "error");
+    let warning = packet["warnings"][0]["message"]
+        .as_str()
+        .ok_or("missing warning")?;
+    assert!(
+        warning.contains("lang-python") && !warning.contains("ripr.toml"),
+        "{warning}"
+    );
+    Ok(())
+}
+
+#[cfg(not(feature = "lang-python"))]
+#[test]
+fn pr_evidence_discloses_an_unavailable_detected_language() -> Result<(), String> {
+    let repo = Repo::develop_trunk(Some(CONFIG_DEVELOP))?;
+    repo.write("pyproject.toml", "[project]\nname = \"sample\"\n")?;
+    repo.write("logic.py", "def cap(n):\n    return n > 10\n")?;
+    repo.git(&["add", "logic.py"])?;
+    repo.git(&["commit", "-qm", "add source"])?;
+    let out = repo.ripr(&["pr-evidence", "--base", "HEAD~1"])?;
+    assert!(out.status.success(), "{out:?}");
+    let packet = pr_packet(&repo)?;
+    assert_eq!(packet["summary"]["changed_files"], 1);
+    assert_eq!(packet["status"], "incomplete", "{packet}");
+    assert_eq!(packet["summary"]["severe_gaps"], 0);
+    assert_eq!(packet["summary"]["routing_reason"], "analysis incomplete");
+    Ok(())
+}
+
+#[cfg(not(feature = "lang-typescript"))]
+#[test]
+fn pr_evidence_retains_rust_findings_when_a_language_row_is_incomplete() -> Result<(), String> {
+    let repo = pr_repo_with_gap()?;
+    let run = || repo.ripr(&["pr-evidence", "--base", "develop"]);
+    let rust = run()?;
+    assert!(rust.status.success(), "{rust:?}");
+    let ordinary = pr_packet(&repo)?;
+    assert_eq!(ordinary["summary"]["requires_targeted_mutation"], true);
+    // This ordinary unmarked file is disclosed only in the per-language
+    // results of a Rust-only binary. The Rust change stays in the range.
+    repo.write(
+        "logic.ts",
+        "export function cap(n: number) { return n > 10; }\n",
+    )?;
+    repo.git(&["add", "logic.ts"])?;
+    repo.git(&["commit", "-qm", "add source"])?;
+    let mixed = run()?;
+    assert!(mixed.status.success(), "{mixed:?}");
+    let packet = pr_packet(&repo)?;
+    assert_eq!(packet["status"], "incomplete", "{packet}");
+    assert_eq!(packet["summary"]["changed_files"], 2);
+    assert_eq!(
+        packet["summary"]["severe_gaps"],
+        ordinary["summary"]["severe_gaps"]
+    );
+    assert_eq!(packet["summary"]["requires_targeted_mutation"], true);
+    assert!(
+        packet["warnings"][0]["message"]
+            .as_str()
+            .is_some_and(|text| text.contains("typescript"))
+    );
+    Ok(())
+}
+
 #[cfg(unix)]
 #[test]
 fn symlinked_config_outside_the_repository_is_refused() -> Result<(), String> {
     let repo = Repo::develop_trunk(None)?;
-    let outside =
-        std::env::temp_dir().join(format!("ripr-outside-base-{}.toml", std::process::id()));
+    let outside = fixture_temp_dir().join(format!("ripr-outside-base-{}.toml", std::process::id()));
     std::fs::write(&outside, CONFIG_DEVELOP).map_err(|e| e.to_string())?;
     std::os::unix::fs::symlink(&outside, repo.0.join("ripr.toml")).map_err(|e| e.to_string())?;
-    // `check` loads the configuration first and refuses through the loader
-    // (#14310); `pr-evidence` does not, so it reaches the resolver's own guard.
+    // The implicit base is resolved before ordinary PR evidence analysis.
+    // Its own configuration guard must refuse the link (#14310).
     let out = repo.ripr(&["pr-evidence"])?;
     let _ = std::fs::remove_file(&outside);
     let (stdout, stderr) = (text(&out.stdout), text(&out.stderr));
@@ -482,7 +852,8 @@ fn malformed_config_refuses_the_default_base_instead_of_falling_back() -> Result
     assert!(stderr.contains("ripr config validate"), "{stderr}");
     assert!(stderr.contains("--base <ref>"), "{stderr}");
     assert!(!stdout.contains("main"), "{stdout}");
-    // An explicit base bypasses the broken file as documented.
+    // The separate `diff` command only needs the configured default when
+    // no base was given.
     let explicit = repo.ripr(&["diff", "--base", "develop", "--json"])?;
     assert_eq!(json_base(&explicit)?, "develop");
     Ok(())

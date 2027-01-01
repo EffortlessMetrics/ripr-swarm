@@ -231,3 +231,64 @@ fn items_outside_the_root_library_never_bind() {
         None
     );
 }
+
+/// `lib.rs` with an inline module after (and, for `before`, ahead of) the
+/// caller's items.
+fn lib_with_module(module: &str, before: bool) -> String {
+    let source = lib("eval::matches_req(&self.0, v)", "");
+    if before {
+        format!("{module}{source}")
+    } else {
+        format!("{source}{module}")
+    }
+}
+
+#[test]
+fn an_import_or_name_of_another_inline_module_keeps_the_hop() {
+    for body in [
+        "    use super::*;\n",
+        "    use other::eval;\n",
+        "    use super::eval;\n",
+        "    fn t() {\n        let eval = 1;\n        let _ = eval;\n    }\n",
+        "    mod inner {\n        use super::super::*;\n    }\n",
+    ] {
+        for before in [false, true] {
+            let source = lib_with_module(&format!("mod tests {{\n{body}}}\n"), before);
+            assert_eq!(
+                hop_names(&[("src/lib.rs", &source), ("src/eval.rs", EVAL)]),
+                Some(vec!["&self.0".to_string(), "v".to_string()]),
+                "{source}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_glob_or_import_in_the_callers_own_module_still_declines() {
+    let tests = "mod tests {\n    use super::*;\n}\n";
+    for prelude in [
+        "use other::*;\n",
+        "use tests::*;\n",
+        "use tests::eval;\n",
+        "extern crate other as eval;\n",
+    ] {
+        let source = format!("{}{tests}", lib("eval::matches_req(&self.0, v)", prelude));
+        assert_eq!(
+            hop_names(&[("src/lib.rs", &source), ("src/eval.rs", EVAL)]),
+            None,
+            "{prelude}"
+        );
+    }
+}
+
+#[test]
+fn an_import_binds_in_the_inline_module_that_holds_the_caller_only() {
+    let source = "pub mod a {\n    use other::*;\n    pub fn caller() -> u64 {\n        eval::f()\n    }\n}\npub fn below() -> u64 {\n    eval::f()\n}\n";
+    for (caller_line, rebinds) in [(4, true), (8, false)] {
+        assert_eq!(
+            namespace_may_rebind(source, "eval", caller_line),
+            rebinds,
+            "caller at line {caller_line}"
+        );
+    }
+}

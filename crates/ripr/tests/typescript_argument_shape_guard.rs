@@ -383,18 +383,13 @@ fn a_for_of_body_some_call_may_run_keeps_credit() -> Result<(), String> {
             "  expect(f(undefined)).toBe(2);",
         ),
         (
-            "a text argument is not read as an array",
+            "a text with letters runs the body",
             untyped.as_str(),
-            "  expect(f(\"\")).toBe(0);",
+            "  expect(f(\"12\")).toBe(6);",
         ),
         (
             "a rest parameter holds the argument list, not the argument",
             rest.as_str(),
-            "  expect(f([])).toBe(0);",
-        ),
-        (
-            "a braceless loop is not read",
-            braceless.as_str(),
             "  expect(f([])).toBe(0);",
         ),
         (
@@ -406,6 +401,15 @@ fn a_for_of_body_some_call_may_run_keeps_credit() -> Result<(), String> {
         let (before, after) = loop_edit(source);
         assert_eq!(class(before, &after, body)?, "exposed", "{name}");
     }
+    // This rule does not read a braceless loop. Running both versions does:
+    // an empty array gives 0 before and after the edit (#20427).
+    let (before, after) = loop_edit(braceless.as_str());
+    let verdict = class(before, &after, "  expect(f([])).toBe(0);")?;
+    assert_eq!(verdict, "weakly_exposed");
+    // An empty text has no letters to loop over.
+    let (before, after) = loop_edit(&untyped);
+    let class = class(before, &after, "  expect(f(\"\")).toBe(0);")?;
+    assert_eq!(class, "reachable_unrevealed");
     Ok(())
 }
 
@@ -429,16 +433,15 @@ fn an_empty_array_held_in_a_const_never_runs_a_for_of_body() -> Result<(), Strin
             "  const e: number[] = [];\n  e.push(1);\n  expect(f(e)).toBe(0);",
         ),
         (
-            "a let binding is not read",
-            "  let e: number[] = [];\n  expect(f(e)).toBe(0);",
-        ),
-        (
             "a non-literal initializer is not read",
             "  const e: number[] = load();\n  expect(f(e)).toBe(0);",
         ),
     ] {
         assert_eq!(class(before, &after, body)?, "exposed", "{name}");
     }
+    // Nor a `let` binding, which the two-version reading follows (#20427).
+    let held = "  let e: number[] = [];\n  expect(f(e)).toBe(0);";
+    assert_eq!(class(before, &after, held)?, "weakly_exposed");
     Ok(())
 }
 
@@ -598,11 +601,16 @@ fn a_table_some_row_or_call_may_enter_keeps_credit() -> Result<(), String> {
         ),
         (
             "a registration with a third argument is not read",
-            each(quiet, ROW_BODY).replace("\n});", "\n}, 500);"),
+            each("  [5, false, \"base5\"],\n  [6, true, \"vip\"],", ROW_BODY)
+                .replace("\n});", "\n}, 500);"),
         ),
     ] {
         assert_eq!(tier_class(&test)?, "exposed", "{name}");
     }
+    // This rule still leaves such a table alone. With quiet rows both versions
+    // give every expected value, which the two-version reading sees (#20427).
+    let timed = each(quiet, ROW_BODY).replace("\n});", "\n}, 500);");
+    assert_eq!(tier_class(&timed)?, "infection_unknown");
     Ok(())
 }
 
@@ -617,7 +625,9 @@ fn only_a_known_string_position_can_exclude_the_guarded_line() -> Result<(), Str
             "  expect(f(6, 'NO')).toBe(60);\n  expect(f(6, 'HALF')).toBe(30);",
             "exposed",
         ),
-        ("  expect(f(6, '')).toBe(60);", "exposed"),
+        // This rule cannot place the missing character. Running both versions
+        // shows that the guard stays closed (#20427).
+        ("  expect(f(6, '')).toBe(60);", "weakly_exposed"),
     ] {
         assert_eq!(class(before, &after, test)?, expected, "{test}");
     }

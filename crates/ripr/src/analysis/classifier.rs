@@ -9,18 +9,18 @@ pub(in crate::analysis) use evidence::assertion_text_with_local_initializers;
 pub(in crate::analysis) use evidence::owner_parameter_names;
 pub(in crate::analysis) use finding::oracle_binds_sink_identity;
 
-use self::evidence::ClassifiedProbeEvidence;
+use self::evidence::{BorrowedCredit, ClassifiedProbeEvidence, borrowed_credit};
 use self::finding::build_finding_with_origins;
 use self::owner::resolve_owner_function;
 use super::classify::{
-    DependencyEdgeContext, HelperChain, NO_REACHABLE_TEST_DISCRIMINATE_SUMMARY,
+    DependencyEdgeContext, HelperChain, LinkReading, NO_REACHABLE_TEST_DISCRIMINATE_SUMMARY,
     NO_REACHABLE_TEST_OBSERVE_SUMMARY, ProbeContext, RelatedTestCandidateIndex,
     TransitiveReachIndex, TupleFlowContext, ambiguous_helper_entry_called_by_tests_of,
     associated_const_binding, binding_return_assertion_runs, confidence_score,
     evaluate_binding_return_flow, evaluate_const_flow, evaluate_display_text_flow,
-    find_related_tests_with_candidate_index, is_assertion_shaped_owner, relation_establishes_reach,
-    same_file_binding_helpers, same_file_const_readers, same_file_functions_named,
-    shares_module_scope,
+    evaluate_from_str_flow, find_related_tests_with_candidate_index, is_assertion_shaped_owner,
+    relation_establishes_reach, same_file_binding_helpers, same_file_const_readers,
+    same_file_functions_named, shares_module_scope,
 };
 use super::diff::{OwnerChanges, OwnerSource};
 use super::probes::parser_expression_for_probe;
@@ -150,7 +150,7 @@ pub(in crate::analysis) fn classify_probe_with_candidate_index_and_origins_with_
         .then(|| generated_owner_probe(probe, index, candidate_index, input.changed_file()))
         .flatten();
     if let Some((generated_probe, generated)) = &generated {
-        let mut reading = classify_with_owner(
+        let mut reading = classify_with_settled_credit(
             read_trace,
             generated_probe,
             Some(&generated.owner.function),
@@ -171,7 +171,7 @@ pub(in crate::analysis) fn classify_probe_with_candidate_index_and_origins_with_
         reading.finding.probe = probe.clone();
         return (reading.finding, reading.pre_cap_syntax_only);
     }
-    let reading = classify_with_owner(
+    let reading = classify_with_settled_credit(
         read_trace,
         probe,
         owner_fn,
@@ -240,10 +240,111 @@ fn generated_owner_probe(
 struct OwnerReading {
     finding: Finding,
     pre_cap_syntax_only: Option<bool>,
+    /// Some test is related to the change, by a relation or a rendered row.
+    relates_a_test: bool,
     /// An owner-return pin matched an assertion on the owner's own call.
     owner_pin_credited: bool,
+    borrowed_credit: BorrowedCredit,
 }
 
+/// [`classify_with_owner`], where `exposed` never rests on a link matched by a
+/// name, nor beside a direct call on one that #21212 added.
+///
+/// ripr follows more callers than it did, and such a link relates a test. Where
+/// the credit may owe something to one ([`BorrowedCredit`]), the finding is
+/// read again on the settled links alone. `exposed` there too, it stands.
+/// Otherwise the settled reading is reported beside a direct call of the owner,
+/// and without one ripr says that it cannot tell.
+///
+/// An added link takes no credit away either: a second caller that is now seen
+/// tested leaves the first one's hop reach only. So a finding that took one and
+/// does not read `exposed` keeps an `exposed` settled reading.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "classification inputs plus explicit run-local origin context"
+)]
+fn classify_with_settled_credit(
+    read_trace: super::probe_read_trace::Scope,
+    probe: &Probe,
+    owner_fn: Option<&FunctionSummary>,
+    index: &RustIndex,
+    workspace_complete: bool,
+    dependency_edges: Option<&DependencyEdgeContext<'_>>,
+    candidate_index: &RelatedTestCandidateIndex,
+    transitive_reach: &TransitiveReachIndex<'_>,
+    propagation_origin: Option<&crate::analysis::diff::ChangedLine>,
+    value_origins: Option<&std::sync::Mutex<crate::value_origins::ValueOrigins>>,
+    scip_bindings: Option<&crate::analysis::scip::ScipReferenceBindings>,
+    workspace_root: &std::path::Path,
+    whole_function_arm: Option<super::probes::WholeFunctionArm>,
+    input: OwnerInput<'_>,
+) -> OwnerReading {
+    let read = |links: LinkReading, read_trace| {
+        links.within(|| {
+            let reading = classify_with_owner(
+                read_trace,
+                probe,
+                owner_fn,
+                index,
+                workspace_complete,
+                dependency_edges,
+                candidate_index,
+                transitive_reach,
+                propagation_origin,
+                value_origins,
+                scip_bindings,
+                workspace_root,
+                whole_function_arm,
+                input,
+                true,
+            );
+            (reading, LinkReading::added_link_was_read())
+        })
+    };
+    let again = |links| read(links, super::probe_read_trace::Scope::begin(probe)).0;
+    // No call names `Drop::drop`: `drop(value)` is the prelude's function, so
+    // a longer chain of names above it shows nothing.
+    let is_destructor = owner_fn.is_some_and(|owner| {
+        owner.name == "drop"
+            && matches!(
+                &owner.item.container,
+                crate::analysis::facts::FunctionContainer::TraitImpl { trait_path, .. }
+                    if trait_path.rsplit("::").next() == Some("Drop")
+            )
+    });
+    let links = if is_destructor {
+        LinkReading::Settled
+    } else {
+        LinkReading::All
+    };
+    let (reading, took_added_link) = read(links, read_trace);
+    if reading.finding.class != ExposureClass::Exposed {
+        if took_added_link {
+            let settled = again(LinkReading::Settled);
+            if settled.finding.class == ExposureClass::Exposed {
+                return settled;
+            }
+        }
+        return reading;
+    }
+    if reading.borrowed_credit == BorrowedCredit::None {
+        return reading;
+    }
+    let settled = again(LinkReading::Settled);
+    if settled.finding.class == ExposureClass::Exposed
+        || reading.borrowed_credit == BorrowedCredit::BesideDirectCall
+    {
+        return settled;
+    }
+    again(LinkReading::AllWithoutCredit)
+}
+
+/// RIPR-SPEC-0297 (#5334), the one place a helper-built value may change a
+/// finding. Read with `helper_values` off, a probe gets the finding it would
+/// have without the route. When the route related a test, that reading is
+/// computed first and returned as is if it relates any test; only a probe it
+/// leaves with no related test takes the reading with the route, and that one
+/// is never `exposed`.
 #[allow(
     clippy::too_many_arguments,
     reason = "classification inputs plus explicit run-local origin context"
@@ -263,6 +364,7 @@ fn classify_with_owner(
     workspace_root: &std::path::Path,
     whole_function_arm: Option<super::probes::WholeFunctionArm>,
     input: OwnerInput<'_>,
+    helper_values: bool,
 ) -> OwnerReading {
     // An include can rebase a probe onto an owner in a different file.
     // Keep the original patch but bind the reads to the owner's actual
@@ -299,7 +401,9 @@ fn classify_with_owner(
         return OwnerReading {
             finding: test_input_generator::finding(probe),
             pre_cap_syntax_only: None,
+            relates_a_test: false,
             owner_pin_credited: false,
+            borrowed_credit: BorrowedCredit::None,
         };
     }
     // #20644: a one-line tail that replaces its old tail and lines that could
@@ -327,7 +431,7 @@ fn classify_with_owner(
     let (mut resolved_chain, private_rule_fired) = match owner_fn {
         Some(owner) => {
             let (chain, fired) = super::classify::resolve_chain_noting_private_rule(
-                &owner.name,
+                owner,
                 index,
                 workspace_complete,
             );
@@ -346,17 +450,20 @@ fn classify_with_owner(
         resolved_chain.clone(),
         dependency_edges,
         candidate_index,
+        helper_values,
     );
+    let mut saw_helper_value = polled.saw_helper_value;
     // #15932 / #5334: ignoring an integration test's call of a lone private
     // production function's name may let the chain progress to a real
     // relation. When it relates no test, the finding is the reading without
     // the rule, so the rule never turns an honest abstention into a verdict.
+    // A test only a helper-built value connects (#5334) is no such relation.
     if private_rule_fired
-        && polled.related.is_empty()
+        && polled.related.len() == polled.helper_value_only.len()
         && let Some(owner) = owner_fn
     {
         resolved_chain = Some(super::classify::resolve_chain_without_private_rule(
-            &owner.name,
+            owner,
             index,
             workspace_complete,
         ));
@@ -368,11 +475,50 @@ fn classify_with_owner(
             resolved_chain.clone(),
             dependency_edges,
             candidate_index,
+            helper_values,
         );
+        saw_helper_value |= polled.saw_helper_value;
+    }
+    // #5330: a method that delegates to the free function of its own name
+    // is read only when nothing else reaches the owner. Where another test
+    // does, the finding is the one without the edge, so a test that enters
+    // through it never lends its assertions to theirs.
+    let mut namesake_delegation_only_reach = false;
+    if let Some(owner) = owner_fn
+        && !polled
+            .related
+            .iter()
+            .any(|(_, reason)| reason.establishes_reach(true))
+        && let Some(chain) = resolved_chain.as_ref().and_then(|chain| {
+            super::classify::namesake_delegation_chain(chain, owner, index, workspace_complete)
+        })
+    {
+        let delegated = super::classify::related_through_polled_hops(
+            probe,
+            owner_fn,
+            index,
+            workspace_complete,
+            Some(chain.clone()),
+            dependency_edges,
+            candidate_index,
+            // Two weak links in one path are not read.
+            false,
+        );
+        if delegated
+            .related
+            .iter()
+            .any(|(_, reason)| *reason == RelationReason::HelperOwnerCall)
+        {
+            namesake_delegation_only_reach = true;
+            resolved_chain = Some(chain);
+            polled = delegated;
+        }
     }
     let super::classify::PolledHops {
         related: mut related_tests,
         chain: helper_chain,
+        mut helper_value_only,
+        saw_helper_value: _,
     } = polled;
     // #20220: a removed line of a function the diff removed has no owner in
     // the current tree, but it was function-bodied. An assertion that names
@@ -392,15 +538,50 @@ fn classify_with_owner(
             related_tests.retain(|(_, reason)| *reason != RelationReason::AssertionTargetAffinity);
         }
     }
+    // #5334: the reading without the helper value wins whenever it relates a
+    // test. Its value origins are kept apart so a discarded reading records
+    // none.
+    if saw_helper_value {
+        let origins = value_origins.map(|_| std::sync::Mutex::default());
+        let without = classify_with_owner(
+            super::probe_read_trace::Scope::begin(probe),
+            probe,
+            owner_fn,
+            index,
+            workspace_complete,
+            dependency_edges,
+            candidate_index,
+            transitive_reach,
+            propagation_origin,
+            origins.as_ref(),
+            scip_bindings,
+            workspace_root,
+            whole_function_arm,
+            changes.map_or(OwnerInput::Repo(source), OwnerInput::Diff),
+            false,
+        );
+        if without.relates_a_test {
+            if let (Some(shared), Some(own)) = (value_origins, origins)
+                && let (Ok(mut shared), Ok(own)) = (shared.lock(), own.into_inner())
+            {
+                shared.extend(own);
+            }
+            read_trace.finish();
+            return without;
+        }
+    }
     // #16041: an owner no relation reaches may still run under a test that
     // calls a generic entry with a typed argument, through the trait method
     // the entry's body calls on it. Those tests reach the owner; nothing
     // here establishes propagation (see `generic_dispatch_only_reach`).
     let mut generic_dispatch_only_reach = false;
     if let Some(owner) = owner_fn
-        && !related_tests
-            .iter()
-            .any(|(_, reason)| reason.establishes_reach(true))
+        && !related_tests.iter().any(|(test, reason)| {
+            reason.establishes_reach(true)
+                && !helper_value_only
+                    .iter()
+                    .any(|only| std::ptr::eq(*only, *test))
+        })
     {
         let positions = candidate_index
             .generic_dispatch(index, workspace_complete)
@@ -409,8 +590,22 @@ fn classify_with_owner(
             let test = index.test_at(position);
             related_tests.retain(|(existing, _)| !std::ptr::eq(*existing, test));
             related_tests.push((test, RelationReason::HelperOwnerCall));
+            helper_value_only.retain(|only| !std::ptr::eq(*only, test));
             generic_dispatch_only_reach = true;
         }
+    }
+    // #22119: a test whose import the diff turned to this function ran another
+    // one before, so its result says nothing about the edit.
+    if let Some(owner) = owner_fn {
+        related_tests.retain(|(test, reason)| {
+            !reason.establishes_reach(true)
+                || !candidate_index.changed_consts().turns_test_to(
+                    test,
+                    owner,
+                    index,
+                    candidate_index.owner_pin_syntax(),
+                )
+        });
     }
     // #9871: a changed constant has no owner function, so the finder had no
     // name to search for and a test calling the function that reads the
@@ -509,6 +704,8 @@ fn classify_with_owner(
                     {
                         return None;
                     }
+                    let syntax = candidate_index.owner_pin_syntax();
+                    let items_admit = std::cell::OnceCell::new();
                     evaluate_const_flow(
                         change,
                         &const_readers,
@@ -521,6 +718,52 @@ fn classify_with_owner(
                             )
                         },
                         assoc_type.as_deref(),
+                        &super::classify::TestRules {
+                            decides: &|test| {
+                                test.assertions.iter().all(|oracle| {
+                                    !const_readers.iter().any(|reader| {
+                                        super::classify::mentions_call(&oracle.text, &reader.name)
+                                    }) || binding_return_assertion_runs(syntax, test, oracle, index)
+                                })
+                            },
+                            reaches: &|test| {
+                                *items_admit.get_or_init(|| {
+                                    probe.changed_const_name().is_some_and(|name| {
+                                        super::classify::const_items_are_plain(
+                                            &facts.source,
+                                            name,
+                                            &const_readers,
+                                        ) && super::classify::readers_are_unedited(
+                                            &facts.source,
+                                            changed_file,
+                                            name,
+                                            &const_readers,
+                                        )
+                                    })
+                                }) && super::classify::test_calls_the_readers(
+                                    test,
+                                    &const_readers,
+                                    index,
+                                    syntax,
+                                ) && candidate_index.changed_consts().led_to_readers(
+                                    test,
+                                    &const_readers,
+                                    index,
+                                )
+                            },
+                            has_its_own: &|test| {
+                                test.file != facts.path
+                                    && probe.changed_const_name().is_some_and(|name| {
+                                        find_file_facts(index, &test.file).is_some_and(|own| {
+                                            super::classify::test_declares_its_own(
+                                                test,
+                                                &own.source,
+                                                name,
+                                            )
+                                        })
+                                    })
+                            },
+                        },
                     )
                 });
         }
@@ -538,6 +781,7 @@ fn classify_with_owner(
     // return. Evaluate related tests under the old and new initializer.
     let mut binding_return_flow = None;
     if const_flow.is_none()
+        && !namesake_delegation_only_reach
         && let Some(owner) = owner_fn
         && let Some(helpers) = same_file_binding_helpers(owner, index)
         && let Some(facts) = find_file_facts(index, &owner.file)
@@ -582,23 +826,43 @@ fn classify_with_owner(
     // #5334: a test that pins the whole text of a function's error reaches the
     // `Display` line that writes it, though it names neither.
     let display_text_flow = owner_fn.zip(changes).and_then(|(owner, changed)| {
-        let (flow, tests) = evaluate_display_text_flow(
+        let reading = evaluate_display_text_flow(
             probe,
             owner,
             changed,
             index,
             candidate_index.owner_pin_syntax(),
             candidate_index.module_declarations(),
-            workspace_complete,
+            workspace_complete && candidate_index.changed_line_counts().is_some(),
         )?;
-        related_tests
-            .retain(|(existing, _)| !tests.iter().any(|test| std::ptr::eq(*test, *existing)));
-        related_tests.splice(
-            0..0,
-            tests
-                .into_iter()
-                .map(|test| (test, RelationReason::HelperOwnerCall)),
+        related_tests.retain(|(test, _)| {
+            !reading
+                .renamed
+                .iter()
+                .any(|renamed| std::ptr::eq(*renamed, *test))
+        });
+        put_first(
+            &mut related_tests,
+            reading.tests,
+            RelationReason::HelperOwnerCall,
         );
+        reading.flow
+    });
+    // #5334: a test that parses the text of a changed `from_str` arm notices it,
+    // though it may name neither.
+    let from_str_flow = owner_fn.zip(changes).and_then(|(owner, changed)| {
+        let (flow, tests) = evaluate_from_str_flow(
+            probe,
+            owner,
+            changed,
+            index,
+            candidate_index.owner_pin_syntax(),
+            candidate_index.module_declarations(),
+            // A file of the diff that this run does not see may have given
+            // the test another type before.
+            workspace_complete && candidate_index.changed_line_counts().is_some(),
+        )?;
+        put_first(&mut related_tests, tests, RelationReason::DirectOwnerCall);
         Some(flow)
     });
     // RIPR-SPEC-0133: detect assertion-shaped owners (oracles) here, where the
@@ -621,16 +885,21 @@ fn classify_with_owner(
     .with_implicit_expansion(candidate_index.implicit_expansion())
     .with_unseen_reach_names(candidate_index.unseen_reach_names())
     .with_test_value_facts(candidate_index.test_value_facts())
+    .with_moved_expectations(candidate_index.moved_expectations())
     .with_owner_caller_names(candidate_index.owner_caller_names())
     .with_diff_touched(candidate_index.diff_touched())
     .with_changed_line_counts(candidate_index.changed_line_counts());
+    context.credit_rests_on_a_name = LinkReading::current() == LinkReading::AllWithoutCredit;
     context.propagation_origin = propagation_origin;
     context.whole_function_arm = whole_function_arm;
     context.generic_dispatch_only_reach = generic_dispatch_only_reach;
+    context.namesake_delegation_only_reach = namesake_delegation_only_reach;
+    context.helper_value_only = helper_value_only;
     context.const_readers = const_readers;
     context.const_flow = const_flow;
     context.binding_return_flow = binding_return_flow;
     context.display_text_flow = display_text_flow;
+    context.from_str_flow = from_str_flow;
     // #14852: a returned constant replaced by a different constant, read
     // from the owner's base-side body in the diff (never `probe.before`).
     context.constant_tail_change = changes.zip(owner_fn).and_then(|(changed, owner)| {
@@ -653,6 +922,17 @@ fn classify_with_owner(
             candidate_index.module_declarations(),
         )
     });
+    context.unread_panic_text = changed_file
+        .zip(owner_fn)
+        .and_then(|(changed, owner)| {
+            super::classify::panic_text_change(probe, owner, changed, index)
+        })
+        .is_some_and(|change| {
+            !context
+                .related_tests
+                .iter()
+                .any(|(test, _)| change.is_read_by(test))
+        });
     // #15104: the legacy constant-tail edge reads only the new-side owner,
     // so it asks the shared owner's gate decision whether a test may run a
     // `cfg` twin instead, only for a probe that edge would read. The #13037
@@ -661,43 +941,106 @@ fn classify_with_owner(
     let bare_name_tail =
         owner_fn.is_some_and(|owner| super::classify::returns_bare_name_tail(probe, owner));
     // #15198: a tail that computes its value asks it only beside a twin.
-    let twin_beside_computed_tail = || {
+    // #20366: so does every other probe. A change in the twin a test build
+    // compiles out is in no test binary, whatever family reads it, so call
+    // and side-effect probes ask the same gate decision as returned tails.
+    // The text test keeps files without a second `fn <name>` from a parse.
+    let beside_twin = || {
         owner_fn.is_some_and(|owner| {
-            super::classify::changes_computed_whole_body_tail(probe, owner)
-                && find_file_facts(index, &owner.file).is_some_and(|facts| {
-                    crate::analysis::diff::owner_has_same_path_twin(
+            find_file_facts(index, &owner.file).is_some_and(|facts| {
+                super::classify::names_function_twice(facts.source.as_ref(), &owner.name)
+                    && crate::analysis::diff::owner_has_same_path_twin(
                         facts.source.as_ref(),
                         &owner.name,
                         owner.start_line,
                         owner.end_line,
                     )
-                })
+            })
+        })
+    };
+    let file_may_swap = |owner: &FunctionSummary| {
+        // #22220: a new function in a new file comes with a new `mod` line.
+        let added = changed_file
+            .zip(candidate_index.changed_line_counts())
+            .is_some_and(|(changed, counts)| {
+                super::classify::adds_owner(owner, changed, counts)
+                    && !super::classify::has_namesake(owner, index)
+            });
+        let may_be_swapped = if added {
+            crate::analysis::diff::added_owner_may_be_swapped
+        } else {
+            crate::analysis::diff::owner_may_be_swapped
+        };
+        find_file_facts(index, &owner.file).is_none_or(|facts| {
+            let text = facts.data().source.as_ref();
+            let fallback;
+            let current = if let Some(source) = source.filter(|s| s.matches(text)) {
+                source
+            } else {
+                fallback = OwnerSource::new(text);
+                &fallback
+            };
+            may_be_swapped(
+                current,
+                &owner.file,
+                candidate_index.module_declarations(),
+                &owner.name,
+                owner.start_line,
+                owner.end_line,
+                || index.member_crates.features_possibly_enabled(&owner.file),
+            )
         })
     };
     context.owner_may_be_swapped = owner_fn.is_some_and(|owner| {
         (super::classify::changes_constant_owner_tail(probe, owner)
             || bare_name_tail
             || super::classify::changes_sibling_direct_return_tail_probe(probe, owner, index)
-            || twin_beside_computed_tail())
-            && find_file_facts(index, &owner.file).is_none_or(|facts| {
-                let text = facts.data().source.as_ref();
-                let fallback;
-                let current = if let Some(source) = source.filter(|s| s.matches(text)) {
-                    source
-                } else {
-                    fallback = OwnerSource::new(text);
-                    &fallback
-                };
-                crate::analysis::diff::owner_may_be_swapped(
-                    current,
-                    &owner.file,
-                    candidate_index.module_declarations(),
-                    &owner.name,
-                    owner.start_line,
-                    owner.end_line,
-                    || index.member_crates.features_possibly_enabled(&owner.file),
-                )
-            })
+            || beside_twin())
+            && file_may_swap(owner)
+    });
+    // #21971: refused beside a possible twin instead of joining the condition
+    // above, which would also withdraw a witness another reader completes.
+    context.added_field_read_tail = changed_file.zip(owner_fn).and_then(|(changed, owner)| {
+        // Establishing the pin reads the whole workspace: once, not per assertion.
+        let pin = std::cell::LazyCell::new(|| {
+            super::classify::OwnerReturnPin::establish(probe, owner, index)
+        });
+        super::classify::added_field_read_tail(
+            probe,
+            owner,
+            changed,
+            candidate_index.changed_line_counts(),
+            index,
+            &context.related_test_summaries(),
+            |test, assertion| {
+                pin.as_ref().is_some_and(|pin| {
+                    pin.admits(
+                        test,
+                        assertion,
+                        index,
+                        &|file, name| {
+                            find_file_facts(index, file).is_some_and(|facts| {
+                                context.test_file_imports_foreign_callee_name(
+                                    file,
+                                    &facts.source,
+                                    name,
+                                )
+                            })
+                        },
+                        candidate_index.owner_pin_syntax(),
+                    )
+                })
+            },
+        )
+        .filter(|_| !file_may_swap(owner))
+    });
+    // #21084: the return sink of a whole-body `true` or `false` reads the
+    // new-side owner alone too, and also asks what the verified base owner
+    // does: whether plain `mod` declarations lead to the owner's file, or a
+    // macro may declare another file in its place.
+    context.owner_may_be_swapped |= owner_fn.is_some_and(|owner| {
+        super::classify::changes_whole_boolean_body(probe, owner)
+            && !candidate_index.module_declarations().declares(&owner.file)
     });
     context.compile_time_guarded = owner_fn.is_none()
         && candidate_index
@@ -727,6 +1070,14 @@ fn classify_with_owner(
             });
     context.unmounted_build_script =
         candidate_index.probe_in_unmounted_build_script(probe, owner_fn, index);
+    context.moved_constant = owner_fn.and_then(|owner| {
+        super::classify::MovedConstant::of_comparison(
+            probe,
+            owner,
+            candidate_index.changed_consts(),
+            index,
+        )
+    });
     // #14815: a prefix `-`/`!` added to or removed from the owner's whole
     // one-line tail, read from the diff so the base-side owner is established.
     context.unary_tail = owner_fn.zip(changes).and_then(|(owner, changed)| {
@@ -789,32 +1140,40 @@ fn classify_with_owner(
     // #19067: a moved comparison threshold reads its boundary at an input
     // that separates the old and the new line, for a predicate and for a
     // bare returned comparison alike.
-    context.moved_threshold_probe = owner_fn
+    let moved_threshold = owner_fn
         .zip(changed_file)
         .zip(context.owner_sole_change.as_deref())
         .and_then(|((owner, changed), old_line)| {
-            let new_line = changed
-                .added_lines
-                .iter()
-                .find(|added| added.new_side_line == probe.location.line)?;
             let tests = context.related_test_summaries();
-            // #19799: a bare returned comparison is its predicate (#16114),
-            // so its moved threshold reads the same stand-in, kept in the
-            // `return_value` family.
-            let returned = super::classify::returned_comparison_view(probe).map(|mut view| {
-                view.family = ProbeFamily::Predicate;
-                view
-            });
-            let mut stand_in = super::classify::moved_threshold_boundary_probe(
-                returned.as_ref().unwrap_or(probe),
-                owner,
-                &tests,
-                old_line,
-                &new_line.text,
-            )?;
-            stand_in.family = probe.family.clone();
-            Some(stand_in)
+            moved_threshold_reading(probe, owner, changed, old_line, &tests)
         });
+    match moved_threshold {
+        Some(super::classify::MovedThreshold::ReadAt(stand_in)) => {
+            context.moved_threshold_probe = Some(*stand_in);
+        }
+        Some(super::classify::MovedThreshold::NoInputDiffers) => {
+            context.moved_threshold_agrees = true;
+        }
+        None => {}
+    }
+    // #21839: at a clamp's own limit both sides give one result, so its
+    // boundary is read at an input past it.
+    if let Some(((owner, changed), old_line)) = owner_fn
+        .zip(changed_file)
+        .zip(context.owner_sole_change.as_deref())
+    {
+        let tests = context.related_test_summaries();
+        let past = super::classify::clamp_boundary_probe(
+            probe,
+            owner,
+            &tests,
+            (old_line, &changed.added_lines),
+            index,
+        );
+        if past.is_some() {
+            context.moved_threshold_probe = past;
+        }
+    }
     context.owner_file_changed_lines = changed_file.map(|changed| {
         changed
             .added_lines
@@ -823,6 +1182,15 @@ fn classify_with_owner(
             .map(|line| line.new_side_line)
             .collect()
     });
+    context.owner_file_diff = changed_file;
+    context.owner_is_added = owner_fn
+        .zip(changed_file)
+        .zip(candidate_index.changed_line_counts())
+        .is_some_and(|((owner, changed), counts)| {
+            super::classify::adds_owner(owner, changed, counts)
+                && !super::classify::has_namesake(owner, index)
+        });
+    context.changed_files = Some(candidate_index.changed_files());
     // #5305: an inserted guard is read with the one return it holds. The
     // return's probe is not a predicate, so this recurses once at most. The
     // owner pin rules out another exit that returns the same error, and it
@@ -838,11 +1206,13 @@ fn classify_with_owner(
                 index,
                 None,
                 context.owner_file_changed_lines.as_deref(),
-                None,
+                super::classify::OldOwner::default(),
             )?;
             Some(returned)
         })
         .is_some_and(|returned| {
+            // A test only a helper-built value relates is never `exposed`
+            // (#5334), so this question is asked without that route.
             let reading = classify_with_owner(
                 super::probe_read_trace::Scope::begin(&returned),
                 &returned,
@@ -858,6 +1228,7 @@ fn classify_with_owner(
                 workspace_root,
                 None,
                 changes.map_or(OwnerInput::Repo(source), OwnerInput::Diff),
+                false,
             );
             reading.owner_pin_credited && reading.finding.class == ExposureClass::Exposed
         });
@@ -866,6 +1237,10 @@ fn classify_with_owner(
         .zip(owner_fn)
         .filter(|_| context.owner_sole_change.is_none())
         .and_then(|(changed, owner)| owner_old_body(changed, owner, probe.location.line));
+    context.owner_whole_old_body = changed_file
+        .zip(owner_fn)
+        .filter(|_| context.owner_sole_change.is_none())
+        .map(|(changed, owner)| owner_old_body(changed, owner, owner.end_line));
     context.owner_suffix_unchanged = changed_file.zip(owner_fn).is_some_and(|(changed, owner)| {
         let after = |at: usize| at > probe.location.line && at <= owner.end_line + 1;
         !changed
@@ -877,6 +1252,11 @@ fn classify_with_owner(
                 .iter()
                 .any(|line| after(line.new_side_line))
     });
+    // #19562: the bare-call closed reader reads the whole old owner.
+    context.owner_old_whole_body = changed_file
+        .zip(owner_fn)
+        .filter(|_| context.owner_sole_change.is_none())
+        .and_then(|(changed, owner)| owner_old_whole_body(changed, owner));
     context.byte_peek_change = changes.and_then(|changed| {
         super::classify::byte_peek::byte_peek_change(
             &context,
@@ -935,6 +1315,7 @@ fn classify_with_owner(
     #[cfg(feature = "lang-rust")]
     {
         context.tier_flow = changed_file
+            .filter(|_| !context.namesake_delegation_only_reach)
             .and_then(|changed| {
                 let owner = owner_fn?;
                 let tests: Vec<&TestSummary> = context
@@ -953,14 +1334,29 @@ fn classify_with_owner(
                 )
             })
             .filter(|flow| {
-                let matching = |row: &RelatedTest| {
-                    row.name == flow.test && row.file == flow.file && row.line == flow.line
-                };
+                evidence.can_cite_row(&flow.test, &flow.file, flow.line, &flow.assertion)
+            });
+        context.arm_value_flow = changed_file
+            .and_then(|changed| {
+                let tests: Vec<&TestSummary> = context
+                    .related_tests
+                    .iter()
+                    .map(|(test, _)| *test)
+                    .collect();
+                super::classify::evaluate_arm_value_flow(
+                    probe,
+                    owner_fn?,
+                    changed,
+                    &tests,
+                    index,
+                    candidate_index.owner_pin_syntax(),
+                    workspace_complete,
+                )
+            })
+            .filter(|flow| {
                 evidence.related_tests.iter().any(|row| {
-                    matching(row) && row.oracle.as_deref() == Some(flow.assertion.as_str())
-                }) || (evidence.related_tests_matched_total == evidence.related_tests.len()
-                    && evidence.related_tests.len() < super::classify::RELATED_TESTS_RENDER_CAP
-                    && evidence.related_tests.iter().any(matching))
+                    row.name == flow.test && row.file == flow.file && row.line == flow.line
+                })
             });
     }
     #[cfg(not(feature = "lang-rust"))]
@@ -977,6 +1373,11 @@ fn classify_with_owner(
     };
     #[cfg(feature = "lang-rust")]
     let class = context
+        .arm_value_flow
+        .as_ref()
+        .map_or(class, |flow| evidence.apply_arm_value_flow(flow));
+    #[cfg(feature = "lang-rust")]
+    let class = context
         .tier_flow
         .as_ref()
         .map_or(class, |flow| evidence.apply_tier_flow(flow));
@@ -984,6 +1385,17 @@ fn classify_with_owner(
         .display_text_flow
         .as_ref()
         .map_or(class, |flow| evidence.apply_display_text_flow(flow));
+    let class = context
+        .from_str_flow
+        .as_ref()
+        .map_or(class, |flow| evidence.apply_from_str_flow(flow));
+    // #5334: every test a helper-reading probe relates here is related by the
+    // helper value alone, so the change is at most weakly exposed.
+    let class = if saw_helper_value && class == ExposureClass::Exposed {
+        ExposureClass::WeaklyExposed
+    } else {
+        class
+    };
     // #7532: `build_finding` rewrites a `no_static_path` finding's misses;
     // keep reveal's so a withheld finding can report them again.
     let reveal_misses: Vec<Option<RelatedTestMiss>> = evidence
@@ -995,6 +1407,11 @@ fn classify_with_owner(
     let complete_proximity_oracles_only = evidence.complete_proximity_oracles_only;
     let direct_rows = std::mem::take(&mut evidence.direct_rows);
     let owner_pin_credited = evidence.owner_pin_credited;
+    let borrowed_credit = if class == ExposureClass::Exposed {
+        borrowed_credit(&context)
+    } else {
+        BorrowedCredit::None
+    };
     let mut finding = build_finding_with_origins(&context, class, evidence, value_origins);
     #[cfg(feature = "lang-rust")]
     if context.tier_flow.is_some() {
@@ -1019,11 +1436,14 @@ fn classify_with_owner(
     {
         super::language::apply_complete_proximity_macro_limit(&mut finding, index, &owner.name);
     }
+    let relates_a_test = !context.related_tests.is_empty() || !finding.related_tests.is_empty();
     read_trace.finish();
     OwnerReading {
         finding,
         pre_cap_syntax_only,
+        relates_a_test,
         owner_pin_credited,
+        borrowed_credit,
     }
 }
 
@@ -1092,6 +1512,7 @@ pub(in crate::analysis) fn classification_incomplete_finding(probe: &Probe) -> F
         superseded_alignment_reason: None,
         source_currentness: SourceCurrentness::UnresolvedSubject,
         base_line: None,
+        base_file: None,
     }
 }
 
@@ -1255,6 +1676,16 @@ pub(in crate::analysis) fn withhold_proc_macro_no_path_as_unknown(
     }
 }
 
+/// Lists `tests` before the other related tests, for `reason`.
+fn put_first<'a>(
+    related: &mut Vec<(&'a TestSummary, RelationReason)>,
+    tests: Vec<&'a TestSummary>,
+    reason: RelationReason,
+) {
+    related.retain(|(existing, _)| !tests.iter().any(|test| std::ptr::eq(*test, *existing)));
+    related.splice(0..0, tests.into_iter().map(|test| (test, reason)));
+}
+
 /// #12040: a changed continuation line of a multi-line compile-time assertion
 /// is classified like any ownerless predicate (`no_static_path`), but a
 /// violating edit fails to build; "no test reaches it" is the wrong claim. The
@@ -1397,26 +1828,33 @@ pub(in crate::analysis) fn withhold_property_macro_no_path_as_unknown(finding: &
     }
 }
 
-/// #5316: a definite `no_static_path` claims the indexed related-test search
-/// found no path. When unchanged test files were excluded from the index,
-/// that search never ran there, so the honest class is `static_unknown` with
-/// reach abstention. Only bare `no_static_path` without a witness limitation
-/// is rewritten; a named transitive, macro or facade limit keeps its class.
-pub(in crate::analysis) fn withhold_unindexed_test_reach_as_unknown(
-    finding: &mut Finding,
-    scope_note: &str,
-) {
-    if finding.class != ExposureClass::NoStaticPath
-        || finding.static_limit_kind.is_some()
-        || finding.oracle_related_tests().next().is_some()
-    {
-        return;
-    }
-    finding.class = ExposureClass::StaticUnknown;
+/// A smoke test linked only by file or name cannot establish reach.
+/// If the primary index shows no entry to the owner, missing files
+/// leave the answer open in both directions. Reuse the same bounded
+/// caller check as a complete run, before searching for witnesses.
+pub(in crate::analysis) fn unrevealed_without_indexed_entry(
+    finding: &Finding,
+    index: &RustIndex,
+    candidates: &RelatedTestCandidateIndex,
+) -> bool {
+    finding.class == ExposureClass::ReachableUnrevealed
+        && finding.ripr.reach.state == StageState::Weak
+        && finding.static_limit_kind.is_none()
+        && finding.related_tests.iter().any(|test| {
+            test.relation_reason.is_some_and(|reason| {
+                reason != RelationReason::SeamCalleeCall
+                    && !relation_establishes_reach(reason, true)
+            })
+        })
+        && resolve_owner_function(&finding.probe, index).is_some_and(|owner| {
+            !candidates
+                .unseen_reach_names()
+                .may_be_entered_unseen(owner, index)
+        })
+}
+
+fn clear_unsearched_no_path(finding: &mut Finding, reach_summary: &str) {
     let unknown = |summary: &str| StageEvidence::new(StageState::Unknown, Confidence::Low, summary);
-    let reach_summary = format!(
-        "ripr did not search unchanged test files for a path to the changed owner ({scope_note}), so reach is not established"
-    );
     let mut stale: Vec<String> = Vec::new();
     if finding
         .ripr
@@ -1427,11 +1865,16 @@ pub(in crate::analysis) fn withhold_unindexed_test_reach_as_unknown(
             .ripr
             .infect
             .summary
+            .starts_with("No reachable tests were found")
+        || finding
+            .ripr
+            .infect
+            .summary
             .starts_with("No statically reachable test path was found")
     {
         stale.push(finding.ripr.infect.summary.clone());
         finding.ripr.infect =
-            unknown("Not established: tests in unindexed files may exercise this change");
+            unknown("Not established: a test may exercise this change through an unindexed file");
     }
     let ruled_out = |stage: &StageEvidence| {
         stage.state == StageState::No
@@ -1456,11 +1899,11 @@ pub(in crate::analysis) fn withhold_unindexed_test_reach_as_unknown(
     for (stage, summary) in [
         (
             &mut finding.ripr.reveal.observe,
-            "Not established: whether a test in an unindexed file observes this change",
+            "An unindexed caller or test may observe this change",
         ),
         (
             &mut finding.ripr.reveal.discriminate,
-            "Not established: whether a test in an unindexed file discriminates this change",
+            "A test may discriminate this change through an unindexed file",
         ),
     ] {
         if ruled_out(stage) {
@@ -1470,7 +1913,27 @@ pub(in crate::analysis) fn withhold_unindexed_test_reach_as_unknown(
     finding
         .evidence
         .retain(|line| !stale.contains(line) && !line.contains("No static test path"));
-    finding.ripr.reach = unknown(&reach_summary);
+    finding.ripr.reach = unknown(reach_summary);
+    // Undo only the miss assigned by the no-path class. An assertion-free
+    // proximity row has its own unestablished call (#18012), even when
+    // another test may reach the owner through an omitted file.
+    for test in &mut finding.related_tests {
+        test.miss = test
+            .miss
+            .filter(|miss| *miss != RelatedTestMiss::NoCallPath);
+    }
+}
+
+/// Withhold a conclusion in either direction. Weak proximity and the
+/// original related-test rows stay visible when a caller may be missing.
+pub(in crate::analysis) fn withhold_unsearched_reach(finding: &mut Finding, reach_summary: &str) {
+    if finding.class == ExposureClass::NoStaticPath {
+        clear_unsearched_no_path(finding, reach_summary);
+    }
+    finding.class = ExposureClass::StaticUnknown;
+    finding
+        .evidence
+        .push(format!("partial_index_reach: {reach_summary}"));
     let ripr = &finding.ripr;
     finding.confidence = finding.confidence.min(confidence_score(
         &ripr.reach,
@@ -1486,6 +1949,25 @@ pub(in crate::analysis) fn withhold_unindexed_test_reach_as_unknown(
             StopReason::StaticProbeUnknown | StopReason::MacroReachUnresolved
         )
     });
+}
+
+/// #5316, #21975: a test or a caller can be outside the index. Preserve
+/// named transitive, macro and facade witnesses.
+pub(in crate::analysis) fn withhold_unindexed_test_reach_as_unknown(
+    finding: &mut Finding,
+    scope_note: &str,
+) {
+    let unsupported = match finding.class {
+        ExposureClass::NoStaticPath => finding.oracle_related_tests().next().is_none(),
+        ExposureClass::ReachableUnrevealed => finding.ripr.reach.state == StageState::Weak,
+        _ => false,
+    };
+    if !unsupported || finding.static_limit_kind.is_some() {
+        return;
+    }
+    let reach_summary =
+        format!("ripr could not rule out a path through unindexed files ({scope_note})");
+    withhold_unsearched_reach(finding, &reach_summary);
     finding.static_limit_kind = Some(StaticLimitKind::RustTransitiveReachUnresolved);
     if !finding
         .stop_reasons
@@ -1495,33 +1977,21 @@ pub(in crate::analysis) fn withhold_unindexed_test_reach_as_unknown(
             .stop_reasons
             .push(StopReason::TransitiveReachUnresolved);
     }
-    finding.missing = vec![format!(
-        "partial index reach abstains: {scope_note}; unchanged test files were not searched"
-    )];
+    finding.missing = vec![format!("partial index reach abstains: {scope_note}")];
     finding.activation.missing_discriminators.clear();
     finding.recommended_next_step = Some(format!(
-        "This run did not index every test file ({scope_note}). Inspect tests in unindexed files, or rerun with a broader mode or with default test recall, before treating this as a missing test."
+        "Reach is not established. This run omitted files that may contain callers or tests ({scope_note}). Inspect omitted files or rerun with a broader mode and default test recall before treating this as a missing test."
     ));
-    finding
-        .evidence
-        .push(format!("partial_index_reach: {scope_note}"));
     finding.evidence.extend([
         format!(
             "{LIMITATION_LAST_ESTABLISHED_EDGE_PREFIX}changed owner in an indexed production file"
         ),
-        format!(
-            "{LIMITATION_FIRST_UNRESOLVED_EDGE_PREFIX}tests in unindexed files that were not searched"
-        ),
+        format!("{LIMITATION_FIRST_UNRESOLVED_EDGE_PREFIX}callers or tests in unindexed files"),
         format!("{LIMITATION_ANALYZER_ROUTE_PREFIX}analysis/workspace/select"),
         format!(
-            "{LIMITATION_NON_CLAIM_PREFIX}no missing test is established; reach in excluded test files is not searched"
+            "{LIMITATION_NON_CLAIM_PREFIX}excluded files may connect a test to the changed owner"
         ),
     ]);
-    for test in &mut finding.related_tests {
-        test.miss = test
-            .miss
-            .filter(|miss| *miss != RelatedTestMiss::NoCallPath);
-    }
 }
 
 /// Most definition sites a clash message lists before summarising the rest.
@@ -1659,6 +2129,69 @@ fn restore_reveal_misses(
     }
 }
 
+/// #19067: what a moved comparison threshold's boundary is read from,
+/// for a predicate and for a bare returned comparison alike. `old_line` is
+/// [`owner_sole_change`] for the probe's line. The diff path and the review
+/// path (#20561) both read the move here, so they name one value.
+pub(in crate::analysis) fn moved_threshold_reading(
+    probe: &Probe,
+    owner: &FunctionSummary,
+    changed: &crate::analysis::diff::ChangedFile,
+    old_line: &str,
+    tests: &[&TestSummary],
+) -> Option<super::classify::MovedThreshold> {
+    let new_line = changed
+        .added_lines
+        .iter()
+        .find(|added| added.new_side_line == probe.location.line)?;
+    // #19799: a bare returned comparison is its predicate (#16114), so its
+    // moved threshold reads the same stand-in, kept in the `return_value`
+    // family.
+    let returned = super::classify::returned_comparison_view(probe).map(|mut view| {
+        view.family = ProbeFamily::Predicate;
+        view
+    });
+    let mut reading = super::classify::moved_threshold_boundary_probe(
+        returned.as_ref().unwrap_or(probe),
+        owner,
+        tests,
+        old_line,
+        &new_line.text,
+    )?;
+    if let super::classify::MovedThreshold::ReadAt(stand_in) = &mut reading {
+        stand_in.family = probe.family.clone();
+    }
+    Some(reading)
+}
+
+/// #14387: the old text of `line` when it is the one line of `owner` the diff
+/// replaces: exactly one added line inside the owner, at `line`, paired with
+/// exactly one removed line inside it.
+pub(in crate::analysis) fn owner_sole_change(
+    changed: &crate::analysis::diff::ChangedFile,
+    owner: &crate::analysis::rust_index::FunctionSummary,
+    line: usize,
+) -> Option<String> {
+    let inside = |at: usize| (owner.start_line..=owner.end_line).contains(&at);
+    let mut added = changed
+        .added_lines
+        .iter()
+        .filter(|added| inside(added.new_side_line));
+    let mut removed = changed
+        .removed_lines
+        .iter()
+        .filter(|removed| inside(removed.new_side_line));
+    let (Some(added), None, Some(removed), None) =
+        (added.next(), added.next(), removed.next(), removed.next())
+    else {
+        return None;
+    };
+    let paired = changed.replaced_line_counterpart(line)?;
+    // The counterpart must be this very removed line, not one elsewhere in
+    // the file with the same text (#14786 review).
+    (added.new_side_line == line && std::ptr::eq(paired, removed)).then(|| removed.text.clone())
+}
+
 /// #19190: `owner`'s text before the diff, as far as the closed field reader
 /// reads it: the owner's lines up to and including `line` (the changed field
 /// line), which hold the signature and the earlier `let`s. Every added line in
@@ -1740,6 +2273,72 @@ fn owner_old_body(
         .filter(|removed| in_prefix(removed.new_side_line))
         .all(|removed| {
             paired.contains(&std::ptr::from_ref(removed))
+                || removed.new_side_line == owner.start_line
+        })
+    {
+        return None;
+    }
+    Some(lines.join("\n"))
+}
+
+/// #19562: `owner`'s whole text before the diff, when the diff shows all of it:
+/// every added line inside the owner replaces one removed line (the diff's
+/// positional pairing) and no removed line inside it replaces nothing. Each
+/// added line is put back to its removed text; other lines are kept. `None`
+/// when a line was only added or only removed, since the old owner then has a
+/// different shape than the new.
+fn owner_old_whole_body(
+    changed: &crate::analysis::diff::ChangedFile,
+    owner: &crate::analysis::rust_index::FunctionSummary,
+) -> Option<String> {
+    let inside = |at: usize| (owner.start_line..=owner.end_line).contains(&at);
+    let added = changed
+        .added_lines
+        .iter()
+        .filter(|added| inside(added.new_side_line))
+        .count();
+    let removed = changed
+        .removed_lines
+        .iter()
+        .filter(|removed| inside(removed.new_side_line))
+        .count();
+    // An unpaired removed line at the owner's first line (below) can make
+    // the removed count larger; fewer removed than added never pairs.
+    if added > removed {
+        return None;
+    }
+    // One map for the whole owner: a lookup per added line would rebuild the
+    // file's pairing each time.
+    let counterparts = changed.replacement_counterparts();
+    let mut lines: Vec<String> = owner.body.lines().map(str::to_string).collect();
+    let mut paired: Vec<&crate::analysis::diff::ChangedLine> = Vec::new();
+    for added in changed
+        .added_lines
+        .iter()
+        .filter(|added| inside(added.new_side_line))
+    {
+        let old = counterparts.get(&added.new_side_line).copied()?;
+        // The paired old line must itself sit in the owner's span, and no
+        // other added line may claim it.
+        if old.text.contains('\n')
+            || !inside(old.new_side_line)
+            || paired.iter().any(|seen| std::ptr::eq(*seen, old))
+        {
+            return None;
+        }
+        paired.push(old);
+        *lines.get_mut(added.new_side_line.checked_sub(owner.start_line)?)? = old.text.clone();
+    }
+    // Exactly the removed lines attributed to the owner were paired. A
+    // removed line the diff places at the owner's first line and nothing
+    // pairs was deleted above that line (a doc comment over an unchanged
+    // signature), so it was never part of the owner and is not counted.
+    if !changed
+        .removed_lines
+        .iter()
+        .filter(|removed| inside(removed.new_side_line))
+        .all(|removed| {
+            paired.iter().any(|seen| std::ptr::eq(*seen, removed))
                 || removed.new_side_line == owner.start_line
         })
     {

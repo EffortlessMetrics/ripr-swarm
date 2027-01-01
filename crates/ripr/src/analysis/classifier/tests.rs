@@ -3428,6 +3428,7 @@ fn unindexed_test_reach_withholds_definite_no_path_as_static_unknown() {
         alignment_reason: None,
         source_currentness: SourceCurrentness::CandidateCurrent,
         base_line: None,
+        base_file: None,
         superseded_alignment_reason: None,
     };
 
@@ -3833,13 +3834,13 @@ pub(in crate::analysis) fn retention_finding(
     );
     for index in 0..docs {
         source.push_str(&format!(
-            "    #[test]\n    fn doc_{index:02}() {{\n        let len = 0;\n        assert_eq!(len, 0);\n    }}\n"
+            "    #[test]\n    fn doc_{index:02}() {{\n        let len = size();\n        assert_eq!(len, 0);\n    }}\n"
         ));
     }
     source.push_str("}\n");
     let mut tests = String::from("use demo::Bytes;\n");
     tests.push_str(&format!(
-        "#[test]\nfn truncate_to_zero_releases_shared_reference() {{\n    let mut truncated = make().freeze();\n    {demoted_call};\n    let len = 0;\n"
+        "#[test]\nfn truncate_to_zero_releases_shared_reference() {{\n    let mut truncated = make().freeze();\n    {demoted_call};\n    let len = size();\n"
     ));
     for index in 0..demoted_asserts {
         tests.push_str(&format!("    assert_eq!(len, 0 + {index} - {index});\n"));
@@ -4034,3 +4035,5 @@ fn oracle_fact(assertion: &str, kind: OracleKind, strength: OracleStrength) -> O
         ok_value_observed: None,
     }
 }
+
+mod withheld_claims;

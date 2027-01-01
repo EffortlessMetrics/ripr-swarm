@@ -165,13 +165,14 @@ fn unrelated_exact_assertion_beside_an_entry_call_stays_an_actionable_gap() -> R
 fn default_import_of_factory_product_relates() -> Result<(), String> {
     let test = "import { it, expect } from 'vitest';\nimport combine from '../src/merge';\n\nit('merges', () => {\n  expect(combine({ a: 1 }, { b: 2 })).toEqual({ a: 1, b: 2 });\n});\n";
     assert_entry_related("default-import", MERGE, test)?;
-    // The summary names the export the default import binds.
+    // The summary names the export the default import binds (#18993: in
+    // words, since the entry carries no name but `default`).
     let finding = merge_finding("default-import-summary", MERGE, test)?;
     assert!(
         finding
             .missing
             .iter()
-            .any(|line| line.contains("(`default`)")),
+            .any(|line| line.contains("same-module callers (the module's default export)")),
         "missing: {:?}",
         finding.missing
     );
@@ -638,7 +639,10 @@ fn generic_call_text_that_is_no_call_does_not_relate() -> Result<(), String> {
             "{label}: `{call}` runs no export of the owner's module, related: {:?}",
             finding.related_tests
         );
-        assert_eq!(finding.class, ExposureClass::NoStaticPath, "{label}");
+        assert!(finds_no_call(&finding), "{label}: {:?}", finding.class);
+        if finding.class != ExposureClass::NoStaticPath {
+            continue;
+        }
         // The next step never asks for a call of the private impl alone: it
         // names the export a test can call.
         let step = finding.recommended_next_step.clone().unwrap_or_default();
@@ -850,8 +854,9 @@ fn wrapped_generic_local_preserves_the_pinned_input() -> Result<(), String> {
     Ok(())
 }
 
-// #18650. An opaque input or a local that no longer holds the call still
-// cannot establish the observed-call relation.
+// #18650. An opaque input or a local that no longer holds the call gets no
+// credit and starts no repair. The call itself relates its test, as the same
+// call on one line does (#23023); a comment or a comparison is no call.
 #[test]
 fn multi_line_generic_call_bound_to_a_local_starts_no_repair() -> Result<(), String> {
     for (label, body) in [
@@ -892,18 +897,20 @@ fn multi_line_generic_call_bound_to_a_local_starts_no_repair() -> Result<(), Str
             "const r = pick.length < 1 && 3 > (\n 2\n ); expect(r).toBe(false);",
         ),
     ] {
-        assert_multi_line_starts_no_repair(label, body)?;
+        let called = !label.ends_with("decoy") && !label.ends_with("comparison");
+        assert_multi_line_starts_no_repair(label, body, called)?;
     }
     Ok(())
 }
 
-fn assert_multi_line_starts_no_repair(label: &str, body: &str) -> Result<(), String> {
+fn assert_multi_line_starts_no_repair(label: &str, body: &str, called: bool) -> Result<(), String> {
     let finding = pick_finding(label, body)?;
     assert_ne!(finding.class, ExposureClass::Exposed, "{label}");
-    assert!(
-        !finding.related_tests.iter().any(|test| {
+    assert_eq!(
+        finding.related_tests.iter().any(|test| {
             test.relation_reason == Some(crate::domain::RelationReason::DirectOwnerCall)
         }),
+        called,
         "{label}: related: {:?}",
         finding.related_tests
     );
@@ -1258,25 +1265,26 @@ fn grouped_generic_local_preserves_only_the_direct_boundary() -> Result<(), Stri
             "{label}"
         );
     }
-    for (label, call) in [
+    for (label, call, called) in [
         (
             "false-end",
             r#"(pick<">(">(
             2
         ))"#,
+            false,
         ),
-        ("type-cr", "(pick<\rnumber>(\n 2\n ))"),
-        ("name-separator", "(pick\u{2028}<number>(\n 2\n ))"),
-        ("opaque", "(pick<number>(\n Number(2)\n ))"),
-        ("spread", "(pick<number>(\n ...[2]\n ))"),
-        ("comma", "(pick<number>(\n (9, 2)\n ))"),
-        ("optional", "(pick?.<number>(\n 2\n ))"),
-        ("derived", "(pick<number>(\n 2\n ) * 0)"),
-        ("continued", "(pick<number>(\n 2\n ))\n * 0"),
-        ("substitute", "((pick, () => 0)<number>(\n 2\n ))"),
+        ("type-cr", "(pick<\rnumber>(\n 2\n ))", false),
+        ("name-separator", "(pick\u{2028}<number>(\n 2\n ))", false),
+        ("opaque", "(pick<number>(\n Number(2)\n ))", true),
+        ("spread", "(pick<number>(\n ...[2]\n ))", true),
+        ("comma", "(pick<number>(\n (9, 2)\n ))", true),
+        ("optional", "(pick?.<number>(\n 2\n ))", false),
+        ("derived", "(pick<number>(\n 2\n ) * 0)", true),
+        ("continued", "(pick<number>(\n 2\n ))\n * 0", true),
+        ("substitute", "((pick, () => 0)<number>(\n 2\n ))", false),
     ] {
         let body = format!("const r = {call};\n  expect(r).toBe(0);");
-        assert_multi_line_starts_no_repair(label, &body)?;
+        assert_multi_line_starts_no_repair(label, &body, called)?;
     }
     for (label, body) in [
         (
@@ -1354,7 +1362,7 @@ fn generic_local_reads_only_a_literal_asserted_as_number() -> Result<(), String>
         ("extra", "2 as number, 0"),
     ] {
         let body = format!("const r = pick<number>(\n {input},\n ); expect(r).toBe(0);");
-        assert_multi_line_starts_no_repair(label, &body)?;
+        assert_multi_line_starts_no_repair(label, &body, true)?;
     }
     for (label, body) in [
         (
@@ -1427,7 +1435,7 @@ fn split_number_prefix_only_observes_the_whole_literal_call() -> Result<(), Stri
         ("substitute", "(pick, () => 0)<\n number>(2)"),
     ] {
         let body = format!("const r = {call}; expect(r).toBe(0);");
-        assert_multi_line_starts_no_repair(label, &body)?;
+        assert_multi_line_starts_no_repair(label, &body, false)?;
     }
     for (label, body) in [
         ("near", "const r = pick<\n number>(1); expect(r).toBe(0);"),
@@ -1461,7 +1469,7 @@ fn split_number_prefix_only_observes_the_whole_literal_call() -> Result<(), Stri
         pick_finding("at-limit", &padded(503))?.class,
         ExposureClass::Exposed
     );
-    assert_multi_line_starts_no_repair("over-limit", &padded(504))?;
+    assert_multi_line_starts_no_repair("over-limit", &padded(504), false)?;
     for call in [
         "pick<\n number>(2)",
         "pick\n <number>(2)",

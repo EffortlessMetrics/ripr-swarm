@@ -1,7 +1,6 @@
 //! Bounded full-payload retention for the review-comments consumer.
 //! Ranking and omission meaning stay in the parent agent-brief authority.
 use super::*;
-use std::collections::{BTreeMap, BTreeSet};
 
 struct OwnedCandidate {
     ordinal: usize,
@@ -46,6 +45,7 @@ pub(crate) struct BoundedAgentBrief<'a> {
     candidates: Vec<OwnedCandidate>,
     named_omissions: Vec<(usize, AgentBriefOmission, String)>,
     omission_counts: Vec<OmissionCount>,
+    unresolved_owners: BTreeMap<String, usize>,
     // Changed-scope gap seams withheld as static limitations (#13892);
     // fixed-size identity and message only, bounded by the changed scope.
     withheld_changed_gaps: Vec<AgentBriefWithheldChangedGap>,
@@ -70,6 +70,8 @@ pub(crate) struct BoundedAgentBrief<'a> {
     first_stage: Option<FirstStageSelection>,
     // Seams the second stage still had to evaluate when its budget ran out.
     second_stage_stopped: Option<usize>,
+    // #20561: the diff this selection's changed-line seams are read against.
+    changed_line_reading: Option<std::sync::Arc<crate::analysis::ChangedLineReading>>,
 }
 
 /// The selection-bearing state after the first stage (#12940). Candidates
@@ -80,6 +82,7 @@ struct FirstStageSelection {
     candidates: usize,
     named_omissions: Vec<(usize, AgentBriefOmission, String)>,
     omission_counts: Vec<OmissionCount>,
+    unresolved_owners: BTreeMap<String, usize>,
     withheld_changed_gaps: Vec<AgentBriefWithheldChangedGap>,
     visible_error_variants: BTreeSet<String>,
     visible_return_values: BTreeMap<String, usize>,
@@ -110,6 +113,7 @@ impl<'a> BoundedAgentBrief<'a> {
             candidates: Vec::new(),
             named_omissions: Vec::new(),
             omission_counts: Vec::new(),
+            unresolved_owners: BTreeMap::new(),
             withheld_changed_gaps: Vec::new(),
             unjudged_lines: BTreeSet::new(),
             seen_ids: BTreeSet::new(),
@@ -121,7 +125,18 @@ impl<'a> BoundedAgentBrief<'a> {
             named_ids_shared: BTreeSet::new(),
             first_stage: None,
             second_stage_stopped: None,
+            changed_line_reading: None,
         })
+    }
+
+    /// Read changed-line seams against the reviewed diff (#20561), so a moved
+    /// threshold is read at the value `ripr check` names for the same diff.
+    pub(crate) fn reading_changed_lines(
+        mut self,
+        reading: crate::analysis::ChangedLineReading,
+    ) -> Self {
+        self.changed_line_reading = Some(std::sync::Arc::new(reading));
+        self
     }
 
     /// Whether any observed seam matched the working set. Until one does the
@@ -153,6 +168,7 @@ impl<'a> BoundedAgentBrief<'a> {
             candidates: self.candidates.len(),
             named_omissions: self.named_omissions.clone(),
             omission_counts: self.omission_counts.clone(),
+            unresolved_owners: self.unresolved_owners.clone(),
             withheld_changed_gaps: self.withheld_changed_gaps.clone(),
             visible_error_variants: self.visible_error_variants.clone(),
             visible_return_values: self.visible_return_values.clone(),
@@ -180,6 +196,7 @@ impl<'a> BoundedAgentBrief<'a> {
         self.visible_candidates = first.visible_candidates;
         self.named_omissions = first.named_omissions;
         self.omission_counts = first.omission_counts;
+        self.unresolved_owners = first.unresolved_owners;
         self.withheld_changed_gaps = first.withheld_changed_gaps;
         self.visible_error_variants = first.visible_error_variants;
         self.visible_return_values = first.visible_return_values;
@@ -361,6 +378,7 @@ impl<'a> BoundedAgentBrief<'a> {
         entry: &ClassifiedSeam,
         kind: AgentBriefOmission,
     ) -> Result<(), String> {
+        count_unresolved_owner(&mut self.unresolved_owners, entry, kind);
         if kind.is_static_limited() {
             self.unjudged_lines.insert(seam_line_key(&entry.seam));
         }
@@ -495,6 +513,8 @@ impl<'a> BoundedAgentBrief<'a> {
                 sort_withheld_changed_gaps(&mut gaps);
                 gaps
             },
+            omitted_unresolved_new_owners: new_owners(self.working_set, &self.unresolved_owners),
+            omitted_unresolved_owners: self.unresolved_owners.clone(),
             fully_judged_changed_functions: fully_judged_changed_functions(
                 self.working_set,
                 &self.unjudged_lines,
@@ -538,6 +558,10 @@ impl crate::analysis::ScopedEvidenceConsumer for BoundedAgentBrief<'_> {
 
     fn second_stage_reserve(&self) -> Option<std::time::Duration> {
         Some(SECOND_STAGE_RESERVE)
+    }
+
+    fn changed_line_reading(&self) -> Option<std::sync::Arc<crate::analysis::ChangedLineReading>> {
+        self.changed_line_reading.clone()
     }
 
     fn begin_second_stage(&mut self) {

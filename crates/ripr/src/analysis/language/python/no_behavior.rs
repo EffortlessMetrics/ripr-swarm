@@ -2,10 +2,11 @@ use super::PythonOwner;
 use super::assertion_selection::{PythonAssertionFocus, select_relevant_assertion};
 use super::related_tests::{PythonRelatedCandidate, line_prefix_looks_like_comment_or_string};
 use super::source_facts::parse_module_result;
+use super::source_utils::{SourceText, line_for_range_end, line_for_range_start};
 use super::static_limits::is_simple_python_identifier;
 use crate::analysis::diff::ChangedLine;
 use crate::domain::{OracleStrength, OwnerKind};
-use rustpython_parser::ast::{Arguments, Expr, Mod, Ranged, Stmt};
+use rustpython_parser::ast::{Arguments, Constant, Expr, Mod, Ranged, Stmt};
 use std::path::Path;
 /// A changed line that carries no runtime behavior, so there is no behavior delta
 /// for a test to discriminate: a blank line, a `#` comment, or a bare
@@ -142,6 +143,32 @@ impl BracketEvidence {
         }
     }
 
+    pub(super) fn new_standalone_string(&self, at: usize) -> bool {
+        self.new.as_ref().is_some_and(|r| r.standalone_at(at))
+    }
+
+    pub(super) fn old_standalone_string(&self, at: usize) -> bool {
+        self.old.as_ref().is_some_and(|r| r.standalone_at(at))
+    }
+
+    /// Logical, multi-line statements occupying their own physical lines.
+    pub(super) fn wrapped_statements(&self) -> &[(usize, usize)] {
+        self.new.as_ref().map_or(&[], |ranges| &ranges.wrapped)
+    }
+
+    /// The same logical statements in the reconstructed base.
+    pub(super) fn old_wrapped_statements(&self) -> &[(usize, usize)] {
+        self.old.as_ref().map_or(&[], |ranges| &ranges.wrapped)
+    }
+
+    pub(super) fn new_shared_statement(&self, at: usize) -> Option<&std::ops::Range<usize>> {
+        self.new.as_ref()?.shared_at(at)
+    }
+
+    pub(super) fn old_shared_statement(&self, at: usize) -> Option<&std::ops::Range<usize>> {
+        self.old.as_ref()?.shared_at(at)
+    }
+
     /// The old-side ranges for the deleted-line path: none to check when the
     /// old file did not lex, and an empty set when there is no old file.
     pub(super) fn old_ranges_for_deleted(&self) -> Option<&[std::ops::RangeInclusive<usize>]> {
@@ -155,12 +182,34 @@ impl BracketEvidence {
 
 #[derive(Default)]
 struct ContinuationRanges {
+    wrapped: Vec<(usize, usize)>,
+    /// Multiline expressions that share a line with another statement.
+    /// Their exact bytes can be compared without joining whole lines.
+    shared: Vec<std::ops::Range<usize>>,
+    /// Byte spans of plain string statements, excluding other code on
+    /// a shared line. Each is a logical statement, so they are disjoint.
+    standalone: Vec<std::ops::Range<usize>>,
     /// Physical lines reached through brackets or a lexer-confirmed join.
     lines: Vec<std::ops::RangeInclusive<usize>>,
     /// The corresponding logical statement for a join can also contain a
     /// multiline token. Its interior is not itself an explicit join.
     explicit_statements: Vec<ExplicitStatement>,
     join_lines: Vec<usize>,
+}
+
+impl ContinuationRanges {
+    fn shared_at(&self, at: usize) -> Option<&std::ops::Range<usize>> {
+        // An insertion can be exactly at the end of the last token.
+        let index = self.shared.partition_point(|span| span.end < at);
+        self.shared.get(index).filter(|span| span.start <= at)
+    }
+
+    fn standalone_at(&self, at: usize) -> bool {
+        let index = self.standalone.partition_point(|span| span.end <= at);
+        self.standalone
+            .get(index)
+            .is_some_and(|span| span.contains(&at))
+    }
 }
 
 struct ExplicitStatement {
@@ -173,15 +222,18 @@ struct ExplicitStatement {
 /// Physical lines that continue an outermost bracket or an explicitly joined
 /// expression. A lexer error withholds all evidence for that side.
 fn continuation_line_ranges(source: &str) -> Option<ContinuationRanges> {
-    use rustpython_parser::{Mode, Tok, lexer::lex};
+    use crate::analysis::language::python::rustpython_substrate::{Mode, Tok, lexer::lex};
     let indexed = super::source_utils::SourceText::new(source);
     let mut ranges = ContinuationRanges::default();
     let (mut depth, mut open_line) = (0usize, 0usize);
     let mut statement_start = None;
     let mut has_expression = false;
+    let mut only_plain_strings = true;
+    let mut saw_literal = false;
     let mut previous_end = 0;
     let mut pending_joins = Vec::<std::ops::Range<usize>>::new();
     let mut header_lambdas = None;
+    let mut shared_start = false;
     for result in lex(source, Mode::Module) {
         let (token, range) = result.ok()?;
         // A compound header's colon separates an inline suite just as a
@@ -189,6 +241,41 @@ fn continuation_line_ranges(source: &str) -> Option<ContinuationRanges> {
         // in the header is still inside the header expression.
         let suite_colon = depth == 0 && matches!(token, Tok::Colon) && header_lambdas == Some(0);
         if matches!(token, Tok::Newline | Tok::Semi) || suite_colon {
+            // Let the lexer decide where a plain literal ends, including
+            // escaped quotes and implicit concatenation. A bare f-string
+            // may still run code. A return includes a non-string token.
+            if only_plain_strings
+                && saw_literal
+                && let Some(start) = statement_start
+                && source.get(start..previous_end)?.contains('\n')
+            {
+                ranges.standalone.push(start..previous_end);
+            }
+            // The outer brackets need not span the whole statement, e.g.
+            // f(…) + g(…). Only a logical boundary can end the finding.
+            if has_expression
+                && let Some(start) = statement_start
+                && source.get(start..previous_end)?.contains('\n')
+            {
+                let end = if suite_colon {
+                    usize::from(range.end())
+                } else {
+                    previous_end
+                };
+                let rest = source.get(end..)?.split('\n').next()?.trim_start();
+                // Only the whole-line case is eligible for grouping findings.
+                // Keep the suite or semicolon neighbor out of the comparison.
+                let shared_end =
+                    matches!(token, Tok::Semi) || (!rest.is_empty() && !rest.starts_with('#'));
+                if shared_start || shared_end {
+                    ranges.shared.push(start..end);
+                } else {
+                    ranges
+                        .wrapped
+                        .push((indexed.line_for_offset(start), indexed.line_for_offset(end)));
+                }
+            }
+            shared_start = !matches!(token, Tok::Newline);
             if has_expression
                 && !pending_joins.is_empty()
                 && let Some(start) = statement_start
@@ -208,6 +295,8 @@ fn continuation_line_ranges(source: &str) -> Option<ContinuationRanges> {
             pending_joins.clear();
             statement_start = None;
             has_expression = false;
+            only_plain_strings = true;
+            saw_literal = false;
             header_lambdas = None;
             continue;
         }
@@ -229,6 +318,21 @@ fn continuation_line_ranges(source: &str) -> Option<ContinuationRanges> {
         // Decide at the logical boundary: a string sequence can acquire an
         // operator or method after a join, while plain strings alone stay quiet.
         has_expression |= !matches!(token, Tok::String { .. });
+        // Allow parentheses around a constant, never a call on it.
+        only_plain_strings = only_plain_strings
+            && match token {
+                Tok::Lpar => !saw_literal,
+                Tok::String {
+                    kind, ref value, ..
+                } => {
+                    saw_literal = true;
+                    // The lexer retains doubled braces. Only a remaining
+                    // opening brace can start a field that runs an expression.
+                    !kind.is_any_fstring() || value.split("{{").all(|part| !part.contains('{'))
+                }
+                Tok::Rpar => saw_literal,
+                _ => false,
+            };
         if statement_start.is_none() {
             statement_start = Some(start);
             if matches!(
@@ -401,7 +505,7 @@ pub(super) fn is_literal_keyword_argument_line(line_text: &str) -> bool {
 /// it is no statement, so it takes the enclosing statement's probe shape, the
 /// same shape the call has when written on one line.
 fn is_literal_keyword_argument(text: &str) -> bool {
-    use rustpython_parser::{Mode, Tok, lexer::lex};
+    use crate::analysis::language::python::rustpython_substrate::{Mode, Tok, lexer::lex};
     let Some(tokens) = lex(text.trim(), Mode::Module)
         .map(|result| result.ok().map(|(token, _)| token))
         .collect::<Option<Vec<_>>>()
@@ -431,8 +535,8 @@ fn is_literal_keyword_argument(text: &str) -> bool {
 /// last code token, so `# comment`s drop out while a `#` inside a string
 /// stays. The statement is lexed whole, because a single line may open a
 /// bracket another line closes. `None` when the statement does not lex.
-fn statement_lines_without_comments<'a>(lines: &[&'a str]) -> Option<Vec<&'a str>> {
-    use rustpython_parser::{Mode, Tok, lexer::lex};
+pub(super) fn statement_lines_without_comments<'a>(lines: &[&'a str]) -> Option<Vec<&'a str>> {
+    use crate::analysis::language::python::rustpython_substrate::{Mode, Tok, lexer::lex};
     let text = lines.join("\n");
     let mut starts = Vec::with_capacity(lines.len());
     let mut offset = 0;
@@ -478,7 +582,7 @@ fn statement_lines_without_comments<'a>(lines: &[&'a str]) -> Option<Vec<&'a str
 /// code token so a `#` inside a string stays. `None` when the line does not
 /// lex on its own.
 fn without_trailing_comment(line_text: &str) -> Option<&str> {
-    use rustpython_parser::{Mode, Tok, lexer::lex};
+    use crate::analysis::language::python::rustpython_substrate::{Mode, Tok, lexer::lex};
     let trimmed = line_text.trim();
     let mut code_end = 0;
     for result in lex(trimmed, Mode::Module) {
@@ -499,7 +603,7 @@ fn without_trailing_comment(line_text: &str) -> Option<&str> {
 /// differing indentation (the statement moved under or out of a block), and on
 /// textually identical lines.
 pub(super) fn is_comment_or_whitespace_only_change(old: &str, new: &str) -> bool {
-    use rustpython_parser::{Mode, Tok, lexer::lex};
+    use crate::analysis::language::python::rustpython_substrate::{Mode, Tok, lexer::lex};
     let indent = |text: &str| text.len() - text.trim_start().len();
     if old == new || old.get(..indent(old)) != new.get(..indent(new)) {
         return false;
@@ -524,6 +628,13 @@ pub(super) fn is_comment_or_whitespace_only_change(old: &str, new: &str) -> bool
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Whole-file lexes by [`multi_line_string_line_ranges`] on this thread.
+    pub(super) static STRING_LINE_SCANS: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(0) };
+}
+
 /// One-based line spans of every string literal that crosses a line break
 /// (triple-quoted strings, f-strings, a backslash-continued string), taken from
 /// a lex of the whole `source`. A line inside one is string content, so a
@@ -533,9 +644,12 @@ pub(super) fn multi_line_string_line_ranges(
     source: &str,
 ) -> Option<Vec<std::ops::RangeInclusive<usize>>> {
     use rustpython_parser::{Mode, Tok, lexer::lex};
+    #[cfg(test)]
+    STRING_LINE_SCANS.set(STRING_LINE_SCANS.get() + 1);
     // One running count of line breaks, so a file with many strings is read
     // once.
     let (mut line, mut scanned) = (1usize, 0usize);
+    crate::analysis::work_counts::record_python_text_read(source.len());
     let mut line_at = |offset: usize| {
         line += source
             .get(scanned..offset)
@@ -544,6 +658,10 @@ pub(super) fn multi_line_string_line_ranges(
         line
     };
     let mut spans = Vec::new();
+    // The whole file, so the digit budget is asked here (#20754).
+    if super::decimal_integer_budget::decimal_integer_budget_reason(source).is_some() {
+        return None;
+    }
     for result in lex(source, Mode::Module) {
         let (token, range) = result.ok()?;
         if matches!(token, Tok::String { .. }) {
@@ -555,6 +673,217 @@ pub(super) fn multi_line_string_line_ranges(
         }
     }
     Some(spans)
+}
+
+/// Whether `line` lies strictly between the opening and closing physical
+/// lines of a multiline string literal. Delimiter lines that also hold
+/// executable code stay false (#22316).
+pub(super) fn line_is_strict_multiline_string_interior(source: &str, line: usize) -> Option<bool> {
+    let ranges = shared_multi_line_string_line_ranges(source);
+    let ranges = ranges.as_ref().as_ref()?;
+    Some(ranges.iter().any(|span| {
+        let start = *span.start();
+        let end = *span.end();
+        start < line && line < end
+    }))
+}
+
+type StringLineRanges = Option<Vec<std::ops::RangeInclusive<usize>>>;
+
+/// The last sources [`shared_multi_line_string_line_ranges`] lexed on this
+/// thread, newest first, each with its answer.
+struct StringLineRangesMemo {
+    source: String,
+    ranges: std::rc::Rc<StringLineRanges>,
+}
+
+/// One changed line asks about its file's new text and its old text, so two
+/// sources are kept.
+const STRING_LINE_RANGES_KEPT: usize = 2;
+
+thread_local! {
+    static STRING_LINE_RANGES_MEMO: std::cell::RefCell<Vec<StringLineRangesMemo>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+    #[cfg(test)]
+    static STRING_LINE_RANGE_LEXES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// How many whole-source lexes [`shared_multi_line_string_line_ranges`] has
+/// run on this thread.
+#[cfg(test)]
+pub(super) fn string_line_range_lexes() -> usize {
+    STRING_LINE_RANGE_LEXES.with(std::cell::Cell::get)
+}
+
+/// [`multi_line_string_line_ranges`] of `source`, lexed once for every line
+/// of the same text: the per-line readers below ask about each changed line
+/// of a file in turn, and a lex of the whole file per line made the cost the
+/// file's length times its changed lines (#20592). The key is the whole
+/// source text, so an answer is never given for another text.
+fn shared_multi_line_string_line_ranges(source: &str) -> std::rc::Rc<StringLineRanges> {
+    STRING_LINE_RANGES_MEMO.with(|memo| {
+        let mut memo = memo.borrow_mut();
+        if let Some(at) = memo.iter().position(|kept| kept.source == source) {
+            let kept = memo.remove(at);
+            let ranges = kept.ranges.clone();
+            memo.insert(0, kept);
+            return ranges;
+        }
+        #[cfg(test)]
+        STRING_LINE_RANGE_LEXES.with(|lexes| lexes.set(lexes.get() + 1));
+        let ranges = std::rc::Rc::new(multi_line_string_line_ranges(source));
+        memo.truncate(STRING_LINE_RANGES_KEPT - 1);
+        memo.insert(
+            0,
+            StringLineRangesMemo {
+                source: source.to_string(),
+                ranges: ranges.clone(),
+            },
+        );
+        ranges
+    })
+}
+
+/// Boundary readers abstain on a diff line only when the new or paired old
+/// physical line is strict multiline-string interior content.
+pub(super) fn boundary_readers_abstain_multiline_string(
+    new_source: &str,
+    new_line: usize,
+    old_source: Option<&str>,
+    old_line: Option<usize>,
+) -> bool {
+    let new_abstain =
+        line_is_strict_multiline_string_interior(new_source, new_line).unwrap_or(false);
+    let old_abstain = old_line.zip(old_source).is_some_and(|(line, source)| {
+        line_is_strict_multiline_string_interior(source, line).unwrap_or(false)
+    });
+    new_abstain || old_abstain
+}
+
+fn expr_strict_multiline_interior_line(source: &SourceText<'_>, expr: &Expr, line: usize) -> bool {
+    let start = line_for_range_start(source, expr.range());
+    let end = line_for_range_end(source, expr.range());
+    if start >= end || !(start < line && line < end) {
+        return false;
+    }
+    match expr {
+        Expr::JoinedStr(_) => true,
+        Expr::Constant(constant) => match &constant.value {
+            Constant::Str(text) => text.contains('\n'),
+            Constant::Bytes(bytes) => bytes.contains(&b'\n'),
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
+/// Whether a returned expression carries a multiline string whose strict
+/// interior includes `line`. Tuple/list/ternary wrappers are followed; call
+/// arguments are not (#22316).
+fn returned_expr_covers_multiline_string_interior(
+    source: &SourceText<'_>,
+    expr: &Expr,
+    line: usize,
+) -> bool {
+    match expr {
+        Expr::Constant(_) | Expr::JoinedStr(_) => {
+            expr_strict_multiline_interior_line(source, expr, line)
+        }
+        Expr::Tuple(tuple) => tuple
+            .elts
+            .iter()
+            .any(|element| returned_expr_covers_multiline_string_interior(source, element, line)),
+        Expr::List(list) => list
+            .elts
+            .iter()
+            .any(|element| returned_expr_covers_multiline_string_interior(source, element, line)),
+        Expr::IfExp(expression) => {
+            returned_expr_covers_multiline_string_interior(source, &expression.body, line)
+                || returned_expr_covers_multiline_string_interior(source, &expression.orelse, line)
+        }
+        _ => false,
+    }
+}
+
+fn return_statements_cover_multiline_string_interior(
+    source: &SourceText<'_>,
+    statements: &[Stmt],
+    line: usize,
+) -> bool {
+    statements.iter().any(|statement| match statement {
+        Stmt::Return(returned) => returned.value.as_ref().is_some_and(|value| {
+            returned_expr_covers_multiline_string_interior(source, value, line)
+        }),
+        Stmt::If(guard) => {
+            return_statements_cover_multiline_string_interior(source, &guard.body, line)
+                || return_statements_cover_multiline_string_interior(source, &guard.orelse, line)
+        }
+        Stmt::FunctionDef(function) => {
+            return_statements_cover_multiline_string_interior(source, &function.body, line)
+        }
+        Stmt::AsyncFunctionDef(function) => {
+            return_statements_cover_multiline_string_interior(source, &function.body, line)
+        }
+        Stmt::ClassDef(class) => {
+            return_statements_cover_multiline_string_interior(source, &class.body, line)
+        }
+        _ => false,
+    })
+}
+
+/// True when `line` is strict interior of a multiline literal that is a
+/// `return` value (`return`, `if c: return`, parenthesized/ternary wrappers).
+/// `yield`, lambdas and assigned literals (`text = '''`; `return text`) are
+/// out of contract and stay conservatively unreturned. The statement walk
+/// does not enter `try`/`with`/`for`/`while`/`match` bodies; backslash-continued
+/// single-quoted strings without an embedded newline stay outside the contract.
+pub(super) fn strict_multiline_string_interior_is_returned_literal(
+    source: &str,
+    line: usize,
+) -> Option<bool> {
+    if !line_is_strict_multiline_string_interior(source, line)? {
+        return Some(false);
+    }
+    let Ok(Mod::Module(module)) =
+        parse_module_result(Path::new("multiline_return_literal.py"), source)
+    else {
+        return None;
+    };
+    let indexed = SourceText::new(source);
+    Some(return_statements_cover_multiline_string_interior(
+        &indexed,
+        &module.body,
+        line,
+    ))
+}
+
+/// Returned-literal interior on every strict-interior side that drives boundary
+/// abstention (#22316).
+pub(super) fn multiline_string_return_literal_interior(
+    new_source: &str,
+    new_line: usize,
+    old_source: Option<&str>,
+    old_line: Option<usize>,
+) -> Option<bool> {
+    let new_interior =
+        line_is_strict_multiline_string_interior(new_source, new_line).unwrap_or(false);
+    let old_interior = old_line.zip(old_source).is_some_and(|(line, source)| {
+        line_is_strict_multiline_string_interior(source, line).unwrap_or(false)
+    });
+    if !new_interior && !old_interior {
+        return Some(false);
+    }
+    if new_interior && !strict_multiline_string_interior_is_returned_literal(new_source, new_line)?
+    {
+        return Some(false);
+    }
+    if old_interior
+        && let Some((line, source)) = old_line.zip(old_source)
+        && !strict_multiline_string_interior_is_returned_literal(source, line)?
+    {
+        return Some(false);
+    }
+    Some(true)
 }
 
 /// A line that only opens, continues, or closes a block or bracket and holds
@@ -704,7 +1033,7 @@ fn folded_into(removed: &str, code: &[&ChangedLine]) -> bool {
 /// The name and number tokens of one line, as spelled; None when the trimmed
 /// line does not lex on its own.
 fn names_and_numbers(line: &str) -> Option<std::collections::BTreeSet<String>> {
-    use rustpython_parser::{Mode, Tok, lexer::lex};
+    use crate::analysis::language::python::rustpython_substrate::{Mode, Tok, lexer::lex};
     let text = line.trim();
     let mut words = std::collections::BTreeSet::new();
     for result in lex(text, Mode::Module) {
@@ -824,6 +1153,13 @@ pub(super) type DefSignatureSkeleton = (
     Option<String>,                // *args name
     Option<String>,                // **kwargs name
 );
+
+/// Whether a one-line `def` / `async def` header names a parameter default.
+pub(crate) fn def_line_has_parameter_default(line: &str) -> bool {
+    def_signature_skeleton(line).is_some_and(|(_, _, _, _, params, _, _)| {
+        params.iter().any(|(_, default)| default.is_some())
+    })
+}
 
 pub(super) fn def_signature_skeleton(line: &str) -> Option<DefSignatureSkeleton> {
     let trimmed = line.trim_start();
@@ -1134,7 +1470,7 @@ pub(super) fn is_structural_def_header_text(text: &str) -> bool {
 fn is_inert_annotation(annotation: &str) -> bool {
     !annotation.is_empty()
         && annotation.chars().all(|ch| {
-            ch.is_ascii_alphanumeric()
+            crate::analysis::is_name_letter(ch)
                 || matches!(ch, '_' | '.' | '[' | ']' | ',' | ' ' | '|' | '"' | '\'')
         })
 }
@@ -1316,7 +1652,7 @@ fn variable_annotation_skeleton(line: &str) -> Option<VariableAnnotationSkeleton
     let name_end = trimmed.find(':').filter(|&idx| {
         trimmed[..idx]
             .chars()
-            .all(|c| c.is_alphanumeric() || c == '_')
+            .all(|c| crate::analysis::is_name_letter(c) || c == '_')
     })?;
     if name_end == 0 {
         return None;
@@ -1633,7 +1969,7 @@ pub(super) fn call_arglists_with_offsets<'a>(
         // preceding `.` is an attribute access, which is the only accepted
         // form for a method call and a rejected form for a free call.
         let prev = body[..name_start].chars().next_back();
-        if prev.is_some_and(|prev| prev == '_' || prev.is_alphanumeric())
+        if prev.is_some_and(|prev| prev == '_' || crate::analysis::is_name_letter(prev))
             || (prev == Some('.')) != method_call
         {
             continue;
@@ -1649,7 +1985,7 @@ pub(super) fn call_arglists_with_offsets<'a>(
         let rest = &body[name_end..];
         // Not part of a longer identifier after the name (`renderer`).
         if let Some(next) = rest.chars().next()
-            && (next == '_' || next.is_alphanumeric())
+            && (next == '_' || crate::analysis::is_name_letter(next))
         {
             continue;
         }

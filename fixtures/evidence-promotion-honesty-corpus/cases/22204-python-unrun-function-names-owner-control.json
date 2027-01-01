@@ -1,0 +1,21 @@
+{
+  "id": "python_unrun_function_names_owner_control",
+  "language": "python",
+  "tier": "pure",
+  "source_fixture": "fixtures/python_unrun_function_names_owner_control",
+  "vector": "a_function_something_may_run_keeps_credit",
+  "control": "must_stay_exposed",
+  "assertions": [
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "exposed"
+    }
+  ]
+}

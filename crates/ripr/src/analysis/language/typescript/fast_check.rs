@@ -392,6 +392,7 @@ fn throw_oracle(line: usize, rendered: &str) -> TypeScriptAssertion {
         mock_payload: None,
         error_payload: None,
         observed_start: None,
+        observed_file_len: None,
         observed_expression: None,
         expected_value_or_variant: None,
         has_dynamic_matcher_arg: false,
@@ -400,6 +401,7 @@ fn throw_oracle(line: usize, rendered: &str) -> TypeScriptAssertion {
         rendered_call: Some(rendered.to_string()),
         loose_number_expected: false,
         loose_literal_pin: false,
+        settles_subject: false,
         compares_reference_identity: false,
         expected_object_const: None,
     }
@@ -437,6 +439,7 @@ fn oracle_from_expression(
                 mock_payload: None,
                 error_payload: None,
                 observed_start,
+                observed_file_len: None,
                 observed_expression: observed,
                 expected_value_or_variant: None,
                 has_dynamic_matcher_arg: true,
@@ -449,6 +452,7 @@ fn oracle_from_expression(
                 rendered_call: Some(rendered.to_string()),
                 loose_number_expected: false,
                 loose_literal_pin: false,
+                settles_subject: false,
                 compares_reference_identity: matches!(
                     binary.operator,
                     oxc_ast::ast::BinaryOperator::StrictEquality

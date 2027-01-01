@@ -1,6 +1,9 @@
 #[path = "file_policy_native_receipt.rs"]
 mod native_receipt;
 pub(crate) use native_receipt::{native_compiler_probe, run_native_policy};
+#[path = "file_policy_test_lists.rs"]
+mod test_lists;
+pub(crate) use test_lists::check_selectors_in_test_lists;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -122,6 +125,10 @@ pub(crate) enum CoverageEnumeration {
     /// Only the explicit hosted join. The ordinary CI and standalone paths
     /// continue to enumerate all applicable selectors in this process.
     HostedGate(native_receipt::PendingReceipt),
+    /// The hosted gates job beside the test shards: as `Enumerate`, except that
+    /// each selector the shard verifier can look up in the shards' own test
+    /// lists is left to it (Rule 12, #20418).
+    LeaveToTestShards,
     /// Build and list every applicable selector. Hosted `ci-policy` and the
     /// standalone `cargo xtask check-file-policy` always use this.
     Enumerate,
@@ -206,6 +213,11 @@ pub(crate) fn check_file_policy_with(enumeration: CoverageEnumeration) -> Result
                 FilePolicyHost::current()?,
                 enumeration.unreached_packages(),
             );
+            let (to_validate, left) = if enumeration == CoverageEnumeration::LeaveToTestShards {
+                test_lists::partition_left_to_test_shards(to_validate, FilePolicyHost::current()?)
+            } else {
+                (to_validate, Vec::new())
+            };
             let mut observations = validate_test_covered_by_recorded(
                 policy_path,
                 &to_validate,
@@ -219,6 +231,7 @@ pub(crate) fn check_file_policy_with(enumeration: CoverageEnumeration) -> Result
                 },
             )?;
             observations.extend(unreached);
+            observations.extend(left);
             observations.sort_by_key(|row| row.selector.line);
             Ok(observations)
         })
@@ -355,19 +368,22 @@ struct TestCoverageObservation {
     // Not built or listed: the local change set cannot reach the selector's
     // package (Rule 9). `selected` is then `None`.
     package_unreached: bool,
+    // Not listed here: the shard verifier looks the selector up in the lists of
+    // the tests that ran (Rule 12). `selected` is then `None`.
+    left_to_test_shards: bool,
 }
 
 const PACKET_COMMON_COMMAND: &str =
     "cargo test -p xtask --bin xtask --locked --offline portable_consumer";
-const PACKET_NATIVE_COMMAND: &str =
-    "cargo test -p ripr --locked --offline --test portable_consumer_packet";
+pub(super) const PACKET_NATIVE_COMMAND: &str =
+    "cargo test -p ripr --locked --offline --test suite_n_p portable_consumer_packet::";
 const PACKET_COMMON_SUBJECTS: [&str; 2] = [
     "portable_consumer::tests::consumer_source_does_not_search_path_or_open_a_network_client",
     "portable_consumer::tests::packet_digest_matches_the_producer_formula",
 ];
-const PACKET_NATIVE_SUBJECTS: [&str; 2] = [
-    "native_packet_analyzes_a_boundary_gap_without_path_or_compiler_fallback",
-    "native_packet_pilot_consumes_the_summary_artifact",
+pub(super) const PACKET_NATIVE_SUBJECTS: [&str; 2] = [
+    "portable_consumer_packet::native_packet_analyzes_a_boundary_gap_without_path_or_compiler_fallback",
+    "portable_consumer_packet::native_packet_pilot_consumes_the_summary_artifact",
 ];
 
 /// The coverage this run observed: `Some` after an accepted enumeration,
@@ -384,6 +400,7 @@ fn coverage_for(
     match enumeration {
         CoverageEnumeration::HostedGate(gate) => gate.enumerate(&commands, enumerate).map(Some),
         CoverageEnumeration::Enumerate
+        | CoverageEnumeration::LeaveToTestShards
         | CoverageEnumeration::EnumerateResolvingLibrarySelectorsInSource
         | CoverageEnumeration::EnumerateReachedPackages { .. } => {
             accept_file_policy_coverage(|| enumerate(&commands)).map(Some)
@@ -400,8 +417,9 @@ fn coverage_for(
 fn retains_coverage_subject(passed: bool, coverage: Option<&[TestCoverageObservation]>) -> bool {
     passed
         && coverage.is_some_and(|rows| {
-            rows.iter()
-                .all(|row| !row.resolved_in_source && !row.package_unreached)
+            rows.iter().all(|row| {
+                !row.resolved_in_source && !row.package_unreached && !row.left_to_test_shards
+            })
         })
 }
 
@@ -428,12 +446,30 @@ fn accept_file_policy_coverage(
     Ok(coverage)
 }
 
+// The canonical command is mandatory. Whitespace and Cargo's network/lock
+// flags cannot turn a second copy into a different test selection.
+fn same_packet_selection(command: &str, packet: &str) -> bool {
+    fn words(command: &str) -> impl Iterator<Item = &str> {
+        command
+            .split_whitespace()
+            .filter(|word| !matches!(*word, "--locked" | "--offline"))
+    }
+    words(command).eq(words(packet))
+}
+
 fn validate_packet_coverage(coverage: &[TestCoverageObservation]) -> Result<(), String> {
     let observation = |command: &str| -> Result<&TestCoverageObservation, String> {
-        coverage
+        let mut matching = coverage
             .iter()
-            .find(|row| row.selector.command == command)
-            .ok_or_else(|| format!("packet coverage selector absent: {command}"))
+            .filter(|row| same_packet_selection(&row.selector.command, command));
+        let row = matching
+            .next()
+            .filter(|row| row.selector.command == command)
+            .ok_or_else(|| format!("packet coverage selector absent: {command}"))?;
+        if matching.next().is_some() {
+            return Err(format!("duplicate packet coverage selector: {command}"));
+        }
+        Ok(row)
     };
     let common = observation(PACKET_COMMON_COMMAND)?;
     if common.selector.host.is_some() {
@@ -464,7 +500,8 @@ fn validate_packet_subjects(
 ) -> Result<(), String> {
     // Rule 9: the listing equals the merge base's, which hosted qualification
     // enumerated; this run claims nothing for it and retains no subject.
-    if row.package_unreached {
+    // Rule 12: the shard verifier checks the same subjects in its lists.
+    if row.package_unreached || row.left_to_test_shards {
         return Ok(());
     }
     let selected = row.selected.as_ref().ok_or_else(|| {
@@ -508,6 +545,9 @@ impl TestCoverageObservation {
             None if self.package_unreached => {
                 "applicable; not_enumerated; package_unreached_by_local_change; not_listed"
                     .to_string()
+            }
+            None if self.left_to_test_shards => {
+                "applicable; not_listed_here; left_to_test_shards".to_string()
             }
             None => "not_applicable; selected=not_enumerated".to_string(),
         };
@@ -617,6 +657,7 @@ fn partition_unreached_packages(
                 listing: None,
                 resolved_in_source: false,
                 package_unreached: true,
+                left_to_test_shards: false,
             });
         } else {
             to_validate.push(selector.clone());
@@ -657,6 +698,7 @@ fn partition_resolved_in_source(
                 listing: None,
                 resolved_in_source: true,
                 package_unreached: false,
+                left_to_test_shards: false,
             }),
             None => to_list.push(selector.clone()),
         }
@@ -1331,6 +1373,7 @@ fn validate_test_covered_by_with(
                 listing: None,
                 resolved_in_source: false,
                 package_unreached: false,
+                left_to_test_shards: false,
             });
             continue;
         }
@@ -1368,6 +1411,7 @@ fn validate_test_covered_by_with(
             listing: Some(raw.1.clone()),
             resolved_in_source: false,
             package_unreached: false,
+            left_to_test_shards: false,
         });
     }
     Ok(observations)
@@ -1639,7 +1683,7 @@ mod tests {
             },
             crate::FilePolicyTestCommand {
                 line: 2,
-                command: "cargo test -p ripr --locked --offline --test portable_consumer_packet"
+                command: "cargo test -p ripr --locked --offline --test suite_n_p portable_consumer_packet::"
                     .to_string(),
                 host: Some(crate::FilePolicyHost::Unix),
             },
@@ -1649,8 +1693,8 @@ mod tests {
     fn packet_listing(native: bool) -> String {
         if native {
             concat!(
-                "native_packet_analyzes_a_boundary_gap_without_path_or_compiler_fallback: test\n",
-                "native_packet_pilot_consumes_the_summary_artifact: test\n",
+                "portable_consumer_packet::native_packet_analyzes_a_boundary_gap_without_path_or_compiler_fallback: test\n",
+                "portable_consumer_packet::native_packet_pilot_consumes_the_summary_artifact: test\n",
             )
             .to_string()
         } else {
@@ -1666,7 +1710,7 @@ mod tests {
         host: crate::FilePolicyHost,
     ) -> Result<Vec<super::TestCoverageObservation>, String> {
         super::validate_test_covered_by_with("policy.toml", &packet_commands(), host, |args| {
-            let native = args.iter().any(|arg| arg == "portable_consumer_packet");
+            let native = args.iter().any(|arg| arg == "suite_n_p");
             if host == crate::FilePolicyHost::Windows && native {
                 return Err("Windows attempted native packet enumeration".to_string());
             }
@@ -1723,8 +1767,7 @@ mod tests {
                                 &packet_commands(),
                                 host,
                                 |args| {
-                                    let native =
-                                        args.iter().any(|arg| arg == "portable_consumer_packet");
+                                    let native = args.iter().any(|arg| arg == "suite_n_p");
                                     let listing = packet_listing(native);
                                     let listing = if native == changed_native {
                                         listing
@@ -1755,6 +1798,25 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn packet_coverage_rejects_a_second_host_copy() -> Result<(), String> {
+        for index in 0..2 {
+            let mut rows = packet_observations(crate::FilePolicyHost::Unix)?;
+            let mut copy = packet_observations(crate::FilePolicyHost::Unix)?.remove(index);
+            copy.selector.host = Some(crate::FilePolicyHost::Windows);
+            copy.selector.command = copy
+                .selector
+                .command
+                .replace("--locked --offline", "--offline  --locked");
+            rows.push(copy);
+            assert!(
+                super::validate_packet_coverage(&rows)
+                    .is_err_and(|e| e.contains("duplicate packet"))
+            );
+        }
+        Ok(())
     }
 
     #[test]
@@ -1797,7 +1859,7 @@ mod tests {
                             rows[1].selector.command = rows[1]
                                 .selector
                                 .command
-                                .replace("--test portable_consumer_packet", "--test neighbor");
+                                .replace("--test suite_n_p", "--test neighbor");
                         }
                         _ => rows[1].selector.host = Some(crate::FilePolicyHost::Windows),
                     }
@@ -1830,8 +1892,7 @@ mod tests {
                             &packet_commands(),
                             host,
                             |args| {
-                                let native =
-                                    args.iter().any(|arg| arg == "portable_consumer_packet");
+                                let native = args.iter().any(|arg| arg == "suite_n_p");
                                 let mut listing = packet_listing(native);
                                 if native == changed_native {
                                     listing.push_str(&format!("{extra}: test\n"));

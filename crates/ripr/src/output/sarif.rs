@@ -14,7 +14,7 @@ use crate::domain::{
     ExposureClass, Finding, LanguageId, LanguageStatus, MissingDiscriminatorFact, RelatedTest,
     StageEvidence, StageState,
 };
-use crate::output::next_step::reconcile_next_step;
+use crate::output::next_step::self_contained_next_step;
 use crate::output::observed_values::{bounded_observed_values, elided_observed_values_total};
 use crate::output::path::{CheckoutAnchor, display_path_text, path_display_lossy};
 use crate::output::perl_gap_record_projection::perl_preview_projection_json;
@@ -864,10 +864,10 @@ fn evidence_failed_notifications(limitations: &[AnalysisLimitation]) -> (Value, 
                 "level": "warning",
                 "descriptor": { "id": SARIF_EVIDENCE_FAILED_NOTIFICATION_ID },
                 "message": { "text": match limitation.path.as_deref() {
-                    Some(path) => format!(
+                    Some(path) => without_embedded_links(format!(
                         "Rust path `{path}` could not be read and was skipped; tests and owners in it are not considered, so this inventory is not a complete result. {}",
                         limitation.recovery.detail
-                    ),
+                    )),
                     None => format!(
                         "The seam-evidence pass failed; every seam is an opaque stand-in and this inventory is not a complete result. {}",
                         limitation.recovery.detail
@@ -1142,7 +1142,7 @@ fn render_refusal_sarif_scoped(
                             {
                                 "level": "error",
                                 "descriptor": { "id": SARIF_REFUSAL_NOTIFICATION_ID },
-                                "message": { "text": notice.message },
+                                "message": { "text": without_embedded_links(notice.message.to_string()) },
                                 "properties": {
                                     "identity": notice.identity,
                                     "repair_route": notice.repair_route
@@ -1186,7 +1186,7 @@ fn finding_result(
     result.insert("level".to_string(), json!(level));
     result.insert(
         "message".to_string(),
-        json!({ "text": finding_message(finding) }),
+        json!({ "text": without_embedded_links(finding_message(finding)) }),
     );
     result.insert(
         "locations".to_string(),
@@ -1241,7 +1241,7 @@ fn seam_result(
     result.insert("level".to_string(), json!(level));
     result.insert(
         "message".to_string(),
-        json!({ "text": seam_message(entry) }),
+        json!({ "text": without_embedded_links(seam_message(entry)) }),
     );
     result.insert(
         "locations".to_string(),
@@ -1448,11 +1448,11 @@ fn finding_properties(finding: &Finding, severity: ConfigSeverity) -> Value {
         "missing_discriminators".to_string(),
         missing_discriminators(&finding.activation.missing_discriminators),
     );
-    // RIPR-SPEC-0088 §PR8: use the shared reconciliation fn so SARIF
-    // suggested_next_action agrees with the human and JSON surfaces.
+    // RIPR-SPEC-0088 §PR8: reconcile like other surfaces; SARIF inlines the
+    // not-credited reason because alerts lack the human `Not credited:` line.
     properties.insert(
         "suggested_next_action".to_string(),
-        json!(reconcile_next_step(finding)),
+        json!(self_contained_next_step(finding)),
     );
     Value::Object(properties)
 }
@@ -1815,7 +1815,9 @@ fn finding_message(finding: &Finding) -> String {
         let missing = bounded_single_line(missing, MAX_ROUTE_GUIDANCE_CHARS);
         parts.push(sentence(&format!("Missing check: {missing}")));
     }
-    let expression = bounded_single_line(&finding.probe.expression, MAX_EXPRESSION_CHARS);
+    let source =
+        super::flow_sink_line::wrapped_python_preview(finding).unwrap_or(&finding.probe.expression);
+    let expression = bounded_single_line(source, MAX_EXPRESSION_CHARS);
     let subject = if expression.is_empty() {
         "The changed code".to_string()
     } else {
@@ -1842,7 +1844,7 @@ fn finding_message(finding: &Finding) -> String {
     // is never cut, so a blocked-state or complete-packet disclosure at its end
     // survives; only whitespace and the internal analyzer-routing sentence go.
     if finding.recommended_next_step.is_some() {
-        let step = alert_next_step(&reconcile_next_step(finding));
+        let step = alert_next_step(&self_contained_next_step(finding));
         if !step.is_empty() {
             parts.push(format!("Next step: {step}"));
         }
@@ -1895,6 +1897,19 @@ fn finding_class_message_predicate(finding: &Finding) -> &'static str {
             "may be reached by tests, but static analysis cannot tell whether a wrong result reaches an assertion"
         }
         ExposureClass::StaticUnknown => "could not be judged by static analysis",
+    }
+}
+
+/// Message text with no SARIF embedded link in it. A viewer turns
+/// `[text](target)` inside `message.text` into a link (SARIF 2.1.0 §3.11.6),
+/// also between backticks, and ripr writes none itself: one can only come from
+/// repository text, such as a string literal in the changed code. A space
+/// between the two halves keeps the text readable and stops the link.
+fn without_embedded_links(text: String) -> String {
+    if text.contains("](") {
+        text.replace("](", "] (")
+    } else {
+        text
     }
 }
 

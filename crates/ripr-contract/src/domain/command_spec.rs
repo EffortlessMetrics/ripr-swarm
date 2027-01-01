@@ -58,6 +58,19 @@ pub fn python_unittest_verify_display(
     Some(format!("python -m unittest {selector}"))
 }
 
+/// The pytest verify display for a test file and a `python -m unittest`
+/// dotted label that names a test inside it (#21870).
+pub fn python_pytest_verify_display_for_unittest_label(
+    path: &str,
+    unittest_label: &str,
+    windows: bool,
+) -> Option<String> {
+    let module = unittest_module_for_path(path)?;
+    let qualified = unittest_label.strip_prefix(&format!("{module}."))?;
+    let node = qualified.replace('.', "::");
+    python_pytest_verify_display(path, &node, windows)
+}
+
 fn unittest_module_for_path(path: &str) -> Option<String> {
     let module_path = path.strip_suffix(".py").unwrap_or(path);
     // unittest splits every dot as a module separator. A literal path dot
@@ -109,6 +122,24 @@ pub fn shell_quote_file_arg_for_host(file_str: &str, windows: bool) -> Option<St
         return Some(format!("\"{}\"", file_str.replace('"', "\"\"")));
     }
     Some(format!("'{}'", file_str.replace('\'', "'\\''")))
+}
+
+/// Whether a runner config path may appear in a verify command as
+/// `--config <path>` (#17346).
+///
+/// The TypeScript producer and the editor's command validator share this
+/// test, so a command the producer prints is one the editor accepts. The path
+/// must stay inside the package (not absolute, no home or drive prefix, no
+/// `..` segment), must not read as an option, and must hold only characters
+/// that stay literal inside quotes in every supported shell.
+pub fn verify_config_path_is_package_local(path: &str) -> bool {
+    !path.is_empty()
+        && path.trim() == path
+        && !path.starts_with(['-', '/'])
+        && path.split('/').all(|segment| segment != "..")
+        && path.chars().all(|c| {
+            c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '/' | '-' | '@' | '+' | ' ')
+        })
 }
 
 /// Recognize the closed verification-provenance set of actionable packets.

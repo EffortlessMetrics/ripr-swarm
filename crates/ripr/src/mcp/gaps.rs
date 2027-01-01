@@ -8,6 +8,7 @@
 //! `ripr_get_gap` / `ripr://gap/{canonical_id}`.
 
 use super::repair_admission::{SeamAdmission, SeamVerdict};
+use super::workspace::{AttemptFailure, CODE_INVALID_ARGUMENT};
 use crate::domain::Finding;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -511,6 +512,9 @@ fn fix_site_candidates(
 pub(crate) struct GapItem {
     pub(crate) canonical_id: String,
     pub(crate) finding_id: String,
+    /// How many served items carry this `canonical_id` (#20431); 1 unless
+    /// [`mark_shared_ids`] counted siblings. See [`Self::address`].
+    group_size: usize,
     pub(crate) file: String,
     /// Exposure class wire token (`exposed`, `weakly_exposed`, ...) captured
     /// at projection time, so list filters re-read stored facts (#7464).
@@ -538,6 +542,12 @@ pub(crate) struct GapItem {
     /// ambiguous; the refusal's stub command then names `--seam-id` instead.
     /// An ambiguous line with no single validated seam has no `stub_route`.
     pub(crate) stub_seam_id: Option<String>,
+    /// The finding's line when `stub_route` names another line's gap; the
+    /// refusal then says so, as `ripr agent stub`'s `at_target` does.
+    pub(crate) stub_requested_line: Option<usize>,
+    /// The old condition `ripr check` would name with `--was` on the same stub
+    /// route (#22115).
+    pub(crate) stub_route_was: Option<String>,
     /// Complete bounded evidence document (without the per-request snapshot
     /// binding and links, which are injected at serve time). The repair
     /// projection reads `changed_behavior` and the discriminator from it.
@@ -616,7 +626,7 @@ impl GapItem {
     /// (#5254 item 6), which also tolerates verbatim/UNC/case spelling drift.
     #[cfg(test)]
     pub(crate) fn from_finding(finding: &Finding, root: &Path) -> Result<Self, String> {
-        Self::from_finding_admitted(finding, root, &SeamAdmission::unevaluated())
+        Self::from_finding_admitted(finding, root, &SeamAdmission::unevaluated(), None)
     }
 
     /// [`Self::from_finding`] with the shared seam-level repair validator's
@@ -627,6 +637,7 @@ impl GapItem {
         finding: &Finding,
         root: &Path,
         admission: &SeamAdmission,
+        changed: Option<&crate::analysis_outcome::ChangedLineIndex>,
     ) -> Result<Self, String> {
         let canonical_id = canonical_id_of(finding);
         let file = crate::analysis::finding_location_text_bare(root, &finding.probe.location.file);
@@ -670,24 +681,34 @@ impl GapItem {
         // for the ambiguity probe. An ambiguous `--at` line names the
         // validated seam id, or drops the route when no single seam stubs.
         let stub_route = crate::app::test_stub::stub_route_location(finding, root);
-        let (stub_route, stub_seam_id) = if stub_route.is_some()
+        let mut stub_requested_line = None;
+        let (stub_route, stub_seam_id, stub_route_was) = if stub_route.is_some()
             && matches!(
                 repair_readiness.ineligibility,
-                Some("seam_not_found" | "seam_ambiguous")
+                Some("seam_not_found" | "seam_ambiguous" | "seam_gate_refused")
             ) {
-            match crate::app::test_stub::stub_route_seam_choice(root, finding) {
-                crate::app::test_stub::StubRouteSeamChoice::Location => (stub_route, None),
-                crate::app::test_stub::StubRouteSeamChoice::SeamId(id) => (stub_route, Some(id)),
-                crate::app::test_stub::StubRouteSeamChoice::Unrunnable => (None, None),
+            let (choice, was) =
+                crate::app::test_stub::stub_route_mcp_projection(root, finding, changed);
+            match choice {
+                crate::app::test_stub::StubRouteSeamChoice::Location => (stub_route, None, was),
+                crate::app::test_stub::StubRouteSeamChoice::Line { line, kind } => {
+                    stub_requested_line = stub_route.as_ref().map(|(_, at, _)| *at);
+                    (stub_route.map(|(file, _, _)| (file, line, kind)), None, was)
+                }
+                crate::app::test_stub::StubRouteSeamChoice::SeamId(id) => {
+                    (stub_route, Some(id), was)
+                }
+                crate::app::test_stub::StubRouteSeamChoice::Unrunnable => (None, None, None),
             }
         } else {
-            (stub_route, None)
+            (stub_route, None, None)
         };
         let evidence_core = gap_evidence_core(finding, &canonical_id, root, &repair_readiness)?;
         let (evidence_bytes, evidence_sha256) = serialized_evidence_identity(&evidence_core)?;
         Ok(Self {
             canonical_id,
             finding_id: finding.id.clone(),
+            group_size: 1,
             file,
             class,
             language,
@@ -695,6 +716,8 @@ impl GapItem {
             list_summary_bytes,
             stub_route,
             stub_seam_id,
+            stub_requested_line,
+            stub_route_was,
             evidence_core,
             evidence_bytes,
             candidate_actionable: finding.is_candidate_actionable(),
@@ -714,6 +737,26 @@ impl GapItem {
                 .and_then(|_| crate::domain::python_static_limit_guidance(&finding.missing))
                 .map(|(_, next)| next),
         })
+    }
+
+    /// The id that reads exactly this item (#20431): `canonical_id` unless
+    /// other served items share it (the same changed text twice in one
+    /// owner), then the finding id. `canonical_id` itself keeps its meaning.
+    pub(crate) fn address(&self) -> &str {
+        if self.is_id_shared() {
+            &self.finding_id
+        } else {
+            &self.canonical_id
+        }
+    }
+
+    pub(crate) fn is_id_shared(&self) -> bool {
+        self.group_size > 1
+    }
+
+    /// The changed line, as the list row and the item document report it.
+    pub(crate) fn line(&self) -> u64 {
+        self.list_summary["line"].as_u64().unwrap_or_default()
     }
 
     pub(crate) fn class(&self) -> &str {
@@ -782,12 +825,12 @@ impl GapItem {
     pub(crate) fn limitation_document(&self, snapshot_id: &str) -> Value {
         let links = json!({
             "snapshot": format!("ripr://snapshot/{snapshot_id}"),
-            "gap": format!("ripr://gap/{}", self.canonical_id),
-            "limitation": format!("ripr://gap/{}/limitation", self.canonical_id),
+            "gap": format!("ripr://gap/{}", self.address()),
+            "limitation": format!("ripr://gap/{}/limitation", self.address()),
         });
         let restart = json!({
             "snapshot_id": snapshot_id,
-            "canonical_id": self.canonical_id,
+            "canonical_id": self.address(),
             "route": "ripr_refresh",
         });
         let guidance = finding_guidance(self);
@@ -902,7 +945,7 @@ impl GapItem {
                     "links".to_string(),
                     json!({
                         "snapshot": format!("ripr://snapshot/{snapshot_id}"),
-                        "gap": format!("ripr://gap/{}", self.canonical_id),
+                        "gap": format!("ripr://gap/{}", self.address()),
                         "repair_attempt": Value::Null,
                         "repair_attempt_note": "ripr://repair-attempt/{attempt_id} binds once ripr_prepare_repair creates the session transaction for this item",
                     }),
@@ -1167,6 +1210,13 @@ fn gap_evidence_core(
     // producer named exactly one removed line, as in check JSON.
     if let (Some(base_line), Some(object)) = (finding.base_line, core.as_object_mut()) {
         object.insert("base_line".to_string(), Value::from(base_line));
+        // #18014: the old path, when the diff renamed the file.
+        if let Some(base_file) = &finding.base_file {
+            object.insert(
+                "base_file".to_string(),
+                Value::from(crate::analysis::stable_source_path_text(base_file)),
+            );
+        }
     }
     // #20438: a preview-language finding carries the grade `ripr check --format
     // json` reports for it, under the same names, so an agent never reads
@@ -1188,6 +1238,75 @@ fn gap_evidence_core(
     Ok(core)
 }
 
+/// Most sibling addresses one shared-id gap read lists.
+const SHARED_ID_MEMBERS_LIMIT: usize = 20;
+
+/// #20431: count the items that share each `canonical_id` and give every
+/// member of a shared group its address on the list row: `finding_id` plus
+/// `canonical_gap_group_size` (the check JSON field name). Rows of an
+/// unshared id keep their bytes. `items` is sorted by `canonical_id`.
+pub(crate) fn mark_shared_ids(items: &mut [GapItem]) -> Result<(), String> {
+    for group in items.chunk_by_mut(|left, right| left.canonical_id == right.canonical_id) {
+        let size = group.len();
+        if size < 2 {
+            continue;
+        }
+        for item in group {
+            item.group_size = size;
+            item.list_summary["finding_id"] = json!(item.finding_id);
+            item.list_summary["canonical_gap_group_size"] = json!(size);
+            item.list_summary_bytes = serialized_bytes(&item.list_summary)?;
+        }
+    }
+    Ok(())
+}
+
+/// The refusal a single-item tool other than `ripr_get_gap` returns for a
+/// shared `canonical_id` (#20431): the member finding ids are the next step.
+pub(crate) fn shared_id_refusal<'a>(
+    first: &GapItem,
+    members: impl Iterator<Item = &'a GapItem>,
+) -> AttemptFailure {
+    let members = members.take(SHARED_ID_MEMBERS_LIMIT).collect::<Vec<_>>();
+    let listed = members
+        .iter()
+        .map(|item| format!("{} (line {})", item.finding_id, item.line()))
+        .collect::<Vec<_>>()
+        .join(", ");
+    AttemptFailure::new(
+        CODE_INVALID_ARGUMENT,
+        format!(
+            "canonical_id names {} items and this tool never picks one: {listed}",
+            first.group_size
+        ),
+        "call again with one member's finding_id as canonical_id; ripr_get_gap reads each member",
+    )
+    .with_data(json!({
+        "argument": "canonical_id",
+        "canonical_id": first.canonical_id,
+        "canonical_gap_group_size": first.group_size,
+        "allowed": members.iter().map(|item| &item.finding_id).collect::<Vec<_>>(),
+    }))
+}
+
+/// The disclosure a gap read by a shared `canonical_id` carries (#20431):
+/// which member was served and how to read the others.
+pub(crate) fn shared_id_disclosure<'a>(
+    served: &GapItem,
+    members: impl Iterator<Item = &'a GapItem>,
+) -> Value {
+    json!({
+        "canonical_id": served.canonical_id,
+        "canonical_gap_group_size": served.group_size,
+        "served_finding_id": served.finding_id,
+        "members": members
+            .take(SHARED_ID_MEMBERS_LIMIT)
+            .map(|item| json!({ "finding_id": item.finding_id, "line": item.line() }))
+            .collect::<Vec<_>>(),
+        "next": "this canonical_id names several items; pass a member's finding_id to ripr_get_gap to read that one",
+    })
+}
+
 /// #11213: the finding's own `missing` and `recommended_next_step`, read from
 /// the same committed `evidence_core` that `ripr_get_gap` serves, so a
 /// not-ready repair card or `ripr_prepare_repair` refusal tells an agent what
@@ -1204,7 +1323,7 @@ pub(super) fn finding_guidance(item: &GapItem) -> Value {
             .unwrap_or(Value::Null),
         "gap_route": {
             "tool": "ripr_get_gap",
-            "arguments": { "canonical_id": item.canonical_id },
+            "arguments": { "canonical_id": item.address() },
         },
     })
 }
@@ -1481,8 +1600,12 @@ pub(crate) fn test_finding() -> Result<Finding, String> {
         superseded_alignment_reason: None,
         source_currentness: crate::domain::SourceCurrentness::CandidateCurrent,
         base_line: None,
+        base_file: None,
     })
 }
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod stub_was_parity_tests;

@@ -37,6 +37,15 @@ fn a_definition_that_may_run_is_not_a_stub() {
             "another decorator of that name",
         ),
         (
+            STUBS
+                .replace(
+                    "import overload",
+                    "import overload\nfrom package import my_overload",
+                )
+                .replace("@overload", "@my_overload"),
+            "another decorator whose name ends the same way",
+        ),
+        (
             STUBS.replace(
                 "from typing import overload",
                 "def overload(f):\n    return f",

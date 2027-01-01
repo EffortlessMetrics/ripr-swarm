@@ -511,6 +511,7 @@ fn finding_routes_carry_a_stub_command_only_where_the_screen_prints_one() -> Res
         finding_id: finding.id.clone(),
         decision: crate::app::test_stub::StubRouteDecision::SeamStub {
             seam_id: "seam-stub".to_string(),
+            was: None,
         },
     };
     let navigation = FindingNavigation::legacy().with_stub_routes(vec![stub(&finding)]);
@@ -1989,6 +1990,7 @@ fn sample_finding(file: &str, line: usize) -> Finding {
         superseded_alignment_reason: None,
         source_currentness: crate::domain::SourceCurrentness::CandidateCurrent,
         base_line: None,
+        base_file: None,
     }
 }
 

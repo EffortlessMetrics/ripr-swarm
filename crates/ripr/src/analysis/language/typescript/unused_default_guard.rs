@@ -15,6 +15,17 @@ use super::*;
 /// function or arrow declaration as-is, a class member inside a class body.
 const WRAPPERS: [(&str, &str); 2] = [("", ""), ("class __ripr_owner__ {\n", "\n}")];
 
+/// What the edit does to the default value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DefaultEdit {
+    /// `ms = 500` becomes `ms = 1000`.
+    Moved,
+    /// `ms: number` becomes `ms = 1000` (#21843).
+    Added,
+    /// `ms = 1000` becomes `ms: number`.
+    Removed,
+}
+
 /// The one owner parameter whose default value the edit changed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ChangedDefault {
@@ -22,6 +33,7 @@ pub(crate) struct ChangedDefault {
     pub(crate) index: usize,
     /// The parameter as written before its default (`wcag2`, `{ a, b }`).
     pub(crate) name: String,
+    pub(crate) edit: DefaultEdit,
     /// #14817: every earlier parameter binds a plain identifier and has no
     /// default or one whose evaluation completes, so binding the earlier
     /// arguments cannot throw before this default is read. A destructured
@@ -36,11 +48,16 @@ pub(crate) struct ChangedDefaultBinding {
     pub(crate) change: ChangedDefault,
     pub(crate) old_defaults: Vec<Option<String>>,
     pub(crate) new_defaults: Vec<Option<String>>,
+    /// The expression a call of the owner returns, when the owner is a plain
+    /// synchronous function whose body is that one expression or `return`,
+    /// however its lines are broken.
+    pub(crate) returned_expression: Option<String>,
 }
 
 /// `Some` when the old and new owner sources (the changed 0-based line
-/// `changed`, whose whole file line is `new_line`, replaced by `old_line`) differ only in the default value of one
-/// parameter of the owner's own signature, and the changed line lies inside
+/// `changed`, whose whole file line is `new_line`, replaced by `old_line`)
+/// differ only in the default value of one parameter of the owner's own
+/// signature, which may be there on one side only, and the changed line lies inside
 /// that parameter. Any other difference, a rest parameter at or before that
 /// position, or a parse failure yields `None`.
 pub(crate) fn changed_default_parameter(
@@ -71,13 +88,22 @@ pub(crate) fn changed_default_binding(
         return None;
     }
     // The recorded owner source starts at its declaration, so its first line
-    // can be a suffix of the file line (`export ` dropped): cut the same
-    // prefix from the old line.
+    // can be a suffix of the file line (`export ` dropped). For an arrow
+    // function bound to a name it is the arrow alone, so a one-line
+    // `export const wait = (s, ms = 500) => s + ms;` records
+    // `(s, ms = 500) => s + ms` and the `;` goes too (#22131): cut the same
+    // prefix and suffix from the old line.
     let old_line = if new_lines[changed] == new_line {
         old_line
     } else {
-        let prefix = new_line.strip_suffix(new_lines[changed])?;
-        old_line.strip_prefix(prefix)?
+        let owner_line = new_lines[changed];
+        let at = new_line.find(owner_line)?;
+        if new_line[at + 1..].contains(owner_line) {
+            return None;
+        }
+        let prefix = &new_line[..at];
+        let suffix = &new_line[at + owner_line.len()..];
+        old_line.strip_prefix(prefix)?.strip_suffix(suffix)?
     };
     let mut old_lines = new_lines.clone();
     old_lines[changed] = old_line;
@@ -94,7 +120,7 @@ pub(crate) fn changed_default_binding(
             return None;
         }
         if new.default != old.default {
-            if changed_param.is_some() || new.default.is_none() || old.default.is_none() {
+            if changed_param.is_some() {
                 return None;
             }
             changed_param = Some(index);
@@ -107,8 +133,16 @@ pub(crate) fn changed_default_binding(
     if changed < param.first_line || changed > param.last_line || changed > new_params.body_line {
         return None;
     }
-    let ((new_start, new_end), (old_start, old_end)) =
-        (param.default_span?, old_params.params[index].default_span?);
+    let old_param = &old_params.params[index];
+    let (edit, (new_start, new_end), (old_start, old_end)) =
+        match (param.default_span, old_param.default_span) {
+            (Some(new), Some(old)) => (DefaultEdit::Moved, new, old),
+            // Between the name and the end of the parameter stand only its
+            // type, `?` and the default. The first two are erased at run time.
+            (Some(_), None) => (DefaultEdit::Added, param.tail_span, old_param.tail_span),
+            (None, Some(_)) => (DefaultEdit::Removed, param.tail_span, old_param.tail_span),
+            (None, None) => return None,
+        };
     if new_source.get(..new_start)? != old_source.get(..old_start)?
         || new_source.get(new_end..)? != old_source.get(old_end..)?
     {
@@ -125,6 +159,7 @@ pub(crate) fn changed_default_binding(
         change: ChangedDefault {
             index,
             name: param.binding.clone(),
+            edit,
             earlier_bindings_complete,
         },
         old_defaults: old_params
@@ -137,6 +172,7 @@ pub(crate) fn changed_default_binding(
             .iter()
             .map(|param| param.default.clone())
             .collect(),
+        returned_expression: new_params.returned_expression,
     })
 }
 
@@ -152,7 +188,7 @@ fn binds_plain_identifier(binding: &str) -> bool {
     chars
         .next()
         .is_some_and(|first| first.is_alphabetic() || first == '_' || first == '$')
-        && chars.all(|c| c.is_alphanumeric() || c == '_' || c == '$')
+        && chars.all(|c| crate::analysis::is_name_letter(c) || c == '_' || c == '$')
 }
 
 /// Whether a call argument is definitely not `undefined`, so a default at
@@ -212,7 +248,7 @@ pub(crate) fn argument_is_definitely_defined(argument: &str) -> bool {
 /// The expression under trailing TypeScript casts (`x as T`,
 /// `x satisfies T`, `x!`), which do not change the runtime value. Only a
 /// plain type name, dotted, with optional `[]`, is read as the cast type.
-fn strip_type_casts(argument: &str) -> &str {
+pub(super) fn strip_type_casts(argument: &str) -> &str {
     let mut argument = argument;
     loop {
         let before = argument;
@@ -221,10 +257,9 @@ fn strip_type_casts(argument: &str) -> &str {
             if let Some(at) = argument.rfind(keyword) {
                 let cast = argument[at + keyword.len()..].trim();
                 let plain = !cast.is_empty()
-                    && cast
-                        .trim_end_matches("[]")
-                        .chars()
-                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '$' | '.'));
+                    && cast.trim_end_matches("[]").chars().all(|c| {
+                        crate::analysis::is_name_letter(c) || matches!(c, '_' | '$' | '.')
+                    });
                 if plain {
                     argument = argument[..at].trim_end();
                 }
@@ -343,6 +378,8 @@ struct Param {
     default: Option<String>,
     /// Byte span of the default value in the unwrapped source.
     default_span: Option<(usize, usize)>,
+    /// Byte span from the end of the binding to the end of the parameter.
+    tail_span: (usize, usize),
     first_line: usize,
     last_line: usize,
 }
@@ -351,6 +388,8 @@ struct Signature {
     params: Vec<Param>,
     /// 0-based line where the owner's body opens.
     body_line: usize,
+    /// See [`ChangedDefaultBinding::returned_expression`].
+    returned_expression: Option<String>,
 }
 
 /// The owner's own parameter list, read from the first function or arrow in
@@ -376,20 +415,25 @@ fn signature(file: &Path, source: &str) -> Option<Signature> {
                 return None;
             }
             let signature = reader.found?;
+            let unwrapped = |(start, end): (usize, usize)| {
+                Some((start.checked_sub(prefix_len)?, end.checked_sub(prefix_len)?))
+            };
             Some(Signature {
                 params: signature
                     .params
                     .into_iter()
-                    .map(|param| Param {
-                        default_span: param.default_span.and_then(|(start, end)| {
-                            Some((start.checked_sub(prefix_len)?, end.checked_sub(prefix_len)?))
-                        }),
-                        first_line: param.first_line.saturating_sub(prefix_lines),
-                        last_line: param.last_line.saturating_sub(prefix_lines),
-                        ..param
+                    .map(|param| {
+                        Some(Param {
+                            default_span: param.default_span.and_then(unwrapped),
+                            tail_span: unwrapped(param.tail_span)?,
+                            first_line: param.first_line.saturating_sub(prefix_lines),
+                            last_line: param.last_line.saturating_sub(prefix_lines),
+                            ..param
+                        })
                     })
-                    .collect(),
+                    .collect::<Option<Vec<_>>>()?,
                 body_line: signature.body_line.saturating_sub(prefix_lines),
+                returned_expression: signature.returned_expression,
             })
         })
         .ok()
@@ -420,7 +464,27 @@ impl SignatureReader<'_> {
             .map(str::to_string)
     }
 
-    fn read(&mut self, params: &oxc_ast::ast::FormalParameters<'_>, body_start: u32) {
+    /// The value a call returns when `body` is one `return` with nothing
+    /// before or after it.
+    fn returned(&self, body: &oxc_ast::ast::FunctionBody<'_>) -> Option<String> {
+        if !body.directives.is_empty() {
+            return None;
+        }
+        let [statement] = body.statements.as_slice() else {
+            return None;
+        };
+        let Statement::ReturnStatement(statement) = statement else {
+            return None;
+        };
+        self.slice(statement.argument.as_ref()?.span())
+    }
+
+    fn read(
+        &mut self,
+        params: &oxc_ast::ast::FormalParameters<'_>,
+        body_start: u32,
+        returned_expression: Option<String>,
+    ) {
         if self.found.is_some() || self.refused {
             return;
         }
@@ -454,6 +518,7 @@ impl SignatureReader<'_> {
                     let span = initializer.span();
                     (span.start as usize, span.end as usize)
                 }),
+                tail_span: (item.pattern.span().end as usize, item.span.end as usize),
                 first_line: self.line_of(item.span.start),
                 last_line: self.line_of(item.span.end.saturating_sub(1)),
             });
@@ -461,6 +526,7 @@ impl SignatureReader<'_> {
         self.found = Some(Signature {
             params: read,
             body_line: self.line_of(body_start),
+            returned_expression,
         });
     }
 }
@@ -470,11 +536,23 @@ impl<'a> oxc_ast_visit::Visit<'a> for SignatureReader<'_> {
         use oxc_ast::ast_kind::AstKind;
         match kind {
             AstKind::Function(function) => match &function.body {
-                Some(body) => self.read(&function.params, body.span.start),
+                Some(body) => {
+                    let returned = (!function.r#async && !function.generator)
+                        .then(|| self.returned(body))
+                        .flatten();
+                    self.read(&function.params, body.span.start, returned);
+                }
                 None => self.refused |= self.found.is_none(),
             },
             AstKind::ArrowFunctionExpression(arrow) => {
-                self.read(&arrow.params, arrow.body.span.start);
+                let returned = match arrow.body.statements.first() {
+                    _ if arrow.r#async => None,
+                    Some(Statement::ExpressionStatement(value)) if arrow.expression => {
+                        self.slice(value.expression.span())
+                    }
+                    _ => self.returned(&arrow.body),
+                };
+                self.read(&arrow.params, arrow.body.span.start, returned);
             }
             _ => {}
         }

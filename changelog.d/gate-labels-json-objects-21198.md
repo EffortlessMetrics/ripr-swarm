@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Gate: `--labels-json` now reads labels written as objects with a `name`, the shape `gh pr view --json labels` and the GitHub API produce. Before, `[{"name":"ripr-waive"}]` loaded as no labels with no warning, and the gate blocked a waived pull request for a label the file contained. A labels file in a shape the gate does not read now adds a warning to the decision and prints it on stderr (#21198).

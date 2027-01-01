@@ -1880,9 +1880,22 @@ fn stub_options(
         root: PathBuf::from(root),
         root_explicit,
         selector,
+        was: None,
         write,
+        nearest: false,
         json,
     }
+}
+
+#[test]
+fn agent_stub_parses_nearest_for_at_and_refuses_it_for_seam_id() {
+    let parsed =
+        parse_agent_stub_options(&args(&["--at", "src/lib.rs:3", "--nearest"])).map(|o| o.nearest);
+    assert_eq!(parsed, Ok(true));
+    assert_eq!(
+        parse_agent_stub_options(&args(&["--seam-id", "abc123def456", "--nearest"])),
+        Err("agent stub --nearest applies to --at only".to_string())
+    );
 }
 
 #[test]
@@ -1920,6 +1933,39 @@ fn agent_stub_parses_seam_id_and_at_selectors_with_flags() {
             true,
         )))
     );
+}
+
+/// #21814: `--was` takes one Rust condition, for a changed condition only.
+#[test]
+fn agent_stub_takes_the_old_condition_once_and_only_for_a_predicate() -> Result<(), String> {
+    let parse = |extra: &[&str]| {
+        let mut all = vec!["--at", "src/lib.rs:9"];
+        all.extend(extra);
+        parse_agent_stub_options(&args(&all))
+    };
+    for was in ["value >= 10", "-3 < value", "false", "a && !b"] {
+        let options = parse(&["--kind", "predicate", "--was", was])?;
+        assert_eq!(options.was.as_deref(), Some(was));
+    }
+    for (extra, message) in [
+        (
+            &["--was", "a > 1", "--was", "a > 2"][..],
+            "takes --was once",
+        ),
+        (
+            &["--was", "a > 1 {"],
+            "--was expects the old Rust condition",
+        ),
+        (&["--was", "a; b"], "--was expects the old Rust condition"),
+        (
+            &["--was", "a > 1", "--kind", "return_value"],
+            "takes --kind predicate, not return_value",
+        ),
+    ] {
+        let error = parse(extra).err().unwrap_or_default();
+        assert!(error.contains(message), "{extra:?}: {error}");
+    }
+    Ok(())
 }
 
 #[test]

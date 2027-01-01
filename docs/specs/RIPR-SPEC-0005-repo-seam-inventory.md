@@ -101,6 +101,14 @@ fail closed to a name-only relation even when the path is the owner's), and
 neither the file nor the test body declares, imports, renames or globs `krate`.
 A foreign crate, a shadowing module, a renamed crate and a test module child
 keep the refusal above.
+An annotation of exactly two segments is read by the same rule as a
+crate-qualified constructor of RIPR-SPEC-0197 (#22588): `let x: krate::Type`,
+`&krate::Type` and `krate::Type<..>` type the local when `krate` is a workspace
+library's name, its root shows the workspace's one declaration of `Type` to
+everyone, and nothing in the test's body or module may give `krate` to
+something nearer. The initializer is not read, since the annotation states the
+type. `crate::`, `self::` and `super::` annotations and longer paths keep the
+refusal.
 A bare tuple-constructor head (`Wrap(4).doubled()`) is not the owner's type
 when the owner's `impl` is not a root item of the test's file and that file
 declares its own root `struct`, `enum` or `union` of the name (#18930): a
@@ -202,8 +210,11 @@ not restore the disproven relation.
 Full evidence carries the indexed test target. Compact evidence intentionally
 omits target details and preserves the five stage states and contradiction count.
 Classified full cache generations change with these semantics.
-Persisted entries also bind the producing analyzer's source identity and compiled
-language feature set. Equal numeric generations do not authorize reuse between
+Persisted entries also bind the producing analyzer's source identity, its
+compiled language features and the availability reported by its linked
+`ripr-contract`. Entries written without the linked component must recompute
+because a dependency can enable a language independently of the analyzer.
+Equal numeric generations do not authorize reuse between
 different repair builds or language configurations. Admission checks that identity
 inside file-fact envelopes, classified envelopes, shard manifests and individual
 shards, even if old bytes are copied into a current key's location. A matching
@@ -283,6 +294,18 @@ value), weak discriminate evidence or a missing-discriminator hint does not
 produce `weakly_gripped`; the seam classifies `activation_unknown` and keeps
 its missing-discriminator guidance. A seam with established activation and
 the same evidence stays `weakly_gripped`.
+
+When the repository report has a Rust owner call or error constructor,
+it finds argument boundaries in code and reads the values from the
+original source. A comma or closing parenthesis inside a character, byte,
+string, raw string or comment (including nested block comments) belongs
+to that text. In `over(/* ,10, */ "", 11)` the second input is `11`.
+In `Err(Fault::Bad(')', "before"))` the message remains part of the
+payload. A test matching `Fault::Bad(_, _)` leaves that message unchecked
+(#21770). A quoted left operand followed by a comment and `<` still
+starts a comparison. When checking the value of a bare call, the report
+requires that call to fill the entire operand. Reading an input alone
+does not establish that the test distinguishes a change at that input.
 
 Repository activation and equality pairing read a whole decimal integer
 argument with a primitive integer suffix (`100i32`, `-100i64`, `1_00u32`)
@@ -404,6 +427,17 @@ what test is missing and why:
   `weak` reach path (#5335). Only a test with no name or file signal relates
   as `seam_callee_call`, and a call whose explicit qualifier names a
   different module than the wrapper's callee does not count as that callee.
+  When every naming of the owner sits in the body of another
+  production function, that function counts as what could run the owner only if
+  something could run it: a chain of such callers that ends in functions no
+  source names, or that only call each other, reads `no` (#21356). The chain
+  is given up, and reach stays `weak`, at a naming anywhere else, at a caller
+  named `main`, run by a foreign trait, with an attribute other than the inert
+  built-ins or with a foreign ABI, at an item declared in a caller's body, at
+  a naming in a macro other than the standard ones that run their arguments in
+  place, and past 32 functions. A `self.name(..)` call in a type that declares
+  its own inherent `name` does not name another type's method. In diff
+  mode the reach sentence names the functions through which a test can enter.
 - activate evidence: does any test supply the triggering input?
 - propagate evidence: does the test observe the changed state downstream?
 - observe evidence: does the test assert on the visible sink?
@@ -517,8 +551,8 @@ same holds for `#[macro_use] extern crate alloc;`, gated or not, because the
 manifest must prove the root is the standard crate, so a dependency renamed to
 `core` or `alloc`, an `alloc as std` alias and any other crate keep the
 refusal. A binding site in an integration test, bench or
-example root that Cargo's automatic discovery makes a crate stays in that
-crate, as a binary root's does: no crate can depend on such a target, so a
+example root that Cargo's automatic discovery makes a crate, directly in its
+directory or as `<name>/main.rs` (#22636), stays in that crate, as a binary root's does: no crate can depend on such a target, so a
 wrapper macro there cannot rebind an assertion macro in the library's tests.
 
 ### Constructor-field observation linkage
@@ -693,6 +727,9 @@ The original work items grouped tests by concern.
 against fixture repos.
 - `analysis/test-grip-evidence-v1`: tests that evidence attaches to the
   correct seam and cites the correct related tests.
+- `rust_repo_argument_punctuation` in the evidence promotion honesty corpus
+  checks the live boundary value after a raw string, a false boundary value
+  in a nested comment and a wildcard over a payload following `')'`.
 - `analysis/test-grip-evidence` owner-result field facts: a weak direct
   owner-result field observation completes the producer-owned missing
   `field_value` fact after known activation; exact field equality stays

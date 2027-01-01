@@ -21,6 +21,7 @@
 //! - If no candidate transitive path is found the finding is left exactly as-is.
 
 mod isolated_calls;
+mod macro_hop;
 mod reach_kind;
 
 use crate::analysis::classify::call_identity::{
@@ -160,10 +161,10 @@ pub(in crate::analysis) struct TransitiveReachIndex<'a> {
     /// walk the repeated reverse walk was the largest single cost.
     reaching: Mutex<HashMap<String, ReachingSlot<'a>>>,
     /// [`OwnerDispatch`] by owner name.
-    dispatch: Mutex<HashMap<String, DispatchSlot>>,
+    dispatch: Mutex<HashMap<String, DispatchSlot<'a>>>,
 }
 
-type DispatchSlot = Arc<OnceLock<Arc<OwnerDispatch>>>;
+type DispatchSlot<'a> = Arc<OnceLock<Arc<OwnerDispatch<'a>>>>;
 
 /// One owner name's memoized reverse walk: filled once, shared by every seam
 /// of that owner.
@@ -265,6 +266,9 @@ struct ReachGraph<'a> {
     /// would find them. Built in one pass over every source, instead of one
     /// pass per owner and invoked macro name.
     macro_definitions: HashMap<&'a str, Vec<Option<&'a str>>>,
+    /// Built when an owner a macro body may reach is first asked about; see
+    /// [`Self::macro_hops`].
+    macro_index: OnceLock<macro_hop::MacroIndex<'a>>,
     /// Invocations of same-file `macro_rules!` generators whose body emits a
     /// `#[test]`. The generated tests are not in `all_tests`, so without
     /// these a test written through a generator has no witness.
@@ -355,7 +359,7 @@ fn called_with_method_syntax(text: &str, name: &str) -> bool {
         return false;
     }
     let masked = crate::analysis::extract::mask_comments_and_strings(text);
-    let is_ident = |ch: char| ch.is_alphanumeric() || ch == '_';
+    let is_ident = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
     let mut found = false;
     for (start, _) in masked.match_indices(name) {
         let before = masked.get(..start).unwrap_or_default();
@@ -384,6 +388,11 @@ fn admit_any(_test_file: &Path, _entry_symbol: &str) -> bool {
     true
 }
 
+/// The test-name rule of a consumer without one.
+fn any_name(_test_name: &str) -> bool {
+    true
+}
+
 /// An entry's receiver types, split for [`ReachGraph::test_calls_on_any_type`].
 /// `method_call_resolves_to_impl_type_in` accepts an identifier-shaped type
 /// only where the type is an identifier run of the test's masked body or of
@@ -404,7 +413,7 @@ impl ReceiverTypes {
         let (by_identifier, unindexed): (Vec<String>, Vec<String>) =
             types.into_iter().partition(|impl_type| {
                 !impl_type.is_empty()
-                    && impl_type.bytes().all(is_ascii_ident_byte)
+                    && impl_type.bytes().all(is_name_byte)
                     && !NUMERIC_PRIMITIVES.contains(&impl_type.as_str())
             });
         Self {
@@ -606,6 +615,7 @@ impl<'a> ReachGraph<'a> {
             name_graph: OnceLock::new(),
             macro_invocations: OnceLock::new(),
             macro_definitions,
+            macro_index: OnceLock::new(),
             generated_tests,
             derive_entries,
             file_derives: Mutex::default(),
@@ -737,7 +747,7 @@ impl<'a> ReachGraph<'a> {
     /// Whether a macro edge to `owner_name` is possible: false only when no
     /// macro passes [`Self::macro_definition_mentions_owner`] for it.
     fn macro_may_mention(&self, owner_name: &str) -> bool {
-        if owner_name.bytes().all(is_ascii_ident_byte) {
+        if owner_name.bytes().all(is_name_byte) {
             return self.unique_macro_identifiers.contains_key(owner_name);
         }
         self.macro_bodies
@@ -1253,8 +1263,8 @@ fn fmt_only_dispatch_types(
         if base.is_empty()
             || generic_self
             || !base
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+                .chars()
+                .all(|ch| crate::analysis::name_letter::is_settled_name_letter(ch) || ch == '_')
         {
             return None;
         }
@@ -1464,14 +1474,14 @@ fn names_capitalized_item(body: &str) -> bool {
         "Extend",
         "ToOwned",
     ];
-    body.split(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_'))
+    body.split(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))
         .any(|word| {
             word.starts_with(|ch: char| ch.is_ascii_uppercase()) && !PRELUDE.contains(&word)
         })
 }
 
 fn is_ident(byte: u8) -> bool {
-    byte.is_ascii_alphanumeric() || byte == b'_'
+    (byte.is_ascii_alphanumeric() || !byte.is_ascii()) || byte == b'_'
 }
 
 pub(super) const IMPLICIT_DISPATCH_METHODS: &[&str] = &[
@@ -1563,7 +1573,7 @@ impl OwnerCallers<'_> {
 
 /// What an owner's name walk says about paths that leave no call fact, the
 /// same for every probe of one owner.
-struct OwnerDispatch {
+struct OwnerDispatch<'a> {
     /// The owner is, or is reached from, a trait method the language calls
     /// without naming it, so any test may run it.
     implicit_dispatch: bool,
@@ -1581,9 +1591,14 @@ struct OwnerDispatch {
     trait_dispatch_reachable: bool,
     /// The name walk is blind to the path: some `macro_rules!` body names
     /// the owner (a production function may reach it through a macro hop),
-    /// or a chain past `MAX_TRANSITIVE_DEPTH` reaches it. Any test may run it
-    /// (#9167 review).
+    /// or a chain past `MAX_TRANSITIVE_DEPTH` reaches it (#9167 review).
     path_untraced: bool,
+    /// The part of `path_untraced` no test can be told apart by: a chain past
+    /// `MAX_TRANSITIVE_DEPTH`. Any test may run the owner.
+    past_depth_bound: OnceLock<bool>,
+    /// The macro hops to the owner, built when `path_untraced` first leaves a
+    /// test's reach open (#21005).
+    macro_hops: OnceLock<macro_hop::MacroHops<'a>>,
 }
 
 /// The reverse name walk from one owner, for asking whether a test may run
@@ -1593,7 +1608,7 @@ pub(in crate::analysis) struct OwnerReach<'g, 'a> {
     graph: &'g ReachGraph<'a>,
     owner_name: String,
     reaching: Arc<HashSet<&'a str>>,
-    dispatch: Arc<OwnerDispatch>,
+    dispatch: Arc<OwnerDispatch<'a>>,
     /// Every name with a name path to the owner at any depth, built on the
     /// first assertion that asks (#11552).
     unbounded_reaching: OnceLock<UnboundedReaching<'a>>,
@@ -1847,6 +1862,26 @@ impl OwnerReach<'_, '_> {
         )
     }
 
+    /// #21039: whether a value the owner returned may reach `assertion`
+    /// through the test's locals (`other_receiver_method`).
+    pub(in crate::analysis) fn owner_result_may_reach_assertion(
+        &self,
+        owner: &FunctionSummary,
+        test: &TestFact,
+        assertion: &OracleFact,
+    ) -> bool {
+        let closure = self
+            .unbounded_reaching
+            .get_or_init(|| self.graph.names_reaching_unbounded(&self.owner_name));
+        super::other_receiver_method::owner_result_may_reach_assertion(
+            self.index,
+            test,
+            owner,
+            assertion,
+            &|name| self.reaching.contains(name) || closure.contains(name),
+        )
+    }
+
     /// Shape only selects a candidate. The existing binding authority must
     /// establish the actual call in this assertion before it can refuse credit.
     fn assertion_names_candidate(
@@ -2042,7 +2077,7 @@ impl OwnerReach<'_, '_> {
                         &Default::default(),
                     )
                 })
-                && (path != name || !super::reveal::test_body_shadows_owner(test, name))
+                && (path != name || !super::arm_selection::test_shadows_owner(test, name))
         }) && (super::literal_assertion::is_unconditional_statement(test, assertion)
             || !assertion_admitted())
     }
@@ -2158,10 +2193,22 @@ impl OwnerReach<'_, '_> {
     /// not name an inherent crate function. A call to another test function
     /// (also absent from the production index) keeps the allowance. Only constructors, indexed
     /// functions with no name path to the owner, and unindexed calls when no
-    /// trait method leads to the owner rule it out. Macro bodies are the
-    /// caller's concern.
+    /// trait method leads to the owner rule it out. A workspace macro body
+    /// that names the owner, or a name on the way to it, opens only the tests
+    /// with that macro on their own way to it (#21005). Macros outside the
+    /// workspace are the caller's concern.
     pub(in crate::analysis) fn test_may_reach(&self, test: &TestFact) -> bool {
-        if self.dispatch.path_untraced {
+        if self.dispatch.path_untraced
+            && (*self.dispatch.past_depth_bound.get_or_init(|| {
+                self.graph
+                    .walk_past_bound(&self.owner_name, |_| Some(()))
+                    .is_some()
+            }) || self
+                .dispatch
+                .macro_hops
+                .get_or_init(|| self.graph.macro_hops(&self.owner_name))
+                .may_run_owner(test))
+        {
             return true;
         }
         if self.dispatch.implicit_dispatch && self.fmt_dispatch_may_run(test) {
@@ -2179,7 +2226,9 @@ impl OwnerReach<'_, '_> {
             );
             reach_kind::reach_kind_counts_for_may_reach(
                 kind,
-                self.dispatch.trait_dispatch_reachable,
+                // A macro body may declare the function or trait method an
+                // unindexed name calls, so the name stays open beside one.
+                self.dispatch.trait_dispatch_reachable || self.dispatch.path_untraced,
                 self.graph.is_test_name(name),
             )
         })
@@ -2468,7 +2517,9 @@ fn returns_static_str(function: &FunctionSummary, index: &RustIndex) -> bool {
                                 .syntax()
                                 .text()
                                 .to_string()
-                                .split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+                                .split(|ch: char| {
+                                    !(crate::analysis::is_name_letter(ch) || ch == '_')
+                                })
                                 .any(|word| word == "str");
                         }
                         _ => None,
@@ -2567,7 +2618,7 @@ impl<'a> TransitiveReachIndex<'a> {
                 if reaching.is_empty() {
                     return None;
                 }
-                self.witness_through(owner_name, &reaching, &admit_any)
+                self.witness_through(owner_name, &reaching, &admit_any, &any_name)
             })
     }
 
@@ -2600,7 +2651,7 @@ impl<'a> TransitiveReachIndex<'a> {
         if reaching.is_empty() {
             return None;
         }
-        self.witness_through(owner_name, &reaching, &admit_any)
+        self.witness_through(owner_name, &reaching, &admit_any, &any_name)
     }
 
     /// Production functions that call `callee`, using path-aware resolution
@@ -2681,7 +2732,7 @@ impl<'a> TransitiveReachIndex<'a> {
         self.witnesses
             .get_or_compute(&self.witnesses.deep, owner_name, || {
                 self.graph().walk_past_bound(owner_name, |deeper| {
-                    self.witness_through(owner_name, deeper, &admit_any)
+                    self.witness_through(owner_name, deeper, &admit_any, &any_name)
                 })
             })
     }
@@ -2704,7 +2755,7 @@ impl<'a> TransitiveReachIndex<'a> {
         if reaching.is_empty() {
             return None;
         }
-        self.witness_through(owner_name, &reaching, admit)
+        self.witness_through(owner_name, &reaching, admit, &any_name)
     }
 
     /// [`Self::deep_transitive_witness`] limited to witnesses `admit` accepts;
@@ -2718,7 +2769,7 @@ impl<'a> TransitiveReachIndex<'a> {
             return None;
         }
         self.graph().walk_past_bound(owner_name, |deeper| {
-            self.witness_through(owner_name, deeper, admit)
+            self.witness_through(owner_name, deeper, admit, &any_name)
         })
     }
 
@@ -2845,12 +2896,49 @@ impl<'a> TransitiveReachIndex<'a> {
         })
     }
 
+    /// [`Self::transitive_witness`] limited to tests whose name
+    /// `names_test` accepts. The rule is on the test alone, so a refused test
+    /// that ranks first cannot hide an accepted one (#11481). Not memoized:
+    /// callers ask only when the memoized witness is a refused test.
+    pub(in crate::analysis) fn transitive_witness_named(
+        &self,
+        owner_name: &str,
+        names_test: &dyn Fn(&str) -> bool,
+    ) -> Option<TransitiveWitness> {
+        if owner_name.is_empty() {
+            return None;
+        }
+        let reaching = self.names_reaching(owner_name);
+        if reaching.is_empty() {
+            return None;
+        }
+        self.witness_through(owner_name, &reaching, &admit_any, names_test)
+    }
+
+    /// [`Self::deep_transitive_witness`] with the rule of
+    /// [`Self::transitive_witness_named`]; a level whose tests are all refused
+    /// does not end the walk.
+    pub(in crate::analysis) fn deep_transitive_witness_named(
+        &self,
+        owner_name: &str,
+        names_test: &dyn Fn(&str) -> bool,
+    ) -> Option<TransitiveWitness> {
+        if owner_name.is_empty() {
+            return None;
+        }
+        self.graph().walk_past_bound(owner_name, |deeper| {
+            self.witness_through(owner_name, deeper, &admit_any, names_test)
+        })
+    }
+
     /// The best witnessing test among those calling a name in `reaching`.
+    /// A test `names_test` refuses is counted but never named.
     fn witness_through(
         &self,
         owner_name: &str,
         reaching: &HashSet<&'a str>,
         admit: &dyn Fn(&Path, &str) -> bool,
+        names_test: &dyn Fn(&str) -> bool,
     ) -> Option<TransitiveWitness> {
         let graph = self.graph();
 
@@ -2982,6 +3070,9 @@ impl<'a> TransitiveReachIndex<'a> {
                 continue;
             };
             witness_count += 1;
+            if !names_test(&test.name) {
+                continue;
+            }
             if best.as_ref().is_none_or(|current| witness < *current) {
                 best = Some(witness);
             }
@@ -3177,7 +3268,11 @@ impl<'a> TransitiveReachIndex<'a> {
     /// immutable index and graph, and for an owner a `fmt` impl reaches it
     /// reads every indexed source, so the probes of one changed function
     /// share it.
-    fn owner_dispatch(&self, owner_name: &str, reaching: &HashSet<&'a str>) -> Arc<OwnerDispatch> {
+    fn owner_dispatch(
+        &self,
+        owner_name: &str,
+        reaching: &HashSet<&'a str>,
+    ) -> Arc<OwnerDispatch<'a>> {
         let slot = Arc::clone(
             self.dispatch
                 .lock()
@@ -3192,7 +3287,7 @@ impl<'a> TransitiveReachIndex<'a> {
         &self,
         owner_name: &str,
         reaching: &HashSet<&'a str>,
-    ) -> OwnerDispatch {
+    ) -> OwnerDispatch<'a> {
         let graph = self.graph();
         // A trait method the language calls without naming it (`format!`
         // calls `fmt`, `==` calls `eq`, `+` calls `add`, `for` calls `next`)
@@ -3252,6 +3347,8 @@ impl<'a> TransitiveReachIndex<'a> {
             // (`outer -> mac!(helper) -> helper -> owner`), hides a hop from
             // the name walk.
             path_untraced,
+            past_depth_bound: OnceLock::new(),
+            macro_hops: OnceLock::new(),
         }
     }
 
@@ -3345,6 +3442,38 @@ impl<'a> TransitiveReachIndex<'a> {
         ))
     }
 
+    /// The first edge the helper-chain resolver could not follow from the
+    /// owner toward `entry_name` (#18010): the callers of the lowest function
+    /// it resolved, with the resolver's own reason. `None` when the owner is
+    /// not indexed, the chain does reach the entry (a later gate declined, so
+    /// no edge failed here), or no stop is recorded. A link that shows reach
+    /// but carries no value counts as not followed. Display only; the
+    /// lexical candidate walk is unchanged.
+    pub(in crate::analysis) fn first_failing_edge(
+        &self,
+        owner_id: &crate::domain::SymbolId,
+        entry_name: &str,
+    ) -> Option<String> {
+        let owner = self
+            .index
+            .functions()
+            .iter()
+            .find(|function| &function.id == owner_id)?;
+        let chain = super::LinkReading::Settled
+            .within(|| super::resolve_chain_for(owner, self.index, true, &[]));
+        if chain.hops.iter().any(|hop| hop.caller.name == entry_name) {
+            return None;
+        }
+        let lowest = chain
+            .hops
+            .last()
+            .map_or(owner.name.as_str(), |hop| hop.caller.name.as_str());
+        let stop = chain.stop_above?;
+        Some(format!(
+            "helper chain from the owner stops at `{lowest}`: {stop}"
+        ))
+    }
+
     /// Every production function, for checks that scan impl owners.
     pub(in crate::analysis) fn production_functions(
         &self,
@@ -3415,6 +3544,16 @@ impl<'a> TransitiveReachIndex<'a> {
         &self,
         owner_name: &str,
     ) -> Option<MacroReachWitness> {
+        self.macro_reach_witness_named(owner_name, &any_name)
+    }
+
+    /// [`Self::macro_reach_witness`] limited to tests whose name `names_test`
+    /// accepts, as [`Self::transitive_witness_named`] is.
+    pub(in crate::analysis) fn macro_reach_witness_named(
+        &self,
+        owner_name: &str,
+        names_test: &dyn Fn(&str) -> bool,
+    ) -> Option<MacroReachWitness> {
         if owner_name.is_empty() {
             return None;
         }
@@ -3423,7 +3562,7 @@ impl<'a> TransitiveReachIndex<'a> {
             return None;
         }
         let mut sweep = ReachSweep::new(graph, owner_name);
-        macro_reach_witness_with(graph, &mut sweep, owner_name)
+        macro_reach_witness_with(graph, &mut sweep, owner_name, names_test)
     }
 
     /// Like [`Self::macro_reach_witness`], scoped to `owner` when rivals
@@ -3446,6 +3585,7 @@ fn macro_reach_witness_with(
     graph: &ReachGraph<'_>,
     sweep: &mut ReachSweep<'_, '_>,
     owner_name: &str,
+    names_test: &dyn Fn(&str) -> bool,
 ) -> Option<MacroReachWitness> {
     // Existence follows the reverse-walk candidate set, not every test.
     // Witnesses sort by test first, and each test yields at most one, so
@@ -3462,6 +3602,7 @@ fn macro_reach_witness_with(
             graph
                 .all_tests
                 .get(index)
+                .filter(|test| names_test(&test.name))
                 .map(|test| (test_key(test), index))
         })
         .min()
@@ -3523,7 +3664,9 @@ fn macro_reach_witness_with(
         // Only when no indexed test has a macro edge: a generated test is
         // a weaker witness than a test whose body ripr can read.
         for site in &graph.generated_tests {
-            if graph.macro_definition_mentions_owner(&site.macro_name, owner_name) {
+            if names_test(&site.test_name)
+                && graph.macro_definition_mentions_owner(&site.macro_name, owner_name)
+            {
                 witnesses.push(MacroWitnessCandidate {
                     test_file: site.file.to_path_buf(),
                     test_line: site.invocation_line,
@@ -3595,7 +3738,7 @@ fn macro_edge_candidate_indexes(
     sweep: &mut ReachSweep<'_, '_>,
     owner_name: &str,
 ) -> Vec<usize> {
-    if !owner_name.bytes().all(is_ascii_ident_byte) {
+    if !owner_name.bytes().all(is_name_byte) {
         return (0..graph.all_tests.len()).collect();
     }
     let invocations = graph.macro_invocations();
@@ -3675,6 +3818,7 @@ pub(in crate::analysis) fn transitive_reach_witness_pointer(witness: &Transitive
 pub(in crate::analysis) fn transitive_reach_limitation_detail_lines(
     witness: &TransitiveWitness,
     owner_name: &str,
+    failing_edge: Option<&str>,
 ) -> [String; 4] {
     let location = format!(
         "{}:{}",
@@ -3699,10 +3843,11 @@ pub(in crate::analysis) fn transitive_reach_limitation_detail_lines(
             ),
         },
         format!(
-            "{}entry `{}` -> owner `{}` through a transitive Rust helper path",
+            "{}entry `{}` -> owner `{}` through a transitive Rust helper path{}",
             crate::domain::LIMITATION_FIRST_UNRESOLVED_EDGE_PREFIX,
             witness.entry_symbol,
-            owner_name
+            owner_name,
+            failing_edge.map_or_else(String::new, |edge| format!("; {edge}"))
         ),
         format!(
             "{}analysis/rust-public-api-transitive-reach",
@@ -3967,7 +4112,7 @@ fn starts_with_item_keyword(source: &str, keyword: &str) -> bool {
         && source
             .as_bytes()
             .get(keyword.len())
-            .is_none_or(|byte| !is_ascii_ident_byte(*byte))
+            .is_none_or(|byte| !is_name_byte(*byte))
 }
 
 /// Skip a leading `pub`, `pub(crate)`, `pub(super)`, or `pub(in path)` prefix.
@@ -4066,7 +4211,7 @@ fn attribute_call_args<'s>(attribute: &'s str, name: &str) -> Option<&'s str> {
 /// The last `::` segment of a path, when it is a plain identifier.
 fn last_path_segment(path: &str) -> Option<String> {
     let segment = path.rsplit("::").next()?.trim();
-    (!segment.is_empty() && segment.bytes().all(is_ascii_ident_byte)).then(|| segment.to_string())
+    (!segment.is_empty() && segment.bytes().all(is_name_byte)).then(|| segment.to_string())
 }
 
 /// The name of the first `fn` item in `text`, skipping further attributes,
@@ -4075,7 +4220,7 @@ fn next_fn_name(text: &str) -> Option<String> {
     let bytes = text.as_bytes();
     let mut i = 0;
     while i + 2 <= bytes.len() {
-        let boundary = i == 0 || !is_ascii_ident_byte(bytes[i - 1]);
+        let boundary = i == 0 || !is_name_byte(bytes[i - 1]);
         // Compare bytes: `text[i..]` would panic inside a multi-byte
         // identifier character such as `naïve`.
         if boundary
@@ -4164,7 +4309,7 @@ impl<'g, 'a> ReachSweep<'g, 'a> {
     /// owner made of identifier bytes this is a lookup in one reverse walk
     /// for the owner, instead of one forward walk per start name.
     fn reaches_owner_macro(&mut self, start_name: &str) -> bool {
-        if !self.owner_name.bytes().all(is_ascii_ident_byte) {
+        if !self.owner_name.bytes().all(is_name_byte) {
             return self.has_macro_edge(start_name);
         }
         self.macro_reachers().contains(start_name)
@@ -4333,13 +4478,13 @@ fn macro_name_before_bang(line: &str, bang_index: usize) -> Option<String> {
         end -= 1;
     }
     let mut start = end;
-    while start > 0 && is_ascii_ident_byte(bytes[start - 1]) {
+    while start > 0 && is_name_byte(bytes[start - 1]) {
         start -= 1;
     }
     if start == end {
         return None;
     }
-    if start > 0 && is_ascii_ident_byte(bytes[start - 1]) {
+    if start > 0 && is_name_byte(bytes[start - 1]) {
         return None;
     }
     line.get(start..end).map(ToString::to_string)
@@ -4700,7 +4845,7 @@ fn generated_test_name(body: &str) -> Option<GeneratedTestName> {
                 !rest
                     .as_bytes()
                     .first()
-                    .is_some_and(|byte| is_ascii_ident_byte(*byte))
+                    .is_some_and(|byte| is_name_byte(*byte))
             });
         return Some(if leads {
             GeneratedTestName::FirstArgument
@@ -4862,7 +5007,7 @@ fn is_mod_header(header: &str) -> bool {
     let trimmed = header.trim_end();
     let name_start = trimmed
         .bytes()
-        .rposition(|byte| !is_ascii_ident_byte(byte))
+        .rposition(|byte| !is_name_byte(byte))
         .map_or(0, |index| index + 1);
     if name_start == trimmed.len() {
         return false;
@@ -4877,7 +5022,7 @@ fn is_mod_header(header: &str) -> bool {
     !prefix
         .as_bytes()
         .last()
-        .is_some_and(|byte| is_ascii_ident_byte(*byte) || *byte == b'#')
+        .is_some_and(|byte| is_name_byte(*byte) || *byte == b'#')
 }
 
 /// Whether every cfg attribute in `header` is exactly `cfg(test)`; any
@@ -4892,12 +5037,12 @@ fn only_test_cfg(header: &str) -> bool {
             && compact
                 .as_bytes()
                 .get(start - 1)
-                .is_some_and(|byte| is_ascii_ident_byte(*byte));
+                .is_some_and(|byte| is_name_byte(*byte));
         let rest = compact.get(start + 3..).unwrap_or_default();
         let after_ident = rest
             .as_bytes()
             .first()
-            .is_some_and(|byte| is_ascii_ident_byte(*byte));
+            .is_some_and(|byte| is_name_byte(*byte));
         before_ident || after_ident || rest.starts_with("(test)")
     })
 }
@@ -4912,7 +5057,7 @@ fn macro_bang_column(line: &str, macro_name: &str) -> Option<usize> {
                 || !line
                     .as_bytes()
                     .get(start - 1)
-                    .is_some_and(|byte| is_ascii_ident_byte(*byte))
+                    .is_some_and(|byte| is_name_byte(*byte))
         })
 }
 
@@ -4946,7 +5091,7 @@ fn first_identifier_argument(text: &str, macro_name: &str) -> Option<String> {
             || !text
                 .as_bytes()
                 .get(start - 1)
-                .is_some_and(|byte| is_ascii_ident_byte(*byte))
+                .is_some_and(|byte| is_name_byte(*byte))
     })?;
     let after = text.get(start + needle.len()..)?.trim_start();
     let args = after.strip_prefix(['(', '[', '{'])?.trim_start();
@@ -4978,7 +5123,7 @@ fn skip_ascii_whitespace(source: &str, start: usize) -> usize {
 fn ascii_ident_end(source: &str, start: usize) -> usize {
     let bytes = source.as_bytes();
     let mut cursor = start;
-    while cursor < bytes.len() && is_ascii_ident_byte(bytes[cursor]) {
+    while cursor < bytes.len() && is_name_byte(bytes[cursor]) {
         cursor += 1;
     }
     cursor
@@ -5021,7 +5166,7 @@ fn line_macro_rules_name(line: &str) -> Option<String> {
     let suffix = line.get(start..)?.trim_start();
     let name_len = suffix
         .bytes()
-        .take_while(|byte| is_ascii_ident_byte(*byte))
+        .take_while(|byte| is_name_byte(*byte))
         .count();
     if name_len == 0 {
         return None;
@@ -5039,12 +5184,12 @@ fn contains_identifier(text: &str, needle: &str) -> bool {
             || !text
                 .as_bytes()
                 .get(start - 1)
-                .is_some_and(|byte| is_ascii_ident_byte(*byte));
+                .is_some_and(|byte| is_name_byte(*byte));
         let after_ok = end >= text.len()
             || !text
                 .as_bytes()
                 .get(end)
-                .is_some_and(|byte| is_ascii_ident_byte(*byte));
+                .is_some_and(|byte| is_name_byte(*byte));
         before_ok && after_ok
     })
 }
@@ -5053,12 +5198,12 @@ fn contains_identifier(text: &str, needle: &str) -> bool {
 /// `needle` made only of such bytes, `contains_identifier(text, needle)` holds
 /// exactly when `needle` is one of these runs.
 fn identifier_runs(text: &str) -> impl Iterator<Item = &str> {
-    text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+    text.split(|c: char| !(crate::analysis::is_name_letter(c) || c == '_'))
         .filter(|run| !run.is_empty())
 }
 
-fn is_ascii_ident_byte(byte: u8) -> bool {
-    byte.is_ascii_alphanumeric() || byte == b'_'
+fn is_name_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || !byte.is_ascii() || byte == b'_'
 }
 
 /// Trait-impl header from parser-backed container facts, falling back to the
@@ -5105,7 +5250,7 @@ fn blanket_impl_type_param(header: &str) -> Option<String> {
     }
     self_ty = self_ty.strip_prefix("mut ").unwrap_or(self_ty).trim();
     let param = self_ty.split('<').next()?.trim();
-    if param.is_empty() || !param.bytes().all(is_ascii_ident_byte) {
+    if param.is_empty() || !param.bytes().all(is_name_byte) {
         return None;
     }
     // Only the generics that directly lead the header (after an optional
@@ -5140,16 +5285,16 @@ fn head_opens_nested_item(head: &str) -> bool {
             let boundary_before = head[..at]
                 .chars()
                 .next_back()
-                .is_none_or(|ch| !(ch == '_' || ch.is_ascii_alphanumeric()));
+                .is_none_or(|ch| !(ch == '_' || crate::analysis::is_name_letter(ch)));
             // The keyword must end at a word boundary: `module` and `fn_name`
             // continue the identifier, so they are not the `mod`/`fn` keyword.
             let boundary_after = head[after..]
                 .chars()
                 .next()
-                .is_none_or(|ch| !(ch == '_' || ch.is_ascii_alphanumeric()));
+                .is_none_or(|ch| !(ch == '_' || crate::analysis::is_name_letter(ch)));
             let rest = head[after..].trim_start();
             let opens_item = rest.starts_with('<')
-                || rest.starts_with(|ch: char| ch.is_ascii_alphabetic() || ch == '_');
+                || rest.starts_with(|ch: char| ch.is_alphabetic() || ch == '_');
             if boundary_before && boundary_after && opens_item {
                 return true;
             }
@@ -5291,7 +5436,7 @@ fn header_trait_path(header: &str) -> Option<String> {
 /// no second trait of that name exists.
 fn bare_trait_name(path: &str) -> Option<&str> {
     let path = path.trim();
-    (!path.is_empty() && path.bytes().all(is_ascii_ident_byte)).then_some(path)
+    (!path.is_empty() && path.bytes().all(is_name_byte)).then_some(path)
 }
 
 /// The bounds written on impl generic `param`, verbatim (`Render<u16>`,
@@ -5417,12 +5562,12 @@ fn impl_substring_has_word_boundaries(masked: &str, at: usize, after_impl: usize
         || masked[..at]
             .chars()
             .next_back()
-            .is_none_or(|c| !(c.is_alphanumeric() || c == '_'));
+            .is_none_or(|c| !(crate::analysis::is_name_letter(c) || c == '_'));
     let right_ok = after_impl >= masked.len()
         || masked[after_impl..]
             .chars()
             .next()
-            .is_none_or(|c| !(c.is_alphanumeric() || c == '_'));
+            .is_none_or(|c| !(crate::analysis::is_name_letter(c) || c == '_'));
     left_ok && right_ok
 }
 
@@ -5738,7 +5883,7 @@ pub(in crate::analysis) fn calls_after_definition<'c>(
 
 /// Whether every call-shaped `name(` in `line` follows `fn`.
 fn only_declares(line: &str, name: &str) -> bool {
-    let is_ident = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_';
+    let is_ident = |byte: u8| (byte.is_ascii_alphanumeric() || !byte.is_ascii()) || byte == b'_';
     let bytes = line.as_bytes();
     let mut declarations = 0usize;
     let mut calls = 0usize;
@@ -5760,7 +5905,7 @@ fn only_declares(line: &str, name: &str) -> bool {
                     before
                         .chars()
                         .last()
-                        .is_none_or(|ch| !(ch.is_alphanumeric() || ch == '_'))
+                        .is_none_or(|ch| !(crate::analysis::is_name_letter(ch) || ch == '_'))
                 })
         {
             declarations += 1;

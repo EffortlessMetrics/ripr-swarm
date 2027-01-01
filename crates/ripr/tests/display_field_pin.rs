@@ -755,6 +755,91 @@ fn display_credit_refuses_when_the_scope_dropped_the_changed_display_file() -> R
     Ok(())
 }
 
+/// #22342: `git diff --binary` can write the Display file's change as a patch that is
+/// not text. An image written that way is no reason to refuse.
+#[test]
+fn display_credit_refuses_a_display_file_written_as_a_binary_patch() -> Result<(), String> {
+    let patch = |path: &str| {
+        format!(
+            "{MULTI_FIELD_DIFF}diff --git a/{path} b/{path}
+index 3333333333333333333333333333333333333333..4444444444444444444444444444444444444444 100644
+GIT binary patch
+literal 3
+Kcma!L00IC4
+literal 3
+Kcma!L00IC4
+"
+        )
+    };
+    let scope = DiffScopeFilter::default();
+    let finding = multi_finding(
+        &multi_display("{}.{}-{}"),
+        &patch("src/display.rs"),
+        "1.2-3",
+        scope.clone(),
+    )?;
+    assert_gap_survives(&finding, "Display file written as a binary patch");
+    let finding = multi_finding(
+        &multi_display("{}.{}.{}"),
+        &patch("logo.png"),
+        "1.2.3",
+        scope,
+    )?;
+    assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    Ok(())
+}
+
+fn deleted_file_hunk(path: &str, line: &str) -> String {
+    format!(
+        "diff --git a/{path} b/{path}\ndeleted file mode 100644\n--- a/{path}\n+++ /dev/null\n@@ -1 +0,0 @@\n-{line}\n"
+    )
+}
+
+fn binary_files_differ_hunk(path: &str) -> String {
+    format!(
+        "diff --git a/{path} b/{path}\nindex 6666666..7777777 100644\nBinary files a/{path} and b/{path} differ\n"
+    )
+}
+
+/// #22414: before-diff Display credit must not refuse a deleted document or
+/// non-`.rs` binary beside the Rust edit; deleted or binary `.rs` still may
+/// hide the type the old rendering read.
+#[test]
+fn display_credit_withholds_only_deleted_or_binary_rust_source() -> Result<(), String> {
+    let scope = DiffScopeFilter::default();
+    for (extra, label, exposed) in [
+        (deleted_file_hunk("old.md", "notes"), "deleted old.md", true),
+        (
+            binary_files_differ_hunk("logo.png"),
+            "binary logo.png",
+            true,
+        ),
+        (
+            deleted_file_hunk("src/old.rs", "fn gone() {}"),
+            "deleted src/old.rs",
+            false,
+        ),
+        (
+            binary_files_differ_hunk("src/old.rs"),
+            "binary src/old.rs",
+            false,
+        ),
+    ] {
+        let diff = format!("{MULTI_FIELD_DIFF}{extra}");
+        let finding = multi_finding(&multi_display("{}.{}.{}"), &diff, "1.2.3", scope.clone())?;
+        if exposed {
+            assert_eq!(
+                finding.class,
+                ExposureClass::Exposed,
+                "{label}: {finding:?}"
+            );
+        } else {
+            assert_gap_survives(&finding, label);
+        }
+    }
+    Ok(())
+}
+
 /// Positive control for the scope guard: a scope that drops nothing from the
 /// diff keeps the credit.
 #[test]

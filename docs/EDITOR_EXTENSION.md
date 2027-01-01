@@ -227,8 +227,9 @@ separate supply-chain boundary.
   `["lsp", "--stdio"]`.
 - `ripr.server.autoDownload`: automatically download a matching server when
   needed. Defaults to `true`.
-- `ripr.server.version`: pinned server version. Empty means match the extension
-  version.
+- `ripr.server.version`: pinned server version, in full, such as `0.11.0`. Empty
+  means match the extension version. Any other value (`latest`, `0.11`) starts no
+  managed server; ripr names the setting and says how to fix it.
 - `ripr.server.downloadBaseUrl`: the `https://` address of the folder that
   holds the ripr release files, for an internal mirror. Give the folder, not
   the manifest file. Empty uses GitHub Releases. A value that is not a plain
@@ -269,7 +270,11 @@ serves those five plus `ripr.gitTimeoutMs` and `ripr.refreshDeadlineMs` through
 user, workspace or folder setting sets them to a value other than `inherit`,
 so `ripr.toml` `[analysis]` and `[lsp]` values apply otherwise. Changing
 `ripr.enabled`, `ripr.server.*`, `ripr.check.mode`, or `ripr.baseRef` restarts
-the client so the next diagnostic refresh uses the new configuration.
+the client so the next diagnostic refresh uses the new configuration. A change
+made while such a restart is still starting the server is followed by one more
+restart, so the last value saved is the one in use. A window that is idle
+because it holds no project stays idle when one of these settings changes, or
+when a folder without a project is added to it.
 `ripr.trace.server` applies live. The server re-reads the other keys without a
 restart.
 
@@ -286,6 +291,7 @@ place to check when no diagnostics appear.
 - disabled by `ripr.enabled = false` (main status-bar item hidden; `ripr: Show Status` still names it)
 - workspace unresolved (main status-bar item stays visible as `ripr: open workspace`)
 - server unavailable (main status-bar item stays visible as `ripr: server missing`; clicking it runs `ripr: Show Status`)
+- server found but unable to serve (`ripr: server failed`; the tooltip says why)
 - analysis queued
 - analysis running
 - analysis complete (ripr-flagged changes present)
@@ -414,6 +420,7 @@ Top Repair Packet already has `Ctrl+Alt+P`).
 - `ripr: Start Repair - Copy Repair Command`
 - `ripr: Agent Handoff - Copy Packet Command`
 - `ripr: Agent Handoff - Copy Brief Command`
+- `ripr: Verify After Test - Copy Before Snapshot Command`
 - `ripr: Verify After Test - Copy After Snapshot Command`
 - `ripr: Verify After Test - Copy Verify Command`
 - `ripr: Review Result - Copy Result Record Command`
@@ -446,7 +453,7 @@ the Command Palette, each takes what the cursor line's Quick Fix offers (Open
 Best Related Test also accepts the line's CodeLens), asks which one when there
 are several, and says so when there is none.
 
-The code action `Inspect finding: copy context packet` includes `finding_id` and
+The code action `Inspect finding: copy details as JSON` includes `finding_id` and
 `probe_id` from the diagnostic data so the server can resolve the finding
 without re-running workspace analysis.
 
@@ -469,7 +476,9 @@ authority.
 When a current repair is available, the command offers the same actions exposed
 on the diagnostic: copy the first repair packet, copy the gap repair packet,
 open the best related test, copy the verify command, copy the receipt command,
-or copy a static-limit note. For an enabled repair start it runs the before
+or copy a static-limit note. On a TypeScript/JavaScript or Python finding that
+is ready for repair, it copies the repair instructions for an AI agent instead.
+For an enabled repair start it runs the before
 phase instead of only copying the command. When the server lists the start (or the repair
 packet) disabled, the command shows the server's reason instead. For example,
 while the production change is uncommitted it names the commit step to run
@@ -478,9 +487,17 @@ diagnostics on, a save runs the quick analysis, which skips repair spots
 until a full refresh, so a gap finding has no start yet; the command then
 says to run **ripr: Refresh Full Analysis** instead of reporting that no
 gap is near the selection. Under the default `actionable` profile (or with
-spot diagnostics off) no repair spots are built at all, so the command names
-the setting instead: set `ripr.diagnosticProfile` to `full` (with
-`ripr.seamDiagnostics` on), then run
+spot diagnostics off) no repair spots are built at all. When the cursor is
+on the finding's line and its diagnostic names a fix-site test (its "Fix
+site: related test" row), the command opens that test, then runs that
+finding's copy-context action, and says in one line that a guided repair
+start needs `ripr.diagnosticProfile` `full` with `ripr.seamDiagnostics` on
+(#21633). Both steps are bound to that one finding, not to a code lens or
+another finding on the line. It runs no repair command and edits nothing.
+When the nearest finding is on another line, has no fix-site test, or the
+test cannot be opened, nothing is copied and the command names the setting
+instead: set `ripr.diagnosticProfile` to
+`full` (with `ripr.seamDiagnostics` on), then run
 **ripr: Refresh Full Analysis**. If only refresh/setup actions are available and the
 server names no reason, the command reports that no current bounded repair
 action is available.
@@ -536,6 +553,11 @@ actions:
   for the selected seam.
 - `Agent handoff: copy brief command`: copies the `ripr agent brief --seam-id`
   command for the selected seam.
+- `Before adding the test: copy before-snapshot command`: copies the
+  `ripr pilot` command that writes `target/ripr/pilot/repo-exposure.json`, the
+  before snapshot the verify command reads. Run it before editing the test. On
+  a workspace past pilot's size limits, verify refuses the cut snapshot and
+  names how to regenerate it.
 - `Verify after test: copy after-snapshot command`: copies the
   `ripr check --format repo-exposure-json` after-snapshot command for the
   current mode.
@@ -582,15 +604,13 @@ artifact paths the operator cockpit and generated CI workflow use. If
 a diagnostic is stale and its `seam_id` no longer maps to the current analysis
 snapshot, the LSP does not emit agent-loop copy actions; refresh analysis first.
 
-Create `target/ripr/pilot` and `target/ripr/agent` before running a command that
-redirects into them. To run the copied chain by hand, you also need a before
-snapshot. Before editing the test, run the copied after-snapshot command with
-the output file changed to `target/ripr/pilot/repo-exposure.json` under the
-workspace root. Both snapshots must be taken with the same `--base`; `agent
-verify` rejects snapshots with different bases as incomparable, including a
-`ripr pilot` snapshot compared with a `--base` snapshot. The repair start
-(`ripr agent repair ... --phase before`, then `ripr continue`) takes both
-snapshots itself.
+To run the copied chain by hand, run the copied before-snapshot command before
+you edit the test. It writes `target/ripr/pilot/repo-exposure.json` and creates
+the directory the after-snapshot command writes into. Both snapshots must be
+taken with the same `--base`; `agent verify` rejects snapshots with different
+bases as incomparable, including a `ripr pilot` snapshot compared with a
+`--base` snapshot. The repair start (`ripr agent repair ... --phase before`,
+then `ripr continue`) takes both snapshots itself.
 
 ### Gap Cockpit Actions
 
@@ -696,6 +716,13 @@ Copy Install Command is not offered for download, HTTP, checksum, or
 manifest failures: `cargo install ripr` does not repair those. A resolved
 binary that fails to start is a separate `ripr: server failed` status and
 uses Show Output (#8587).
+
+The same status covers a server file that was found but failed its checks
+before launch: it is not executable, could not start, exited, did not respond,
+is not a ripr language server, or is not LSP compatible. When it passed
+`--version` with a different release than the extension expects, the message
+names both versions. `ripr: Show Output` includes the first 2,000 characters
+the server wrote to stderr. `ripr: server missing` means no server was found.
 
 The extension does not auto-install Rust or Cargo. It only downloads verified
 release archives when `ripr.server.autoDownload` is enabled.
@@ -832,8 +859,8 @@ ID: `gap:rust:src/lib.rs:discounted_total:predicate_boundary:predicate:subtotal=
 **Fix instruction:** test location found — open the related test and check what it asserts
 
 ## Related Tests
-- `tests/pricing.rs:9` `above_threshold_is_discounted` — strong exact value oracle: assert_eq!(discounted_total(10_001), 9_501); misses: no test input reaches `subtotal == DISCOUNT_THRESHOLD`
-- `tests/pricing.rs:4` `below_threshold_is_unchanged` — strong exact value oracle: assert_eq!(discounted_total(9_999), 9_999); misses: no test input reaches `subtotal == DISCOUNT_THRESHOLD`
+- `tests/pricing.rs:9` `above_threshold_is_discounted` — strong exact value oracle: `assert_eq!(discounted_total(10_001), 9_501)`; misses: no test input reaches `subtotal == DISCOUNT_THRESHOLD`
+- `tests/pricing.rs:4` `below_threshold_is_unchanged` — strong exact value oracle: `assert_eq!(discounted_total(9_999), 9_999)`; misses: no test input reaches `subtotal == DISCOUNT_THRESHOLD`
 
 ## Weakness
 - Missing check value: subtotal == DISCOUNT_THRESHOLD
@@ -873,7 +900,7 @@ Recommended next move: Add an exact-value assertion for the equality boundary.
 - name: `discounted_total_boundary_test`
 - candidate value: `DISCOUNT_THRESHOLD (equality boundary)`
 - assertion shape: assert_eq!(discounted_total(/* boundary input where subtotal >= DISCOUNT_THRESHOLD */), /* expected */)
-  (replace each /* ... */ comment with a real value from your test before using it; the expected value is what the changed code produces now)
+  (replace each /* ... */ comment with a real value from your test before using it; the expected value is what the change is meant to produce; if the code produces something else, report it instead of asserting it)
 
 ## First useful action
 - status: `actionable`
@@ -884,10 +911,11 @@ Recommended next move: Add an exact-value assertion for the equality boundary.
 - receipt: `ripr agent receipt --root <root> --json`
 
 ## Handoff, verify, and receipt commands
-- packet: `ripr agent packet --root <root> --seam-id <seam-id> --json > <root>/target/ripr/agent/agent-packet.json`
-- brief: `ripr agent brief --root <root> --seam-id <seam-id> --json > <root>/target/ripr/agent/agent-brief.json`
-- after snapshot: `ripr check --root <root> --base <base-ref> --mode <mode> --format repo-exposure-json > <root>/target/ripr/pilot/after.repo-exposure.json`
-- verify: `ripr agent verify --root <root> --before target/ripr/pilot/repo-exposure.json --after target/ripr/pilot/after.repo-exposure.json --json > <root>/target/ripr/agent/agent-verify.json`
+- packet: `ripr agent packet --root <root> --seam-id <seam-id> --json --out target/ripr/agent/agent-packet.json`
+- brief: `ripr agent brief --root <root> --seam-id <seam-id> --json --out target/ripr/agent/agent-brief.json`
+- before snapshot (run before adding the test): `ripr pilot --root <root> --mode <mode>`
+- after snapshot: `ripr check --root <root> --mode <mode> --format repo-exposure-json > <root>/target/ripr/pilot/after.repo-exposure.json`
+- verify: `ripr agent verify --root <root> --before target/ripr/pilot/repo-exposure.json --after target/ripr/pilot/after.repo-exposure.json --json --out target/ripr/agent/agent-verify.json`
 - receipt: `ripr agent receipt --root <root> --verify-json target/ripr/agent/agent-verify.json --seam-id <seam-id> --json --out target/ripr/agent/agent-receipt.json`
 
 ## Limits

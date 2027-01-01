@@ -73,6 +73,7 @@
 //! specifier.  Building it is on by default and opt-out: `AnalysisOptions::resolve_tsconfig_paths`
 //! must be `true`; otherwise `TsAliasMap::empty()` (no-op) is returned.
 
+use crate::analysis::committed_source::{file_presence_at, is_dir_at, is_file_at, read_dir_at};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -522,6 +523,12 @@ impl TsAliasMap {
         self.packages.package_dir_for(specifier)
     }
 
+    /// Whether the workspace package a bare specifier names holds `file` or
+    /// depends on the package that does (#22910).
+    pub(crate) fn workspace_package_may_load(&self, specifier: &str, file: &Path) -> bool {
+        self.packages.may_load(&self.root, specifier, file)
+    }
+
     pub(crate) fn build_source_in(&self, package: &Path) -> Option<&str> {
         self.packages.build_source_in(package)
     }
@@ -649,6 +656,42 @@ impl TsAliasMap {
             return self.resolve_paths(specifier);
         }
         self.packages.resolve(specifier)
+    }
+
+    /// The existing file a `paths` key maps `specifier` to with the extension
+    /// it is written with, for a file the compiler does not load
+    /// (`@/Counter.vue`). The first match wins without the proofs
+    /// [`Self::resolve`] needs: the answer only ever makes a finding unknown
+    /// (#20700).
+    pub(crate) fn exact_file(&self, specifier: &str) -> Option<PathBuf> {
+        self.projects().find_map(|project| {
+            let literal = project
+                .literal_entries
+                .get(specifier)
+                .map(|templates| (templates, None));
+            let glob = || {
+                project
+                    .glob_entries
+                    .iter()
+                    .filter_map(|entry| {
+                        let captured = match_glob(specifier, &entry.prefix, &entry.suffix)?;
+                        Some((entry.prefix.len(), &entry.templates, captured))
+                    })
+                    .max_by_key(|(prefix, _, _)| *prefix)
+                    .map(|(_, templates, captured)| (templates, Some(captured)))
+            };
+            let (templates, captured) = literal.or_else(glob)?;
+            templates.iter().find_map(|template| {
+                let expanded = match &captured {
+                    Some(captured) => template.replace('*', captured),
+                    None => template.clone(),
+                };
+                let file = project.anchored(&expanded.replace('\\', "/"))?;
+                std::fs::symlink_metadata(self.root.join(&file))
+                    .is_ok_and(|on_disk| on_disk.is_file())
+                    .then_some(file)
+            })
+        })
     }
 
     /// Whether a `paths` key (exact or single-`*` pattern) owns `specifier`.
@@ -903,7 +946,7 @@ impl TsAliasMap {
         if target_extension.is_empty()
             && self.directory_index
             && names.spells(stem)?
-            && self.root.join(&candidate).is_dir()
+            && is_dir_at(&self.root.join(&candidate))
         {
             let inner = names_in(&self.root.join(&candidate))?;
             if !inner.lists_folded("package.json") {
@@ -930,7 +973,7 @@ impl TsAliasMap {
     ) -> Option<()> {
         for extension in extensions {
             let name = format!("{stem}{extension}");
-            if names.spells(&name)? && self.root.join(dir).join(&name).is_file() {
+            if names.spells(&name)? && is_file_at(&self.root.join(dir).join(&name)) {
                 found.push(dir.join(name));
             }
         }
@@ -986,7 +1029,7 @@ impl TsAliasMap {
             }
             let mut pending = vec![dir];
             while let Some(current) = pending.pop() {
-                let Ok(entries) = std::fs::read_dir(self.root.join(&current)) else {
+                let Ok(entries) = read_dir_at(&self.root.join(&current)) else {
                     "unlisted".hash(&mut hasher);
                     continue;
                 };
@@ -1427,9 +1470,10 @@ fn extends_target_path(root: &Path, config_dir: &Path, target: &str) -> Option<P
     // The first spelling that exists in any form decides: a symlinked or
     // otherwise unsafe `<target>.json` refuses the chain rather than letting
     // a second spelling stand in for the file `tsc` would read.
-    let chosen = candidates
-        .into_iter()
-        .find(|candidate| std::fs::symlink_metadata(root.join(candidate)).is_ok())?;
+    let chosen = candidates.into_iter().find(|candidate| {
+        let path = root.join(candidate);
+        file_presence_at(&path).unwrap_or_else(|| std::fs::symlink_metadata(&path).is_ok())
+    })?;
     regular_file_without_symlinks(root, &chosen).then(|| root.join(chosen))
 }
 
@@ -1451,6 +1495,10 @@ fn root_relative(root: &Path, path: &Path) -> Option<PathBuf> {
 /// (directories included) is not a symlink under `root`, and the last one is
 /// a regular file, so the read cannot leave the workspace.
 fn regular_file_without_symlinks(root: &Path, below: &Path) -> bool {
+    // A file `HEAD` holds sits in real directories there.
+    if let Some(present) = file_presence_at(&root.join(below)) {
+        return present;
+    }
     let mut current = root.to_path_buf();
     let mut components = below.components().peekable();
     while let Some(part) = components.next() {
@@ -1473,7 +1521,7 @@ fn regular_file_without_symlinks(root: &Path, below: &Path) -> bool {
 
 /// `path` with `.` dropped and `..` applied lexically; `None` when `..`
 /// would climb above the path's own start.
-fn normalize_lexically(path: &Path) -> Option<PathBuf> {
+pub(super) fn normalize_lexically(path: &Path) -> Option<PathBuf> {
     use std::path::Component;
     let mut out = PathBuf::new();
     for part in path.components() {
@@ -1746,9 +1794,8 @@ fn config_dir_relative(root: &Path, config_path: &Path) -> String {
 /// are still read when it is present: `tsc` lets the extending file's own
 /// `compilerOptions` override the extended ones, so the root file's values
 /// are the effective ones. A root file without its own `outDir` and
-/// `rootDir` yields no mapping: an inherited value is a miss, never a guess,
-/// and an unset `rootDir` is inferred by `tsc` from its inputs, which this
-/// reader does not model.
+/// `rootDir` yields no mapping here: `build_output` handles an unset `rootDir`
+/// and the `tshy` layout (#21707).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct TsOutDirMap {
     /// Workspace-relative `outDir`, `/`-separated, never empty.
@@ -1758,90 +1805,58 @@ pub(crate) struct TsOutDirMap {
 }
 
 impl TsOutDirMap {
-    /// Whether the workspace-relative path `joined` lies under `outDir`.
-    pub(crate) fn contains(&self, joined: &str) -> bool {
+    /// The mapping a parsed root `tsconfig.json` declares. `None` (no
+    /// mapping) when it lacks its own `compilerOptions.outDir` or
+    /// `compilerOptions.rootDir`, or names an absolute, root-escaping or
+    /// root-identical `outDir`, or an absolute or root-escaping `rootDir`.
+    ///
+    /// `rootDir` must be the root file's own: without it `tsc` infers the
+    /// common directory of the included inputs (or inherits one through
+    /// `extends`), and guessing the workspace root would map `dist/index.js`
+    /// onto a root-level `index.ts` that never produced it (#4800 review).
+    /// `build_output` reads that case from the inputs instead (#21707).
+    pub(super) fn from_config(config: &serde_json::Value) -> Option<Self> {
+        let options = config.get("compilerOptions")?;
+        let out_dir = normalize_config_dir(options.get("outDir")?.as_str()?)?;
+        if out_dir.is_empty() {
+            return None;
+        }
+        let root_dir = normalize_config_dir(options.get("rootDir")?.as_str()?)?;
+        Some(TsOutDirMap { out_dir, root_dir })
+    }
+
+    /// `joined` below `outDir`, when it lies there.
+    pub(super) fn relative<'a>(&self, joined: &'a str) -> Option<&'a str> {
         joined
-            .strip_prefix(self.out_dir.as_str())
-            .is_some_and(|rest| rest.starts_with('/'))
-    }
-
-    /// Source module (workspace-relative, extension stripped) for the
-    /// workspace-relative import target `joined`, when `joined` lies under
-    /// `outDir` and exactly one TypeScript source file exists at the mapped
-    /// path. The caller checks that nothing exists at `joined` itself.
-    pub(crate) fn source_module_for(&self, root: &Path, joined: &str) -> Option<String> {
-        let rest = joined
             .strip_prefix(self.out_dir.as_str())?
-            .strip_prefix('/')?;
-        let (stem, extensions): (&str, &[&str]) = if let Some(stem) = rest.strip_suffix(".mjs") {
-            (stem, &["mts"])
-        } else if let Some(stem) = rest.strip_suffix(".cjs") {
-            (stem, &["cts"])
-        } else if let Some(stem) = rest.strip_suffix(".jsx") {
-            (stem, &["tsx"])
-        } else if let Some(stem) = rest.strip_suffix(".js") {
-            (stem, &["ts", "tsx"])
-        } else if [".ts", ".tsx", ".mts", ".cts"]
-            .iter()
-            .any(|extension| rest.ends_with(extension))
-        {
-            // `tsc` never emits TypeScript sources into outDir.
-            return None;
-        } else {
-            (rest, &["ts", "tsx"])
-        };
-        if stem.is_empty() || stem.ends_with('/') {
-            return None;
-        }
-        let module = if self.root_dir.is_empty() {
-            stem.to_string()
-        } else {
-            format!("{}/{stem}", self.root_dir)
-        };
-        let mut found = extensions.iter().filter(|extension| {
-            std::fs::symlink_metadata(root.join(format!("{module}.{extension}")))
-                .is_ok_and(|metadata| metadata.file_type().is_file())
-        });
-        // Exactly one source file: `x.ts` and `x.tsx` both present is
-        // ambiguous and fails closed.
-        match (found.next(), found.next()) {
-            (Some(_), None) => Some(module),
-            _ => None,
-        }
+            .strip_prefix('/')
     }
-}
 
-/// Load the root `tsconfig.json` outDir mapping. `None` (no mapping) when
-/// the file is absent, unreadable, not JSONC, lacks its own
-/// `compilerOptions.outDir` or `compilerOptions.rootDir`, or names an
-/// absolute, root-escaping or
-/// root-identical `outDir`, or an absolute or root-escaping `rootDir`.
-pub(crate) fn load_out_dir_map(root: &Path) -> Option<TsOutDirMap> {
-    let text = read_config_capped(root, &root.join("tsconfig.json")).ok()?;
-    parse_out_dir_map(&text)
-}
-
-fn parse_out_dir_map(text: &str) -> Option<TsOutDirMap> {
-    let normalized = strip_jsonc(text).ok()?;
-    let value: serde_json::Value = serde_json::from_str(&normalized).ok()?;
-    let options = value.get("compilerOptions")?;
-    let out_dir = normalize_config_dir(options.get("outDir")?.as_str()?)?;
-    if out_dir.is_empty() {
-        return None;
+    pub(super) fn out_dir(&self) -> &str {
+        &self.out_dir
     }
-    // `rootDir` must be the root file's own: without it `tsc` infers the
-    // common directory of the included inputs (or inherits one through
-    // `extends`), and guessing the workspace root would map `dist/index.js`
-    // onto a root-level `index.ts` that never produced it (#4800 review).
-    let root_dir = normalize_config_dir(options.get("rootDir")?.as_str()?)?;
-    Some(TsOutDirMap { out_dir, root_dir })
+
+    pub(super) fn root_dir(&self) -> &String {
+        &self.root_dir
+    }
 }
 
 /// Workspace-relative, `/`-separated form of a config directory (`./build`,
-/// `build/` → `build`; `.` → empty). `None` for an absolute, drive/UNC or
+/// `build/` → `build`; `.` → empty; `${configDir}/build` → `build`, which in a
+/// project's own config is its directory). `None` for an absolute, drive/UNC or
 /// `..`-bearing path.
-fn normalize_config_dir(raw: &str) -> Option<String> {
+pub(super) fn normalize_config_dir(raw: &str) -> Option<String> {
     let raw = raw.replace('\\', "/");
+    // `tsc` reads the variable in any case.
+    let raw = match raw.split_at_checked("${configDir}".len()) {
+        Some((variable, below))
+            if variable.eq_ignore_ascii_case("${configDir}")
+                && (below.is_empty() || below.starts_with('/')) =>
+        {
+            below.trim_start_matches('/').to_string()
+        }
+        _ => raw,
+    };
     if raw.starts_with('/') || raw.contains(':') || !is_safe_relative(Path::new(&raw)) {
         return None;
     }

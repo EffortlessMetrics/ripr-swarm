@@ -1111,7 +1111,7 @@ pub(crate) fn source_line_at_offset(body_text: &str, idx: usize) -> String {
     let mut line = body_text[line_start..line_end].trim().to_string();
     const MAX_FACT_TEXT: usize = 160;
     if line.len() > MAX_FACT_TEXT {
-        line.truncate(MAX_FACT_TEXT);
+        line.truncate(line.floor_char_boundary(MAX_FACT_TEXT));
         line.push_str("...");
     }
     line
@@ -1453,6 +1453,7 @@ pub(crate) fn bun_cross_language_finding_for_changed_rust_line_with_profile(
         superseded_alignment_reason: None,
         source_currentness,
         base_line: None,
+        base_file: None,
     })
 }
 

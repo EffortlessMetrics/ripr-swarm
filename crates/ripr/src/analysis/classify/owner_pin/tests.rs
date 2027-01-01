@@ -1,6 +1,7 @@
 #![cfg(not(ripr_lib_test_skip = "analysis::classify::owner_pin"))]
 mod json_construction;
 mod module_local_glob;
+mod namesake_field_getter;
 mod retention_parity;
 /// #16400: only a plain module path before `name(` is stripped for the
 /// closed "neither version returns this" reading.
@@ -92,6 +93,7 @@ fn module_shadow_exempts_only_the_owners_nearest_module() -> Result<(), String> 
 }
 
 mod glob_prelude_macros;
+mod issue_21935_std_rooted_scope;
 mod nested_json_pass_through;
 mod rebound_integer_memo;
 mod shared_macro_scan;
@@ -101,6 +103,7 @@ mod standard_pin_pass_through;
 mod standard_wrapper_disclosure;
 mod tokio_select_pass_through;
 mod tuple_projection;
+mod withheld_stored_scans;
 #[test]
 fn module_shadow_snapshot_shares_facts_and_complete_answers() -> Result<(), String> {
     let source = "mod production {\nstruct Widget;\nimpl Widget { fn read() {} }\n#[test] fn subject() {}\nmod nested { struct Widget; trait Render {}\n#[test] fn subject() {}\n}\n}\nmod peer { struct Widget;\n#[test] fn subject() {}\n}\n";
@@ -688,6 +691,15 @@ fn unit_struct_value_admits_only_spellings_nothing_else_can_bind() {
     assert!(decide(
         "// struct Unit { x: u32 }\npub struct Units;\nconst UNIT: u32 = 1;\nfn n() -> u32 {\n    let v = Unit;\n    Unit.advance() + v.advance()\n}\nimpl Unit {}\n"
     ));
+    // #21430: a use in a type or an expression declares nothing.
+    for used in [
+        "fn take(u: &mut Unit) {}\n",
+        "pub struct Shelf { unit: Unit, all: Vec<Unit> }\n",
+        "fn make() -> crate::Unit { let u: Unit = Unit; run(&u, &Unit, Unit); u }\n",
+        "impl Shelf<Unit> {}\nconst ALL: [Unit; 1] = [Unit];\n",
+    ] {
+        assert!(decide(used), "{used}");
+    }
     for rival in [
         // Another declaration, or a non-unit or generic one.
         "pub struct Unit;\n",
@@ -708,8 +720,13 @@ fn unit_struct_value_admits_only_spellings_nothing_else_can_bind() {
         "use self::Text::Unit;\n",
         "const r#Unit: &str = \"\";\n",
         "fn f(x: Kind) -> u32 { match x { Unit => 1 } }\n",
-        // Type positions and macro input are not read.
-        "fn take(u: &mut Unit) {}\n",
+        "fn f(x: Kind) { let Kind { a: Unit } = x; }\n",
+        "fn f() { [1].map(|Unit| Unit); }\n",
+        "fn f<Unit>(x: Unit) {}\n",
+        "use crate::m::{Unit};\n",
+        // A raw spelling, macro input and a file that does not parse.
+        "fn take(u: r#Unit) {}\n",
+        "fn take(u: Unit) {\n",
         "value!(Unit);\n",
         "constant!(= Unit);\n",
         // A macro that may declare any name it is given.
@@ -1290,7 +1307,10 @@ fn an_inline_constructor_types_the_receiver_like_a_binding() {
 fn only_plain_pub_use_statements_can_export_to_another_crate() {
     let source = "pub use fastscore::score;\npub(crate) use other::score;\nuse private::score;\n// pub use commented::score;\npub  use  spaced::*;\nfn republish() {}\n";
     assert_eq!(
-        public_use_statements(source),
+        public_use_ranges(source)
+            .into_iter()
+            .map(|range| &source[range])
+            .collect::<Vec<_>>(),
         ["use fastscore::score", "use  spaced::*"]
     );
     let lib = "pub mod a;\npub use self::a::score;\n";
@@ -1512,7 +1532,7 @@ fn single_walk_library_may_export_other(index: &RustIndex, owner_root: &Path, na
         .collect();
     index.files().iter().any(|(path, facts)| {
         target_root(path, index, &src_dirs).as_deref() == Some(owner_root)
-            && public_use_statements(&facts.source)
+            && relative_reexport::library_public_uses(&facts.source, path == owner_root, || false)
                 .iter()
                 .any(|statement| {
                     (contains_as_whole_word(statement, name) || statement.contains('*'))
@@ -1558,10 +1578,10 @@ fn library_export_summary_answers_match_the_single_walk_on_a_multi_file_library(
             &[("score", false), ("rebate", false), ("LIMIT", true)],
         ),
         (
-            // No `crate`/`self`/`super` root: not provably local, fails closed.
+            // The module declared beside the re-export is its first segment.
             "re-export through a bare module path",
             "pub use m::score;\n",
-            &[("score", true), ("rebate", false), ("LIMIT", true)],
+            &[("score", false), ("rebate", false), ("LIMIT", true)],
         ),
         (
             "re-export of a foreign item",
@@ -3480,10 +3500,13 @@ fn text_declared_constants_read_macro_items_and_skip_non_declarations() {
     for text in [
         "extern { static X: u32; } const fn f() -> u32 { 1 }",
         "fn f(p: *const u8, s: &'static str) -> u8 { 0 }",
-        "static ÉTAT: u32 = 1;",
     ] {
         assert!(text_declared_constants(text).is_empty(), "{text}");
     }
+    assert_eq!(
+        text_declared_constants("static ÉTAT: u32 = 1;"),
+        vec![("ÉTAT".to_string(), ": u32 = 1".to_string())]
+    );
 }
 
 #[test]
@@ -6442,7 +6465,7 @@ fn a_withheld_first_glob_cannot_certify_field_macro_safety() {
 #[test]
 fn unchanged_index_reuse_refreshes_a_warmed_field_macro_blocker() -> Result<(), String> {
     use crate::analysis::facts::{
-        build_analysis_index_from_loaded_files, index_build_probe,
+        build_extensible_analysis_index_from_loaded_files, index_build_probe,
         reuse_cached_index_with_loaded_files,
     };
     let manifest = "[package]\nname='consumer'\nversion='0.0.0'\nedition='2024'\n[dev-dependencies]\nother={path='target/other'}\n";
@@ -6470,7 +6493,7 @@ fn unchanged_index_reuse_refreshes_a_warmed_field_macro_blocker() -> Result<(), 
             test_source.as_bytes().to_vec(),
         ),
     ];
-    let mut cached = build_analysis_index_from_loaded_files(&root, &files, &[])?;
+    let mut cached = build_extensible_analysis_index_from_loaded_files(&root, &files, &[])?;
     let blocked = |index: &RustIndex| {
         assert_eq!(index.tests().len(), 1, "the query must reach a real test");
         index
@@ -6597,6 +6620,49 @@ fn a_crate_local_binding_in_another_target_does_not_reach_the_test() {
             AssertionContextRefusal::MacroBinding(_)
         ))
     ));
+}
+
+/// gitoxide wraps `#[macro_use] extern crate doc_comment;` in one of its
+/// macros. The wrapper changes nothing about where an `extern crate`
+/// puts its macros: in that crate alone.
+#[test]
+fn a_wrapped_macro_use_extern_crate_stays_in_its_crate() {
+    let tests = "use demo::weight;\n#[test]\nfn weighs() { assert_eq!(weight(4), 12); }\n";
+    for other in [
+        "wrap! { #[macro_use] extern crate bencher; }",
+        "wrap! { #[cfg(test)] #[macro_use] #[doc(hidden)] extern crate bencher; pub mod client; }",
+        "wrap! { #[r#macro_use] extern crate one; #[macro_use] extern crate two; }",
+    ] {
+        assert_eq!(
+            weight_refusal(tests, &[("benches/b.rs", other)]),
+            None,
+            "{other}"
+        );
+        // In the test's own crate it still binds.
+        assert!(
+            weight_refusal(&format!("{other}\n{tests}"), &[]).is_some(),
+            "own crate: {other}"
+        );
+    }
+    for other in [
+        // The module's macros may be exported.
+        "wrap! { #[macro_use] mod generated; }",
+        "wrap! { #[macro_use] extern crate bencher; #[macro_use] mod generated; }",
+        // The attribute is not the plain one, or is not on the item.
+        "wrap! { #[cfg_attr(all(), macro_use)] extern crate bencher; }",
+        "wrap! { #[macro_use(assert_eq)] extern crate bencher; }",
+        "wrap! { macro_use extern crate bencher; }",
+        "wrap! { #[macro_use] #[doc(hidden) extern crate bencher; }",
+        "wrap! { #[macro_use] }",
+        "wrap! { #![no_implicit_prelude] #[macro_use] extern crate bencher; }",
+        // The rest of the arguments are still judged.
+        "wrap! { #[macro_use] extern crate bencher; macro_rules! assert_eq { () => {} } }",
+    ] {
+        assert!(
+            weight_refusal(tests, &[("benches/b.rs", other)]).is_some(),
+            "{other}"
+        );
+    }
 }
 
 #[test]
@@ -7619,6 +7685,73 @@ fn a_return_guard_that_spares_the_expected_value_is_an_analyzer_limit() {
     }
 }
 
+/// #20463: an assertion a test-local helper keeps in a loop or branch names
+/// the helper and the construct, and stays a limit of ripr's reading.
+#[test]
+fn a_helper_assertion_on_a_conditional_path_names_the_helper() -> Result<(), String> {
+    for (label, body, construct) in [
+        (
+            "loop",
+            "for &x in v { assert_eq!(weight(x), 12); }",
+            "a `for` loop, which may run zero times",
+        ),
+        (
+            "branch",
+            "if v[0] > 0 { assert_eq!(weight(v[0]), 12); }",
+            "an `if` branch",
+        ),
+    ] {
+        // Only the built index lends a test its helper's assertions.
+        let root = std::env::temp_dir().join(format!(
+            "ripr-owner-pin-helper-path-{label}-{}",
+            std::process::id()
+        ));
+        let tests = format!(
+            "use demo::weight;\nfn check(v: &[u32]) {{\n{body}\n}}\n#[test]\nfn weighs() {{\ncheck(&[4]);\n}}\n"
+        );
+        for (path, text) in [
+            (
+                "Cargo.toml",
+                "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+            ),
+            (LIB, WEIGHT_LIB),
+            (TESTS, &tests),
+        ] {
+            let full = root.join(path);
+            if let Some(parent) = full.parent() {
+                std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+            }
+            std::fs::write(&full, text).map_err(|error| error.to_string())?;
+        }
+        let index =
+            crate::analysis::facts::build_index(&root, &[PathBuf::from(LIB), PathBuf::from(TESTS)]);
+        let _ = std::fs::remove_dir_all(&root);
+        let index = index?;
+        let test = index
+            .tests()
+            .iter()
+            .find(|test| test.name == "weighs")
+            .ok_or("the fixture test must be indexed")?;
+        let assertion = test
+            .assertions
+            .first()
+            .ok_or("the helper's assertion must be lent to the test")?;
+        let found = OwnerPinSyntax::default().refusal(test, assertion, &index);
+        assert_eq!(
+            found.as_ref().map(AssertionRefusal::describe),
+            Some(format!(
+                "the assertion is inside {construct} in the helper `check`, which ripr does not follow"
+            )),
+            "{body}"
+        );
+        assert!(
+            found.is_some_and(|found| found.is_analyzer_limit()),
+            "{body}"
+        );
+    }
+    Ok(())
+}
+
 /// #11543: a model-checking runner's closure is a limit of ripr's reading,
 /// never a shape that can keep the assertion from running, so it must not
 /// read as a test gap. Local closures stay real refusals.
@@ -7760,7 +7893,7 @@ fn each_refusal_names_the_gate_that_failed() {
     assert_eq!(
         refusal(&format!("t!(x); {pin}"), ""),
         Some(AssertionRefusal::Syntax(
-            AssertionContextRefusal::OpaqueMacro("t".to_string())
+            AssertionContextRefusal::UnreadMacro("t".to_string())
         ))
     );
     // trap-shine-debug-exact-control: a plain nested `format!` expands
@@ -7854,6 +7987,16 @@ fn a_for_loop_over_a_non_empty_array_runs_its_assertion() {
         format!("for (x, want) in [(4, weight(4))] {{ {pin} }}"),
         format!("for (x, want) in [(4, Wrap::of(12))] {{ {pin} }}"),
         format!("for (x, want) in [({{ 4 }}, 12), (FOUR + 1, 15), (ROWS[0], 12)] {{ {pin} }}"),
+        // #21476: the same rows written another way.
+        format!("for (x, want) in vec![(4, 12)] {{ {pin} }}"),
+        format!("let cases = vec![(1, 3), (4, 12)];\nfor (x, want) in cases {{ {pin} }}"),
+        format!("let cases: Vec<(u32, u32)> = vec![(4, 12)];\nfor (x, want) in &cases {{ {pin} }}"),
+        format!("let cases: &[(u32, u32)] = &[(4, 12)];\nfor &(x, want) in cases {{ {pin} }}"),
+        format!("let cases = [(4, 12)];\nfor &(x, want) in cases.iter() {{ {pin} }}"),
+        format!("let cases = vec![(4, 12)];\nfor (x, want) in cases.into_iter() {{ {pin} }}"),
+        format!("for &(x, want) in [(4, 12)].iter() {{ {pin} }}"),
+        format!("const CASES: [(u32, u32); 1] = [(4, 12)];\nfor (x, want) in CASES {{ {pin} }}"),
+        format!("static CASES: &[(u32, u32)] = &[(4, 12)];\nfor &(x, want) in CASES {{ {pin} }}"),
         // A range of integer literals holding at least one value runs its
         // body too (#17829); its names are never constant rows.
         format!("for x in 0..4 {{ let want = x * 3; {pin} }}"),
@@ -7862,6 +8005,7 @@ fn a_for_loop_over_a_non_empty_array_runs_its_assertion() {
         assert_eq!(refusal(&admitted), None, "{admitted}");
     }
     let zero = conditional("a `for` loop, which may run zero times");
+    let mut otherwise = Vec::new();
     for refused in [
         // May be empty, or its length is not visible.
         format!("let cases: [(u32, u32); 0] = [];\nfor (x, want) in cases {{ {pin} }}"),
@@ -7871,8 +8015,26 @@ fn a_for_loop_over_a_non_empty_array_runs_its_assertion() {
         format!("for x in 4..0 {{ let want = x * 3; {pin} }}"),
         format!("for x in 0..limit() {{ let want = x * 3; {pin} }}"),
         format!("for x in (0..4).rev() {{ let want = x * 3; {pin} }}"),
-        format!("for (x, want) in vec![(4, 12)] {{ {pin} }}"),
         format!("for (x, want) in [(4, 12)].iter().skip(1) {{ {pin} }}"),
+        // #21476: another way to write the table, with no row to run.
+        format!("for (x, want) in vec![] {{ {pin} }}"),
+        format!("for (x, want) in vec![(4, 12); 0] {{ {pin} }}"),
+        format!("for (x, want) in vec![#[cfg(any())] (4, 12)] {{ {pin} }}"),
+        format!("for (x, want) in vec![(4, exit(1))] {{ {pin} }}"),
+        format!("let cases = &[(4, 12)][1..];\nfor (x, want) in cases {{ {pin} }}"),
+        format!("let cases = [(4, 12)];\nfor (x, want) in &cases[1..] {{ {pin} }}"),
+        format!(
+            "let mut cases = vec![(4, 12)];\ncases.clear();\nfor (x, want) in cases {{ {pin} }}"
+        ),
+        format!("let mut cases = vec![(4, 12)];\nfor (x, want) in cases.drain(..) {{ {pin} }}"),
+        format!("let mut cases = [(4, 12)];\nfor (x, want) in cases.iter_mut() {{ {pin} }}"),
+        format!("for (x, want) in [(4, 12)].iter().filter(|row| row.0 > 9) {{ {pin} }}"),
+        format!(
+            "static mut CASES: [(u32, u32); 1] = [(4, 12)];\nfor (x, want) in CASES {{ {pin} }}"
+        ),
+        format!(
+            "#[cfg(any())]\nconst CASES: [(u32, u32); 1] = [(4, 12)];\nfor (x, want) in CASES {{ {pin} }}"
+        ),
         format!("for (x, want) in [] {{ {pin} }}"),
         // A row that exits the process ends the test before the loop starts.
         format!("for (x, want) in [(4, std::process::exit(0))] {{ {pin} }}"),
@@ -7899,8 +8061,14 @@ fn a_for_loop_over_a_non_empty_array_runs_its_assertion() {
         format!("for (x, want) in &mut [(4, 12)] {{ {pin} }}"),
         format!("'rows: for (x, want) in [(4, 12)] {{ {pin} }}"),
     ] {
-        assert_eq!(refusal(&refused), zero, "{refused}");
+        let found = refusal(&refused);
+        if found != zero {
+            otherwise.push((refused, found));
+        }
     }
+    assert!(otherwise.is_empty(), "{otherwise:#?}");
+    // A macro other than `vec!` may write any rows.
+    assert!(refusal(&format!("for (x, want) in rows![(4, 12)] {{ {pin} }}")).is_some());
     assert_eq!(
         refusal(&format!(
             "for (x, want) in [(4, 12), (0, 0)] {{ if x == 0 {{ continue; }} {pin} }}"
@@ -7978,6 +8146,51 @@ fn a_macro_binding_refusal_points_at_its_site() {
             &index
         ),
         None
+    );
+}
+
+/// #8629: the search for a definition the parser never indexed reads every
+/// source. Its answer is kept per function and call kind, and one function's
+/// answer is not another's.
+#[test]
+fn unindexed_rivals_are_searched_once_per_function_and_call_kind() {
+    let index = index(&[
+        (
+            LIB,
+            "pub fn weight() -> i32 { 1 }\npub fn height() -> i32 { 2 }\n",
+        ),
+        (
+            "src/made.rs",
+            "macro_rules! make { () => { fn weight(&self) -> i32 { 3 } fn height() -> i32 { 4 } } }\n",
+        ),
+    ]);
+    let (weight, height) = (owner(&index, "weight"), owner(&index, "height"));
+    for _ in 0..3 {
+        assert!(!other_definition_competes(
+            weight,
+            &index,
+            CallKind::Bare,
+            None
+        ));
+        assert!(other_definition_competes(
+            weight,
+            &index,
+            CallKind::Method,
+            None
+        ));
+        assert!(other_definition_competes(
+            height,
+            &index,
+            CallKind::Bare,
+            None
+        ));
+    }
+    assert_eq!(
+        index
+            .call_identity_memos
+            .repeated_scan_reads
+            .load(std::sync::atomic::Ordering::Relaxed),
+        3
     );
 }
 
@@ -16140,7 +16353,8 @@ fn index_operand_reads_a_non_ascii_indexed_place() {
     assert!(index_operand("größe["));
     assert!(index_operand("values["));
     assert!(!index_operand("return ["));
-    assert!(!index_operand("grö ["));
+    assert_eq!(index_operand("grö ["), index_operand("gro ["));
+    assert!(!index_operand("→ ["));
 }
 
 /// #13703: a file read proves the roots of only the rooted spellings the
@@ -16725,6 +16939,64 @@ fn a_converted_exit_the_diff_touches_is_not_established() -> Result<(), String> 
     Ok(())
 }
 
+/// #21248: `rstest` hands an attribute written before a `#[case(..)]` to
+/// that case alone, and one after the last case to every case.
+#[test]
+fn a_per_case_ignore_does_not_cover_the_running_cases() {
+    let attrs = |list: &[&str]| list.iter().map(|attr| attr.to_string()).collect::<Vec<_>>();
+    for covered in [
+        &["#[test]", "#[ignore]"][..],
+        &["#[test]", "#[cfg_attr(test, ignore)]"],
+        &["#[rstest]", "#[case(1)]", "#[case(2)]", "#[ignore]"],
+        &[
+            "#[rstest]",
+            "#[case::one(1)]",
+            "#[case::two(2)]",
+            "#[ignore = \"slow\"]",
+        ],
+        &[
+            "#[rstest]",
+            "#[ignore]",
+            "#[case(1)]",
+            "#[ignore]",
+            "#[case(2)]",
+        ],
+        &[
+            "#[rstest::rstest]",
+            "#[rstest::case(1)]",
+            "#[cfg_attr(test, ignore)]",
+        ],
+    ] {
+        assert!(
+            every_generated_case_is_ignored(&attrs(covered)),
+            "{covered:?}"
+        );
+    }
+    for running in [
+        &["#[rstest]", "#[ignore]", "#[case(1)]", "#[case(2)]"][..],
+        &["#[ignore]", "#[rstest]", "#[case(1)]", "#[case(2)]"],
+        &["#[rstest]", "#[case(1)]", "#[ignore]", "#[case(2)]"],
+        &[
+            "#[rstest]",
+            "#[doc = \"ignore\"]",
+            "#[case::one(1)]",
+            "#[ignore]",
+            "#[case::two(2)]",
+        ],
+        &[
+            "#[rstest]",
+            "#[cfg_attr(test, ignore)]",
+            "#[rstest::case(1)]",
+            "#[case(2)]",
+        ],
+    ] {
+        assert!(
+            !every_generated_case_is_ignored(&attrs(running)),
+            "{running:?}"
+        );
+    }
+}
+
 /// #15274: the parameter's `str` is the primitive only while nothing in the
 /// scopes around the owner takes that name.
 #[test]
@@ -16829,4 +17101,106 @@ fn a_guard_return_literal_beside_a_parameter_tail_reads_through_the_closed_subse
         "return 11",
         Some("return 10")
     ));
+}
+
+/// #11613: a probe on a classify worker may be the first to ask which names
+/// follow a `type` or an `as`. That scan fills a memo its siblings wait for,
+/// so it must not fan out over the pool (#8756), and it finds the same names.
+#[test]
+fn names_after_type_or_as_are_scanned_in_line_on_a_classify_worker() -> Result<(), String> {
+    let index_of = || {
+        let mut index = RustIndex::default();
+        for (path, source) in [
+            ("src/a.rs", "type Square = u8;\n"),
+            ("src/b.rs", "use crate::Line as Row;\n"),
+            ("src/c.rs", "pub struct Plain;\n"),
+        ] {
+            let path = PathBuf::from(path);
+            let facts = summarize_file(path.clone(), source.to_string());
+            index.insert_file_only(path, facts);
+        }
+        index
+    };
+    let ask = |index: &RustIndex| {
+        LAST_SCAN_FAN_OUT.with(|last| last.set(None));
+        let answers =
+            ["Square", "Row", "Plain"].map(|name| workspace_rebinds_type_name(name, index));
+        let names = index.call_identity_memos.names_after_type_or_as.get();
+        (
+            answers,
+            names.cloned(),
+            LAST_SCAN_FAN_OUT.with(std::cell::Cell::get),
+        )
+    };
+    let (answers, names, fanned_out) = ask(&index_of());
+    assert_eq!(answers, [true, true, false]);
+    assert_eq!(fanned_out, Some(true), "off the pool the scan may fan out");
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(2)
+        .build()
+        .map_err(|e| e.to_string())?;
+    let on_worker = pool.install(|| ask(&index_of()));
+    assert_eq!(on_worker, (answers, names, Some(false)));
+    Ok(())
+}
+
+/// #11613: a method name can be defined on hundreds of types, and each asks
+/// whether its type's name is aliased. One pass over the files answers for a
+/// name that follows no `type` or `as`; the rest read each file as before.
+#[test]
+fn an_unaliased_type_name_is_settled_without_reading_every_file_for_it() -> Result<(), String> {
+    let index_of = |rival: &str| -> Result<RustIndex, String> {
+        let mut files = BTreeMap::new();
+        for (path, source) in [("src/lib.rs", "pub struct Square;\n"), ("src/r.rs", rival)] {
+            let path = std::path::Path::new(path);
+            let facts = crate::analysis::syntax::ra::summarize_file_with_parser(path, source)?;
+            files.insert(path.to_path_buf(), facts);
+        }
+        Ok(RustIndex::from_owned(
+            crate::analysis::facts::OwnedRustIndex {
+                files,
+                ..Default::default()
+            },
+        ))
+    };
+    let answer = |name: &str, index: &RustIndex| {
+        let before = REBOUND_TYPE_NAME_SCANS.with(std::cell::Cell::get);
+        let answer = workspace_rebinds_type_name(name, index);
+        let scans = REBOUND_TYPE_NAME_SCANS.with(std::cell::Cell::get) - before;
+        (answer, scans)
+    };
+    for (rival, expected) in [
+        (
+            "pub struct Line;\nfn f(x: u8) -> u32 { x as u32 }\n",
+            (false, 0),
+        ),
+        ("pub struct SquareType;\n", (false, 0)),
+        ("type Square = u8;\n", (true, 1)),
+        ("type r#Square = u8;\n", (true, 1)),
+        ("type/* the */Square = u8;\n", (true, 1)),
+        ("type // the\n    Square = u8;\n", (true, 1)),
+        ("use crate::Line as Square;\n", (true, 1)),
+        ("use crate::Line as\n    r#Square;\n", (true, 1)),
+        ("use crate::Line as /* the */ Square;\n", (true, 1)),
+        ("make!(Line as Square);\n", (true, 1)),
+        // Only a mention, or a cast: the files are read and answer no.
+        ("// a type Square is elsewhere\n", (false, 1)),
+        ("fn f(x: Square) -> u32 { x as Square }\n", (false, 1)),
+    ] {
+        let index = index_of(rival)?;
+        assert_eq!(answer("Square", &index), expected, "{rival}");
+        // The same name again is answered from the run's memo.
+        assert_eq!(answer("Square", &index), (expected.0, 0), "{rival}");
+        let name = "Square";
+        let raw = "r#Square";
+        let read_each_file = index.files().values().any(|facts| {
+            let source = facts.source.as_ref();
+            file_aliases_type(source, name)
+                || file_aliases_type(source, raw)
+                || file_renames_to(source, name)
+                || file_renames_to(source, raw)
+        });
+        assert_eq!(expected.0, read_each_file, "{rival}");
+    }
+    Ok(())
 }

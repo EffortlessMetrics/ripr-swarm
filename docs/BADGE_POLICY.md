@@ -239,6 +239,13 @@ not intentional
 eligible for public projection
 ```
 
+"Suppressed" means a live `exposure_gap` entry in `.ripr/suppressions.toml`
+that names the seam by `path`, `path` and `function`, or `finding_id`. An item
+is suppressed only when every actionable seam behind it is. The count moves to
+`suppressed_exposure_gaps`, and an entry that matches nothing or cannot be
+applied is named in `warnings`. `repo-exposure-summary-json` counts the same way
+(#20382).
+
 A limited, stale, unknown, missing, malformed, or wrong-subject source must not
 resolve toward the cleaner-looking zero state.
 
@@ -422,6 +429,12 @@ otherwise be zero, the badge is downgraded to a warning state such as:
 ```text
 preview-skipped: typescript
 ```
+
+The diff badge keeps that message only when the skipped adapter is the sole
+reason the analysis is incomplete. With any other gap, including a changed
+file in a language this binary was built without, it reads
+`analysis-incomplete: <kind>`. Perl is the exception: a binary built without
+it still reads `preview-skipped: perl` when that skip is the only gap.
 
 A missing preview adapter, absent packet, or limited downstream route must not
 be interpreted as evidence that the change is safe.

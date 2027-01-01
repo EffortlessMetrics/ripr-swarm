@@ -4050,7 +4050,7 @@ fn pilot_packets_withhold_repairs_beside_an_unreadable_skipped_path() -> Result<
         &[],
         None,
         &[limitation],
-        None,
+        None.into(),
     );
     let doc: serde_json::Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
     assert_eq!(doc["run_status"], "limited_seam_evidence", "{text}");
@@ -5754,6 +5754,39 @@ fn rust_insertion_focus_and_discriminator_lines_fence_backtick_text() -> Result<
     Ok(())
 }
 
+/// #21103: a test matched only by a shared assertion word is a form to copy,
+/// not a test of the changed function, and the packet says so.
+#[test]
+fn packet_says_when_the_test_to_imitate_does_not_call_the_changed_function() -> Result<(), String> {
+    use crate::analysis::test_grip_evidence::RelationReason;
+    let warning = super::IMITATE_FORM_ONLY_NOTE;
+    let mut entry = weakly_gripped_classified();
+    let called = render_agent_seam_packets_json(&[entry.clone()], None);
+    if called.contains(warning) {
+        return Err(format!("a direct caller was called unrelated: {called}"));
+    }
+    for test in &mut entry.evidence.related_tests {
+        std::sync::Arc::make_mut(test).relation_reason = RelationReason::AssertionTargetAffinity;
+    }
+    let unrelated = render_agent_seam_packets_json(&[entry], None);
+    let packets: serde_json::Value =
+        serde_json::from_str(&unrelated).map_err(|error| error.to_string())?;
+    let packet = &packets["packets"][0];
+    // Both places that name the test carry it: the nearest strong test, and
+    // the pattern list `ripr pilot` prints under "Imitate:".
+    for reason in [
+        &packet["nearest_strong_test_to_imitate"]["reason"],
+        &packet["patterns_to_imitate"][0]["reason"],
+    ] {
+        if !reason.as_str().is_some_and(|text| text.contains(warning)) {
+            return Err(format!(
+                "the unrelated test carries no warning: {reason} in {unrelated}"
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn first_packet(rendered: &str) -> Result<serde_json::Value, String> {
     let value = serde_json::from_str::<serde_json::Value>(rendered)
         .map_err(|error| format!("packets should parse: {error}"))?;
@@ -5914,5 +5947,37 @@ fn the_owner_file_is_forbidden_unless_it_is_the_edit_surface() -> Result<(), Str
         assert_eq!(queued["allowed_edit_surface"], serde_json::json!([target]));
         assert_eq!(queued["forbidden_files"], forbidden, "{target}");
     }
+    Ok(())
+}
+
+/// #22077: a root package whose workspace `default-members` omits it must still
+/// get a suggested command Cargo runs for that package, not the defaults.
+#[test]
+fn suggested_test_command_targets_the_owning_package_manifest() -> Result<(), String> {
+    let root = tempfile::tempdir().map_err(|err| format!("tempdir: {err}"))?;
+    std::fs::write(
+        root.path().join("Cargo.toml"),
+        "[package]\nname = \"rootpkg\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\
+         [workspace]\nmembers = [\"crates/b\"]\ndefault-members = [\"crates/b\"]\n",
+    )
+    .map_err(|err| format!("write root Cargo.toml: {err}"))?;
+    let entry = weakly_gripped_classified();
+    let root_text = root.path().to_string_lossy().into_owned();
+    let json = render_agent_seam_packet_json_with_context(
+        &entry,
+        PacketCommandContext::Standalone { root: &root_text },
+    );
+    let value = parsed_envelope(&json)?;
+    let packet = &value["packets"][0];
+    let recommended_name = packet["recommended_test"]["name"]
+        .as_str()
+        .ok_or_else(|| format!("packet has no recommended test name: {json}"))?;
+    assert_eq!(
+        packet["suggested_test_command"],
+        serde_json::json!(format!(
+            "cargo test --manifest-path Cargo.toml -p rootpkg {}",
+            crate::agent::loop_commands::shell_arg(recommended_name)
+        ))
+    );
     Ok(())
 }

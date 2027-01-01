@@ -14,8 +14,8 @@ fn canonical_identity_divergence_matrix_is_pinned_for_gate_and_delta() {
 
 use super::{
     BaselineDeltaInput, PreparedAnalysisScope, absence_not_evaluated_reason,
-    build_baseline_delta_report, render_baseline_delta_json, render_baseline_delta_markdown,
-    reported_gap_absence_not_evaluated_reason,
+    build_baseline_delta_report, is_open_ledger_gap, render_baseline_delta_json,
+    render_baseline_delta_markdown, reported_gap_absence_not_evaluated_reason,
 };
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -1336,6 +1336,39 @@ fn zero_status_withholds_achieved_over_self_produced_limited_delta() -> Result<(
     Ok(())
 }
 
+/// #21195: a failed gate run has no `analysis_scope`, and the entries said to
+/// regenerate it with a current build.
+#[test]
+fn a_failed_gate_run_is_the_reason_its_entries_were_not_judged() -> Result<(), String> {
+    let baseline = r#"{"schema_version": "0.1", "subject": {"analyzer_version": "0.10.0"},
+        "entries": [{"identity": {"canonical_gap_id": "gap:a"}, "path": "src/lib.rs"},
+            {"identity": {"canonical_gap_id": "gap:b"}, "path": "src/lib.rs", "source": "whole_repo_check"}]}"#;
+    for (status, failed) in [("config_error", true), ("advisory", false)] {
+        let current = format!(
+            r#"{{"schema_version": "0.1", "tool": "ripr", "status": "{status}", "decisions": [],
+                "subject": {{"analyzer_version": "0.11.0"}}}}"#
+        );
+        let report = build_baseline_delta_report(BaselineDeltaInput {
+            root: ".".to_string(),
+            baseline_path: "baseline.json".to_string(),
+            current_gate_decision_path: "current.json".to_string(),
+            baseline_json: Ok(baseline.to_string()),
+            current_gate_decision_json: Ok(current),
+        });
+        let markdown = render_baseline_delta_markdown(&report);
+        assert_eq!(
+            markdown
+                .matches("Reason: the current gate run did not complete")
+                .count(),
+            if failed { 2 } else { 0 },
+            "{markdown}"
+        );
+        assert!(!failed || !markdown.contains("current build"), "{markdown}");
+        assert!(!render_baseline_delta_json(&report)?.contains("\"resolved\": 1"));
+    }
+    Ok(())
+}
+
 #[test]
 fn baseline_delta_propagates_config_error_gate_status() -> Result<(), String> {
     // Issue #6257 review: the current side is gate-decision shaped, and
@@ -2186,6 +2219,83 @@ fn baseline_delta_unrelated_diff_resolves_nothing_and_missing_scope_fails_closed
     Ok(())
 }
 
+/// #21190: policy omissions block an absent entry only in the functions the
+/// scope says they are in, and a disclosure that does not add up blocks all.
+#[test]
+fn policy_omissions_block_only_their_own_functions() {
+    let with_new = |owners: Value, new: Value, path: &str, owner: Option<&str>| {
+        let mut scope = json!({
+            "scope": "diff_scoped_changed_files",
+            "changed_production_files": ["src/a.rs", "src/b.rs"],
+            "cap_omitted_seams": 0,
+            "omitted_by_policy": 5,
+            "strongly_gripped_omitted_seams": 2,
+        });
+        if !owners.is_null() {
+            scope["unresolved_omitted_seams_by_owner"] = owners;
+        }
+        if !new.is_null() {
+            scope["unresolved_omitted_new_owners"] = new;
+        }
+        absence_not_evaluated_reason(&PreparedAnalysisScope::new(Some(&scope)), Some(path), owner)
+    };
+    let reason =
+        |owners: Value, path: &str, owner: Option<&str>| with_new(owners, json!([]), path, owner);
+    let owners = json!({"src/a.rs::opaque": 2, "src/a.rs::twin#2": 1});
+    let blocked = |path: &str, owner: Option<&str>| reason(owners.clone(), path, owner).is_some();
+    assert!(!blocked("src/a.rs", Some("src/a.rs::fixed")));
+    // The function may have moved to the other file or to another type.
+    assert!(blocked("src/b.rs", Some("src/b.rs::opaque")));
+    assert!(blocked("src/b.rs", Some("src/b.rs::Old::opaque")));
+    assert!(!blocked("src/b.rs", Some("src/b.rs::fixed")));
+    // The base may not have `opaque`, so any entry's code may be in it now.
+    // Without a sound list that is not known.
+    for new in [
+        json!(["src/a.rs::opaque"]),
+        json!(["src/a.rs::unknown"]),
+        json!([1]),
+        json!({}),
+        Value::Null,
+    ] {
+        assert!(
+            with_new(
+                owners.clone(),
+                new.clone(),
+                "src/b.rs",
+                Some("src/b.rs::fixed")
+            )
+            .is_some(),
+            "{new}"
+        );
+    }
+    assert!(blocked("src/a.rs", Some("src/a.rs::opaque")));
+    assert!(blocked("src/a.rs", Some(".\\src\\a.rs::opaque")));
+    // Same-named functions are renumbered when one is added.
+    assert!(blocked("src/a.rs", Some("src/a.rs::twin")));
+    assert!(blocked("src/a.rs", Some("src/a.rs::twin#3")));
+    // An entry that names no function is compared by file.
+    assert!(blocked("./src/a.rs", None));
+    assert!(blocked("src/a.rs", Some("opaque")));
+    assert!(!blocked("src/b.rs", None));
+    // Coverage of the file is still required.
+    assert!(blocked("src/c.rs", Some("src/c.rs::fixed")));
+    for broken in [
+        Value::Null,
+        json!({}),
+        json!([]),
+        json!({"src/a.rs::opaque": 2}),
+        json!({"src/a.rs::opaque": 4}),
+        json!({"src/a.rs::opaque": "3"}),
+        json!({"src/a.rs::opaque": 3, "src/a.rs::none": 0}),
+        json!({"opaque": 3}),
+    ] {
+        assert!(
+            reason(broken.clone(), "src/a.rs", Some("src/a.rs::fixed")).is_some(),
+            "{broken}"
+        );
+    }
+}
+
 #[test]
 fn absence_predicate_covers_scope_edge_cases() {
     let scope = |extra: Value| {
@@ -2204,7 +2314,7 @@ fn absence_predicate_covers_scope_edge_cases() {
         base
     };
     let reason = |s: &Value, path: Option<&str>| {
-        absence_not_evaluated_reason(&PreparedAnalysisScope::new(Some(s)), path)
+        absence_not_evaluated_reason(&PreparedAnalysisScope::new(Some(s)), path, None)
     };
     // Covered: plain, `./`, and backslash spellings normalize.
     assert!(reason(&scope(json!({})), Some("src/a.rs")).is_none());
@@ -2493,7 +2603,8 @@ fn absence_predicate_covers_scope_edge_cases() {
     assert!(reason(&json!("scoped"), Some("src/a.rs")).is_some());
     assert!(reason(&json!([1]), Some("src/a.rs")).is_some());
     assert!(
-        absence_not_evaluated_reason(&PreparedAnalysisScope::new(None), Some("src/a.rs")).is_some()
+        absence_not_evaluated_reason(&PreparedAnalysisScope::new(None), Some("src/a.rs"), None)
+            .is_some()
     );
 }
 
@@ -2530,8 +2641,12 @@ fn an_unjudged_seam_elsewhere_releases_only_a_line_in_a_fully_judged_function() 
         assert!(reason(&listed, line).is_some(), "{line}");
     }
     assert!(
-        absence_not_evaluated_reason(&PreparedAnalysisScope::new(Some(&listed)), Some("src/a.rs"))
-            .is_some()
+        absence_not_evaluated_reason(
+            &PreparedAnalysisScope::new(Some(&listed)),
+            Some("src/a.rs"),
+            None
+        )
+        .is_some()
     );
     for functions in [
         json!([]),
@@ -2583,6 +2698,84 @@ fn baseline_update_reports_preserved_not_evaluated_entries() -> Result<(), Strin
     Ok(())
 }
 
+/// #21191: only an open gap of a ledger counts; every other `not_applicable`
+/// decision stays out of the baseline.
+#[test]
+fn only_an_open_ledger_gap_is_read_as_an_open_gap() {
+    let decision = |key: &str, value: Value| {
+        let mut decision = json!({
+            "decision": "not_applicable",
+            "source": "gap_decision_ledger",
+            "gap_state": "actionable",
+            "severity": "warning",
+        });
+        decision[key] = value;
+        decision
+    };
+    for state in ["actionable", "static_limitation", "unknown"] {
+        assert!(
+            is_open_ledger_gap(&decision("gap_state", json!(state))),
+            "{state}"
+        );
+    }
+    for (key, value) in [
+        ("gap_state", json!("already_observed")),
+        ("gap_state", json!("internal_only")),
+        ("gap_state", Value::Null),
+        ("source", json!("pr_guidance")),
+        ("severity", json!("off")),
+        ("decision", json!("suppressed")),
+        ("evidence", json!({"suppressed": true})),
+        ("evidence", json!({"configured_off": true})),
+    ] {
+        assert!(
+            !is_open_ledger_gap(&decision(key, value.clone())),
+            "{key} {value}"
+        );
+    }
+}
+
+/// #21191: a reviewed gap the ledger still lists as open is present, not
+/// suppressed. One that is switched off stays suppressed.
+#[test]
+fn a_reviewed_gap_a_ledger_lists_as_open_is_still_present() -> Result<(), String> {
+    for (gap_state, severity, bucket) in [
+        ("actionable", "warning", "still_present"),
+        ("static_limitation", "warning", "still_present"),
+        ("actionable", "off", "suppressed"),
+    ] {
+        let mut current: Value = serde_json::from_str(&scoped_gate_decision(&["src/fixed.rs"]))
+            .map_err(|err| err.to_string())?;
+        current["decisions"] = serde_json::json!([{
+            "decision": "not_applicable",
+            "canonical_gap_id": "gap:debt",
+            "gap_state": gap_state,
+            "severity": severity,
+            "source": "gap_decision_ledger",
+            "placement": {"path": "src/fixed.rs", "line": 3},
+        }]);
+        let report = build_baseline_delta_report(BaselineDeltaInput {
+            root: ".".to_string(),
+            baseline_path: "baseline.json".to_string(),
+            current_gate_decision_path: "current.json".to_string(),
+            baseline_json: Ok(r#"{
+                "schema_version": "0.1",
+                "kind": "gate_baseline",
+                "entries": [
+                  {"identity": {"canonical_gap_id": "gap:debt"}, "path": "src/fixed.rs", "line": 3, "static_class": "weakly_gripped", "decision": "advisory"}
+                ]
+            }"#
+            .to_string()),
+            current_gate_decision_json: Ok(current.to_string()),
+        });
+        let delta: Value = serde_json::from_str(&render_baseline_delta_json(&report)?)
+            .map_err(|err| err.to_string())?;
+        assert_eq!(delta["delta"][bucket], 1, "{gap_state} {severity}: {delta}");
+        assert_eq!(delta["items"].as_array().map(Vec::len), Some(1), "{delta}");
+    }
+    Ok(())
+}
+
 /// #20367: the whole-workspace ledger lists every seam, so a closed gap leaves
 /// an `already_observed` row on the same seam. That row must not keep the entry
 /// alive; any other state on the seam must.
@@ -2608,6 +2801,7 @@ fn an_already_observed_row_resolves_its_entry_only_inside_the_scope() -> Result<
             "canonical_gap_id": "gap:rust:seam-1",
             "seam_id": "seam-1",
             "gap_state": gap_state,
+            "source": "gap_decision_ledger",
             "placement": {"path": "src/fixed.rs", "line": 3},
         }]);
         let current = current.to_string();
@@ -2682,7 +2876,11 @@ fn a_reported_gap_reads_judged_policy_omissions_as_evaluated_and_nothing_else() 
         scope
     };
     let baseline = |scope: &Value| {
-        absence_not_evaluated_reason(&PreparedAnalysisScope::new(Some(scope)), Some("src/a.rs"))
+        absence_not_evaluated_reason(
+            &PreparedAnalysisScope::new(Some(scope)),
+            Some("src/a.rs"),
+            None,
+        )
     };
     let reported = |scope: &Value| {
         reported_gap_absence_not_evaluated_reason(
@@ -2863,5 +3061,133 @@ fn a_whole_repository_baseline_joins_by_the_check_gap_id() -> Result<(), String>
     // Outside it the entry was not evaluated.
     let (_, reason) = bucket_of("gap:rust:src/other.rs:h:z")?;
     assert!(!reason.contains("analyzer build"), "{reason}");
+    Ok(())
+}
+
+#[test]
+fn baseline_delta_human_bucket_label_does_not_reuse_review_staleness_wording() -> Result<(), String>
+{
+    use crate::output::baseline_delta::stale_baseline_entry_bucket_title;
+    assert_eq!(
+        stale_baseline_entry_bucket_title(),
+        "Baseline entries not confirmed"
+    );
+    let baseline = r#"{"schema_version":"0.1","kind":"gate_baseline","entries":[]}"#;
+    let current = r#"{"schema_version":"0.1","decisions":[]}"#;
+    let report = build_baseline_delta_report(BaselineDeltaInput {
+        root: ".".to_string(),
+        baseline_path: "baseline.json".to_string(),
+        current_gate_decision_path: "current.json".to_string(),
+        baseline_json: Ok(baseline.to_string()),
+        current_gate_decision_json: Ok(current.to_string()),
+    });
+    let markdown = render_baseline_delta_markdown(&report);
+    assert!(
+        markdown.contains("| Baseline entries not confirmed |"),
+        "{markdown}"
+    );
+    assert!(!markdown.contains("| Stale baseline entry |"), "{markdown}");
+    Ok(())
+}
+
+#[test]
+fn baseline_diff_refuses_numeric_kind_like_gate_check() -> Result<(), String> {
+    let baseline = r#"{"schema_version":"0.1","kind":5,"entries":[]}"#;
+    let current = r#"{"schema_version":"0.1","decisions":[]}"#;
+    let report = build_baseline_delta_report(BaselineDeltaInput {
+        root: ".".to_string(),
+        baseline_path: "baseline.json".to_string(),
+        current_gate_decision_path: "current.json".to_string(),
+        baseline_json: Ok(baseline.to_string()),
+        current_gate_decision_json: Ok(current.to_string()),
+    });
+    let rendered = render_baseline_delta_json(&report)?;
+    assert!(rendered.contains("unsupported kind"), "{rendered}");
+    assert!(rendered.contains("ripr baseline create"), "{rendered}");
+    Ok(())
+}
+
+#[test]
+fn baseline_diff_refuses_unsupported_kind_like_gate_check() -> Result<(), String> {
+    let baseline = r#"{"schema_version":"0.1","kind":"gate_baselin","entries":[]}"#;
+    let current = r#"{"schema_version":"0.1","decisions":[]}"#;
+    let report = build_baseline_delta_report(BaselineDeltaInput {
+        root: ".".to_string(),
+        baseline_path: "baseline.json".to_string(),
+        current_gate_decision_path: "current.json".to_string(),
+        baseline_json: Ok(baseline.to_string()),
+        current_gate_decision_json: Ok(current.to_string()),
+    });
+    let rendered = render_baseline_delta_json(&report)?;
+    assert!(
+        rendered.contains("unsupported kind `gate_baselin`"),
+        "{rendered}"
+    );
+    assert!(rendered.contains("ripr baseline create"), "{rendered}");
+    Ok(())
+}
+
+#[test]
+fn baseline_diff_warns_on_duplicate_entry_identities() -> Result<(), String> {
+    let baseline = r#"{
+      "schema_version":"0.1",
+      "kind":"gate_baseline",
+      "entries":[
+        {"identity":{"canonical_gap_id":"gap:same"},"path":"src/a.rs","line":1,"static_class":"weakly_gripped"},
+        {"identity":{"canonical_gap_id":"gap:same"},"path":"src/a.rs","line":1,"static_class":"weakly_gripped"}
+      ]
+    }"#;
+    let current = r#"{
+      "schema_version":"0.1",
+      "decisions":[
+        {"decision":"advisory","canonical_gap_id":"gap:same","placement":{"path":"src/a.rs","line":1},"static_class":"weakly_gripped","evidence":{}}
+      ]
+    }"#;
+    let report = build_baseline_delta_report(BaselineDeltaInput {
+        root: ".".to_string(),
+        baseline_path: "baseline.json".to_string(),
+        current_gate_decision_path: "current.json".to_string(),
+        baseline_json: Ok(baseline.to_string()),
+        current_gate_decision_json: Ok(current.to_string()),
+    });
+    let rendered = render_baseline_delta_json(&report)?;
+    let value: Value = serde_json::from_str(&rendered).map_err(|error| error.to_string())?;
+    assert!(rendered.contains("duplicate"), "{rendered}");
+    assert_eq!(value["baseline"]["entries"], 2, "{rendered}");
+    assert_eq!(value["baseline"]["valid"], 1, "{rendered}");
+
+    // Another place under the same id is an entry of its own.
+    let two_places = baseline.replacen("\"line\":1", "\"line\":9", 1);
+    let report = build_baseline_delta_report(BaselineDeltaInput {
+        root: ".".to_string(),
+        baseline_path: "baseline.json".to_string(),
+        current_gate_decision_path: "current.json".to_string(),
+        baseline_json: Ok(two_places),
+        current_gate_decision_json: Ok(current.to_string()),
+    });
+    let rendered = render_baseline_delta_json(&report)?;
+    let value: Value = serde_json::from_str(&rendered).map_err(|error| error.to_string())?;
+    assert!(!rendered.contains("duplicate"), "{rendered}");
+    assert_eq!(value["baseline"]["valid"], 2, "{rendered}");
+    Ok(())
+}
+
+#[test]
+fn unsupported_schema_version_warning_names_recovery_steps() -> Result<(), String> {
+    let baseline = r#"{"schema_version":"9.9","kind":"gate_baseline","entries":[]}"#;
+    let current = r#"{"schema_version":"0.1","decisions":[]}"#;
+    let report = build_baseline_delta_report(BaselineDeltaInput {
+        root: ".".to_string(),
+        baseline_path: "baseline.json".to_string(),
+        current_gate_decision_path: "current.json".to_string(),
+        baseline_json: Ok(baseline.to_string()),
+        current_gate_decision_json: Ok(current.to_string()),
+    });
+    let rendered = render_baseline_delta_json(&report)?;
+    assert!(rendered.contains("upgrade ripr"), "{rendered}");
+    assert!(
+        rendered.contains("ripr baseline create --from"),
+        "{rendered}"
+    );
     Ok(())
 }

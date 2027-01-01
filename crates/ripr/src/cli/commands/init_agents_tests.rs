@@ -34,32 +34,54 @@ fn read(path: &Path) -> Result<String, String> {
     std::fs::read_to_string(path).map_err(|err| err.to_string())
 }
 
+/// Every language set the block can be written for.
+fn every_language_set() -> Vec<AgentLanguages> {
+    let mut sets = Vec::new();
+    for (rust, python, typescript) in [
+        (true, false, false),
+        (false, true, false),
+        (false, false, true),
+        (false, true, true),
+        (true, true, false),
+        (true, false, true),
+        (true, true, true),
+    ] {
+        sets.push(AgentLanguages {
+            rust,
+            python,
+            typescript,
+            ..AgentLanguages::RUST
+        });
+    }
+    sets
+}
+
+/// #21275: the block costs tokens in every session, so it stays short, and
+/// each step an agent needs is in every language variant.
 #[test]
 fn block_fits_the_budget_and_names_the_stop_rules() {
-    assert!(
-        AGENT_BLOCK.lines().count() <= 40,
-        "block grew past 40 lines"
-    );
-    for needle in [
-        "DONE",
-        "STOP and report",
-        "verify is refused with no gap row: only `limits=` remain",
-        "`verify=refused` with gap rows (`gaps=` or `unconfirmed_gaps=` above 0): return to FIND",
-        // #17745: listed unconfirmed rows are gaps, the existing suite runs
-        // once, and `unanalyzed=` never means force-adding ignored files.
-        "`unconfirmed_gaps=` rows are gaps too (advisory)",
-        "`unanalyzed=`: `git add -N` a file only if your change needs it",
-        "Never force-add ignored generated files.",
-        "the change may be unintended",
-        "exits 2 or 3",
-        "ripr repair",
-    ] {
-        assert!(AGENT_BLOCK.contains(needle), "block lost {needle:?}");
+    for languages in every_language_set() {
+        let block = languages.block();
+        assert!(block.lines().count() <= 32, "{block}");
+        assert!(block.len() <= 3600, "{} bytes:\n{block}", block.len());
+        for needle in [
+            "1. LOOK",
+            "2. LIST",
+            "3. BREAK  In a throwaway copy",
+            "4. WRITE",
+            "5. DONE",
+            "never change production code",
+            "exit 2 or 3 (read stderr): go on without it and say so",
+            "never for ignored generated files",
+            "It must fail on the break and pass on the real code.",
+            "Write nothing for a break that a test already notices.",
+            "does not establish runtime bug detection",
+            "ripr repair",
+        ] {
+            assert!(block.contains(needle), "block lost {needle:?}:\n{block}");
+        }
+        assert!(!block.contains('{'), "unfilled placeholder:\n{block}");
     }
-    assert!(
-        !AGENT_BLOCK.contains("with `gaps=0`") && !AGENT_BLOCK.contains("Analyzer limit"),
-        "a STOP rule keyed on gaps=0 or human-only wording came back (#17745)"
-    );
 }
 
 /// #20247: the block asks for the value the change is meant to produce and
@@ -69,76 +91,48 @@ fn block_fits_the_budget_and_names_the_stop_rules() {
 /// reports: no test appears to check them.
 #[test]
 fn block_asks_for_the_intended_value_and_stops_on_a_mismatch() {
-    for needle in [
-        "pinning what the change is meant to do",
-        "not copied from a run",
-        "does not intend, or another test fails, STOP and report it",
-        "STOP and report it",
-        "do not pin it",
-    ] {
-        assert!(AGENT_BLOCK.contains(needle), "block lost {needle:?}");
-    }
-    assert!(
-        !AGENT_BLOCK.contains("does now"),
-        "the block asks for whatever the changed code returns again"
-    );
-    for languages in [
-        AgentLanguages {
-            rust: false,
-            python: true,
-            ..AgentLanguages::RUST
-        },
-        AgentLanguages {
-            rust: false,
-            typescript: true,
-            ..AgentLanguages::RUST
-        },
-    ] {
+    for languages in every_language_set() {
         let block = languages.block();
         for needle in [
-            "Pin what the change is meant to do",
+            "exact expected values worked out from what the change is meant to do",
             "not copied from a run",
-            "returns a value the change does not intend",
-            "STOP and report it, do not pin it",
+            "returns a value the change does not intend, or another test fails, STOP and report it",
+            "do not pin it",
         ] {
-            assert!(block.contains(needle), "preview block lost {needle:?}");
+            assert!(block.contains(needle), "block lost {needle:?}:\n{block}");
         }
         assert!(!block.contains("does now"), "{block}");
     }
 }
 
+/// #21275: 60 of 60 agent runs that re-checked until `verify=complete` ended
+/// `verify=refused`, so no variant may ask for a second check or make that
+/// record the finish line, and none may read it as proof.
 #[test]
-fn block_uses_one_complete_post_edit_report() {
-    let find = AGENT_BLOCK.split("1. FIND").nth(1).unwrap_or("");
-    let verify = AGENT_BLOCK.split("4. VERIFY").nth(1).unwrap_or("");
-    let done = verify.split("5. DONE").nth(1).unwrap_or("");
-    let done = done.split("STOP and report").next().unwrap_or("");
-    assert!(find.contains("ripr check --quiet --format agent"));
-    assert!(find.contains("Add `--format agent`"));
-    assert!(
-        find.contains("only if no `--format` is present; for `--from` plus `--suppression-policy`")
-    );
-    assert!(find.contains("keep it as printed"));
-    assert_eq!(
-        verify.matches("ripr check --quiet --format agent").count(),
-        1
-    );
-    assert!(
-        !AGENT_BLOCK.contains("json-compact"),
-        "ordinary verification must not require the full JSON document"
-    );
-    assert!(!done.contains("ripr check"));
-    for condition in [
-        "same report",
-        "last line `verify=complete|...`",
-        "`verify=complete_with_limits|...` (only analyzer limits remain; report its `limits=`)",
-        "`verify=refused`",
-        "a missing `verify=` line",
-        "cut-off report",
-        "`done=` or an empty gap list alone is never enough",
-        "if inputs change, repeat VERIFY",
-    ] {
-        assert!(done.contains(condition), "block lost {condition:?}");
+fn every_block_looks_once_and_never_loops_on_the_report() {
+    for languages in every_language_set() {
+        let block = languages.block();
+        assert_eq!(block.matches("`ripr check").count(), 1, "{block}");
+        for needle in [
+            "`ripr check --quiet --format agent --worktree --base <sha>` once",
+            "a list of places to look, not a result",
+            "`verify=refused` is normal here, and `verify=complete` does not mean the tests are enough",
+            "Do not run it again to clear its lines",
+        ] {
+            assert!(block.contains(needle), "block lost {needle:?}:\n{block}");
+        }
+        for obsolete in [
+            "VERIFY",
+            "rounds",
+            "return to",
+            "--format json",
+            "ripr explain",
+        ] {
+            assert!(
+                !block.contains(obsolete),
+                "{obsolete:?} came back:\n{block}"
+            );
+        }
     }
 }
 
@@ -147,7 +141,7 @@ fn quickstart_page_carries_the_identical_block() -> Result<(), String> {
     let page = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/AGENT_QUICKSTART.md");
     let text = read(&page)?;
     assert!(
-        text.contains(AGENT_BLOCK),
+        text.contains(&AgentLanguages::RUST.block()),
         "docs/AGENT_QUICKSTART.md must contain the exact block `ripr init --agents` writes"
     );
     Ok(())
@@ -248,105 +242,53 @@ const TYPESCRIPT: AgentLanguages = AgentLanguages {
     typescript_not_enabled: false,
 };
 const ALL_ENABLED: [LanguageId; 3] = [LanguageId::Rust, LanguageId::Python, LanguageId::TypeScript];
+const RUST_AND_PYTHON: [LanguageId; 2] = [LanguageId::Rust, LanguageId::Python];
 
-fn assert_compact_verification(block: &str) {
-    let (before_verify, verify) = block.split_once("4. VERIFY").unwrap_or(("", ""));
-    let (verify, done) = verify.split_once("5. DONE").unwrap_or(("", ""));
-    let done = done.split("STOP and report").next().unwrap_or("");
-    assert!(before_verify.contains("ripr check --quiet --format agent"));
-    assert_eq!(
-        verify.matches("ripr check --quiet --format agent").count(),
-        1,
-        "VERIFY must request one compact post-edit check:\n{block}"
-    );
+fn write_nested_mixed_repo(root: &Path) -> Result<(), String> {
+    std::fs::create_dir_all(root.join("crates/core/src")).map_err(|err| err.to_string())?;
+    std::fs::create_dir_all(root.join("python")).map_err(|err| err.to_string())?;
+    std::fs::write(
+        root.join("crates/core/Cargo.toml"),
+        "[package]\nname = \"core\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    )
+    .map_err(|err| err.to_string())?;
+    std::fs::write(
+        root.join("crates/core/src/lib.rs"),
+        "pub fn answer() -> i32 { 42 }\n",
+    )
+    .map_err(|err| err.to_string())?;
+    std::fs::write(
+        root.join("python/pyproject.toml"),
+        "[project]\nname = \"py\"\n",
+    )
+    .map_err(|err| err.to_string())?;
+    Ok(())
+}
+
+fn assert_mixed_rust_and_python(languages: AgentLanguages) {
     assert!(
-        !done.contains("ripr check"),
-        "DONE must reuse VERIFY:\n{block}"
+        languages.rust && languages.python,
+        "expected mixed: {languages:?}"
     );
-    for condition in [
-        "same report",
-        "require exit 0",
-        "last line `verify=complete|...`",
-        "`verify=complete_with_limits|...` (only analyzer limits remain; report its `limits=`)",
-        "`verify=refused`",
-        "a missing `verify=` line",
-        "cut-off report",
-        "`done=` or an empty gap list alone is never enough",
-        "if inputs change, repeat VERIFY",
-        "does not establish runtime bug detection",
-    ] {
-        assert!(
-            done.contains(condition),
-            "block lost {condition:?}:\n{block}"
-        );
-    }
-    for obsolete in ["--format json", "summary.findings", "summary.exposed"] {
-        assert!(
-            !block.contains(obsolete),
-            "ordinary completion must not require JSON drilldown ({obsolete}):\n{block}"
-        );
-    }
-}
-
-#[test]
-fn preview_blocks_verify_from_the_same_compact_report() {
-    for languages in [
-        PYTHON,
-        TYPESCRIPT,
-        AgentLanguages {
-            python: true,
-            ..TYPESCRIPT
-        },
-    ] {
-        let block = languages.block();
-        assert_compact_verification(&block);
-        assert!(block.contains(languages.verify_command()), "{block}");
-        assert!(
-            block.contains("preview, so results are advisory"),
-            "{block}"
-        );
-        assert!(
-            block.contains("same root, `--base` and `--worktree` on the saved source"),
-            "{block}"
-        );
-        assert!(
-            block.contains("new files need `git add -N PATH`"),
-            "{block}"
-        );
-    }
-}
-
-#[test]
-fn mixed_language_blocks_do_not_reintroduce_json_completion_fields() {
-    for languages in [
-        AgentLanguages::RUST,
-        AgentLanguages {
-            python: true,
-            ..AgentLanguages::RUST
-        },
-        AgentLanguages {
-            typescript: true,
-            ..AgentLanguages::RUST
-        },
-        AgentLanguages {
-            python: true,
-            typescript: true,
-            ..AgentLanguages::RUST
-        },
-    ] {
-        let block = languages.block();
-        assert!(block.starts_with(AGENT_BLOCK), "{block}");
-        assert_compact_verification(&block);
-        if languages.python || languages.typescript {
-            assert!(block.contains(languages.verify_command()), "{block}");
-            assert!(block.contains("results are advisory"), "{block}");
-        }
-    }
+    let block = languages.block();
+    assert!(block.contains("(Rust; Python preview)"), "{block}");
+    assert!(block.contains("cargo test"), "{block}");
+    assert!(block.contains("pytest -k"), "{block}");
+    let front = languages.cursor_frontmatter();
+    assert!(front.contains("Rust/Python behavior"), "{front}");
+    assert!(front.contains("\"**/*.rs\", \"**/*.py\""), "{front}");
 }
 
 #[test]
 fn rust_root_keeps_the_rust_text_and_globs() {
-    assert_eq!(AgentLanguages::RUST.block(), AGENT_BLOCK);
+    let block = AgentLanguages::RUST.block();
+    assert!(
+        block.starts_with("## ripr: static test-gap finder (Rust). Run it once"),
+        "{block}"
+    );
+    assert!(block.contains("`cargo test <name>`"), "{block}");
+    assert!(block.contains("`assert_eq!`"), "{block}");
+    assert!(!block.contains("preview"), "{block}");
     let front = AgentLanguages::RUST.cursor_frontmatter();
     assert!(front.contains("changing Rust behavior"), "{front}");
     assert!(front.contains("globs: [\"**/*.rs\"]"), "{front}");
@@ -372,40 +314,9 @@ fn python_block_names_pytest_and_does_not_promise_guided_repair() {
     ] {
         assert!(!block.contains(banned), "python block mentions {banned:?}");
     }
-    assert!(block.contains("`ripr repair` and `--seam-id` are Rust only"));
-    assert!(block.contains("run that exact command"));
-    assert!(
-        !block.contains("gaps=0` with no"),
-        "weak DONE rule came back"
-    );
-    assert!(
-        !block.contains("with `gaps=0`") && !block.contains("Analyzer limit"),
-        "a STOP rule keyed on gaps=0 or human-only wording came back (#17745)"
-    );
-    for needle in [
-        "last line `verify=complete|...`",
-        "`verify=complete_with_limits|...` (only analyzer limits remain; report its `limits=`)",
-        "`verify=refused`",
-        "a missing `verify=` line",
-        "empty scope, no changed behavior, partial analysis",
-        "verify is refused with no gap row: only `limits=` remain",
-        "`verify=refused` with gap rows (`gaps=` or `unconfirmed_gaps=` above 0): return to FIND",
-        // #17745: listed unconfirmed rows are gaps, the existing suite runs
-        // once, and `unanalyzed=` never means force-adding ignored files.
-        "`unconfirmed_gaps=` rows are gaps too (advisory)",
-        "`unanalyzed=`: `git add -N` a file only if your change needs it",
-        "Never force-add ignored generated files.",
-        "the change may be unintended",
-        "after 3 exact-assert tests",
-        "exits 2 or 3",
-        "same root, `--base` and `--worktree` on the saved source",
-    ] {
-        assert!(block.contains(needle), "python block lost {needle:?}");
-        assert!(
-            TYPESCRIPT.block().contains(needle),
-            "typescript block lost {needle:?}"
-        );
-    }
+    assert!(block.contains("`ripr repair` is Rust only"), "{block}");
+    assert!(block.contains("you may run that exact command"), "{block}");
+    assert!(block.contains("results are advisory"), "{block}");
     let front = PYTHON.cursor_frontmatter();
     assert!(front.contains("changing Python behavior"), "{front}");
     assert!(front.contains("globs: [\"**/*.py\"]"), "{front}");
@@ -442,17 +353,19 @@ fn typescript_block_names_jest_and_vitest_and_globs_cover_ts_and_js() {
 }
 
 #[test]
-fn mixed_rust_and_python_keeps_the_rust_block_and_adds_the_preview_note() {
+fn mixed_rust_and_python_names_both_runners_and_the_preview() {
     let mixed = AgentLanguages {
         python: true,
         ..AgentLanguages::RUST
     };
     let block = mixed.block();
-    assert!(block.starts_with(AGENT_BLOCK));
-    assert!(block.contains("`ripr repair` and `ripr agent stub` are Rust only"));
-    assert!(block.contains("pytest -k"));
-    assert!(block.contains("advisory"));
-    assert_compact_verification(&block);
+    assert!(block.contains("(Rust; Python preview)"), "{block}");
+    assert!(
+        block.contains("Python support is a preview, so its results are advisory"),
+        "{block}"
+    );
+    assert!(block.contains("`cargo test <name>` or `pytest -k <name>`"));
+    assert!(block.contains("guided repair of one Rust gap"), "{block}");
     let front = mixed.cursor_frontmatter();
     assert!(front.contains("Rust/Python behavior"), "{front}");
     assert!(front.contains("\"**/*.rs\", \"**/*.py\""), "{front}");
@@ -489,6 +402,71 @@ fn detect_reads_the_root_markers() -> Result<(), String> {
     Ok(())
 }
 
+/// #21849: nested `crates/*/Cargo.toml` plus a Python package must keep the Rust
+/// agent loop when `ripr check` analyzes both, without a root manifest or `ripr.toml`.
+#[test]
+fn detect_keeps_rust_for_nested_crate_with_python() -> Result<(), String> {
+    let root = temp_root("nested-mixed")?;
+    write_nested_mixed_repo(&root)?;
+    assert_mixed_rust_and_python(AgentLanguages::detect(&root, &RUST_AND_PYTHON));
+    Ok(())
+}
+
+/// #21849: an explicit `ripr.toml` that enables Rust and Python must not fall
+/// back to Python-only notes when shallow markers miss the nested crate.
+#[test]
+fn detect_keeps_rust_for_configured_mixed_nested_repo() -> Result<(), String> {
+    let root = temp_root("configured-mixed")?;
+    write_nested_mixed_repo(&root)?;
+    std::fs::write(
+        root.join("ripr.toml"),
+        "[languages]\nenabled = [\"rust\", \"python\"]\n",
+    )
+    .map_err(|err| err.to_string())?;
+    assert_mixed_rust_and_python(AgentLanguages::detect(&root, &RUST_AND_PYTHON));
+    Ok(())
+}
+
+#[test]
+fn detect_python_only_repo_stays_python_only() -> Result<(), String> {
+    let root = temp_root("python-only")?;
+    std::fs::write(root.join("pyproject.toml"), "[project]\nname = \"solo\"\n")
+        .map_err(|err| err.to_string())?;
+    let languages = AgentLanguages::detect(&root, &RUST_AND_PYTHON);
+    assert_eq!(languages, PYTHON);
+    assert!(languages.block().contains("(Python, preview)"));
+    assert!(!languages.block().contains("cargo test"));
+    Ok(())
+}
+
+#[test]
+fn detect_python_only_ignores_generated_rust_under_build() -> Result<(), String> {
+    let root = temp_root("python-build-rs")?;
+    std::fs::create_dir_all(root.join("build")).map_err(|err| err.to_string())?;
+    std::fs::write(root.join("pyproject.toml"), "[project]\nname = \"solo\"\n")
+        .map_err(|err| err.to_string())?;
+    std::fs::write(root.join("build/bindings.rs"), "fn main() {}\n")
+        .map_err(|err| err.to_string())?;
+    let languages = AgentLanguages::detect(&root, &RUST_AND_PYTHON);
+    assert_eq!(languages, PYTHON, "build/*.rs must not restore Rust notes");
+    Ok(())
+}
+
+#[test]
+fn detect_rust_only_nested_crate_stays_rust() -> Result<(), String> {
+    let root = temp_root("rust-nested")?;
+    std::fs::create_dir_all(root.join("crates/core")).map_err(|err| err.to_string())?;
+    std::fs::write(
+        root.join("crates/core/Cargo.toml"),
+        "[package]\nname = \"core\"\n",
+    )
+    .map_err(|err| err.to_string())?;
+    let languages = AgentLanguages::detect(&root, &[LanguageId::Rust]);
+    assert_eq!(languages, AgentLanguages::RUST);
+    assert_eq!(languages.block(), AgentLanguages::RUST.block());
+    Ok(())
+}
+
 #[test]
 fn detected_but_not_enabled_languages_are_not_promised() {
     let found = [LanguageId::Python, LanguageId::JavaScript];
@@ -504,12 +482,12 @@ fn detected_but_not_enabled_languages_are_not_promised() {
         }
     );
     let block = rust_only.block();
-    assert!(block.starts_with(AGENT_BLOCK), "{block}");
+    assert!(block.starts_with(&AgentLanguages::RUST.block()), "{block}");
     for banned in [
         "pytest",
         "npx jest",
         "(Python, preview)",
-        "Python/TypeScript files here are a preview",
+        "support is a preview",
     ] {
         assert!(
             !block.contains(banned),
@@ -719,50 +697,15 @@ fn parse_accepts_each_target_all_and_dedups() -> Result<(), String> {
 
 /// #20570: on ten well-tested projects the existing tests already failed on
 /// every seeded edit, yet the block had the agent write a test before it ran
-/// them. Every variant runs the suite before the loop starts.
+/// them. Every variant runs them before ripr.
 #[test]
 fn every_block_runs_the_existing_tests_before_the_loop() {
-    for block in [
-        AGENT_BLOCK.to_string(),
-        AgentLanguages {
-            rust: false,
-            python: true,
-            ..AgentLanguages::RUST
-        }
-        .block(),
-        AgentLanguages {
-            rust: false,
-            typescript: true,
-            ..AgentLanguages::RUST
-        }
-        .block(),
-    ] {
-        let before_loop = block.split("Loop (max").next().unwrap_or("");
+    for languages in every_language_set() {
+        let block = languages.block();
+        let before_check = block.split("`ripr check").next().unwrap_or("");
         assert!(
-            before_loop.contains("on the change first: a test that fails already notices it"),
-            "{block}"
-        );
-    }
-    // A mixed project keeps the Rust block, whose step runs only `cargo test`;
-    // the preview note names its own tests.
-    for mixed in [
-        AgentLanguages {
-            python: true,
-            ..AgentLanguages::RUST
-        },
-        AgentLanguages {
-            typescript: true,
-            ..AgentLanguages::RUST
-        },
-    ] {
-        let block = mixed.block();
-        let note = block
-            .split("Python/TypeScript files here are a preview")
-            .nth(1)
-            .unwrap_or("");
-        assert!(
-            note.contains(
-                "run the Python/TypeScript tests on the change too: a test that fails already"
+            before_check.contains(
+                "run the existing tests on it first: a test that fails already notices it, so STOP"
             ),
             "{block}"
         );

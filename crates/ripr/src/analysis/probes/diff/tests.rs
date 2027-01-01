@@ -4869,7 +4869,13 @@ fn reordered_replacement_does_not_repeat_the_removed_static_unknown() {
     let raw_swapped = swap(raw, raw_changed);
     assert!(
         raw_swapped.removed_lines.first().is_some_and(|line| {
-            !has_adjacent_reordered_added_line(line, &raw_swapped, &raw_swapped.added_run_starts())
+            !has_adjacent_reordered_added_line(
+                line,
+                &raw_swapped,
+                &std::collections::BTreeSet::new(),
+                &raw_swapped.added_run_starts(),
+                None,
+            )
         }),
         "a raw-string line is never read as a reorder"
     );
@@ -4908,7 +4914,9 @@ fn reordered_replacement_does_not_repeat_the_removed_static_unknown() {
             has_adjacent_reordered_added_line(
                 line,
                 &paired_elsewhere,
+                &std::collections::BTreeSet::new(),
                 &paired_elsewhere.added_run_starts(),
+                None,
             )
         }),
         "premise: the added line is an adjacent reorder of the removed one"

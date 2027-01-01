@@ -48,6 +48,7 @@ pub(super) fn python_compound_atom_boundary_evidence(
         None,
         related_candidates,
         focus,
+        Default::default(),
     ) {
         Some(evidence) => evidence,
         None => {
@@ -156,7 +157,7 @@ fn predicate_expression_fragment(line_text: &str) -> String {
         || lhs.chars().next().is_some_and(|ch| ch.is_ascii_digit())
         || !lhs
             .chars()
-            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+            .all(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
     {
         return trimmed.to_string();
     }

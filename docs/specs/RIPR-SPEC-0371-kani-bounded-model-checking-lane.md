@@ -79,6 +79,19 @@ compile in both ordinary tests and Kani builds; duplicate constructors are
 rejected. This guard does not fabricate enum values or depend on numeric
 discriminants, variant counts, or a separately maintained match.
 
+The `EvidenceState` actionability, `GateMode` top-level status and
+`FixInstructionState` repair-route selectors use the same declaration/guard
+discipline in the application proof domains. Symbolic indices are bounded by
+the declared slice length. Each input constructor has its own cover before
+the production predicate runs, alongside the existing semantic outcome covers.
+The literal predicates, warning/configuration-entry bounds and gate unwind
+bound remain unchanged. The gate input helper returns immutable zero/one-entry
+slices over an empty string: the producer reads only slice emptiness, so the
+proof need not model allocation or vector cleanup to cover those same inputs.
+Native cover bindings must name the new constructor
+properties and retain their own source/configuration and claim generations;
+an older outcome-only cover receipt does not establish the new proof domain.
+
 Feedback judgment expectations are explicit per reason, preserving the five
 meanings in SPEC-0179. Useful actions, limitations, correct targets and
 discriminators, and clear explanations are useful. Wrong targets/discriminators,
@@ -111,6 +124,17 @@ reported separately, bound to their actual source and tool configuration.
 Fixed identity strings and other bounds of existing harnesses remain unchanged;
 this does not establish packet validation, full-program behavior, or a full-lane
 qualification.
+
+The command-error exit proof uses the same constructor-domain discipline for
+`CommandError`. Its one declaration generates the empty-message input cases,
+a wildcard-free exhaustive match with duplicate patterns denied, and one cover
+per input variant. The index bound comes from that declaration's length. Literal
+expected exit codes are `Failure` = 2, `Decision` = 3 and `Interrupted` = 130,
+independent of the production method and constants. Covers name the input
+constructors rather than the resulting exit code, so an intentionally wrong
+mapping can still demonstrate all inputs were reached while the assertion fails.
+Ordinary tests use the same guarded cases and literal oracle. This claim excludes
+message handling, command dispatch, process cleanup and receipt delivery.
 
 ### Exact self-computed oracle cap (#12109)
 
@@ -153,6 +177,21 @@ must fail the exact contract. For native adequacy qualification, run that
 temporary mutation through the same exact-mapping harness, require an actual
 assertion counterexample, restore the production code, and rerun the positive
 proof. Compilation failure or timeout is not the required negative witness.
+
+### Terminal character policy (#12109)
+
+`terminal_text::kani_proofs::needs_terminal_escape_covers_controls_and_bidi` retains
+an unrestricted symbolic `char`. Its independent assertions include U+061C
+(Arabic letter mark), which is a format character rather than an
+`is_control()` character. An input-only cover before the assertions witnesses
+U+061C even when the production escape decision is wrong. Existing control, bidi, tag,
+ZWSP/BOM, printable-ASCII and newline/tab assertions and covers remain intact.
+
+The focused wrong-implementation control removes only U+061C from the actual
+`needs_terminal_escape` policy: the old harness assertions accept that change,
+while the added assertion must reject it. Ordinary Rust execution of extracted
+production and harness items is distinct from native Kani evidence and does
+not qualify the whole lane, string formatting or all invisible characters.
 
 ### The command
 
@@ -326,7 +365,11 @@ It does not claim:
   remain failing lane results.
 - The smoke harness `evidence_state_actionable_only_for_actionable` proves the
   actionability predicate holds for exactly one `EvidenceState` variant, with
-  `cover!` on both outcomes.
+  `cover!` on both outcomes and every input constructor.
+- Application proof-domain ordinary tests check constructor uniqueness and the
+  literal actionability/repair-route predicates. Compiler-refusal controls must
+  separately exercise a real enum addition, an omitted row and a duplicate row;
+  a guard-removal control distinguishes compiler coverage from example tests.
 - Oracle discrimination: injecting a bug into `EvidenceState::is_actionable` makes the
   smoke harness fail (recorded in the introducing PR).
 
@@ -395,6 +438,12 @@ It does not claim:
 - Constant-only harness witnesses:
   `production_cap_is_256_mib`, `exit_code_constants_match_documented_table`,
   `generation_counter_saturates_at_max`, `default_budget_is_valid`.
+- Command-error constructor domain:
+  `crates/ripr/src/cli/exit_proof_domain/tests.rs`:
+  `command_error_domain_is_nonempty_and_unique`,
+  `every_command_error_matches_the_documented_exit_code`;
+  `crates/ripr/src/cli/exit_kani.rs`:
+  `command_error_exit_code_total_and_matches_table`.
 
 The Linux synthetic-process integration controls in
 `xtask/tests/kani_version_probe.rs` exercise normal and unavailable discovery,
@@ -402,9 +451,10 @@ the failure classes above that can be induced at the real command boundary,
 both owning packages, persisted reports and the empty opt-out. An independent
 watchdog reexecutes the test in an owned session, uses file-backed captures and
 retains the primary's wait identity until all live session members are stopped.
-Its clock does not call the probe's deadline implementation. A controlled hung
-probe with an inherited-pipe descendant proves this watchdog fires before the
-probe deadline and confirms both descendant identities are no longer live.
+Its clock does not call the probe's deadline implementation. In the controlled
+hung-probe case it acts once the probe and its inherited-pipe descendant are
+both seen live, while the fixture holds the product's own stop request, and it
+confirms both descendant identities are no longer live.
 The existing isolated-session controls continue to cover normal completion,
 cleanup failures and unrelated-session preservation. These controls do not run
 Kani and make no non-Linux process-tree claim.
@@ -421,6 +471,7 @@ platform coverage remain separate evidence.
 
 - `xtask/src/kani_lane.rs`: discovery, classification, report and verdict.
 - `crates/ripr/src/kani_smoke.rs`: the smoke harness.
+- `crates/ripr/src/proof_domains.rs`: guarded application constructor domains.
 - `.github/workflows/kani.yml` and `policy/ci-lane-whitelist.toml`: the lane.
 - `Cargo.toml`: `unexpected_cfgs` check-cfg for `cfg(kani)`.
 

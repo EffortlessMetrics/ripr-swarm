@@ -510,6 +510,7 @@ fn write_agent_start_with_report(
         )
     })?;
 
+    prepare_agent_brief_workflow_dir(&input.root, &mut selection);
     let agent_brief_json = output::agent_brief::render_agent_brief_json(
         &input.root,
         &input.mode,
@@ -671,6 +672,7 @@ fn render_agent_brief(options: &AgentBriefOptions) -> Result<String, CoreError> 
     route_preview_only_empty_brief(&input.root, &config, &working_set, &mut selection);
     add_agent_brief_provenance_warning(&input.root, &mut selection);
     crate::app::agent_brief::attach_agent_brief_arm_results(&input.root, &mut selection);
+    prepare_agent_brief_workflow_dir(&input.root, &mut selection);
     let render = if options.line_ranges {
         output::agent_brief::render_agent_brief_line_ranges_json
     } else {
@@ -818,6 +820,40 @@ fn add_agent_brief_provenance_warning(root: &Path, selection: &mut AgentBriefSel
         selection.warnings.push(format!(
             "{} This root's Git/revision provenance is unavailable: {error}. Saved-patch analysis and agent brief remain supported; use an existing Git checkout with a committed HEAD and available worktree status for the snapshot/verify flow.",
             crate::agent::artifact::VERIFY_GIT_PROVENANCE_REQUIREMENT,
+        ));
+    }
+}
+
+/// Create the directory the brief's `next` redirects write into, so each
+/// printed command can be pasted first in a fresh checkout as one plain
+/// command: no shell's redirect creates parent directories, and a `mkdir -p
+/// &&` prefix does not run on cmd.exe or Windows PowerShell (#20656). A brief
+/// with no seam prints no commands and creates nothing. A directory that
+/// cannot be created, or that a link would place outside the root, is a brief
+/// warning and not a refusal.
+fn prepare_agent_brief_workflow_dir(root: &Path, selection: &mut AgentBriefSelection<'_>) {
+    if selection.top_seams.is_empty() {
+        return;
+    }
+    let artifact = Path::new(crate::agent::loop_commands::WORKFLOW_BEFORE_SNAPSHOT_ARTIFACT);
+    let Some(relative) = artifact.parent() else {
+        return;
+    };
+    let dir = root.join(relative);
+    // An existing directory needs nothing created, whatever its path
+    // resolves through: the printed redirects already work.
+    if dir.is_dir() {
+        return;
+    }
+    let created = crate::atomic_file::ensure_path_within_root(
+        root,
+        &dir,
+        "the agent brief workflow directory",
+    )
+    .and_then(|()| std::fs::create_dir_all(&dir).map_err(|error| error.to_string()));
+    if let Err(error) = created {
+        selection.warnings.push(format!(
+            "could not create target/ripr/workflow under the analyzed root: {error}. Create that directory before running the `next` commands that redirect into it."
         ));
     }
 }
@@ -1839,7 +1875,10 @@ pub(in crate::cli) fn run_agent_status(options: AgentStatusOptions) -> Result<()
         print!("{rendered}");
     } else {
         let rendered = app::agent_status::render_agent_status_markdown(&report);
-        print!("{rendered}");
+        print!(
+            "{}",
+            crate::app::printed_names::keep_listed_names_on_one_line(&options.root, rendered)
+        );
     }
     Ok(())
 }
@@ -1879,7 +1918,10 @@ fn run_agent_attempt_status(options: &AgentStatusOptions, attempt: &str) -> Resu
         print!("{rendered}");
     } else {
         let rendered = app::agent_status::render_agent_attempt_status_markdown(&report);
-        print!("{rendered}");
+        print!(
+            "{}",
+            crate::app::printed_names::keep_listed_names_on_one_line(&options.root, rendered)
+        );
     }
     Ok(())
 }
@@ -1894,7 +1936,10 @@ fn run_agent_review_summary(options: AgentReviewSummaryOptions) -> Result<(), St
         print!("{rendered}");
     } else {
         let rendered = app::agent_review_summary::render_agent_review_summary_markdown(&report);
-        print!("{rendered}");
+        print!(
+            "{}",
+            crate::app::printed_names::keep_listed_names_on_one_line(&options.root, rendered)
+        );
     }
     Ok(())
 }
@@ -2056,7 +2101,7 @@ fn run_agent_repair_with_identity_ctx(
     }
     if result.is_ok() {
         for line in &refusal.pending_success_lines {
-            eprintln!("ripr: {line}");
+            eprintln!("ripr: {}", crate::output::path::prose_path_text(line));
         }
         if let Some(path) = &refusal.success_receipt_path {
             eprintln!(
@@ -2762,7 +2807,10 @@ fn render_repair_after_failure_json(
 impl AfterPhaseRefusalContext {
     /// Prints one narration line and keeps it for the refusal record.
     fn narrate(&mut self, line: String) {
-        let line = self.without_refused_start(line);
+        // One narrated line is one row, on the terminal and in the recorded
+        // narration that `ripr agent status` reprints: a changed path in it
+        // cannot start another.
+        let line = crate::output::path::prose_path_text(&self.without_refused_start(line));
         eprintln!("ripr: {line}");
         self.narration.push(line);
     }
@@ -4781,6 +4829,8 @@ fn run_agent_repair_phase(
                 format!("serialize after-phase result document failed: {error}; report this as a ripr bug with the command you ran")
             })?;
             let receipt_path = root.join("target/ripr/reports/agent-receipt.json");
+            // #23045: a gap-bound closure is already check's own reading.
+            let ask_check = gap_lines.is_empty();
             let mut summary_lines = gap_lines;
             // #14079: a finish that recorded the caller's focused result
             // reports it on the test-run line, not "none recorded".
@@ -4790,6 +4840,12 @@ fn run_agent_repair_phase(
                 reported_run.as_ref(),
                 restart.as_ref(),
             ));
+            if ask_check
+                && let Some(line) =
+                    super::agent_finish_check_reading::finish_line(&root, &receipt_path)
+            {
+                insert_after_result(&mut summary_lines, line);
+            }
             // #17731: repeat the packet's test command under the next step.
             summary_lines.extend(super::agent_finish_verify_command::finish_line(
                 &root,
@@ -4836,12 +4892,13 @@ fn run_agent_repair_phase(
                     store: store_ref,
                 },
             )?;
-            let rendered = std::fs::read_to_string(&receipt_path).map_err(|error| {
-                format!(
-                    "read verification receipt {} failed: {error}",
-                    crate::output::path::human_path(&receipt_path)
-                )
-            })?;
+            let rendered =
+                crate::bounded_input::read_regular_input(&receipt_path).map_err(|error| {
+                    format!(
+                        "read verification receipt {} failed: {error}",
+                        crate::output::path::human_path(&receipt_path)
+                    )
+                })?;
             if json {
                 print!("{rendered}");
             } else {
@@ -5029,13 +5086,20 @@ fn repair_after_summary_lines(
     reported_run: Option<&crate::output::agent_receipt::ReportedTestRun>,
     ended: Option<&OpenAttemptEnd>,
 ) -> Vec<String> {
-    match std::fs::read_to_string(receipt_path) {
+    match crate::bounded_input::read_regular_input(receipt_path) {
         Ok(receipt) => repair_receipt_summary_lines(&receipt, reported_run, ended),
         Err(error) => vec![format!(
             "could not read {} to summarize the result: {error}",
             crate::output::path::human_path(receipt_path)
         )],
     }
+}
+
+/// Puts `line` right under the movement line, which is the first one, so the
+/// two are read together (#23045).
+fn insert_after_result(lines: &mut Vec<String>, line: String) {
+    let at = lines.len().min(1);
+    lines.insert(at, line);
 }
 
 /// Upper bound on cage violations the after-phase narration lists; the attempt
@@ -6078,6 +6142,11 @@ fn recovered_focused_after_output(
         reported_run.as_ref(),
         open_attempt_end(&status, manifest.repair_attempt_id.as_str(), root).as_ref(),
     ));
+    if verify_doc.get("bound_gap").is_none()
+        && let Some(line) = super::agent_finish_check_reading::finish_line(root, &receipt_path)
+    {
+        insert_after_result(&mut summary, line);
+    }
     summary.extend(super::agent_finish_verify_command::finish_line(
         root,
         &receipt_path,
@@ -6197,6 +6266,18 @@ fn before_phase_summary(
             Some(name) => lines.push(format!(
                 "  edit one test file: {test_file} (suggested test `{name}`); leave production code unchanged"
             )),
+            // #22006: the packet names no test to edit, only the one beside
+            // which the new test goes.
+            None if text("/language") == Some("python")
+                && text("/repair_route/related_test").is_some() =>
+            {
+                let beside = crate::terminal_text::single_line(
+                    text("/repair_route/related_test").unwrap_or_default(),
+                );
+                lines.push(format!(
+                    "  add one new test beside `{beside}` in {test_file}; leave production code and existing tests unchanged"
+                ));
+            }
             None => lines.push(format!(
                 "  edit one test file: {test_file}; leave production code unchanged"
             )),
@@ -6250,6 +6331,12 @@ fn before_phase_summary(
     lines.push(format!(
         "  full repair packet (JSON): {packet_path}; add --json to print it here"
     ));
+    // One entry is one screen line: a path or expression from the packet
+    // cannot start another.
+    let lines: Vec<String> = lines
+        .iter()
+        .map(|line| crate::output::path::prose_path_text(line))
+        .collect();
     Some(lines.join("\n") + "\n")
 }
 

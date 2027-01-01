@@ -1,0 +1,12 @@
+# Registers the other ways to write a table of cases (#21476) under RIPR-SPEC-0197.
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/tests/owner_pin_execution/non_empty_array_loop.rs::a_non_empty_array_loop_admits_execution_only",
+  "crates/ripr/src/analysis/classify/owner_pin/tests.rs::a_for_loop_over_a_non_empty_array_runs_its_assertion",
+  "crates/ripr/tests/std_call_change_20337.rs::a_table_of_texts_is_read_row_by_row",
+]
+code = [
+  "crates/ripr/src/analysis/syntax/owner_pin/table_rows.rs",
+  "crates/ripr/src/analysis/test_grip_evidence/value_contradiction/evaluated_std_call.rs",
+]

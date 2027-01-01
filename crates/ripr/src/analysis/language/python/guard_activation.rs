@@ -21,16 +21,23 @@
 //! signal. The `None` answer lives here, not in the shared [`literals_equal`],
 //! whose mixed-kind inequality stays unknown for the boundary rule's credit.
 
+#[cfg(test)]
+mod earlier_exit_tests;
+mod earlier_exits;
+#[cfg(test)]
+mod issue_22075_tests;
+
 use super::PythonOwner;
 use super::assertion_selection::PythonAssertionFocus;
 use super::boundary::{
     CallRow, canonical_decimal, literals_equal, resolve_operand, simple_comparison_operands,
-    strong_owner_call_rows_expanding_loops, unrebound_constants,
+    strong_owner_call_rows_expanding_loops, unrebound_constants, weaker_owner_call_rows,
 };
 use super::discriminators::python_string_literal_value;
 use super::module_constants::PythonModuleConstant;
 use super::related_tests::PythonRelatedCandidate;
 use crate::{domain::ValueContext, value_origins::LocatedValueFact as ValueFact};
+use earlier_exits::{EarlierExit, earlier_exits};
 use std::collections::HashMap;
 
 /// Why a guarded changed line never executes under any observed input.
@@ -49,12 +56,24 @@ pub(super) struct GuardedArmGap {
     /// The changed line sits in a clause no input can run (an `else` behind
     /// a `try` body that always returns), so no test input is missing.
     pub(super) no_input_runs: bool,
+    /// A related call was set aside because it raises before the changed line
+    /// (`raising_calls.rs`, #21846).
+    pub(super) some_call_raises: bool,
+}
+
+impl GuardedArmGap {
+    /// No input is shown to get past an earlier exit, and no concrete input
+    /// can be named that would (#20142).
+    pub(super) fn passage_not_established(&self) -> bool {
+        self.discriminator.is_empty() && !self.no_input_runs
+    }
 }
 
 /// Evidence that a changed line sits inside guarding arm(s) no strong
 /// related call enters. Returns `None` when the line is unguarded, when any
 /// observed input may enter the arm, or when static evidence cannot read the
 /// enclosing structure — every one keeps the caller's existing verdict.
+/// A call that raises above the line counts as one that may enter.
 pub(super) fn python_guarded_arm_gap(
     owner: &PythonOwner,
     owner_source: &str,
@@ -62,14 +81,90 @@ pub(super) fn python_guarded_arm_gap(
     related_candidates: &[PythonRelatedCandidate<'_>],
     focus: &PythonAssertionFocus,
 ) -> Option<GuardedArmGap> {
+    arm_gap_beside_raising_calls(
+        owner,
+        owner_source,
+        changed_line,
+        related_candidates,
+        focus,
+        &|| false,
+    )
+}
+
+/// [`python_guarded_arm_gap`] with the calls that raise above the line set
+/// aside (`raising_calls.rs`). `every_path_is_read` answers whether the rows
+/// hold every input the tests give the owner; it is asked only before a
+/// raising call is set aside.
+pub(super) fn arm_gap_beside_raising_calls(
+    owner: &PythonOwner,
+    owner_source: &str,
+    changed_line: usize,
+    related_candidates: &[PythonRelatedCandidate<'_>],
+    focus: &PythonAssertionFocus,
+    every_path_is_read: &dyn Fn() -> bool,
+) -> Option<GuardedArmGap> {
     guarded_arm_gap(
         owner,
         owner_source,
         changed_line,
         related_candidates,
         focus,
-        None,
+        every_path_is_read,
+        ArmReading::default(),
     )
+}
+
+/// [`python_guarded_arm_gap`] for one test, whatever the strength of its
+/// assertions (#21981). `None` too when one of its calls cannot be read, or may
+/// get past an earlier exit.
+pub(super) fn one_test_guarded_arm_gap(
+    owner: &PythonOwner,
+    owner_source: &str,
+    changed_line: usize,
+    candidate: &PythonRelatedCandidate<'_>,
+    focus: &PythonAssertionFocus,
+) -> Option<GuardedArmGap> {
+    let candidates = std::slice::from_ref(candidate);
+    let constants = unrebound_constants(owner, candidates);
+    let rows = super::boundary::owner_call_rows_for_candidate(owner, &constants, candidate)?;
+    guarded_arm_gap(
+        owner,
+        owner_source,
+        changed_line,
+        candidates,
+        focus,
+        &|| false,
+        ArmReading {
+            old_side_parameters: None,
+            read_rows: Some(rows),
+        },
+    )
+    .filter(|gap| !gap.passage_not_established())
+}
+
+/// An operand can explain what the inputs do *at* the chain, even when a
+/// preceding exit may intercept some of them (#22311). Only qualify the
+/// wording here. Only the guarded-arm gap can establish that all inputs miss.
+pub(super) fn earlier_exit_may_intercept(
+    owner: &PythonOwner,
+    source: &str,
+    line: usize,
+    candidates: &[PythonRelatedCandidate<'_>],
+    focus: &PythonAssertionFocus,
+) -> bool {
+    let exits = earlier_exits(owner, source, line);
+    if exits.conditional.is_empty() {
+        return false;
+    }
+    let constants = unrebound_constants(owner, candidates);
+    let (rows, gaps) = strong_owner_call_rows_expanding_loops(owner, &constants, candidates, focus);
+    gaps || rows.is_empty()
+        || rows.iter().any(|row| {
+            exits
+                .conditional
+                .iter()
+                .any(|exit| exit.leaves(owner, row, &constants, source) != Some(false))
+        })
 }
 
 /// A repairable branch skipped by every directly observed call, regardless of
@@ -132,7 +227,7 @@ pub(super) fn missing_branch_input(
         if old_type != new_type || old_message == new_message {
             return None;
         }
-        let conditions = entered_if_conditions(owner, source, line)?;
+        let conditions = entered_if_conditions(owner, source, line, false)?;
         let [(guard_line, condition)] = conditions.as_slice() else {
             return None;
         };
@@ -203,6 +298,7 @@ pub(super) fn python_old_side_guarded_arm_gap(
     changed_line: usize,
     related_candidates: &[PythonRelatedCandidate<'_>],
     focus: &PythonAssertionFocus,
+    every_path_is_read: &dyn Fn() -> bool,
     parameters: &[String],
 ) -> Option<GuardedArmGap> {
     guarded_arm_gap(
@@ -211,8 +307,21 @@ pub(super) fn python_old_side_guarded_arm_gap(
         changed_line,
         related_candidates,
         focus,
-        Some(parameters),
+        every_path_is_read,
+        ArmReading {
+            old_side_parameters: Some(parameters),
+            read_rows: None,
+        },
     )
+}
+
+/// What a caller of [`guarded_arm_gap`] already settled about the reading.
+#[derive(Default)]
+struct ArmReading<'a> {
+    /// The parameters a condition may name, when the line is an old one.
+    old_side_parameters: Option<&'a [String]>,
+    /// Call rows read by the caller, in place of the strong candidates' ones.
+    read_rows: Option<Vec<CallRow>>,
 }
 
 /// The part of an enclosing guard an old-side read may evaluate: the whole
@@ -247,20 +356,130 @@ pub(super) fn parameter_only_guard(condition: &str, parameters: &[String]) -> Op
     (!kept.is_empty()).then(|| kept.join(" and "))
 }
 
+fn raises_at_a_condition_row(
+    row: &CallRow,
+    readable_guards: &[(usize, String)],
+    exits: &[EarlierExit],
+    readable_chains: &[(usize, String)],
+    owner: &PythonOwner,
+    constants: &[PythonModuleConstant],
+    owner_source: &str,
+) -> bool {
+    let raises_at = |(line, condition): &(usize, String), first: bool| {
+        condition_raises(
+            condition,
+            *line,
+            row,
+            constants,
+            owner_source,
+            owner.start_line,
+            first,
+        )
+    };
+    readable_guards.iter().any(|guard| raises_at(guard, false))
+        || exits
+            .iter()
+            .filter_map(EarlierExit::tested_condition)
+            .chain(readable_chains.iter().cloned())
+            .any(|exit| raises_at(&exit, true))
+}
+
+fn row_shown_to_pass_exit(
+    exits: &[EarlierExit],
+    target: &EarlierExit,
+    owner: &PythonOwner,
+    row: &CallRow,
+    constants: &[PythonModuleConstant],
+    owner_source: &str,
+) -> bool {
+    for exit in exits {
+        if exit.line == target.line {
+            return exit.leaves(owner, row, constants, owner_source) == Some(false);
+        }
+        match exit.leaves(owner, row, constants, owner_source) {
+            Some(true) => return false,
+            Some(false) => continue,
+            None => return false,
+        }
+    }
+    false
+}
+
+fn raising_clause(sites: &[(std::path::PathBuf, usize)]) -> String {
+    if sites.is_empty() {
+        return String::new();
+    }
+    if sites.len() == 1 {
+        let (_, line) = &sites[0];
+        return format!(
+            "; the related call on test line {line} raises before the changed line runs"
+        );
+    }
+    let line = sites[0].1;
+    if sites.iter().all(|(_, listed)| *listed == line) {
+        let files = sites
+            .iter()
+            .map(|(file, _)| file.display().to_string())
+            .collect::<Vec<_>>()
+            .join(" and ");
+        return format!(
+            "; the related calls on test line {line} in {files} raise before the changed line runs"
+        );
+    }
+    let listed = sites
+        .iter()
+        .map(|(file, line)| {
+            if sites.iter().filter(|(_, other)| other == line).count() > 1 {
+                format!("{line} in {}", file.display())
+            } else {
+                line.to_string()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!("; the related calls on test lines {listed} raise before the changed line runs")
+}
+
 fn guarded_arm_gap(
     owner: &PythonOwner,
     owner_source: &str,
     changed_line: usize,
     related_candidates: &[PythonRelatedCandidate<'_>],
     focus: &PythonAssertionFocus,
-    old_side_parameters: Option<&[String]>,
+    every_path_is_read: &dyn Fn() -> bool,
+    reading: ArmReading<'_>,
 ) -> Option<GuardedArmGap> {
+    let ArmReading {
+        old_side_parameters,
+        read_rows,
+    } = reading;
     let GuardWalk {
         conditions,
         else_chains,
+        changes_elif,
     } = walk_guards(owner, owner_source, changed_line).unwrap_or_default();
-    let early_exits = early_exit_conditions(owner, owner_source, changed_line);
-    if conditions.is_empty() && early_exits.is_empty() && else_chains.is_empty() {
+    let exits = earlier_exits(owner, owner_source, changed_line);
+    if let Some((keyword, line)) = exits.always {
+        // Nothing the tests pass can matter: the line is never reached.
+        return Some(GuardedArmGap {
+            discriminator: String::new(),
+            observed_values: Vec::new(),
+            reason: format!(
+                "the `{keyword}` statement on line {line} leaves the owner on every input before the changed line"
+            ),
+            chained_receiver: false,
+            no_input_runs: true,
+            some_call_raises: false,
+        });
+    }
+    let mut exits: Vec<EarlierExit> = exits
+        .conditional
+        .into_iter()
+        .filter(|exit| {
+            old_side_parameters.is_none_or(|parameters| exit.reads_only_parameters(parameters))
+        })
+        .collect();
+    if conditions.is_empty() && exits.is_empty() && else_chains.is_empty() {
         return None;
     }
     // What each kind of condition may be evaluated as. The reported
@@ -301,11 +520,25 @@ fn guarded_arm_gap(
             .collect()
     };
     let readable_guards = spelled(readable_guards);
-    let readable_exits = spelled(readable_whole(&early_exits));
+    for exit in &mut exits {
+        exit.map_condition(|condition, line| {
+            super::membership_constant::spell_module_tuples(
+                condition,
+                line,
+                owner,
+                owner_source,
+                related_candidates,
+            )
+        });
+    }
     let readable_chains = spelled(readable_whole(&else_chains));
     let constants = unrebound_constants(owner, related_candidates);
-    let (rows, gaps) =
-        strong_owner_call_rows_expanding_loops(owner, &constants, related_candidates, focus);
+    let (mut rows, gaps) = match read_rows {
+        Some(rows) => (rows, false),
+        None => {
+            strong_owner_call_rows_expanding_loops(owner, &constants, related_candidates, focus)
+        }
+    };
     if rows.is_empty() {
         // No strong related test binds a readable literal input, so static
         // evidence cannot see reachability either way; the existing oracle
@@ -340,12 +573,33 @@ fn guarded_arm_gap(
             .iter()
             .any(|guard| holds(guard, row) == Some(false))
     };
+    let exit_raises = |exit: &EarlierExit, row: &CallRow| {
+        exit.tested_condition().is_some_and(|(line, condition)| {
+            condition_raises(
+                &condition,
+                line,
+                row,
+                &constants,
+                owner_source,
+                owner.start_line,
+                true,
+            )
+        })
+    };
     // A row that satisfies an earlier `if X: return ...` leaves the owner
     // before the changed line, so the line never runs for it.
+    let leaves =
+        |exit: &EarlierExit, row: &CallRow| exit.leaves(owner, row, &constants, owner_source);
     let exits_early = |row: &CallRow| {
-        readable_exits
-            .iter()
-            .any(|exit| holds(exit, row) == Some(true))
+        for exit in &exits {
+            match leaves(exit, row) {
+                Some(true) => return true,
+                Some(false) => continue,
+                None if exit_raises(exit, row) => return true,
+                None => continue,
+            }
+        }
+        false
     };
     // A row that satisfies any condition of the `if`/`elif` chain owning an
     // `else` arm takes an earlier arm, so the `else` arm holding the changed
@@ -355,11 +609,69 @@ fn guarded_arm_gap(
             .iter()
             .any(|chain| holds(chain, row) == Some(true))
     };
-    let every_row_excluded = rows
-        .iter()
-        .all(|row| fails_a_guard(row) || exits_early(row) || takes_chain_arm(row));
-    if !every_row_excluded {
-        return None;
+    let excluded = |row: &CallRow| fails_a_guard(row) || exits_early(row) || takes_chain_arm(row);
+    // Not shown to get past a loop or `match` exit (#20142).
+    let unproven = |row: &CallRow| {
+        exits.iter().any(|exit| match leaves(exit, row) {
+            Some(_) => false,
+            None if exit_raises(exit, row) => false,
+            None => exit.needs_proof_of_passage(),
+        })
+    };
+    let mut raising_sites: Vec<(std::path::PathBuf, usize)> = Vec::new();
+    let expected_raises = (!super::raising_calls::is_wrapped(owner))
+        .then(|| super::raising_calls::ExpectedRaises::read(owner, related_candidates))
+        .flatten();
+    let raises_before_changed = |row: &CallRow| {
+        expected_raises.as_ref().is_some_and(|expected| {
+            expected.contains(row)
+                && raises_at_a_condition_row(
+                    row,
+                    &readable_guards,
+                    &exits,
+                    &readable_chains,
+                    owner,
+                    &constants,
+                    owner_source,
+                )
+        })
+    };
+    let raises = |row: &CallRow| raises_before_changed(row);
+    // A raising row can also satisfy an early exit; set it aside whenever only
+    // non-raising rows remain excluded (`raising_calls.rs`, #21846, #22075).
+    let should_partition_raising = expected_raises.is_some()
+        && rows.iter().any(raises)
+        && rows.iter().filter(|row| !raises(row)).all(excluded);
+    // Whether every excluded row is shown to leave; otherwise some row is
+    // only not shown to get past a loop or `match` exit.
+    let mut every_exit_shown = rows.iter().all(excluded);
+    if (!every_exit_shown && !rows.iter().all(|row| excluded(row) || unproven(row)))
+        || should_partition_raising
+    {
+        // A call that raises before the changed line runs it no more than one
+        // that leaves a guard untaken (`raising_calls.rs`, #21846). Such calls
+        // are set aside when each call that remains is shown to leave.
+        expected_raises.as_ref()?;
+        let (kept, raising): (Vec<CallRow>, Vec<CallRow>) =
+            rows.into_iter().partition(|row| !raises(row));
+        // The raising call hid any path to the owner that no row shows (a
+        // helper, an alias), so none may be left to enter the arm unseen.
+        // A test with a weaker assertion may enter the arm too, and notice.
+        let weaker = weaker_owner_call_rows(owner, &constants, related_candidates, focus)?;
+        if kept.is_empty()
+            || !kept.iter().all(excluded)
+            || !weaker.iter().all(|row| excluded(row) || raises(row))
+            || !every_path_is_read()
+        {
+            return None;
+        }
+        for row in &raising {
+            raising_sites.push((row.file.clone(), row.line));
+        }
+        raising_sites.sort_unstable();
+        raising_sites.dedup();
+        rows = kept;
+        every_exit_shown = true;
     }
 
     let mut observed_values: Vec<ValueFact> = rows
@@ -379,6 +691,42 @@ fn guarded_arm_gap(
         .collect();
     crate::analysis::classify::sort_value_facts(&mut observed_values);
 
+    if !every_exit_shown {
+        let names = exits
+            .iter()
+            .filter(|exit| {
+                exit.needs_proof_of_passage()
+                    && !rows.iter().any(|row| {
+                        row_shown_to_pass_exit(&exits, exit, owner, row, &constants, owner_source)
+                    })
+            })
+            .map(|exit| format!("`{}`", exit.header()))
+            .collect::<Vec<_>>()
+            .join(", ");
+        if !names.is_empty() {
+            return Some(GuardedArmGap {
+                discriminator: String::new(),
+                observed_values,
+                reason: format!(
+                    "no strong related test input is shown to get past the preceding early exit ({names}), which leaves the owner before the changed line"
+                ),
+                chained_receiver: false,
+                no_input_runs: false,
+                some_call_raises: false,
+            });
+        }
+        if !rows
+            .iter()
+            .all(|row| excluded(row) || raises_before_changed(row))
+        {
+            return None;
+        }
+    }
+
+    let early_exits: Vec<(usize, String)> = exits
+        .iter()
+        .filter_map(|exit| Some((exit.line, exit.condition()?)))
+        .collect();
     // Each sentence below must be true of the rows (#17848): `grade(95)` exits
     // at `score >= 90` but satisfies `score >= 70`, `grade(10)` the reverse.
     let quoted = |list: &[(usize, String)]| {
@@ -419,22 +767,37 @@ fn guarded_arm_gap(
             .cloned()
             .collect::<Vec<_>>()
     };
-    let taken_exits = settled(&early_exits, &readable_exits, true);
+    let taken_exits: Vec<(usize, String)> = early_exits
+        .iter()
+        .filter(|(line, _)| {
+            exits
+                .iter()
+                .filter(|exit| exit.line == *line)
+                .any(|exit| rows.iter().any(|row| leaves(exit, row) == Some(true)))
+        })
+        .cloned()
+        .collect();
     let failed_guards = settled(&conditions, &readable_guards, false);
     let exiting_rows = rows.iter().filter(|row| exits_early(row)).count();
     let every_row_exits = exiting_rows == rows.len();
+    // The calls set aside are strong inputs that no sentence below describes.
+    let (each, no) = if raising_sites.is_empty() {
+        ("each", "no")
+    } else {
+        ("each other", "no other")
+    };
     let mut parts = Vec::new();
     let mut guards_named = false;
     if every_row_exits {
         parts.push(format!(
-            "each strong related test input satisfies at least one preceding early-exit condition ({}) and exits the owner before the changed line{}",
+            "{each} strong related test input satisfies at least one preceding early-exit condition ({}) and exits the owner before the changed line{}",
             quoted(&taken_exits),
             observed_in(&[&taken_exits])
         ));
     } else if exiting_rows > 0 && else_chains.is_empty() {
         guards_named = true;
         parts.push(format!(
-            "each strong related test input either satisfies a preceding early-exit condition ({}) and exits the owner before the changed line, or leaves an enclosing guard ({}) untaken{}",
+            "{each} strong related test input either satisfies a preceding early-exit condition ({}) and exits the owner before the changed line, or leaves an enclosing guard ({}) untaken{}",
             quoted(&taken_exits),
             quoted(&failed_guards),
             observed_in(&[&taken_exits, &failed_guards])
@@ -448,14 +811,26 @@ fn guarded_arm_gap(
     }
     if !else_chains.is_empty() {
         let kept_off = if every_row_exits {
-            ""
+            String::new()
         } else if exiting_rows > 0 {
-            ", and each other strong related test input is kept off it by this chain or an enclosing guard"
+            ", and each other strong related test input is kept off it by this chain or an enclosing guard".to_string()
         } else {
-            ", and each strong related test input is kept off it by this chain or an enclosing guard"
+            format!(
+                ", and {each} strong related test input is kept off it by this chain or an enclosing guard"
+            )
+        };
+        let place = if changes_elif {
+            "the changed line is reached only when no earlier arm of its `if`/`elif` chain is taken"
+        } else {
+            "the changed line sits in the `else` arm of an `if`/`elif` chain"
+        };
+        let entered = if changes_elif {
+            ""
+        } else {
+            " that is entered only when none of them hold"
         };
         parts.push(format!(
-            "the changed line sits in the `else` arm of an `if`/`elif` chain ({}) that is entered only when none of them hold{kept_off}{}",
+            "{place} ({}){entered}{kept_off}{}",
             quoted(&else_chains),
             observed_in(&[&else_chains])
         ));
@@ -473,7 +848,7 @@ fn guarded_arm_gap(
             }
             let observed = condition_observed_values(condition, &rows);
             parts.push(format!(
-                "no strong related test input satisfies `{condition}`{}",
+                "{no} strong related test input satisfies `{condition}`{}",
                 if observed.is_empty() {
                     String::new()
                 } else {
@@ -489,13 +864,14 @@ fn guarded_arm_gap(
     if parts.is_empty() {
         // Every input fails some guard, but no one guard fails for all of them.
         parts.push(format!(
-            "each strong related test input leaves an enclosing guard ({}) untaken{}",
+            "{each} strong related test input leaves an enclosing guard ({}) untaken{}",
             quoted(&failed_guards),
             observed_in(&[&failed_guards])
         ));
     }
+    let raising = raising_clause(&raising_sites);
     let reason = format!(
-        "{}; the changed line never executes under an observed input",
+        "{}{raising}; the changed line never executes under an observed input",
         parts.join(" and ")
     );
     Some(GuardedArmGap {
@@ -514,6 +890,7 @@ fn guarded_arm_gap(
         reason,
         chained_receiver: false,
         no_input_runs: false,
+        some_call_raises: !raising_sites.is_empty(),
     })
 }
 
@@ -555,7 +932,7 @@ pub(super) fn python_line_entered_by_every_call(
     related_candidates: &[PythonRelatedCandidate<'_>],
     focus: &PythonAssertionFocus,
 ) -> bool {
-    let Some(conditions) = entered_if_conditions(owner, owner_source, changed_line) else {
+    let Some(conditions) = entered_if_conditions(owner, owner_source, changed_line, false) else {
         return false;
     };
     let constants = unrebound_constants(owner, related_candidates);
@@ -583,6 +960,42 @@ pub(super) fn python_line_entered_by_every_call(
                 ) == Some(true)
         })
     })
+}
+
+/// Whether the calls that `candidate` writes on `lines` are read to enter
+/// every plain `if` around `raise_line`. The guards are read as the exclusion
+/// reader reads them (`not x`, `x is None`), so this only keeps a credit that
+/// another rule would withhold; it grants none.
+pub(super) fn python_calls_between_enter_line(
+    owner: &PythonOwner,
+    owner_source: &str,
+    raise_line: usize,
+    candidate: &PythonRelatedCandidate<'_>,
+    lines: std::ops::Range<usize>,
+    focus: &PythonAssertionFocus,
+) -> bool {
+    let Some(conditions) = entered_if_conditions(owner, owner_source, raise_line, true) else {
+        return false;
+    };
+    let candidates = std::slice::from_ref(candidate);
+    let constants = unrebound_constants(owner, candidates);
+    let (mut rows, gaps) =
+        super::boundary::strong_owner_call_rows_as_written(owner, &constants, candidates, focus);
+    rows.retain(|row| lines.contains(&row.line));
+    !gaps
+        && !rows.is_empty()
+        && rows.iter().all(|row| {
+            conditions.iter().all(|(condition_line, condition)| {
+                super::guard_atoms::guard_condition_holds(
+                    owner,
+                    condition,
+                    *condition_line,
+                    row,
+                    &constants,
+                    owner_source,
+                ) == Some(true)
+            })
+        })
 }
 
 /// Guard entry is useful only while an explicit later write has not replaced
@@ -655,11 +1068,13 @@ fn guarded_channel_retained(
 
 /// The plain `if` conditions enclosing `changed_line`, outermost first, when
 /// nothing between the owner header and the line can stop it running once
-/// they hold. `None` for any other enclosing or preceding shape.
+/// they hold. `None` for any other enclosing or preceding shape. A condition
+/// that ends in a bare name is read only with `bare_tests`.
 fn entered_if_conditions(
     owner: &PythonOwner,
     owner_source: &str,
     changed_line: usize,
+    bare_tests: bool,
 ) -> Option<Vec<(usize, String)>> {
     let lines: Vec<&str> = owner_source.lines().collect();
     let changed_index = changed_line.checked_sub(1)?;
@@ -673,7 +1088,8 @@ fn entered_if_conditions(
     if changed.trim().is_empty() || leading_whitespace(changed) == 0 {
         return None;
     }
-    let ends = super::guard_credit::safe_prefix_line_ends(owner, owner_source, changed_index)?;
+    let ends =
+        super::guard_credit::prefix_line_ends(owner, owner_source, changed_index, bare_tests)?;
     // Python expands tabs and resets indentation on form-feed. Only code
     // indentation matters; comments and string interiors cannot add ancestors.
     let body_start = owner_body_start(owner_source, owner);
@@ -741,8 +1157,11 @@ struct GuardWalk {
     conditions: Vec<(usize, String)>,
     /// Conditions of the `if`/`elif` chains whose `else` arm encloses the
     /// line: the arm is taken only when every chain condition fails, so a row
-    /// is excluded when any one is provably true (#9184).
+    /// is excluded when any one is provably true (#9184). An `elif` the change
+    /// edits is tested only then too, so the arms before it are here as well.
     else_chains: Vec<(usize, String)>,
+    /// Whether some of `else_chains` stand before a changed `elif`.
+    changes_elif: bool,
 }
 
 /// The `if`/`while` conditions enclosing `changed_line` inside its owner,
@@ -784,8 +1203,18 @@ fn walk_guards(owner: &PythonOwner, owner_source: &str, changed_line: usize) -> 
     let mut threshold = lines.indent(changed_index)?;
     let mut conditions = Vec::new();
     let mut else_chains = Vec::new();
+    let mut changes_elif = false;
     // Docstring text that reads like `else:` / `if X:` is not a branch.
     let body_start = owner_body_start(owner_source, owner);
+    // A changed `elif` is tested only when no arm before it was taken:
+    // `f(3)` never compares `3` in `if x > 1: ... elif x in (1, 3):`.
+    if changed.trim_start().starts_with("elif ")
+        && !lines.triple(changed_index)?.0
+        && let Some(arms) = else_chain_conditions(&lines, changed_index, body_start)
+    {
+        else_chains.extend(arms);
+        changes_elif = true;
+    }
     for index in (body_start..changed_index).rev() {
         let (masked, starts_in_code) = lines.triple(index)?;
         let trimmed = lines.line(index)?.trim();
@@ -813,6 +1242,14 @@ fn walk_guards(owner: &PythonOwner, owner_source: &str, changed_line: usize) -> 
             // An `elif X:` arm is taken by exactly the rows `X` accepts (a
             // row an earlier arm caught is a fail-open over-approximation,
             // never a false exclusion), so it reads like an `if`.
+            if !condition.trim_end().ends_with(':') && trimmed.starts_with("elif ") {
+                // A condition on several lines, which may hold the changed
+                // line: only the arms before it are read.
+                else_chains.extend(else_chain_conditions(&lines, index, body_start)?);
+                changes_elif = true;
+                threshold = indent;
+                continue;
+            }
             let condition = condition.trim_end().strip_suffix(':')?.trim();
             conditions.push((index, condition.to_string()));
             threshold = indent;
@@ -859,6 +1296,7 @@ fn walk_guards(owner: &PythonOwner, owner_source: &str, changed_line: usize) -> 
     (!conditions.is_empty() || !else_chains.is_empty()).then_some(GuardWalk {
         conditions,
         else_chains,
+        changes_elif,
     })
 }
 
@@ -943,7 +1381,7 @@ fn masked_header_opens_string(trimmed: &str, masked: bool, starts_in_code: bool)
     // Read the keyword boundary, not a required ASCII space: Python accepts
     // `for\ts in ...`, `for(s)in ...` and `while(...)` on these headers.
     let keyword = trimmed
-        .split(|ch: char| !ch.is_ascii_alphanumeric() && ch != '_')
+        .split(|ch: char| !crate::analysis::is_name_letter(ch) && ch != '_')
         .next();
     masked
         && starts_in_code
@@ -1011,117 +1449,6 @@ pub(super) fn scan_triple_quotes(lines: &[&str]) -> Vec<(bool, bool)> {
     mask
 }
 
-/// Conditions of simple `if X:` statements that precede the changed line in
-/// its own block, or precede the header of a block that encloses it, and
-/// always leave the owner (`return`/`raise` as the last
-/// body statement, no `elif`/`else` chain). The changed line runs only for
-/// inputs that fail every such condition. Anything the reader cannot place
-/// honestly yields no entry, which keeps the existing verdict.
-fn early_exit_conditions(
-    owner: &PythonOwner,
-    owner_source: &str,
-    changed_line: usize,
-) -> Vec<(usize, String)> {
-    let lines = super::line_index::line_index(owner_source);
-    let in_string = |index: usize| lines.triple(index).map(|(masked, _)| masked);
-    let Some(changed_index) = changed_line.checked_sub(1) else {
-        return Vec::new();
-    };
-    let (Some(changed), Some(mut block_indent)) =
-        (lines.line(changed_index), lines.indent(changed_index))
-    else {
-        return Vec::new();
-    };
-    if owner.start_line == 0 || changed.trim().is_empty() {
-        return Vec::new();
-    }
-    if in_string(changed_index).unwrap_or(true) {
-        return Vec::new();
-    }
-    let mut found = Vec::new();
-    for index in (owner_body_start(owner_source, owner)..changed_index).rev() {
-        let (Some(masked), Some(raw), Some(indent)) =
-            (in_string(index), lines.line(index), lines.indent(index))
-        else {
-            continue;
-        };
-        if masked {
-            // Docstring or multi-line string text is not code.
-            continue;
-        }
-        let trimmed = raw.trim();
-        if trimmed.is_empty() || trimmed.starts_with('#') {
-            continue;
-        }
-        if indent < block_indent {
-            // The header of the enclosing block (#17965). An exit that
-            // precedes it in its own block leaves the owner before the
-            // header runs, so the walk continues one level out. A line that
-            // is not a block header (a wrapped statement's first line) cannot
-            // be placed, and the read stops there.
-            if !super::arm_activation::strip_comment(trimmed)
-                .trim_end()
-                .ends_with(':')
-            {
-                break;
-            }
-            block_indent = indent;
-            continue;
-        }
-        if indent > block_indent {
-            continue;
-        }
-        // A trailing comment on the header (`if n >= 90:  # top grade`) is
-        // not part of the condition.
-        let Some(condition) = super::arm_activation::strip_comment(trimmed)
-            .strip_prefix("if ")
-            .and_then(|rest| rest.trim_end().strip_suffix(':'))
-        else {
-            continue;
-        };
-        let mut body: Vec<(&str, usize)> = Vec::new();
-        let mut chain_continues = false;
-        for next in index + 1..lines.len() {
-            let (Some(line), Some(line_indent)) = (lines.line(next), lines.indent(next)) else {
-                break;
-            };
-            if in_string(next).unwrap_or(false) {
-                // String text is not a statement: a closing line that reads
-                // `return ..."""` neither ends the body nor exits it.
-                continue;
-            }
-            let t = line.trim();
-            if t.is_empty() || t.starts_with('#') {
-                continue;
-            }
-            if line_indent > block_indent {
-                body.push((line, line_indent));
-                continue;
-            }
-            chain_continues = t.starts_with("elif ") || t.starts_with("else");
-            break;
-        }
-        // The last body statement must sit at the body's own top level; a
-        // nested `return` under an inner `if` does not always exit.
-        let terminates = match (body.first(), body.last()) {
-            (Some((_, first_indent)), Some((last, last_indent))) => {
-                let t = last.trim();
-                first_indent == last_indent
-                    && (t == "return"
-                        || t.starts_with("return ")
-                        || t == "raise"
-                        || t.starts_with("raise "))
-            }
-            _ => false,
-        };
-        if terminates && !chain_continues {
-            found.push((index, condition.trim().to_string()));
-        }
-    }
-    found.reverse();
-    found
-}
-
 pub(super) fn leading_whitespace(text: &str) -> usize {
     text.chars().take_while(|ch| ch.is_whitespace()).count()
 }
@@ -1134,7 +1461,7 @@ fn for_iterable(trimmed: &str) -> Option<&str> {
     (!iterable.is_empty()
         && iterable
             .chars()
-            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+            .all(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
         && !iterable.starts_with(|ch: char| ch.is_ascii_digit()))
     .then_some(iterable)
 }
@@ -1300,7 +1627,7 @@ pub(super) fn keyword_outside_quotes(text: &str, keyword: &str) -> bool {
 }
 
 fn is_identifier_byte(byte: u8) -> bool {
-    byte.is_ascii_alphanumeric() || byte == b'_'
+    (byte.is_ascii_alphanumeric() || !byte.is_ascii()) || byte == b'_'
 }
 
 /// True when `line` contains an assignment `=` — one not part of `==`,
@@ -1372,7 +1699,7 @@ pub(super) fn line_rebinds_parameter(line: &str, name: &str) -> bool {
         // `as name:` target (`with .. as name`, `except .. as name`) ends
         // the same way. A subscript slice (`x[name:]`) over-refuses, which
         // is the safe fail-open direction.
-        if rest.starts_with(':') {
+        if rest.starts_with(':') && !ends_a_reading_header(line, start, rest) {
             return true;
         }
         // Destructuring targets later in the target list: `(total, other) =
@@ -1401,9 +1728,25 @@ pub(super) fn line_rebinds_parameter(line: &str, name: &str) -> bool {
     false
 }
 
-/// Whether any of the zero-based `lines` of `source` holds a non-ASCII
-/// character in code (outside comments and strings; a fullwidth low line
-/// folds to `_`, so letters and digits are not the whole set). Python folds
+/// Whether the colon after the name at `start` ends the header of an `if`,
+/// `elif`, `while`, `for` or `match` (`match top:`, `if not top:`), which only
+/// reads the name (#22125). `case top:` and `with .. as top:` bind it, and so do
+/// `if (top := 9):` and the statement after the header (`if x: top: int = 9`).
+fn ends_a_reading_header(line: &str, start: usize, rest: &str) -> bool {
+    let before = line[..start].trim_start();
+    let keyword = before
+        .split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+        .next()
+        .unwrap_or_default();
+    matches!(keyword, "if" | "elif" | "while" | "for" | "match")
+        && !before.contains(':')
+        && !before.contains("lambda")
+        && !rest.starts_with(":=")
+}
+
+/// Whether any of the zero-based `lines` of `source` holds a character in code
+/// that does not fold to itself (outside comments and strings; a fullwidth low
+/// line folds to `_`, so letters and digits are not the whole set). Python folds
 /// identifiers by NFKC, so such a spelling may bind a parameter without
 /// containing its text (`\u{1d4f4}\u{1d4f2}\u{1d4f7}\u{1d4ed} = "error"`
 /// binds `kind`). A reader that only refuses on a rebinding takes such a
@@ -1413,7 +1756,7 @@ pub(super) fn line_rebinds_parameter(line: &str, name: &str) -> bool {
 /// cannot follow the text to its end (an f-string whose quote pairing it
 /// cannot prove), a non-ASCII character it took for string text counts as
 /// code: a missed rebinding here is a wrong gap.
-fn non_ascii_code_in_lines(source: &str, lines: std::ops::Range<usize>) -> bool {
+fn folding_code_in_lines(source: &str, lines: std::ops::Range<usize>) -> bool {
     if source.is_ascii() || lines.is_empty() {
         return false;
     }
@@ -1423,7 +1766,7 @@ fn non_ascii_code_in_lines(source: &str, lines: std::ops::Range<usize>) -> bool 
         .lines()
         .skip(lines.start)
         .take(lines.len())
-        .all(str::is_ascii)
+        .all(|line| line.chars().all(crate::analysis::folds_to_itself))
     {
         return false;
     }
@@ -1436,7 +1779,7 @@ fn non_ascii_code_in_lines(source: &str, lines: std::ops::Range<usize>) -> bool 
             if line >= lines.end {
                 break;
             }
-        } else if !ch.is_ascii() && line >= lines.start {
+        } else if !crate::analysis::folds_to_itself(ch) && line >= lines.start {
             if !hidden.hides(idx) {
                 return true;
             }
@@ -1492,21 +1835,33 @@ pub(super) fn parameter_rebound_before(
     } else {
         guard_line
     };
-    if non_ascii_code_in_lines(owner_source, owner_start..scan_end) {
+    if folding_code_in_lines(owner_source, owner_start..scan_end) {
         return true;
     }
-    for raw in lines.get(owner_start..scan_end).unwrap_or(&[]) {
-        let trimmed = raw.trim();
-        if line_rebinds_parameter(trimmed, name) {
-            return true;
+    let mut index = owner_start;
+    while index < scan_end {
+        let Some(raw) = lines.get(index) else {
+            break;
+        };
+        if let Some(end) = multiline_header_end(&lines, index, scan_end) {
+            if header_line_rebinds(&joined_header_text(&lines, index, end), name)
+                || multiline_header_span_rebinds(&lines, index, end, name)
+            {
+                return true;
+            }
+            index = end + 1;
+            continue;
         }
-        if for_target_rebinds(trimmed, name)
-            || header_target_rebinds(trimmed, name)
-            || import_binds(trimmed, name)
-            || inline_suite(trimmed).is_some_and(|suite| import_binds(suite, name))
+        let trimmed = raw.trim();
+        if inside_multiline_header_continuation(&lines, index, owner_start, scan_end)
+            && multiline_header_target_line(trimmed, name)
         {
             return true;
         }
+        if header_line_rebinds(trimmed, name) {
+            return true;
+        }
+        index += 1;
     }
     false
 }
@@ -1616,12 +1971,32 @@ fn ends_with_word_as(text: &str) -> bool {
 /// `for a, name in ..`, and parenthesized, bracketed or star targets. Python
 /// binds every target before the body runs, so decoration around the name
 /// must not hide it (`for (other, total) in ..`).
+fn peel_outer_grouping(mut targets: &str) -> &str {
+    targets = targets.trim();
+    while let Some(stripped) = targets
+        .strip_prefix('(')
+        .and_then(|inner| inner.strip_suffix(')'))
+        .or_else(|| {
+            targets
+                .strip_prefix('[')
+                .and_then(|inner| inner.strip_suffix(']'))
+        })
+    {
+        targets = stripped.trim();
+    }
+    targets
+}
+
 fn for_target_rebinds(trimmed: &str, name: &str) -> bool {
+    let trimmed = trimmed
+        .strip_prefix("async ")
+        .map(str::trim_start)
+        .unwrap_or(trimmed);
     trimmed
         .strip_prefix("for ")
         .and_then(|rest| rest.split(" in ").next())
         .is_some_and(|targets| {
-            targets.split(',').any(|target| {
+            peel_outer_grouping(targets).split(',').any(|target| {
                 let normalized = target
                     .trim()
                     .trim_start_matches(['(', '[', '*'])
@@ -1629,6 +2004,128 @@ fn for_target_rebinds(trimmed: &str, name: &str) -> bool {
                 normalized == name
             })
         })
+}
+
+/// Whether `needle` appears outside quotes and brackets in `text`.
+fn outside_brackets(text: &str, needle: &str) -> bool {
+    let needle = needle.as_bytes();
+    let bytes = text.as_bytes();
+    let mut depth = 0i32;
+    let mut quote: Option<u8> = None;
+    let mut escaped = false;
+    let mut index = 0;
+    while index < bytes.len() {
+        if let Some(open) = quote {
+            if escaped {
+                escaped = false;
+            } else if bytes[index] == b'\\' {
+                escaped = true;
+            } else if bytes[index] == open {
+                quote = None;
+            }
+            index += 1;
+            continue;
+        }
+        if depth == 0
+            && index + needle.len() <= bytes.len()
+            && bytes[index..index + needle.len()] == *needle
+        {
+            return true;
+        }
+        match bytes[index] {
+            b'\'' | b'"' => quote = Some(bytes[index]),
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' if depth > 0 => depth -= 1,
+            b']' if depth > 0 => depth -= 1,
+            b'}' if depth > 0 => depth -= 1,
+            b')' | b']' | b'}' => {}
+            _ => {}
+        }
+        index += 1;
+    }
+    false
+}
+
+fn case_header_opens(trimmed: &str) -> bool {
+    trimmed.strip_prefix("case").is_some_and(|rest| {
+        rest.bytes()
+            .next()
+            .is_some_and(|byte| !is_identifier_byte(byte))
+    })
+}
+
+/// Last line of a `for`/`case` header that continues below `start`.
+fn multiline_header_end(lines: &[&str], start: usize, end: usize) -> Option<usize> {
+    let first = lines.get(start)?.trim();
+    let head = first
+        .strip_prefix("async ")
+        .map(str::trim_start)
+        .unwrap_or(first);
+    let closes_with = if head.starts_with("for ") && !outside_brackets(head, " in ") {
+        " in "
+    } else if case_header_opens(head) && !outside_brackets(head, ":") {
+        ":"
+    } else {
+        return None;
+    };
+    (start..end.min(lines.len())).find(|index| outside_brackets(lines[*index].trim(), closes_with))
+}
+
+fn joined_header_text(lines: &[&str], start: usize, end: usize) -> String {
+    lines[start..=end]
+        .iter()
+        .map(|raw| raw.trim())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn header_line_rebinds(joined: &str, name: &str) -> bool {
+    line_rebinds_parameter(joined, name)
+        || for_target_rebinds(joined, name)
+        || header_target_rebinds(joined, name)
+        || import_binds(joined, name)
+        || inline_suite(joined).is_some_and(|suite| import_binds(suite, name))
+}
+
+/// Bare `name` or `name,` on a continuation line of a joined `for`/`case` header.
+fn multiline_header_target_line(text: &str, name: &str) -> bool {
+    text == name || text.strip_suffix(',').map(str::trim) == Some(name)
+}
+
+fn multiline_header_span_rebinds(lines: &[&str], start: usize, end: usize, name: &str) -> bool {
+    let first = lines.get(start).map(|line| line.trim()).unwrap_or("");
+    let head = first
+        .strip_prefix("async ")
+        .map(str::trim_start)
+        .unwrap_or(first);
+    if !head.starts_with("for ") && !case_header_opens(head) {
+        return false;
+    }
+    (start + 1..=end).any(|index| {
+        lines
+            .get(index)
+            .is_some_and(|line| multiline_header_target_line(line.trim(), name))
+    })
+}
+
+fn inside_multiline_header_continuation(
+    lines: &[&str],
+    index: usize,
+    start: usize,
+    end: usize,
+) -> bool {
+    let mut at = start;
+    while at < end {
+        if let Some(header_end) = multiline_header_end(lines, at, end) {
+            if at < index && index <= header_end {
+                return true;
+            }
+            at = header_end + 1;
+            continue;
+        }
+        at += 1;
+    }
+    false
 }
 
 /// True when the owner body (after the `def` header, nested scopes
@@ -1669,9 +2166,9 @@ fn def_header_end(owner_source: &str, start_line: usize, end_line: usize) -> Opt
             .strip_prefix("async")
             .unwrap_or(trimmed)
             .trim_start();
-        trimmed
-            .strip_prefix("def")
-            .is_some_and(|rest| !rest.starts_with(|ch: char| ch.is_alphanumeric() || ch == '_'))
+        trimmed.strip_prefix("def").is_some_and(|rest| {
+            !rest.starts_with(|ch: char| crate::analysis::is_name_letter(ch) || ch == '_')
+        })
     };
     let earlier_definition = owner_source
         .lines()
@@ -1690,7 +2187,7 @@ pub(super) fn name_may_be_rebound_in_owner(
     name: &str,
 ) -> bool {
     name_rebound_in_owner(owner_source, owner, name)
-        || non_ascii_code_in_lines(
+        || folding_code_in_lines(
             owner_source,
             owner_body_start(owner_source, owner)..owner.end_line,
         )
@@ -1731,14 +2228,22 @@ pub(super) fn owner_binding_lines<'a>(
                 start_line: owner.start_line,
                 end_line: owner.end_line,
                 by_name: HashMap::new(),
+                string_lines: std::cell::OnceCell::new(),
             }),
         };
         let ranges = entry
             .by_name
             .entry(name.to_owned())
             .or_insert_with(|| scan_owner_binding_lines(prefix, owner, name));
+        if ranges.is_empty() {
+            return Vec::new();
+        }
+        // Text inside a string binds nothing: a docstring's `depth : int`
+        // reads like an annotated assignment (#20731).
+        let string_lines = entry.string_lines.get_or_init(|| string_lines(prefix));
         ranges
             .iter()
+            .filter(|(index, _)| !string_lines.contains(index))
             .filter_map(|(index, range)| Some((*index, owner_source.get(range.clone())?)))
             .collect()
     })
@@ -1749,6 +2254,40 @@ struct OwnerBindings {
     start_line: usize,
     end_line: usize,
     by_name: HashMap<String, Vec<(usize, std::ops::Range<usize>)>>,
+    /// Lines a string literal holds whole, read once a name needs them.
+    string_lines: std::cell::OnceCell<std::collections::BTreeSet<usize>>,
+}
+
+/// The zero-based lines that lie wholly inside a string literal: every line
+/// after the one it opens on, the closing line included when nothing but a
+/// comment follows it. Empty when the text cannot be read.
+fn string_lines(source: &str) -> std::collections::BTreeSet<usize> {
+    let mut lines = std::collections::BTreeSet::new();
+    if !source.contains("\"\"\"") && !source.contains("'''") {
+        return lines;
+    }
+    let starts: Vec<usize> = std::iter::once(0)
+        .chain(source.match_indices('\n').map(|(at, _)| at + 1))
+        .collect();
+    let line_of = |offset: usize| starts.partition_point(|start| *start <= offset) - 1;
+    for token in rustpython_parser::lexer::lex(source, rustpython_parser::Mode::Module) {
+        let Ok((token, range)) = token else {
+            return std::collections::BTreeSet::new();
+        };
+        if !matches!(token, rustpython_parser::Tok::String { .. }) {
+            continue;
+        }
+        let end = usize::from(range.end());
+        let (first, last) = (line_of(range.start().into()), line_of(end));
+        let rest = source
+            .get(end..)
+            .and_then(|rest| rest.lines().next())
+            .unwrap_or_default()
+            .trim();
+        let whole = rest.is_empty() || rest.starts_with('#');
+        lines.extend(first + 1..last + usize::from(whole && last > first));
+    }
+    lines
 }
 
 thread_local! {
@@ -1777,6 +2316,8 @@ fn scan_owner_binding_lines(
     // one-line or unrecognized header, which keeps the over-refusing reading
     // from the line after `owner.start_line`.
     let body_start = owner_header_end(owner_source, owner).unwrap_or(owner.start_line);
+    let line_texts: Vec<&str> = owner_source.lines().collect();
+    let end = owner.end_line;
     let mut offset = 0;
     owner_source
         .split_inclusive('\n')
@@ -1790,7 +2331,16 @@ fn scan_owner_binding_lines(
         .enumerate()
         .skip(body_start)
         .take(owner.end_line.saturating_sub(body_start))
-        .filter(|(_, (_, line))| {
+        .filter(|(index, (_, line))| {
+            if inside_multiline_header_continuation(&line_texts, *index, body_start, end) {
+                return false;
+            }
+            if let Some(header_end) = multiline_header_end(&line_texts, *index, end) {
+                return header_line_rebinds(
+                    &joined_header_text(&line_texts, *index, header_end),
+                    name,
+                ) || multiline_header_span_rebinds(&line_texts, *index, header_end, name);
+            }
             // A condition header ends in `:`, which the annotated-assignment
             // reading of `name:` would take for a rebinding; only a walrus
             // can bind inside one. A one-line suite after the header
@@ -1808,10 +2358,7 @@ fn scan_owner_binding_lines(
                     line_rebinds_parameter(suite, name) || import_binds(suite, name)
                 });
             }
-            line_rebinds_parameter(line, name)
-                || for_target_rebinds(line, name)
-                || import_binds(line, name)
-                || inline_suite(line).is_some_and(|suite| import_binds(suite, name))
+            header_line_rebinds(line, name)
         })
         .map(|(index, (start, line))| (index, start..start + line.len()))
         .collect()
@@ -1905,6 +2452,26 @@ fn eval_comparison(
     owner_source: &str,
     owner_start: usize,
 ) -> Option<bool> {
+    let (left, op, right) = resolved_comparison(
+        text,
+        condition_line,
+        row,
+        constants,
+        owner_source,
+        owner_start,
+    )?;
+    compare_literal_values(&left, &op, &right)
+}
+
+/// The two operand values and the operator [`eval_comparison`] compares.
+fn resolved_comparison(
+    text: &str,
+    condition_line: usize,
+    row: &CallRow,
+    constants: &[PythonModuleConstant],
+    owner_source: &str,
+    owner_start: usize,
+) -> Option<(String, String, String)> {
     let (start, len) = comparison_operator(text)?;
     // `size < 1024**3` reads as `size < 1073741824` (`integer_expression.rs`);
     // any other comparison is unchanged.
@@ -1922,7 +2489,7 @@ fn eval_comparison(
             && operand
                 .chars()
                 .next()
-                .is_some_and(|ch| ch.is_ascii_alphabetic() || ch == '_')
+                .is_some_and(|ch| ch.is_alphabetic() || ch == '_')
             && parameter_rebound_before(owner_source, owner_start, condition_line, operand)
         {
             return None;
@@ -1930,7 +2497,42 @@ fn eval_comparison(
     }
     let left = resolve_operand(&left, row, constants)?;
     let right = resolve_operand(&right, row, constants)?;
-    compare_literal_values(&left, &text[start..start + len], &right)
+    Some((left, text[start..start + len].to_string(), right))
+}
+
+/// Whether evaluating `condition` for `row` raises, or stops at a false
+/// operand ahead of the comparison that would: either way it is not true. With
+/// `certainly` only the first operand counts, so the condition is known to
+/// raise whatever the others say, and nothing after it runs.
+fn condition_raises(
+    condition: &str,
+    condition_line: usize,
+    row: &CallRow,
+    constants: &[PythonModuleConstant],
+    owner_source: &str,
+    owner_start: usize,
+    certainly: bool,
+) -> bool {
+    if has_boolean_operator(condition) {
+        return false;
+    }
+    super::guard_atoms::split_top_level(condition, " and ")
+        .into_iter()
+        .take(if certainly { 1 } else { usize::MAX })
+        .take_while(|conjunct| !conjunct_can_rebind(conjunct))
+        .any(|conjunct| {
+            resolved_comparison(
+                conjunct.trim(),
+                condition_line,
+                row,
+                constants,
+                owner_source,
+                owner_start,
+            )
+            .is_some_and(|(left, op, right)| {
+                super::raising_calls::ordering_raises(&left, &op, &right)
+            })
+        })
 }
 
 /// The span of the single comparison operator in `text` (outside quotes),

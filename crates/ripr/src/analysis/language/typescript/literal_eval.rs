@@ -8,7 +8,7 @@
 //! comparisons, conditionals and `Math.min` / `Math.max` / `Math.abs` /
 //! `Math.floor` / `Math.ceil` / `Math.trunc`, both sides can be evaluated
 //! exactly. Anything else (a free identifier, a call, a non-literal
-//! argument, mixed-type coercion) is unsupported and evaluates to `None`, so
+//! argument, coercion other than `"a" + 1`) is unsupported and evaluates to `None`, so
 //! the caller keeps the existing verdict. Rule 18 uses it only to withdraw
 //! credit by showing two expressions agree. Two rules grant on `Some(false)`
 //! only, when the two sides are shown to differ on the asserted literal
@@ -32,7 +32,7 @@ use super::*;
 use oxc_ast::ast::{BinaryOperator, LogicalOperator, UnaryOperator};
 
 #[derive(Clone, Debug, PartialEq)]
-enum Val {
+pub(super) enum Val {
     Num(f64),
     Str(String),
     Bool(bool),
@@ -46,7 +46,7 @@ fn is_array(value: &Val) -> bool {
     matches!(value, Val::Arr(_))
 }
 
-type Env = Vec<(String, Val)>;
+pub(super) type Env = Vec<(String, Val)>;
 
 /// `Some(true)` when the old and new `return` expressions evaluate to the
 /// same value for the literal `arguments` bound to `params` AND are not
@@ -227,6 +227,175 @@ pub(crate) fn collapsed_arm_differs(
     })
     .ok()
     .flatten()
+}
+
+/// Whether the literal `arguments` put some comparison of numbers in one of
+/// `expressions` exactly on its boundary: both of its sides evaluate to the
+/// same number (`x + 1 >= 100` at `99`, `Math.floor(x / 2) > 100` at `201`).
+/// There `>` and `>=` give different answers, whatever the sides are made of.
+pub(crate) fn a_comparison_is_on_its_boundary(
+    file: &Path,
+    expressions: [&str; 2],
+    params: &[String],
+    arguments: &[String],
+) -> bool {
+    struct Boundary<'e> {
+        env: &'e Env,
+        found: bool,
+    }
+    impl<'a> oxc_ast_visit::Visit<'a> for Boundary<'_> {
+        fn visit_binary_expression(&mut self, binary: &oxc_ast::ast::BinaryExpression<'a>) {
+            if binary.operator.is_equality() || binary.operator.is_compare() {
+                let sides = [&binary.left, &binary.right].map(|side| evaluate(side, self.env, 0));
+                if let [Some(Val::Num(left)), Some(Val::Num(right))] = sides {
+                    self.found |= left
+                        .partial_cmp(&right)
+                        .is_some_and(std::cmp::Ordering::is_eq);
+                }
+            }
+            oxc_ast_visit::walk::walk_binary_expression(self, binary);
+        }
+    }
+    if params.len() != arguments.len() {
+        return false;
+    }
+    let expressions = expressions.map(str::to_string);
+    let params = params.to_vec();
+    let arguments = arguments.to_vec();
+    parse_on_worker(file, "", move |file, _source, allocator| {
+        let mut env = Env::new();
+        for (name, argument) in params.into_iter().zip(&arguments) {
+            let argument = parse_expression(file, allocator, argument)?;
+            env.push((name, evaluate(&argument.expression, &Vec::new(), 0)?));
+        }
+        let mut boundary = Boundary {
+            env: &env,
+            found: false,
+        };
+        for expression in &expressions {
+            let expression = parse_expression(file, allocator, expression)?;
+            oxc_ast_visit::Visit::visit_expression(&mut boundary, &expression.expression);
+        }
+        Some(boundary.found)
+    })
+    .ok()
+    .flatten()
+    .unwrap_or(false)
+}
+
+/// Whether `Math` can only be the built-in object in `source`, with its
+/// functions as they are: every mention outside comments and strings calls a
+/// member or reads a constant (`Math.floor(x)`, `Math.PI`), and nothing names
+/// the global object, `stubGlobal`, `eval` or `with`. `Math.floor = ..` and
+/// `vi.spyOn(Math, "floor")` refuse, and so does a module imported only for
+/// its side effects.
+pub(crate) fn math_is_untouched(source: &str) -> bool {
+    let masked = ts_mask_literals_and_comments(source);
+    let is_word = |c: char| c.is_alphanumeric() || matches!(c, '_' | '$');
+    let mut rest = masked.as_str();
+    let mut before = None;
+    while let Some(start) = rest.find(is_word) {
+        if start > 0 {
+            before = rest[..start].trim_end().chars().next_back().or(before);
+        }
+        let tail = &rest[start..];
+        let end = tail.find(|c| !is_word(c)).unwrap_or(tail.len());
+        let after = tail[end..].trim_start();
+        match &tail[..end] {
+            "globalThis" | "global" | "window" | "self" | "eval" | "with" | "Function"
+            | "Reflect" | "stubGlobal" => return false,
+            // A module loaded only for what it does (`import "./patch"`).
+            "import" if after.starts_with(['"', '\'']) => return false,
+            "Math" if before != Some('.') => {
+                let Some(member) = after.strip_prefix('.').map(str::trim_start) else {
+                    return false;
+                };
+                let next = member.trim_start_matches(is_word);
+                let name = &member[..member.len() - next.len()];
+                // A call reads the function, and a constant (`Math.PI`) cannot
+                // be written. Any other use may store one: `Math.floor &&= ..`,
+                // `[Math.floor] = [..]`.
+                let constant = name
+                    .chars()
+                    .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_');
+                if name.is_empty() || !(constant || next.trim_start().starts_with('(')) {
+                    return false;
+                }
+            }
+            _ => {}
+        }
+        before = None;
+        rest = &tail[end..];
+    }
+    true
+}
+
+/// Whether a file that is neither the owner's nor the test's may replace a
+/// member of `Math` for the whole run (`Math.floor = ..`,
+/// `Object.assign(Math, ..)`, `vi.spyOn(Math, "floor")`,
+/// `vi.stubGlobal("Math", ..)`), also through a cast or another name for the
+/// object. Reading a member or taking the functions out of it
+/// (`const { floor } = Math`) replaces nothing.
+pub(crate) fn may_replace_math(source: &str) -> bool {
+    if !source.contains("Math") {
+        return false;
+    }
+    // The name in quotes reaches the object through its holder:
+    // `globalThis["Math"]`, `stubGlobal("Math", ..)`.
+    let named_by_holder = ["\"Math\"", "'Math'", "`Math`"].iter().any(|name| {
+        source.match_indices(name).any(|(at, _)| {
+            let before = source[..at].trim_end();
+            if before.ends_with("stubGlobal(") || before.ends_with(")[") {
+                return true;
+            }
+            before.strip_suffix(['[', ',']).is_some_and(|head| {
+                ["globalThis", "global", "window", "self"]
+                    .iter()
+                    .any(|holder| head.trim_end().ends_with(holder))
+            })
+        })
+    });
+    if named_by_holder {
+        return true;
+    }
+    let masked = ts_mask_literals_and_comments(source);
+    let is_word = |c: char| c.is_alphanumeric() || matches!(c, '_' | '$');
+    masked.match_indices("Math").any(|(at, word)| {
+        let (before, after) = (&masked[..at], &masked[at + word.len()..]);
+        if before.ends_with(is_word) || after.starts_with(is_word) {
+            return false;
+        }
+        let after = after.trim_start();
+        let Some(member) = after.strip_prefix('.') else {
+            let taken_apart = before
+                .trim_end()
+                .strip_suffix('=')
+                .is_some_and(|head| head.trim_end().ends_with('}'));
+            return !taken_apart;
+        };
+        let deleted = before
+            .trim_end()
+            .strip_suffix("delete")
+            .is_some_and(|head| !head.ends_with(is_word));
+        // `(Math.floor) = ..` and `[Math.floor] = [..]` write it too.
+        let next = member
+            .trim_start()
+            .trim_start_matches(is_word)
+            .trim_start_matches(|c: char| c.is_whitespace() || matches!(c, ')' | ']' | '}'));
+        let cast = next
+            .strip_prefix("as")
+            .is_some_and(|rest| !rest.starts_with(is_word));
+        deleted || cast || is_assignment(next)
+    })
+}
+
+/// Whether `code` starts with an operator that writes what stands before it.
+fn is_assignment(code: &str) -> bool {
+    let operator = code
+        .find(|c: char| !"+-*/%&|^?<>=".contains(c))
+        .map_or(code, |end| &code[..end]);
+    matches!(operator, "++" | "--")
+        || operator.ends_with('=') && !matches!(operator, "==" | "===" | "<=" | ">=")
 }
 
 /// The numbers the old and the new `return` expression evaluate to for the
@@ -483,7 +652,13 @@ fn separated_on_probe_grid(
             // #17985: a flag is flipped and a string re-cased, padded and
             // emptied, so `a && b` against `a || b` and `s.toLowerCase()`
             // against `s` are separated.
-            other => string_methods::probe_axis(other),
+            // #20446: and made longer than each number the edit names, so
+            // `s.slice(0, 100)` is separated from `s`.
+            other => {
+                let mut axis = string_methods::probe_axis(other);
+                axis.extend(string_methods::longer_than_named(other, constants));
+                axis
+            }
         })
         .collect();
     let mut combinations: usize = 1;
@@ -552,7 +727,7 @@ pub(super) fn isolated_floor_return(
 ) -> bool {
     let read = |path: &Path| {
         let bytes = crate::analysis::committed_source::read_source_bytes(root, path).ok()??;
-        String::from_utf8(bytes).ok()
+        super::decode_source_bytes(bytes)
     };
     let Some(source) = read(&owner.file) else {
         return false;
@@ -617,7 +792,7 @@ fn numeric_literals(text: &str) -> Vec<f64> {
     };
     let mut previous_word = false;
     for c in text.chars().chain(std::iter::once(' ')) {
-        let word = c == '_' || c == '$' || c.is_alphanumeric();
+        let word = c == '_' || c == '$' || crate::analysis::is_name_letter(c);
         if (c.is_ascii_digit() || (c == '.' && !token.is_empty()))
             && (!token.is_empty() || !previous_word)
         {
@@ -632,7 +807,7 @@ fn numeric_literals(text: &str) -> Vec<f64> {
 
 /// `Object.is` equality: `0` and `-0` differ, so a sign-only change is never
 /// reported as agreeing.
-fn same_value(a: &Val, b: &Val) -> bool {
+pub(super) fn same_value(a: &Val, b: &Val) -> bool {
     match (a, b) {
         (Val::Num(x), Val::Num(y)) => !x.is_nan() && x.to_bits() == y.to_bits(),
         // #19680: deep equality, element by element (`toEqual`).
@@ -669,13 +844,17 @@ fn parse_expression<'a>(
 
 const MAX_DEPTH: usize = 32;
 
-fn evaluate(expression: &Expression<'_>, env: &Env, depth: usize) -> Option<Val> {
+pub(super) fn evaluate(expression: &Expression<'_>, env: &Env, depth: usize) -> Option<Val> {
     if depth > MAX_DEPTH {
         return None;
     }
     let next = depth + 1;
     match expression {
         Expression::ParenthesizedExpression(inner) => evaluate(&inner.expression, env, next),
+        // TypeScript erases these, so the value is the inner expression's.
+        Expression::TSAsExpression(inner) => evaluate(&inner.expression, env, next),
+        Expression::TSSatisfiesExpression(inner) => evaluate(&inner.expression, env, next),
+        Expression::TSNonNullExpression(inner) => evaluate(&inner.expression, env, next),
         Expression::NumericLiteral(literal) => Some(Val::Num(literal.value)),
         Expression::StringLiteral(literal) => Some(Val::Str(literal.value.to_string())),
         Expression::BooleanLiteral(literal) => Some(Val::Bool(literal.value)),
@@ -747,6 +926,37 @@ fn evaluate(expression: &Expression<'_>, env: &Env, depth: usize) -> Option<Val>
     }
 }
 
+/// #21930. The old body returns `before`. Only an entering call returns
+/// `after` on the new side. Evaluate the condition itself, including operand
+/// order and strictness, in the same environment as both numeric returns.
+pub(super) fn guarded_results(
+    test: &Expression<'_>,
+    before: &Expression<'_>,
+    after: &Expression<'_>,
+    parameters: &[&str],
+    inputs: &[u64],
+) -> Option<(f64, f64)> {
+    if parameters.len() != inputs.len() {
+        return None;
+    }
+    let env = parameters
+        .iter()
+        .zip(inputs)
+        .map(|(name, bits)| ((*name).to_owned(), Val::Num(f64::from_bits(*bits))))
+        .collect();
+    let Val::Num(old) = evaluate(before, &env, 0)? else {
+        return None;
+    };
+    match evaluate(test, &env, 0)? {
+        Val::Bool(false) => Some((old, old)),
+        Val::Bool(true) => match evaluate(after, &env, 0)? {
+            Val::Num(new) => Some((old, new)),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 /// The direct option reader calls this only on a literal or a binary
 /// expression over literals. JavaScript string concatenation here also
 /// handles `true + "suffix"` without widening the general evaluator.
@@ -791,6 +1001,10 @@ fn binary_value(operator: BinaryOperator, left: Val, right: Val) -> Option<Val> 
     match (operator, left, right) {
         (Op::Addition, Val::Num(a), Val::Num(b)) => finite(a + b),
         (Op::Addition, Val::Str(a), Val::Str(b)) => Some(Val::Str(a + &b)),
+        // `"id-" + 7`: adding to text joins the two as text.
+        (Op::Addition, a @ Val::Str(_), b) | (Op::Addition, a, b @ Val::Str(_)) => {
+            Some(Val::Str(to_text(&a)? + &to_text(&b)?))
+        }
         (Op::Subtraction, Val::Num(a), Val::Num(b)) => finite(a - b),
         (Op::Multiplication, Val::Num(a), Val::Num(b)) => finite(a * b),
         (Op::Division, Val::Num(a), Val::Num(b)) => finite(a / b),
@@ -824,15 +1038,15 @@ fn same_type(a: &Val, b: &Val) -> bool {
 pub(crate) fn conversion_globals_unshadowed(source: &str) -> bool {
     let masked = ts_mask_literals_and_comments(source);
     let bytes = masked.as_bytes();
-    let word = |ch: u8| ch.is_ascii_alphanumeric() || matches!(ch, b'_' | b'$');
+    let word = |at: usize| super::is_js_name_byte_at(bytes, at);
     let mut index = 0;
     while index < bytes.len() {
-        if !word(bytes[index]) {
+        if !word(index) {
             index += 1;
             continue;
         }
         let start = index;
-        while index < bytes.len() && word(bytes[index]) {
+        while word(index) {
             index += 1;
         }
         let token = &masked[start..index];
@@ -853,7 +1067,7 @@ pub(crate) fn conversion_globals_unshadowed(source: &str) -> bool {
             continue;
         }
         let previous_word = before
-            .rsplit(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '$')))
+            .rsplit(|c: char| !(crate::analysis::is_name_letter(c) || matches!(c, '_' | '$')))
             .next()
             .unwrap_or("");
         if matches!(
@@ -943,6 +1157,22 @@ fn json_quote(text: &str) -> Option<String> {
     Some(out)
 }
 
+/// `Math.min` puts `-0` below `0`; `f64::min` may return either.
+fn smaller(left: f64, right: f64) -> f64 {
+    match left.total_cmp(&right) {
+        std::cmp::Ordering::Greater => right,
+        _ => left,
+    }
+}
+
+/// `Math.max` puts `0` above `-0`.
+fn larger(left: f64, right: f64) -> f64 {
+    match left.total_cmp(&right) {
+        std::cmp::Ordering::Less => right,
+        _ => left,
+    }
+}
+
 fn math_call(call: &oxc_ast::ast::CallExpression<'_>, env: &Env, depth: usize) -> Option<Val> {
     let Expression::StaticMemberExpression(member) = &call.callee else {
         return None;
@@ -962,8 +1192,8 @@ fn math_call(call: &oxc_ast::ast::CallExpression<'_>, env: &Env, depth: usize) -
         }
     }
     match (member.property.name.as_str(), numbers.as_slice()) {
-        ("min", [first, rest @ ..]) => finite(rest.iter().fold(*first, |acc, n| acc.min(*n))),
-        ("max", [first, rest @ ..]) => finite(rest.iter().fold(*first, |acc, n| acc.max(*n))),
+        ("min", [first, rest @ ..]) => finite(rest.iter().fold(*first, |acc, n| smaller(acc, *n))),
+        ("max", [first, rest @ ..]) => finite(rest.iter().fold(*first, |acc, n| larger(acc, *n))),
         ("abs", [n]) => finite(n.abs()),
         ("floor", [n]) => finite(n.floor()),
         ("ceil", [n]) => finite(n.ceil()),
@@ -973,6 +1203,8 @@ fn math_call(call: &oxc_ast::ast::CallExpression<'_>, env: &Env, depth: usize) -
 }
 
 mod array_methods;
+mod projection;
 mod string_methods;
+pub(crate) use projection::{OwnerReturn, ProjectedRead, projected_read};
 #[cfg(test)]
 mod tests;

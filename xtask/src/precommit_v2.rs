@@ -166,6 +166,8 @@ struct CargoTarget {
     kind: Vec<String>,
 }
 
+const TEST_SHARD_SELECTORS_DISCLOSURE: &str = "test-valued covered_by selectors left to the test shards; `verify-test-shards --check-covered-by` must check them against the tests that ran.";
+
 #[derive(Debug, Clone)]
 pub(crate) struct PackageRoot {
     pub(crate) name: String,
@@ -182,6 +184,11 @@ pub(super) fn run_policy() -> Result<(), String> {
     run_composition(true, None)
 }
 
+/// `ci-policy` in a workflow whose test shards list and run the same tests.
+pub(super) fn run_policy_beside_test_shards() -> Result<(), String> {
+    run_composition(true, Some(CoverageEnumeration::LeaveToTestShards))
+}
+
 pub(super) fn run_native_gate(coverage: CoverageEnumeration) -> Result<(), String> {
     if !matches!(coverage, CoverageEnumeration::HostedGate(_)) {
         return Err("packed policy requires a pending native inventory".to_string());
@@ -194,10 +201,17 @@ fn run_composition(
     native_gate: Option<CoverageEnumeration>,
 ) -> Result<(), String> {
     let root = repository_root().map_err(|error| error.message)?;
-    run_composition_in(
+    // Hosted `ci-policy` runs no Clippy, so it never stages one.
+    let staged = if ci_policy {
+        None
+    } else {
+        crate::staged_clippy::host_plan(&root)
+    };
+    run_composition_with(
         root,
         ci_policy,
         native_gate,
+        staged.as_ref(),
         &mut |ci_policy, coverage| {
             if ci_policy {
                 crate::precommit_policy(true, coverage)
@@ -222,6 +236,7 @@ type StatusRunner<'a> =
 /// The composition with its two process-spawning dependencies injected: the
 /// existing repository policy gate and the command runner used for the diff
 /// checks and Clippy. Production passes the real ones (#8939).
+#[cfg(test)]
 fn run_composition_in(
     root: PathBuf,
     ci_policy: bool,
@@ -229,9 +244,22 @@ fn run_composition_in(
     policy: &mut dyn FnMut(bool, CoverageEnumeration) -> Result<(), String>,
     status: &mut StatusRunner<'_>,
 ) -> Result<(), String> {
+    run_composition_with(root, ci_policy, native_gate, None, policy, status)
+}
+
+/// [`run_composition_in`] with the host's staged `ripr` Clippy plan, if any
+/// (`staged_clippy`, #14201).
+fn run_composition_with(
+    root: PathBuf,
+    ci_policy: bool,
+    native_gate: Option<CoverageEnumeration>,
+    staged: Option<&crate::staged_clippy::Plan>,
+    policy: &mut dyn FnMut(bool, CoverageEnumeration) -> Result<(), String>,
+    status: &mut StatusRunner<'_>,
+) -> Result<(), String> {
     let mut report = PrecommitReport {
         schema_version: "0.2",
-        composition: if native_gate.is_some() {
+        composition: if matches!(native_gate, Some(CoverageEnumeration::HostedGate(_))) {
             "ci_policy_native_gate"
         } else if ci_policy {
             "ci_policy"
@@ -406,13 +434,20 @@ fn run_composition_in(
     if let Some(gate) = native_gate {
         if !ci_policy
             || coverage != CoverageEnumeration::Enumerate
-            || !matches!(gate, CoverageEnumeration::HostedGate(_))
+            || !matches!(
+                gate,
+                CoverageEnumeration::HostedGate(_) | CoverageEnumeration::LeaveToTestShards
+            )
         {
             return Err("packed policy requires full hosted qualification".to_string());
         }
         report.skipped.push(
-            "full_proof_pending; the packed producer must provide the remaining RIPR declarations."
-                .to_string(),
+            if gate == CoverageEnumeration::LeaveToTestShards {
+                TEST_SHARD_SELECTORS_DISCLOSURE
+            } else {
+                "full_proof_pending; the packed producer must provide the remaining RIPR declarations."
+            }
+            .to_string(),
         );
         coverage = gate;
     }
@@ -488,13 +523,22 @@ fn run_composition_in(
     } else {
         let packages = report.impact_plan.impacted_packages.clone();
         for (index, package) in packages.iter().enumerate() {
-            run_clippy(
-                &root,
-                &mut report,
-                status,
-                package_clippy_args(&root, package),
-                &packages[index + 1..],
-            )?;
+            match staged.filter(|_| package == "ripr") {
+                Some(plan) => run_staged_ripr_clippy(
+                    &root,
+                    &mut report,
+                    status,
+                    plan,
+                    &packages[index + 1..],
+                )?,
+                None => run_clippy(
+                    &root,
+                    &mut report,
+                    status,
+                    package_clippy_args(&root, package),
+                    &packages[index + 1..],
+                )?,
+            }
         }
     }
     if !ci_policy && plan_lints_rust_only_ripr(&report.impact_plan) {
@@ -632,6 +676,137 @@ fn run_clippy(
             )
         }
     }
+}
+
+/// `clippy -p ripr --all-targets` in stages that fit a memory-constrained
+/// host: every other target first, then the lib-test unit once per area
+/// group (`staged_clippy`). A finding the whole unit would report fails the
+/// run; so does a finding or a pass that cannot be judged.
+fn run_staged_ripr_clippy(
+    root: &Path,
+    report: &mut PrecommitReport,
+    status: &mut StatusRunner<'_>,
+    plan: &crate::staged_clippy::Plan,
+    remaining_packages: &[String],
+) -> Result<(), String> {
+    use crate::staged_clippy::{Pass, compiled_since, failing_findings, pass_findings};
+
+    eprintln!(
+        "precommit: host memory is below 24 GiB; linting the ripr lib tests in {} passes that together cover every test (set {}=1 to lint them as one unit)",
+        plan.groups.len(),
+        crate::staged_clippy::WHOLE_UNIT_VARIABLE
+    );
+    for args in crate::staged_clippy::other_target_args(root, plan) {
+        run_clippy(root, report, status, args, remaining_packages)?;
+    }
+    let mut passes = Vec::new();
+    let mut unreadable = Vec::new();
+    let mut unlisted = Vec::new();
+    let mut failed_commands = Vec::new();
+    let mut last = None;
+    for group in 0..plan.groups.len() {
+        let args = crate::staged_clippy::lib_test_pass_args(root, plan, group);
+        let command = format_command(
+            "cargo",
+            &args.iter().map(String::as_str).collect::<Vec<_>>(),
+            root,
+        );
+        let started = crate::staged_clippy::pass_start(&plan.target_dir);
+        let outcome = status("cargo", &args);
+        let compiled = started.and_then(|started| compiled_since(plan, group, started));
+        let findings = match outcome {
+            Ok(diagnostic) => {
+                record_diagnostic_pass(report, &command, diagnostic, root);
+                None
+            }
+            Err(error) if matches!(error.kind, PrecommitFailureKind::SourceOrPolicy) => {
+                let findings = pass_findings(&error.message).unwrap_or_else(|reason| {
+                    unreadable.push(format!(
+                        "lib-test pass {} of {}: {reason}",
+                        group + 1,
+                        plan.groups.len()
+                    ));
+                    Default::default()
+                });
+                failed_commands.push(command.clone());
+                last = Some((command.clone(), error));
+                Some(findings)
+            }
+            Err(error) => {
+                for package in remaining_packages {
+                    report
+                        .skipped
+                        .push(format!("Clippy for {package} was not run"));
+                }
+                return fail_with_diagnostic_report(
+                    root,
+                    report,
+                    error.kind,
+                    command,
+                    error.message,
+                    error.diagnostic,
+                );
+            }
+        };
+        if let Err(reason) = &compiled {
+            unlisted.push(format!(
+                "lib-test pass {} of {}: {reason}",
+                group + 1,
+                plan.groups.len()
+            ));
+        }
+        passes.push(Pass {
+            findings,
+            compiled: compiled.ok(),
+        });
+    }
+    let Some((command, error)) = last else {
+        return Ok(());
+    };
+    // A pass's file list matters only when some finding is judged across
+    // passes; then one unknown list, of a passing pass too, settles nothing.
+    if passes.iter().any(|pass| {
+        pass.findings
+            .as_ref()
+            .is_some_and(|findings| findings.has_usage_findings())
+    }) {
+        unreadable.append(&mut unlisted);
+    }
+    // The findings that were read are shown beside what could not be judged.
+    let mut failing = failing_findings(&passes, &|file| {
+        std::fs::read_to_string(root.join(file)).ok()
+    });
+    failing.extend(unreadable.into_iter().map(|reason| {
+        format!(
+            "staged Clippy could not judge its findings ({reason}); set {}=1 to lint the unit whole",
+            crate::staged_clippy::WHOLE_UNIT_VARIABLE
+        )
+    }));
+    if failing.is_empty() {
+        // Every finding was one a pass reports only because it leaves the
+        // other groups' tests out; the whole unit does not report it.
+        for command in &failed_commands {
+            record_pass(report, command);
+        }
+        return Ok(());
+    }
+    for package in remaining_packages {
+        report
+            .skipped
+            .push(format!("Clippy for {package} was not run"));
+    }
+    fail_with_diagnostic_report(
+        root,
+        report,
+        PrecommitFailureKind::SourceOrPolicy,
+        command,
+        format!(
+            "staged cargo clippy -p ripr (lib tests) failed with {} finding(s):\n{}",
+            failing.len(),
+            failing.join("\n\n")
+        ),
+        error.diagnostic,
+    )
 }
 
 fn repository_root() -> Result<PathBuf, PrecommitError> {
@@ -1374,8 +1549,13 @@ pub(crate) fn plan_lints_rust_only_ripr(plan: &ImpactPlan) -> bool {
 const RUST_ONLY_RIPR_CLIPPY_SKIPPED: &str =
     "Rust-only ripr library Clippy (--no-default-features --features lang-rust) was not run";
 
+// The staged command also names integration targets. A name may contain
+// "--no-default-features", but it cannot start with a dash or contain spaces.
 fn is_rust_only_ripr_clippy(command: &str) -> bool {
-    command.contains("clippy") && command.contains("--no-default-features")
+    command.starts_with("cargo clippy ")
+        && command
+            .split_ascii_whitespace()
+            .any(|arg| arg == "--no-default-features")
 }
 
 /// The queue shard's exact Rust-only library Clippy command.
@@ -1472,7 +1652,10 @@ fn ripr_contract_tests_write_switch(
 }
 
 fn is_ripr_contract_tests(command: &str) -> bool {
-    command.contains("--test refusal_next_step")
+    command.starts_with("cargo test ")
+        && command
+            .split_ascii_whitespace()
+            .any(|arg| arg == "refusal_next_step")
 }
 
 /// One Cargo invocation for both tests, so the `ripr` build is shared.
@@ -1977,6 +2160,389 @@ mod tests {
             json["cargo_progress"].is_null(),
             "non-Cargo child gained Cargo evidence",
         )
+    }
+
+    fn staged_clippy_fixture() -> Result<TestRepo, String> {
+        let fixture = TestRepo::new()?;
+        fixture.write(
+            "Cargo.toml",
+            "[workspace]\nmembers = [\"crates/ripr\"]\nresolver = \"2\"\n",
+        )?;
+        fixture.write(
+            "crates/ripr/Cargo.toml",
+            r#"
+[package]
+name = "ripr"
+version = "0.1.0"
+edition = "2021"
+[[test]]
+name = "member"
+path = "tests/member.rs"
+test = false
+"#,
+        )?;
+        fixture.write("crates/ripr/src/lib.rs", "mod a; mod b;\n")?;
+        for area in ["a", "b"] {
+            fixture.write(
+                &format!("crates/ripr/src/{area}.rs"),
+                &format!("#![cfg(not(ripr_lib_test_skip = \"{area}\"))]\n"),
+            )?;
+        }
+        fixture.write("crates/ripr/src/main.rs", "fn main() {}\n")?;
+        fixture.write("crates/ripr/examples/show.rs", "fn main() {}\n")?;
+        fixture.write("crates/ripr/tests/member.rs", "#[test] fn included() {}\n")?;
+        fixture.write("crates/ripr/tests/suite_one.rs", "mod member;\n")?;
+        fixture.write(
+            "crates/ripr/tests/ordinary.rs",
+            "#[test] fn ordinary() {}\n",
+        )?;
+        fixture.git(&["add", "."])?;
+        fixture.git(&["commit", "-q", "-m", "base"])?;
+        Ok(fixture)
+    }
+
+    /// RIPR-SPEC-0280 Rule 11. Cargo metadata drives both staged selection and its
+    /// whole-unit fallback. Capture the actual composition's Clippy arguments.
+    #[test]
+    fn staged_clippy_selects_suite_roots_and_falls_back_for_a_bench() -> Result<(), String> {
+        let fixture = staged_clippy_fixture()?;
+        fixture.write("crates/ripr/tests/ordinary.rs", "#[test] fn changed() {}\n")?;
+        let root = fs::canonicalize(&fixture.path).map_err(|error| error.to_string())?;
+        for bench in [false, true] {
+            if bench {
+                fixture.write("crates/ripr/benches/extra.rs", "#[test] fn extra() {}\n")?;
+            }
+            let plan = match crate::staged_clippy::tree_plan(&root) {
+                Ok(mut plan) if !bench => {
+                    // Keep pass marks out of the enclosing test run's target.
+                    plan.target_dir = root.join("target");
+                    Some(plan)
+                }
+                Err(reason) if bench && reason.contains("target staging does not cover") => None,
+                other => return Err(format!("unexpected plan with bench={bench}: {other:?}")),
+            };
+            let mut calls = Vec::new();
+            run_composition_with(
+                root.clone(),
+                false,
+                None,
+                plan.as_ref(),
+                &mut |_, _| Ok(()),
+                &mut |program, args| {
+                    if program == "cargo" {
+                        calls.push(args.to_vec());
+                        return run_status("git", &["--version".to_string()]);
+                    }
+                    run_status(program, args)
+                },
+            )?;
+            let rust_only = rust_only_ripr_lib_clippy_args(&root);
+            if bench {
+                assert_eq!(calls, [package_clippy_args(&root, "ripr"), rust_only]);
+            } else {
+                assert_eq!(calls.len(), 5, "{calls:?}");
+                // Joined text cannot tell two tokens from a single "--test NAME".
+                let manifest = root.join("Cargo.toml").display().to_string();
+                assert_eq!(
+                    calls[0],
+                    [
+                        "clippy",
+                        "--manifest-path",
+                        manifest.as_str(),
+                        "-p",
+                        "ripr",
+                        "--lib",
+                        "--bins",
+                        "--examples",
+                        "--test",
+                        "ordinary",
+                        "--test",
+                        "suite_one",
+                        "--",
+                        "-D",
+                        "warnings"
+                    ]
+                );
+                assert!(
+                    calls[1]
+                        .join(" ")
+                        .ends_with("-p ripr --bins --profile test -- -D warnings")
+                );
+                for (call, excluded) in calls[2..4].iter().zip(["b", "a"]) {
+                    assert!(call.join(" ").ends_with(&format!(
+                        r#"-p ripr --lib --profile test --message-format=json -- -D warnings --cfg ripr_lib_test_skip="{excluded}""#
+                    )), "{call:?}");
+                }
+                assert_eq!(calls[4], rust_only);
+            }
+        }
+        Ok(())
+    }
+
+    /// A literal test name on the first staged call can resemble a later
+    /// step. Its failure still leaves both #19956 obligations unrun.
+    #[test]
+    fn staged_test_names_cannot_hide_skipped_checks() -> Result<(), String> {
+        let mut missing = Vec::new();
+        for name in ["refusal_next_step_regression", "case--no-default-features"] {
+            let fixture = staged_clippy_fixture()?;
+            fixture.write(
+                "crates/ripr/src/lib.rs",
+                "mod a; mod b;\npub fn changed() {}\n",
+            )?;
+            fixture.write(
+                &format!("crates/ripr/tests/{name}.rs"),
+                "#[test] fn extra() {}\n",
+            )?;
+            let root = fs::canonicalize(&fixture.path).map_err(|error| error.to_string())?;
+            let mut plan = crate::staged_clippy::tree_plan(&root)?;
+            plan.target_dir = root.join("target");
+            let mut calls = Vec::new();
+            let result = run_composition_with(
+                root.clone(),
+                false,
+                None,
+                Some(&plan),
+                &mut |_, _| Ok(()),
+                &mut |program, args| {
+                    if program == "cargo" {
+                        calls.push(args.to_vec());
+                        return run_status("git", &["no-such-subcommand".to_string()]);
+                    }
+                    run_status(program, args)
+                },
+            );
+            assert!(result.is_err());
+            assert_eq!(calls.len(), 1);
+            assert_eq!(calls[0][0], "clippy");
+            assert!(calls[0].windows(2).any(|args| args == ["--test", name]));
+            let report: serde_json::Value = serde_json::from_slice(
+                &fs::read(root.join(REPORT_JSON)).map_err(|error| error.to_string())?,
+            )
+            .map_err(|error| error.to_string())?;
+            assert_eq!(report["status"], "source_or_policy_failure");
+            let skipped = report["skipped"].as_array().ok_or("missing skipped rows")?;
+            for check in [RUST_ONLY_RIPR_CLIPPY_SKIPPED, RIPR_CONTRACT_TESTS_NOT_RUN] {
+                if !skipped.iter().any(|row| row == check) {
+                    missing.push((name, check));
+                }
+            }
+        }
+        assert!(missing.is_empty(), "missing skipped checks: {missing:?}");
+        Ok(())
+    }
+
+    /// RIPR-SPEC-0280 Rule 11 (#14201): with a staged plan the `ripr` lint is
+    /// the two other-target calls plus one lib-test pass per group. A usage
+    /// finding only one pass reports is dropped, one every compiling pass
+    /// reports fails the run, and a pass that cannot be judged fails it.
+    #[test]
+    fn staged_ripr_clippy_judges_lib_test_passes_together() -> Result<(), String> {
+        const SHARED: &str = "crates/ripr/src/lib.rs";
+        let dead = serde_json::json!({
+            "reason": "compiler-message",
+            "message": {
+                "level": "error",
+                "message": "function `helper` is never used",
+                "code": { "code": "dead_code" },
+                "rendered": "error: function `helper` is never used",
+                "spans": [{ "file_name": SHARED, "byte_start": 3, "byte_end": 9, "is_primary": true }],
+            },
+        })
+        .to_string();
+        let finished = format!(
+            "{dead}\n{{\"reason\":\"build-finished\",\"success\":false}}; error: could not compile `ripr` (lib test) due to 1 previous error"
+        );
+        let stopped = format!(
+            "{dead}\n{{\"reason\":\"build-finished\",\"success\":false}}; error: could not compile `ripr` (lib test) due to 1 previous error\n\nCaused by:\n  process didn't exit successfully: `clippy-driver` (signal: 9, SIGKILL: kill)"
+        );
+        let (finished, stopped) = (finished.as_str(), stopped.as_str());
+        // (case, pass outputs: None passes, Some(text) fails with that
+        //  output, whether each pass leaves its dependency file, expect Ok,
+        //  whether the error shows the finding, whether it names the opt-out)
+        type Case<'a> = (&'a str, [Option<&'a str>; 2], [bool; 2], bool, bool, bool);
+        let cases: [Case<'_>; 9] = [
+            ("clean", [None, None], [true, true], true, false, false),
+            (
+                "one pass only",
+                [Some(finished), None],
+                [true, true],
+                true,
+                false,
+                false,
+            ),
+            (
+                "every pass",
+                [Some(finished), Some(finished)],
+                [true, true],
+                false,
+                true,
+                false,
+            ),
+            (
+                "stopped pass",
+                [Some("signal: 9"), None],
+                [true, true],
+                false,
+                false,
+                true,
+            ),
+            // A compiler stopped after printing a finding has not printed
+            // its whole list, so what it printed settles nothing.
+            (
+                "stopped after a finding",
+                [Some(stopped), None],
+                [true, true],
+                false,
+                false,
+                true,
+            ),
+            // Cargo's closing count is the evidence that the list is whole.
+            (
+                "no closing count",
+                [Some(dead.as_str()), None],
+                [true, true],
+                false,
+                false,
+                true,
+            ),
+            (
+                "no file list",
+                [Some(finished), None],
+                [false, false],
+                false,
+                true,
+                true,
+            ),
+            // The passing pass is the one that would show the item in use.
+            (
+                "passing pass without a file list",
+                [Some(finished), None],
+                [true, false],
+                false,
+                true,
+                true,
+            ),
+            (
+                "clean without file lists",
+                [None, None],
+                [false, false],
+                true,
+                false,
+                false,
+            ),
+        ];
+        for (case, outputs, write_dep_info, expect_ok, shows_finding, shows_opt_out) in cases {
+            let fixture = TestRepo::new()?;
+            fixture.write(
+                "Cargo.toml",
+                "[workspace]\nmembers = [\"crates/ripr\"]\nresolver = \"2\"\n",
+            )?;
+            fixture.write(
+                "crates/ripr/Cargo.toml",
+                "[package]\nname = \"ripr\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+            )?;
+            fixture.write("crates/ripr/src/lib.rs", "pub fn f() {}\n")?;
+            fixture.git(&["add", "."])?;
+            fixture.git(&["commit", "-q", "-m", "base"])?;
+            fixture.write("crates/ripr/src/lib.rs", "pub fn f_changed() {}\n")?;
+            let root = fs::canonicalize(&fixture.path).map_err(|error| error.to_string())?;
+            let target_dir = root.with_extension("staged-target");
+            let deps = target_dir.join("debug").join("deps");
+            fs::create_dir_all(&deps).map_err(|error| error.to_string())?;
+            let plan = crate::staged_clippy::Plan {
+                integration_tests: vec!["suite_one".to_string()],
+                groups: vec![vec!["lsp".to_string()], vec!["output".to_string()]],
+                gates: std::collections::BTreeMap::new(),
+                target_dir: target_dir.clone(),
+            };
+            let pass_args = [
+                crate::staged_clippy::lib_test_pass_args(&root, &plan, 0),
+                crate::staged_clippy::lib_test_pass_args(&root, &plan, 1),
+            ];
+            let mut clippy_calls = Vec::new();
+            let result = run_composition_with(
+                root.clone(),
+                false,
+                None,
+                Some(&plan),
+                &mut |_, _| Ok(()),
+                &mut |program, args| {
+                    // The contract-test step (#19956) would run Cargo inside
+                    // this small fixture repository; answer it as passing.
+                    if program == "cargo" && args.first().map(String::as_str) == Some("test") {
+                        return run_status("git", &["--version".to_string()]);
+                    }
+                    if program != "cargo" || args.first().map(String::as_str) != Some("clippy") {
+                        return run_status(program, args);
+                    }
+                    clippy_calls.push(args.to_vec());
+                    let Some(pass) = pass_args.iter().position(|pass| pass.as_slice() == args)
+                    else {
+                        return run_status("git", &["--version".to_string()]);
+                    };
+                    let dep_info = deps.join("ripr-0000.d");
+                    if write_dep_info[pass] {
+                        fs::write(&dep_info, format!("out.rmeta: {SHARED}\n")).map_err(
+                            |error| {
+                                PrecommitError::new(
+                                    PrecommitFailureKind::Infrastructure,
+                                    error.to_string(),
+                                )
+                            },
+                        )?;
+                    } else {
+                        let _ = fs::remove_file(&dep_info);
+                    }
+                    match outputs[pass] {
+                        None => run_status("git", &["--version".to_string()]),
+                        Some(output) => Err(PrecommitError::new(
+                            PrecommitFailureKind::SourceOrPolicy,
+                            format!("cargo clippy failed with exit status: 101: {output}"),
+                        )),
+                    }
+                },
+            );
+            let _ = fs::remove_dir_all(&target_dir);
+            require(
+                result.is_ok() == expect_ok,
+                format!("{case}: result {result:?}"),
+            )?;
+            let [built, bin_tests] = crate::staged_clippy::other_target_args(&root, &plan);
+            let mut expected = vec![built, bin_tests];
+            expected.extend(pass_args.iter().cloned());
+            if expect_ok {
+                expected.push(rust_only_ripr_lib_clippy_args(&root));
+            }
+            require(
+                clippy_calls == expected,
+                format!("{case}: Clippy calls {clippy_calls:?}"),
+            )?;
+            require(
+                !clippy_calls.contains(&package_clippy_args(&root, "ripr")),
+                format!("{case}: the whole-unit call also ran"),
+            )?;
+            let report = fs::read_to_string(root.join(REPORT_JSON))
+                .map_err(|error| format!("{case}: read report: {error}"))?;
+            require(
+                report.contains("\"status\": \"pass\"") == expect_ok,
+                format!("{case}: report {report}"),
+            )?;
+            if !expect_ok {
+                let error = result.err().unwrap_or_default();
+                let names_finding = error.contains("function `helper` is never used");
+                let names_opt_out = error.contains(crate::staged_clippy::WHOLE_UNIT_VARIABLE);
+                require(
+                    names_finding == shows_finding && names_opt_out == shows_opt_out,
+                    format!("{case}: error {error}"),
+                )?;
+                require(
+                    report.contains(RUST_ONLY_RIPR_CLIPPY_SKIPPED),
+                    format!("{case}: report {report}"),
+                )?;
+            }
+        }
+        Ok(())
     }
 
     #[test]

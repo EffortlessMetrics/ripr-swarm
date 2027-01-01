@@ -5,6 +5,10 @@
 //! - a gap that has neither a repair start nor a stub prints one plain step:
 //!   write the test by hand, and no repair route exists for it yet.
 
+#[path = "common/fixture_temp.rs"]
+mod fixture_temp;
+
+use fixture_temp::fixture_temp_dir;
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -18,7 +22,7 @@ struct Repo(PathBuf);
 impl Repo {
     fn create(old_src: &str, new_src: &str, test: &str) -> Result<Self, String> {
         static SEQUENCE: AtomicU64 = AtomicU64::new(0);
-        let root = std::env::temp_dir().join(format!(
+        let root = fixture_temp_dir().join(format!(
             "ripr-dead-end-{}-{}",
             std::process::id(),
             SEQUENCE.fetch_add(1, Ordering::Relaxed)
@@ -112,7 +116,7 @@ impl Repo {
         static SEQUENCE: AtomicU64 = AtomicU64::new(0);
         let fixture =
             PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!("../../fixtures/{name}"));
-        let root = std::env::temp_dir().join(format!(
+        let root = fixture_temp_dir().join(format!(
             "ripr-dead-end-fixture-{}-{}",
             std::process::id(),
             SEQUENCE.fetch_add(1, Ordering::Relaxed)
@@ -159,9 +163,9 @@ fn async_case() -> Result<Repo, String> {
 
 fn generic_case() -> Result<Repo, String> {
     Repo::create(
-        "pub fn pick<T: PartialOrd + Copy>(a: T, b: T) -> T {\n    if a > b { a } else { b }\n}\n",
-        "pub fn pick<T: PartialOrd + Copy>(a: T, b: T) -> T {\n    if a >= b { a } else { b }\n}\n",
-        "use dd::pick;\n\n#[test]\nfn t() {\n    assert_eq!(pick(1, 2), 2);\n    assert_eq!(pick(3, 2), 3);\n}\n",
+        "pub fn pick<T: PartialOrd + Copy>(a: T, b: T) -> (T, bool) {\n    if a > b { (a, true) } else { (b, false) }\n}\n",
+        "pub fn pick<T: PartialOrd + Copy>(a: T, b: T) -> (T, bool) {\n    if a >= b { (a, true) } else { (b, false) }\n}\n",
+        "use dd::pick;\n\n#[test]\nfn t() {\n    assert_eq!(pick(1, 2), (2, false));\n    assert_eq!(pick(3, 2), (3, true));\n}\n",
     )
 }
 
@@ -186,7 +190,7 @@ fn async_gap_with_no_route_says_to_write_the_test_by_hand() -> Result<(), String
     let repo = async_case()?;
     let check = repo.check()?;
     assert!(
-        check.contains("No test stub here:") && !check.contains("Write a test for it:"),
+        check.contains("No test stub here:") && !offers_stub(&check),
         "precondition, the stub refuses and none is printed:\n{check}"
     );
     assert!(
@@ -381,7 +385,7 @@ fn changed_constant_consumer_stub_names_no_inputs() -> Result<(), String> {
     )?;
     let check = repo.check()?;
     assert!(
-        check.contains("Write a test for it:\n")
+        offers_stub(&check)
             && check.contains("\n  ripr agent stub ")
             && check.contains("--kind predicate"),
         "precondition, the changed constant routes to its consumer's predicate stub:\n{check}"
@@ -391,4 +395,10 @@ fn changed_constant_consumer_stub_names_no_inputs() -> Result<(), String> {
         "the consumer route promises no input:\n{check}"
     );
     Ok(())
+}
+
+/// Whether `check` printed either heading that stands above a stub command.
+fn offers_stub(screen: &str) -> bool {
+    screen.contains("Write a test for it:")
+        || screen.contains("If no existing test covers it, start one:")
 }

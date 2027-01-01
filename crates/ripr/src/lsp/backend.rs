@@ -18,10 +18,11 @@ use super::config::{
 };
 use super::diagnostics::{
     AnalysisPendingRecovery, DiagnosticBatch, DiagnosticRefreshPlan, DiagnosticResultIdCache,
-    WorkspaceDiagnostics, analysis_pending_diagnostics, analysis_pending_withdrawal_diagnostics,
-    delivered_diagnostics_for_uri, delivery_omission_diagnostic, empty_scope_marker_payload,
-    is_empty_scope_marker, snapshot_serves_empty_scope_marker, take_all_uris,
-    withdrawn_quarantine_diagnostics,
+    WorkspaceAnalysisFailure, WorkspaceDiagnostics, analysis_pending_diagnostics,
+    analysis_pending_withdrawal_diagnostics, delivered_diagnostics_for_uri,
+    delivery_omission_diagnostic, empty_scope_marker_payload, is_empty_scope_marker,
+    open_untracked_path, paused_document_diagnostics, read_open_untracked_paths,
+    snapshot_serves_empty_scope_marker, take_all_uris,
 };
 use super::hover::{
     NoEvidenceState, UnanalyzedFileCause, classify_unanalyzed_file, unanalyzed_file_hover_route,
@@ -91,11 +92,6 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
-/// Debounce window for interactive refresh triggers (did_open, did_save,
-/// did_close). Rapid saves within this window collapse into a single
-/// analysis run instead of canceling and re-queuing on every keystroke.
-/// Explicit refresh and config reload bypass the debounce (#1908).
-const INTERACTIVE_REFRESH_DEBOUNCE: Duration = Duration::from_millis(200);
 /// How long an explicit refresh waits for an announced settings change to
 /// apply before it runs under the settings it has (#16548). Long enough for a
 /// busy client to answer `workspace/configuration`; short enough that the
@@ -133,8 +129,12 @@ use tower_lsp_server::{Client, LanguageServer};
 
 mod command_handler;
 mod refresh_orchestrator;
+mod root_transition;
+mod stale_reads;
 use command_handler::*;
 use refresh_orchestrator::RefreshOrchestrator;
+use root_transition::WorkspaceRootTransition;
+use stale_reads::{mark_lenses_stale, mark_packet_stale};
 
 pub(super) struct Backend {
     client: Client,
@@ -158,8 +158,6 @@ pub(super) struct Backend {
     /// Owns open documents, save digests and the last published
     /// diagnostics (#2941).
     quarantine: QuarantineLedger,
-    /// Highest workspace revision a published snapshot analyzed.
-    last_published_workspace_revision: AtomicU64,
     analysis_config: Mutex<LspAnalysisConfig>,
     configuration_failure: Mutex<Option<AnalysisFailure>>,
     /// Negotiated session-configuration transport (#2031, RIPR-SPEC-0136).
@@ -208,6 +206,8 @@ pub(super) struct Backend {
     /// request. Compared per committed snapshot; a request is sent only when
     /// the visible lens view changed. `None` until the first commit.
     last_lens_view_identity: Mutex<Option<LensViewIdentity>>,
+    /// Snapshot whose lenses are marked stale (#20781, `stale_reads`).
+    stale_lens_snapshot: Mutex<Option<String>>,
     dynamic_file_watch_registration: Mutex<bool>,
     watched_files_relative_pattern_support: AtomicBool,
     /// The diagnostics-input watcher registration (#4896). Those watchers
@@ -272,13 +272,6 @@ pub(super) struct Backend {
     /// recent disclosure attempt.
     initialize_failure_disclosure_omitted: AtomicBool,
     refresh: RefreshOrchestrator,
-    workspace_revision: Mutex<u64>,
-    #[cfg(test)]
-    last_requested_workspace_revision: AtomicU64,
-    #[cfg(test)]
-    last_requested_config: Mutex<Option<LspAnalysisConfig>>,
-    #[cfg(test)]
-    last_requested_root: Mutex<Option<(PathBuf, u64)>>,
     /// Liveness bound for one server→client request round-trip (#5278,
     /// `transport_bounds::CLIENT_REQUEST_TIMEOUT`): after the transport read
     /// loop fuses, a client response can never arrive, so an unbounded await
@@ -355,6 +348,8 @@ struct DiagnosticsInputWatch {
     /// means there is nothing to watch.
     ref_paths: Option<Vec<super::git_ref_watch::RefWatchPath>>,
     checkout: Option<super::git_ref_watch::Checkout>,
+    /// Files the checkout's index tracked when last compared.
+    tracked_files: Option<u32>,
 }
 
 impl Backend {
@@ -372,7 +367,6 @@ impl Backend {
             workspace_root_transition: AsyncMutex::new(()),
             workspace_folders: Mutex::new(WorkspaceFolderSet::default()),
             quarantine: QuarantineLedger::default(),
-            last_published_workspace_revision: AtomicU64::new(0),
             analysis_config: Mutex::new(LspAnalysisConfig::default()),
             configuration_failure: Mutex::new(None),
             configuration_mode: Mutex::new(ConfigurationMode::InitializationOnly),
@@ -391,6 +385,7 @@ impl Backend {
             code_lens_refresh_support: Mutex::new(false),
             code_lens_refresh_armed: AtomicBool::new(false),
             last_lens_view_identity: Mutex::new(None),
+            stale_lens_snapshot: Mutex::new(None),
             dynamic_file_watch_registration: Mutex::new(false),
             watched_files_relative_pattern_support: AtomicBool::new(false),
             diagnostics_input_watch: AsyncMutex::new(DiagnosticsInputWatch::default()),
@@ -405,13 +400,6 @@ impl Backend {
             unavailable_language_notices_shown: Mutex::new(BTreeSet::new()),
             initialize_failure_disclosure_omitted: AtomicBool::new(false),
             refresh: RefreshOrchestrator::default(),
-            workspace_revision: Mutex::new(0),
-            #[cfg(test)]
-            last_requested_workspace_revision: AtomicU64::new(0),
-            #[cfg(test)]
-            last_requested_config: Mutex::new(None),
-            #[cfg(test)]
-            last_requested_root: Mutex::new(None),
             client_request_timeout: crate::lsp::transport_bounds::CLIENT_REQUEST_TIMEOUT,
             session_ended: super::session_end::SessionEnded::default(),
             #[cfg(test)]
@@ -466,138 +454,8 @@ impl Backend {
         }
     }
 
-    /// Run a diagnostic refresh.
-    ///
-    /// `defer_seam_inventory` controls whether the expensive full-repo seam
-    /// inventory is included in this refresh:
-    ///
-    /// - `true` (interactive path: `did_open`/`did_save`/`did_close`): only
-    ///   the fast diff-scoped check runs. The snapshot carries complete findings
-    ///   and is marked `seams_deferred` (run_status = `"seams_deferred"`).
-    ///   This typically completes in 33ms–11s instead of 336s cold.
-    ///
-    /// - `false` (explicit `ripr.refresh` wire command): the full seam
-    ///   inventory also runs, transitioning the snapshot to `full` (or
-    ///   `limited`/`stale`/`cache_limited` per existing rules) with seam
-    ///   diagnostics present.
-    ///
-    /// See RIPR-SPEC-0105 for the design rationale.
     pub(super) async fn refresh_diagnostics(&self, scope: RefreshScope, reason: RefreshReason) {
-        // #8732: a push client that has never received diagnostics cannot
-        // distinguish "not analyzed yet" or "analysis is paused" from a
-        // clean run, so publish the typed pending marker for tracked
-        // documents before any blocked/no-snapshot early return. Once a
-        // snapshot commits (and no failure is latched) real payloads own
-        // the client state and this is a no-op decision-wise.
-        if self.configuration_failure().is_some() || self.latest_pull_snapshot().is_none() {
-            // #14447: when nothing blocks this refresh, analysis is about to
-            // start, so the marker must not tell the user to start it.
-            let authority = self.workspace_root_authority();
-            let analysis_starting = self.configuration_failure().is_none()
-                && authority.effective_root.is_some()
-                && authority.allows_analysis();
-            self.publish_analysis_pending_push_markers(analysis_starting)
-                .await;
-        }
-        if self.configuration_failure().is_some() {
-            return;
-        }
-        let authority = self.workspace_root_authority();
-        let Some(mut root) = authority.effective_root.clone() else {
-            return;
-        };
-        if !authority.allows_analysis() {
-            if matches!(
-                (&authority.state, scope),
-                (WorkspaceRootState::RootChanged, RefreshScope::Full)
-            ) {
-                self.apply_workspace_root_authority(WorkspaceRootAuthority::selected(root.clone()))
-                    .await;
-            } else {
-                return;
-            }
-        }
-        // Debounce interactive triggers (did_open/did_save/did_close) so
-        // rapid saves collapse into one analysis run. Explicit refresh,
-        // config reload, and watched-input bypass the debounce (#1908).
-        //
-        // #8528: park at most one notification handler in this sleep.
-        // tower-lsp-server runs four handlers at a time; sleeping in each
-        // didOpen filled every slot, stopped stdin reads, and published one
-        // status burst per open. A trigger that finds a window already open
-        // has already advanced `workspace_revision` and returns immediately.
-        // The owner drops the claim after waking, then reads the latest
-        // revision so a folded trigger is not sampled into a request that
-        // already chose its revision. The scheduler still deduplicates
-        // matching active/pending work once a request is issued.
-        //
-        let is_interactive = matches!(
-            reason,
-            RefreshReason::DidOpen | RefreshReason::DidSave | RefreshReason::DidClose
-        );
-        if is_interactive {
-            {
-                let Some(_claim) = self.refresh.claim_debounce() else {
-                    return;
-                };
-                tokio::time::sleep(INTERACTIVE_REFRESH_DEBOUNCE).await;
-                // Re-check preconditions after the debounce window — config or
-                // authority may have changed during the wait.
-                if self.configuration_failure().is_some() {
-                    return;
-                }
-                let post_authority = self.workspace_root_authority();
-                if !post_authority.allows_analysis() {
-                    return;
-                }
-                // #17025: the root sampled before the sleep can be stale. An
-                // A -> unavailable -> B change inside the window lands on a
-                // selected, analysable B, so the check above passes; the
-                // request must then name B, the root its late-sampled
-                // authority epoch belongs to, not A. A request pairing A with
-                // B's epoch never analyses (the execution guard drops it), but
-                // it is the newer submission and can displace B's own refresh.
-                let Some(post_root) = post_authority.effective_root else {
-                    return;
-                };
-                root = post_root;
-            }
-        }
-        // Read the session configuration only now, after every await above
-        // (the pending-marker publication, the root-authority transition and
-        // the interactive debounce). A `workspace/configuration` answer that
-        // commits during the debounce schedules its own `config_reload`
-        // refresh; a config sampled before the sleep would then reach the
-        // scheduler as a newer request carrying the superseded settings and
-        // replace that refresh, publishing e.g. the `actionable` profile while
-        // status reports the pulled `full` one (#16982). No await separates
-        // this read from `refresh_scheduler.request`, so the submitted request
-        // carries the configuration current at submission.
-        let Some(config) = self.analysis_config() else {
-            return;
-        };
-        let workspace_revision = self.workspace_revision();
-        #[cfg(test)]
-        self.last_requested_workspace_revision
-            .store(workspace_revision, Ordering::Release);
-        #[cfg(test)]
-        if let Ok(mut last) = self.last_requested_config.lock() {
-            *last = Some(config.clone());
-        }
-        let authority_epoch = self.workspace_root_epoch.load(Ordering::SeqCst);
-        #[cfg(test)]
-        if let Ok(mut last) = self.last_requested_root.lock() {
-            *last = Some((root.clone(), authority_epoch));
-        }
-        let decision = self.refresh.scheduler.request(
-            root,
-            config,
-            workspace_revision,
-            authority_epoch,
-            scope,
-            reason,
-        );
-        self.refresh.drive(self, decision).await;
+        RefreshOrchestrator::submit(self, scope, reason).await;
     }
 
     fn invalidate_rust_index_key(&self, uri: &Uri) {
@@ -627,19 +485,18 @@ impl Backend {
     pub(super) async fn report_refresh_failure_after(
         &self,
         request: &RefreshRequest,
-        message: String,
+        failure: WorkspaceAnalysisFailure,
         duration: Duration,
-        kind: AnalysisFailureKind,
     ) {
         // Record the failure (and drop uncovered save digests) before the
         // client can observe the failure log: a client that re-saves
         // identical bytes in response to that log must not race the
         // invalidation and be deduplicated (#10033).
-        self.mark_attempt_failed(request, kind, &message);
+        self.mark_attempt_failed(request, &failure);
         self.client
             .log_message(
                 MessageType::WARNING,
-                refresh_failed_log_message(&message, duration),
+                refresh_failed_log_message(&failure.message, duration),
             )
             .await;
         self.publish_analysis_status().await;
@@ -655,7 +512,7 @@ impl Backend {
             diagnostics.snapshot.input_identity = Some(
                 super::input_identity::LspAnalysisInputIdentity::from_refresh_inputs(
                     diagnostics.snapshot.root.clone(),
-                    self.workspace_revision(),
+                    self.refresh.workspace_revision(),
                     &config,
                 ),
             );
@@ -987,6 +844,12 @@ impl Backend {
         })
     }
 
+    /// The thread that owns every refresh analysis, and with it any Git child
+    /// an analysis is waiting on.
+    pub(super) fn analysis_thread(&self) -> Arc<super::analysis_thread::AnalysisThread> {
+        self.refresh.scheduler.analysis_thread()
+    }
+
     #[cfg(test)]
     pub(super) fn refresh_scheduler_for_test(&self) -> &RefreshScheduler {
         &self.refresh.scheduler
@@ -1010,43 +873,18 @@ impl Backend {
     }
 
     #[cfg(test)]
-    pub(super) fn last_requested_config_for_test(&self) -> Option<LspAnalysisConfig> {
-        self.last_requested_config
-            .lock()
-            .ok()
-            .and_then(|last| last.clone())
-    }
-
-    #[cfg(test)]
-    pub(super) fn last_requested_root_for_test(&self) -> Option<(PathBuf, u64)> {
-        self.last_requested_root
-            .lock()
-            .ok()
-            .and_then(|last| last.clone())
-    }
-
-    #[cfg(test)]
     pub(super) fn workspace_root_epoch_for_test(&self) -> u64 {
         self.workspace_root_epoch.load(Ordering::SeqCst)
     }
 
     #[cfg(test)]
-    pub(super) fn last_requested_workspace_revision_for_test(&self) -> u64 {
-        self.last_requested_workspace_revision
-            .load(Ordering::Acquire)
-    }
-
     pub(super) fn workspace_revision(&self) -> u64 {
-        self.workspace_revision
-            .lock()
-            .map(|revision| *revision)
-            .unwrap_or(0)
+        self.refresh.workspace_revision()
     }
 
+    #[cfg(test)]
     pub(super) fn advance_workspace_revision(&self) {
-        if let Ok(mut revision) = self.workspace_revision.lock() {
-            *revision = revision.saturating_add(1);
-        }
+        self.refresh.advance_workspace_revision();
     }
 
     fn effective_root(&self) -> Option<PathBuf> {
@@ -1111,6 +949,7 @@ impl Backend {
                 watch.ref_paths = None;
                 self.set_registered_git_ref_paths(Vec::new());
                 watch.checkout = None;
+                watch.tracked_files = None;
                 watch.synced_root = root.clone();
             }
         }
@@ -1155,6 +994,7 @@ impl Backend {
             return;
         }
         let checkout = super::git_ref_watch::checkout(root, config).await;
+        let tracked_files = super::git_ref_watch::tracked_file_count(paths);
         // Published before the round trip: an event the client sends once it
         // has accepted the registration then waits on this lock instead of
         // being dropped, and is compared against the checkout set below.
@@ -1162,6 +1002,7 @@ impl Backend {
         if self.register_input_watch(GIT_REF_WATCH_ID, watchers).await {
             watch.ref_registered = true;
             watch.checkout = checkout;
+            watch.tracked_files = tracked_files;
         } else {
             self.set_registered_git_ref_paths(Vec::new());
         }
@@ -1230,32 +1071,49 @@ impl Backend {
 
     /// A ref-store event refreshes only when the active HEAD name or commit,
     /// or the effective analysis base, moved: a fetch of an unrelated branch
-    /// or a `git gc` that packs refs leaves the checkout where it was.
+    /// or a `git gc` that packs refs leaves the checkout where it was. An
+    /// index event refreshes only when the number of tracked files moved, and
+    /// is settled without starting Git: `git status` writes the index often.
     async fn git_ref_input_changed(&self, events: &[FileEvent]) -> bool {
         let Some(root) = self.effective_root() else {
             return false;
         };
-        let is_ref_event = match self.registered_git_ref_paths.lock() {
-            Ok(paths) => events.iter().any(|event| {
-                path_from_file_uri(&event.uri).is_some_and(|path| {
-                    paths
-                        .iter()
-                        .any(|watched| git_ref_path_matches(watched, &path))
-                })
-            }),
-            Err(_) => false,
-        };
-        if !is_ref_event {
+        let (mut index_event, mut ref_event) = (false, false);
+        if let Ok(paths) = self.registered_git_ref_paths.lock() {
+            for path in events
+                .iter()
+                .filter_map(|event| path_from_file_uri(&event.uri))
+            {
+                for watched in paths
+                    .iter()
+                    .filter(|watched| git_ref_path_matches(watched, &path))
+                {
+                    let index = watched.pattern == super::git_ref_watch::INDEX;
+                    index_event |= index;
+                    ref_event |= !index;
+                }
+            }
+        }
+        if !index_event && !ref_event {
             return false;
         }
         let mut watch = self.diagnostics_input_watch.lock().await;
         if !watch.ref_registered || watch.synced_root.as_ref() != Some(&root) {
             return false;
         }
+        let tracked_files = watch
+            .ref_paths
+            .as_deref()
+            .and_then(super::git_ref_watch::tracked_file_count);
+        let tracked_changed = tracked_files != watch.tracked_files;
+        watch.tracked_files = tracked_files;
+        if !ref_event {
+            return tracked_changed;
+        }
         let next =
             super::git_ref_watch::checkout(root, self.analysis_config().unwrap_or_default()).await;
         // An unreadable identity cannot establish that the checkout stayed put.
-        let changed = next.is_none() || next != watch.checkout;
+        let changed = tracked_changed || next.is_none() || next != watch.checkout;
         watch.checkout = next;
         changed
     }
@@ -1600,7 +1458,7 @@ impl Backend {
                 .map(|identity| identity.saved_workspace_revision)
         });
         let revision_moved =
-            analyzed_revision.is_some_and(|analyzed| analyzed < self.workspace_revision());
+            analyzed_revision.is_some_and(|analyzed| analyzed < self.refresh.workspace_revision());
         let debounce_open = self.refresh.debounce_is_open();
         if revision_moved || debounce_open {
             health.state = AnalysisAttemptState::Queued;
@@ -1669,6 +1527,7 @@ impl Backend {
             let failure = AnalysisFailure {
                 kind,
                 message: bounded_failure_message(message),
+                next_step: None,
             };
             self.latch_base_withdrawal(&failure);
             health.failure = Some(failure);
@@ -1843,12 +1702,7 @@ impl Backend {
         health.pending_scope = Some(request.scope.as_str().to_string());
     }
 
-    fn mark_attempt_failed(
-        &self,
-        request: &RefreshRequest,
-        kind: AnalysisFailureKind,
-        message: &str,
-    ) {
+    fn mark_attempt_failed(&self, request: &RefreshRequest, failure: &WorkspaceAnalysisFailure) {
         self.invalidate_uncovered_save_digests();
         let Ok(mut health) = self.analysis_health.lock() else {
             return;
@@ -1858,8 +1712,9 @@ impl Backend {
         health.reason = Some(request.reason.as_str().to_string());
         health.requested_scope = Some(request.scope.as_str().to_string());
         let failure = AnalysisFailure {
-            kind,
-            message: bounded_failure_message(message),
+            kind: failure.kind,
+            message: bounded_failure_message(&failure.message),
+            next_step: failure.next_step.as_deref().map(bounded_failure_message),
         };
         self.latch_base_withdrawal(&failure);
         health.failure = Some(failure);
@@ -1909,8 +1764,8 @@ impl Backend {
         health.requested_scope = Some(request.scope.as_str().to_string());
         match outcome {
             RefreshAttemptOutcome::Published => {
-                self.last_published_workspace_revision
-                    .fetch_max(request.workspace_revision, Ordering::AcqRel);
+                self.refresh
+                    .record_published_revision(request.workspace_revision);
                 health.state = AnalysisAttemptState::Succeeded;
                 health.failure = None;
                 self.release_base_withdrawal();
@@ -1960,6 +1815,7 @@ impl Backend {
                     message: bounded_failure_message(&deadline_exceeded_log_message(
                         refresh_deadline_ms(request.config.refresh_deadline),
                     )),
+                    next_step: None,
                 });
             }
             RefreshAttemptOutcome::Superseded => health.state = AnalysisAttemptState::Superseded,
@@ -2205,6 +2061,34 @@ impl Backend {
             .log_message(MessageType::INFO, message.clone())
             .await;
         self.client.show_message(MessageType::INFO, message).await;
+    }
+
+    /// A workspace-folder event that moved the root authority cleared what
+    /// every open document showed. No open or save follows such an event, so
+    /// without this a file already open kept an empty list, which reads as a
+    /// clean result, until the user happened to save. The interactive refresh
+    /// path analyzes the newly selected root, and for a root that still blocks
+    /// analysis (for example `root_changed` or `workspace_ambiguous`) it only
+    /// publishes the pending marker naming the route back. With no document
+    /// open the first open starts the analysis, as before.
+    async fn refresh_open_documents_after_root_transition(
+        &self,
+        previous: &WorkspaceRootAuthority,
+    ) {
+        let current = self.workspace_root_authority();
+        if current.state == previous.state && current.effective_root == previous.effective_root {
+            return;
+        }
+        let document_open = self
+            .quarantine
+            .documents
+            .lock()
+            .is_ok_and(|documents| !documents.documents.is_empty());
+        if !document_open {
+            return;
+        }
+        self.refresh_diagnostics(RefreshScope::Interactive, RefreshReason::DidOpen)
+            .await;
     }
 
     /// Warn when a workspace-folder change moves the root into a blocked
@@ -2510,6 +2394,9 @@ impl Backend {
             "failure": health.failure.clone().map(|failure| serde_json::json!({
                 "kind": failure.kind.as_str(),
                 "message": failure.message,
+                // #21109: one step that can work in this repository; null
+                // when its Git facts name none.
+                "next_step": failure.next_step,
             })),
             "pending": health.pending(),
             "pending_attempt_id": health.pending_attempt_id.map(|id| id.to_string()),
@@ -2566,183 +2453,8 @@ impl Backend {
         *current_root = root;
     }
 
-    async fn apply_workspace_root_resolution(&self, resolution: WorkspaceRootResolution) {
-        self.apply_workspace_root_authority(WorkspaceRootAuthority::from_resolution(resolution))
-            .await;
-    }
-
     async fn apply_workspace_root_authority(&self, authority: WorkspaceRootAuthority) {
-        self.apply_workspace_root_authority_inner(authority, None)
-            .await;
-    }
-
-    /// Apply an authority derived from the stored workspace-folder set
-    /// (#2036, RIPR-SPEC-0139). The application is bound to the folder-set
-    /// epoch the authority was derived from: if a newer event advanced the
-    /// set before the transition guard is acquired, the stale application is
-    /// dropped and the newer event's handler owns the authority.
-    async fn apply_workspace_folder_set_authority(
-        &self,
-        authority: WorkspaceRootAuthority,
-        expected_folder_set_epoch: u64,
-    ) {
-        self.apply_workspace_root_authority_inner(authority, Some(expected_folder_set_epoch))
-            .await;
-    }
-
-    async fn apply_workspace_root_authority_inner(
-        &self,
-        authority: WorkspaceRootAuthority,
-        expected_folder_set_epoch: Option<u64>,
-    ) {
-        let (schedule_deferred_pull, lens_view_cleared) = self
-            .apply_workspace_root_authority_locked(authority, expected_folder_set_epoch)
-            .await;
-        // After the transition guard is released, like the requests below:
-        // the client round trip must not hold the guard. It reads the
-        // effective root afresh, so a newer transition is never undone.
-        self.sync_diagnostics_input_watch().await;
-        if lens_view_cleared {
-            // Sent after the transition guard is released, same discipline as
-            // the deferred configuration pull: a cleared analysis state means
-            // every lens is stale (#2032, RIPR-SPEC-0138).
-            self.send_code_lens_refresh().await;
-        }
-        if schedule_deferred_pull {
-            // Scheduled after the transition guard is released: a deferred
-            // configuration pull (#2031) becomes runnable once a single
-            // workspace root is selected, and its apply path can reach the
-            // refresh path, which re-locks `workspace_root_transition`
-            // (`run_refresh_request`). Scheduling inline while holding the
-            // guard would deadlock.
-            // Indirection via Box::pin: root transitions are reachable from
-            // the refresh path that a pull can schedule, so the direct call
-            // would be a recursive async fn.
-            Box::pin(self.schedule_configuration_pull()).await;
-        }
-    }
-
-    async fn apply_workspace_root_authority_locked(
-        &self,
-        authority: WorkspaceRootAuthority,
-        expected_folder_set_epoch: Option<u64>,
-    ) -> (bool, bool) {
-        let _transition = self.workspace_root_transition.lock().await;
-        // Folder-set epoch binding (#2036): an authority derived from the
-        // stored workspace-folder set is applied only when the set has not
-        // advanced since derivation. The set lock is always the inner lock
-        // (transition guard first), matching the handler's ordering.
-        if let Some(expected) = expected_folder_set_epoch {
-            let current = self
-                .workspace_folders
-                .lock()
-                .ok()
-                .map(|set| set.folder_set_epoch());
-            if current != Some(expected) {
-                return (false, false);
-            }
-        }
-        let previous = self.workspace_root_authority();
-        let changed = previous.state != authority.state
-            || previous.effective_root != authority.effective_root
-            || previous.candidate_roots != authority.candidate_roots
-            || previous.detail != authority.detail;
-        if !changed {
-            // A byte-identical authority is no transition (#2036): no epoch
-            // bump, no invalidation, no status publish. An equivalent
-            // workspace-folder set (any order) therefore produces no epoch
-            // bump and no transition.
-            return (false, false);
-        }
-        let authority_epoch = self.workspace_root_epoch.fetch_add(1, Ordering::SeqCst) + 1;
-        // Any change away from a selected root affects root-scoped pulled
-        // settings: bump the pull epoch so an in-flight response scoped to
-        // the old root is dropped. A re-pull is scheduled below whenever the
-        // transition lands on an analysis-capable root — including
-        // A -> unavailable -> B, where the intermediate transition has no
-        // root but the retained layer is still A-scoped; the epoch bump at
-        // the A -> unavailable step already dropped A's in-flight responses
-        // (#2211 review). Initial selection (None -> Some) does not bump:
-        // nothing was ever scoped to a prior root.
-        let root_changed = previous.effective_root != authority.effective_root;
-        if previous.effective_root.is_some()
-            && root_changed
-            && self.configuration_mode() == ConfigurationMode::Pull
-        {
-            self.config_pull.bump_epoch();
-        }
-        if changed {
-            self.refresh.scheduler.invalidate_input();
-            self.progress
-                .end_queued(AnalysisProgressEnd::Superseded)
-                .await;
-            let uris = self.clear_all_diagnostic_uris();
-            if !self.pull_diagnostics_enabled() {
-                for uri in uris {
-                    self.publish_diagnostics(uri, Vec::new(), Self::clear_version())
-                        .await;
-                }
-            }
-            self.reset_health_for_input_change();
-        }
-
-        if self.workspace_root_epoch.load(Ordering::SeqCst) != authority_epoch {
-            return (false, false);
-        }
-
-        let final_authority = if changed
-            && matches!(authority.state, WorkspaceRootState::SelectedSingleRoot)
-            && previous.effective_root != authority.effective_root
-            && previous.effective_root.is_some()
-        {
-            WorkspaceRootAuthority::changed(
-                previous.effective_root.clone(),
-                authority.effective_root.clone(),
-            )
-        } else {
-            authority
-        };
-
-        if let Some(root) = final_authority.effective_root.clone() {
-            self.set_root(root);
-        }
-        self.set_workspace_root_authority(final_authority);
-        self.publish_analysis_status().await;
-        // A deferred configuration pull (#2031) becomes runnable once a
-        // single workspace root is selected, and a root change after the
-        // pull lifecycle has started needs one re-pull scoped to the new
-        // root. Staleness is decided by comparing the retained layer's scope
-        // root against the final effective root — NOT by transition deltas —
-        // so a direct A -> B switch (rewritten to a non-analyzable
-        // `RootChanged` state and re-selected later with no further root
-        // change) is still caught when B is re-selected. Applied/Failed or
-        // an in-flight pull makes the lifecycle restartable; a
-        // pre-`initialized` Pending state must NOT schedule here — the
-        // client rejects server->client requests before `initialized`
-        // (-32002), and `initialized` owns the first pull. The wrapper
-        // schedules after the transition guard is released.
-        let pull_scope_stale = {
-            let restartable = {
-                let in_flight = self.config_pull.in_flight();
-                in_flight
-                    || matches!(
-                        self.config_pull_state(),
-                        ConfigPullState::Applied | ConfigPullState::Failed(_)
-                    )
-            };
-            restartable
-                && self.config_pull.scope_root() != self.workspace_root_authority().effective_root
-        };
-        let schedule_deferred_pull = self.configuration_mode() == ConfigurationMode::Pull
-            && (matches!(self.config_pull_state(), ConfigPullState::Deferred) || pull_scope_stale)
-            && self.workspace_root_authority().allows_analysis();
-        // Clearing analysis state (#2032): the visible lens view just became
-        // empty. Record the cleared identity (coalesced — no-op when already
-        // cleared or unsupported); the wrapper sends the refresh after the
-        // guard is released.
-        let lens_view_cleared =
-            changed && self.note_lens_view_for_refresh(LensViewIdentity::cleared());
-        (schedule_deferred_pull, lens_view_cleared)
+        WorkspaceRootTransition::new(authority).apply(self).await;
     }
 
     fn set_workspace_root_authority(&self, authority: WorkspaceRootAuthority) {
@@ -2812,7 +2524,10 @@ impl Backend {
     }
 
     pub(super) fn set_configuration_failure(&self, message: impl Into<String>) {
-        self.record_blocking_failure(AnalysisFailureKind::ConfigInvalid, message);
+        self.record_blocking_failure(
+            AnalysisFailureKind::ConfigInvalid,
+            configuration_failure_detail(&message.into()),
+        );
     }
 
     /// Record a failure that pauses analysis until the session state is
@@ -2823,6 +2538,7 @@ impl Backend {
         let failure = AnalysisFailure {
             kind,
             message: bounded_failure_message(&message.into()),
+            next_step: None,
         };
         if let Ok(mut current) = self.configuration_failure.lock() {
             *current = Some(failure.clone());
@@ -2868,8 +2584,8 @@ impl Backend {
     /// The latch holds while a retry is queued or running, so the retained
     /// findings do not reappear between two failures.
     fn retained_evidence_withdrawal(&self) -> Option<AnalysisPendingRecovery> {
-        if self.configuration_failure().is_some() {
-            return Some(AnalysisPendingRecovery::FixConfiguration);
+        if let Some(failure) = self.configuration_failure() {
+            return Some(fix_configuration(&failure));
         }
         self.base_withdrawal
             .lock()
@@ -2878,6 +2594,7 @@ impl Backend {
             .map(|failure| AnalysisPendingRecovery::AnalysisFailed {
                 kind: failure.kind,
                 detail: failure.message,
+                next_step: failure.next_step,
             })
     }
 
@@ -2900,6 +2617,7 @@ impl Backend {
                 |failure| AnalysisPendingRecovery::AnalysisFailed {
                     kind: failure.kind,
                     detail: failure.message,
+                    next_step: failure.next_step,
                 },
             ),
             recovery => recovery,
@@ -2993,6 +2711,7 @@ impl Backend {
                 // indefinitely (the refresh guard below returns before any
                 // re-analysis can replace them).
                 self.publish_analysis_pending_push_markers(false).await;
+                self.mark_retained_lenses_stale().await;
                 if !repeated {
                     self.disclose_configuration_reload_failure(warning, shown)
                         .await;
@@ -3228,6 +2947,7 @@ impl Backend {
                     message: bounded_failure_message(&format!(
                         "workspace/configuration scope URI for the selected root is invalid: {error}"
                     )),
+                    next_step: None,
                 }));
                 self.publish_analysis_status().await;
                 return;
@@ -3257,6 +2977,7 @@ impl Backend {
                     self.set_config_pull_state(ConfigPullState::Failed(AnalysisFailure {
                         kind: AnalysisFailureKind::ConfigPullInvalid,
                         message: bounded_failure_message(&pulled_rejection_summary(&rejections)),
+                        next_step: None,
                     }));
                     self.publish_analysis_status().await;
                     // #15312: the typed state lives only in
@@ -3285,6 +3006,7 @@ impl Backend {
                     message: bounded_failure_message(&format!(
                         "workspace/configuration request failed: {error}"
                     )),
+                    next_step: None,
                 }));
                 self.publish_analysis_status().await;
             }
@@ -3757,7 +3479,22 @@ impl Backend {
                 root.display()
             ));
         }
-        if let Some((_, reason)) = self.document_quarantine(uri) {
+        let quarantine = self.document_quarantine(uri);
+        // #20388: an open untracked file is not in the diff, and neither
+        // saving nor a refresh alone changes that. An unsaved edit or another
+        // pause reason is named first.
+        if quarantine
+            .as_ref()
+            .is_none_or(|(_, reason)| *reason == DocumentStalenessReason::NoAnalyzedSavedContent)
+            && let Some(snapshot) = self.latest_analysis.lock().ok().and_then(|v| v.clone())
+            && let Some(path) = open_untracked_path(&snapshot, uri)
+        {
+            return markdown_hover(format!(
+                "**ripr** {}",
+                crate::output::analyzed_revisions::open_untracked_file_message(path)
+            ));
+        }
+        if let Some((_, reason)) = quarantine {
             // Only a divergent buffer is fixed by saving; a file with no
             // analyzed saved content needs an analysis run.
             let route = match reason {
@@ -3774,7 +3511,7 @@ impl Backend {
                     unanalyzed_file_hover_route(self.unanalyzed_file_cause(uri))
                 }
                 DocumentStalenessReason::SavedContentNotYetAnalyzed => {
-                    "Saving again cannot change this; the evidence returns when ripr analyzes the saved file. Run `ripr.refresh` if it does not."
+                    "Saving again cannot change this; the evidence returns when ripr analyzes the saved file. Run `ripr: Refresh Full Analysis` (`ripr.refresh`) if it does not."
                 }
                 DocumentStalenessReason::DeletedOnDisk => {
                     "The evidence returns when the file exists again; restore it, or close this editor."
@@ -3868,7 +3605,8 @@ impl Backend {
                     .analysis_config()
                     .and_then(|config| config.base_ref.clone());
                 let definite_cause = snapshot.analysis_outcome.as_ref().and_then(|outcome| {
-                    deletion_only_scope_disclosure(outcome, requested_base.as_deref())
+                    base_independent_scope_disclosure(outcome, requested_base.as_deref())
+                        .map(|(disclosure, _)| disclosure)
                 });
                 return NoEvidenceState::AnalyzedNoScope {
                     kind,
@@ -4049,7 +3787,10 @@ impl Backend {
             .lock()
             .ok()
             .and_then(|value| value.clone())
-            .is_some_and(|snapshot| snapshot_serves_empty_scope_marker(&snapshot));
+            .is_some_and(|snapshot| {
+                snapshot_serves_empty_scope_marker(&snapshot)
+                    || open_untracked_path(&snapshot, uri).is_some()
+            });
         if !marker_snapshot {
             return;
         }
@@ -4070,6 +3811,139 @@ impl Backend {
             self.negotiated_version(version.flatten()),
         )
         .await;
+    }
+
+    pub(super) fn open_document_uris(&self) -> Vec<Uri> {
+        self.quarantine
+            .documents
+            .lock()
+            .map(|documents| documents.open_uris())
+            .unwrap_or_default()
+    }
+
+    /// The open documents Git reports as untracked (#20388), or only `uri`'s
+    /// answer when one is given. Runs off the async runtime. `None` when Git
+    /// could not answer.
+    pub(super) async fn open_untracked_paths(
+        &self,
+        root: &Path,
+        config: &LspAnalysisConfig,
+        uri: Option<&Uri>,
+    ) -> Option<BTreeSet<String>> {
+        let uris = match uri {
+            Some(uri) => vec![uri.clone()],
+            None => self.open_document_uris(),
+        };
+        if uris.is_empty() {
+            return Some(BTreeSet::new());
+        }
+        let root = root.to_path_buf();
+        let config = config.clone();
+        tokio::task::spawn_blocking(move || read_open_untracked_paths(&root, &config, &uris))
+            .await
+            .ok()
+            .flatten()
+    }
+
+    /// The items a paused document is served against the committed snapshot.
+    pub(super) fn paused_diagnostics_for_uri(
+        &self,
+        uri: &Uri,
+        reason: DocumentStalenessReason,
+    ) -> Vec<Diagnostic> {
+        let snapshot = self.latest_analysis.lock().ok().and_then(|v| v.clone());
+        paused_document_diagnostics(snapshot.as_deref(), uri, reason)
+    }
+
+    /// Publish one open document's current state after its untracked marker
+    /// appeared or went away (#20388). The caller holds the root-transition
+    /// guard. A document paused for another reason keeps what it shows.
+    pub(super) async fn publish_untracked_marker_state(&self, uri: &Uri) {
+        let (reason, raw_version) = self
+            .with_document_state(uri, |state| {
+                let reason = quarantine_from_state(state).map(|(_, reason)| reason);
+                let version = if state.buffer_authority_unknown {
+                    None
+                } else {
+                    state.version
+                };
+                (reason, version)
+            })
+            .unwrap_or((None, None));
+        let items = match reason {
+            Some(reason @ DocumentStalenessReason::NoAnalyzedSavedContent) => {
+                self.paused_diagnostics_for_uri(uri, reason)
+            }
+            Some(_) => return,
+            None => self.committed_served_diagnostics_for_uri(uri),
+        };
+        let version = if items.is_empty() {
+            Self::clear_version()
+        } else {
+            self.negotiated_version(raw_version)
+        };
+        self.publish_diagnostics(uri.clone(), items, version).await;
+    }
+
+    /// Ask Git about a document opened after the committed analysis (#20388).
+    /// The analysis input is unchanged, so no analysis runs: only the
+    /// snapshot's list of open untracked documents gains the entry. Returns
+    /// whether the open needs a refresh after all: the document was marked
+    /// and Git now tracks it, or another refresh is replacing the snapshot
+    /// and may not have seen this document.
+    async fn mark_untracked_on_open(&self, uri: &Uri) -> bool {
+        let Some((snapshot, _)) = self.latest_pull_snapshot() else {
+            return false;
+        };
+        let Some(config) = self.analysis_config() else {
+            return false;
+        };
+        let Some(answer) = self
+            .open_untracked_paths(&snapshot.root, &config, Some(uri))
+            .await
+        else {
+            return false;
+        };
+        let Some(path) = answer.into_iter().next() else {
+            return open_untracked_path(&snapshot, uri).is_some();
+        };
+        {
+            let _transition = self.workspace_root_transition.lock().await;
+            if self.refresh.scheduler.has_active_or_pending() {
+                return true;
+            }
+            if !snapshot.open_untracked_paths.contains(&path) {
+                let mut marked = (*snapshot).clone();
+                marked.open_untracked_paths.insert(path);
+                let marked = Arc::new(marked);
+                let ids = Arc::new(DiagnosticResultIdCache::for_snapshot(Arc::clone(&marked)));
+                let Ok(mut latest) = self.latest_analysis.lock() else {
+                    return false;
+                };
+                let Ok(mut result_ids) = self.diagnostic_result_ids.lock() else {
+                    return false;
+                };
+                if !latest
+                    .as_ref()
+                    .is_some_and(|latest| Arc::ptr_eq(latest, &snapshot))
+                {
+                    return true;
+                }
+                *latest = Some(marked);
+                *result_ids = Some(ids);
+            }
+            if !self.pull_diagnostics_enabled() {
+                self.publish_untracked_marker_state(uri).await;
+                return false;
+            }
+        }
+        // A pull client may have asked for this document before Git answered.
+        if self.diagnostic_refresh_support_enabled() {
+            let _ = self
+                .bounded_client_request(self.client.workspace_diagnostic_refresh())
+                .await;
+        }
+        false
     }
 
     fn last_diagnostics_has_any(&self, uri: &Uri) -> bool {
@@ -4208,8 +4082,10 @@ impl Backend {
         // save returned above and leaves every cached key warm.
         self.invalidate_rust_index_key(&uri);
         match digest {
-            Some(digest) => self.record_saved_content_digest_and_advance(&uri, digest),
-            None => self.advance_workspace_revision(),
+            Some(digest) => {
+                RefreshOrchestrator::record_saved_content_digest_and_advance(self, &uri, digest)
+            }
+            None => self.refresh.advance_workspace_revision(),
         }
         self.handle_document_quarantine_transition(&uri, transition, decision_version)
             .await;
@@ -4238,7 +4114,7 @@ impl Backend {
         self.disclose_withdrawal_once(uri).await;
         let items = self
             .document_quarantine(uri)
-            .map(|(_, reason)| withdrawn_quarantine_diagnostics(reason))
+            .map(|(_, reason)| self.paused_diagnostics_for_uri(uri, reason))
             .unwrap_or_default();
         if !self.pull_diagnostics_enabled() {
             let version = self.negotiated_version(decision_version);
@@ -4345,34 +4221,13 @@ impl Backend {
         self.quarantine.saved_content_digest_matches(uri, digest)
     }
 
-    /// Record a save digest and advance the workspace revision as one step,
-    /// stamping the digest with the exact revision this advance produces. The
-    /// record lands before any refresh for the revision can be scheduled, so a
-    /// fast failure cannot precede it, and a concurrent advance cannot make
-    /// the stamp an under-estimate.
-    fn record_saved_content_digest_and_advance(
-        &self,
-        uri: &tower_lsp_server::ls_types::Uri,
-        digest: String,
-    ) {
-        let Ok(mut revision) = self.workspace_revision.lock() else {
-            return;
-        };
-        let next = revision.saturating_add(1);
-        self.quarantine
-            .record_saved_content_digest(uri, digest, next);
-        *revision = next;
-    }
-
     /// Drop the save digests no published snapshot has covered. Called when a
     /// refresh ends without publishing and without a successor (failed,
     /// cancelled, deadline-exceeded, never started): nothing analyzed those
     /// bytes, so an identical re-save must retry (#9366). Digests a published
     /// snapshot covered stay, so unrelated unchanged saves still dedup.
     fn invalidate_uncovered_save_digests(&self) {
-        let covered = self
-            .last_published_workspace_revision
-            .load(Ordering::Acquire);
+        let covered = self.refresh.last_published_revision();
         self.quarantine.retain_covered_digests(covered);
     }
 
@@ -4665,7 +4520,7 @@ fn nested_package_input_kind(_root: &Path, _path: &Path) -> Option<WorkspaceInpu
 
 /// Package-led JavaScript form of [`path_is_detectable_source_dir_typescript`]:
 /// a detectable JS/TS source file directly at the root or below a root
-/// `src`/`lib`/`test`/`tests`/`__tests__` directory, outside dot-directories and the excluded
+/// `src`/`lib`/`test`/`tests`/`__tests__`/`resources` directory, outside dot-directories and the excluded
 /// directories, exactly as `detect_javascript_led_root` walks. Presence-only.
 fn path_is_detectable_package_source(root: &Path, path: &Path) -> bool {
     let Some(relative) = root_relative_components(root, path) else {
@@ -5449,7 +5304,7 @@ pub(super) fn refresh_failed_log_message(message: &str, duration: Duration) -> S
 /// The base is a session setting only: `ripr.toml` has no base key (its
 /// `[lsp]` table rejects `base_ref`, and a rejected `ripr.toml` pauses all
 /// analysis), so the route must not name one.
-pub(super) const EMPTY_SCOPE_LSP_RETRY_ROUTE: &str = "Set the analysis base to the revision your change branches from (the `baseRef` initialization option; in VS Code, the `ripr.baseRef` setting) and run ripr.refresh to re-analyze.";
+pub(super) const EMPTY_SCOPE_LSP_RETRY_ROUTE: &str = "Set the analysis base to the revision your change branches from (the `baseRef` initialization option; in VS Code, the `ripr.baseRef` setting) and run `ripr: Refresh Full Analysis` (`ripr.refresh`) to analyze again.";
 
 /// #12416: the not-all-clear scope sentence for an empty-scope snapshot,
 /// `Some` exactly under the MCP `empty_scope_hint` gate: an empty-scope
@@ -5475,8 +5330,8 @@ pub(super) fn empty_scope_disclosure(
     if let Some(untracked) = untracked_scope_disclosure(untracked_routed_paths) {
         return Some(untracked);
     }
-    if let Some(deletion) = deletion_only_scope_disclosure(outcome, requested_base) {
-        return Some(deletion);
+    if let Some((disclosure, _)) = base_independent_scope_disclosure(outcome, requested_base) {
+        return Some(disclosure);
     }
     if let Some(empty_diff) = default_base_empty_diff_disclosure(outcome, requested_base) {
         return Some(empty_diff);
@@ -5516,7 +5371,7 @@ fn untracked_scope_disclosure_with(
     let untracked = crate::output::analyzed_revisions::working_tree_untracked_message_then(
         untracked_routed_paths,
         |path| literal(path.chars().filter(|ch| !ch.is_control()).collect()),
-        "run ripr.refresh",
+        "run `ripr: Refresh Full Analysis` (`ripr.refresh`)",
     )?;
     Some(format!("{untracked} This is not an all-clear."))
 }
@@ -5565,12 +5420,58 @@ fn default_base_empty_diff_disclosure(
     ))
 }
 
+/// An empty scope whose cause is in the changed files themselves, so another
+/// base is no recovery: the sentence, and the route it ends with. Shared by
+/// the status, the marker and the hover.
+pub(super) fn base_independent_scope_disclosure(
+    outcome: &crate::analysis_outcome::AnalysisOutcome,
+    requested_base: Option<&str>,
+) -> Option<(String, &'static str)> {
+    if let Some(deletion) = deletion_only_scope_disclosure(outcome, requested_base) {
+        return Some((deletion, EMPTY_SCOPE_LSP_DELETION_ROUTE));
+    }
+    evidence_only_scope_disclosure(outcome)
+        .map(|disclosure| (disclosure, EMPTY_SCOPE_LSP_EVIDENCE_ONLY_ROUTE))
+}
+
+/// #20489: every changed source file is test code or sits outside a source
+/// layout. The producers keep `evidence_only_change` records only when that
+/// holds for the whole run, and each one names its files and the reason, so
+/// the sentence is theirs.
+fn evidence_only_scope_disclosure(
+    outcome: &crate::analysis_outcome::AnalysisOutcome,
+) -> Option<String> {
+    if !outcome.kind.is_no_behavioral_candidates() {
+        return None;
+    }
+    let details = outcome
+        .limitations
+        .iter()
+        .filter(|limitation| {
+            limitation.kind == crate::analysis_outcome::AnalysisLimitationKind::EvidenceOnlyChange
+        })
+        .filter_map(|limitation| limitation.bounded_detail.as_deref())
+        .collect::<Vec<_>>();
+    if details.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "{}. This is not an all-clear. {EMPTY_SCOPE_LSP_EVIDENCE_ONLY_ROUTE}",
+        details.join("; ")
+    ))
+}
+
+/// The recovery when only test evidence changed (#20489): production behavior
+/// is what ripr checks.
+pub(super) const EMPTY_SCOPE_LSP_EVIDENCE_ONLY_ROUTE: &str =
+    "Save a change to production code and run ripr.refresh to check it.";
+
 /// #16992: the saved diff only deleted files, so a base retry cannot help:
 /// deleted code has no new side to analyze. The deleted paths and the
 /// no-other-section fact are the producer's own record on the run-local
 /// changed-line index, under the same gate as MCP's `empty_scope_hint`
 /// deletion arm (`no_scope`, zero changed files, deletion-only index).
-pub(super) fn deletion_only_scope_disclosure(
+fn deletion_only_scope_disclosure(
     outcome: &crate::analysis_outcome::AnalysisOutcome,
     requested_base: Option<&str>,
 ) -> Option<String> {
@@ -5601,12 +5502,11 @@ pub(super) fn deletion_only_scope_disclosure(
 }
 
 /// The recovery when untracked routed files are the unread input (#20388).
-pub(super) const EMPTY_SCOPE_LSP_UNTRACKED_ROUTE: &str = "Run `git add -N <path>` for the new files (or stage them) and run ripr.refresh to analyze them.";
+pub(super) const EMPTY_SCOPE_LSP_UNTRACKED_ROUTE: &str = "Run `git add -N <path>` for the new files (or stage them) and run `ripr: Refresh Full Analysis` (`ripr.refresh`) to analyze them.";
 
 /// The recovery for a deletion-only saved diff (#16992): nothing to retry,
 /// the next saved edit to a file ripr reads is analyzed on refresh.
-pub(super) const EMPTY_SCOPE_LSP_DELETION_ROUTE: &str =
-    "Save a change to a file ripr reads and run ripr.refresh to analyze it.";
+pub(super) const EMPTY_SCOPE_LSP_DELETION_ROUTE: &str = "Save a change to a file ripr reads and run `ripr: Refresh Full Analysis` (`ripr.refresh`) to analyze it.";
 
 pub(super) fn deadline_exceeded_log_message(deadline_ms: u64) -> String {
     format!(
@@ -5616,6 +5516,27 @@ pub(super) fn deadline_exceeded_log_message(deadline_ms: u64) -> String {
 
 fn refresh_deadline_ms(deadline: Duration) -> u64 {
     u64::try_from(deadline.as_millis()).unwrap_or(u64::MAX)
+}
+
+/// The configuration error as the paused notice and the status name it
+/// (#21100): without the parser's source excerpt (RIPR-SPEC-0007), and without
+/// the leading absolute path, which redaction would turn into `<path>`.
+fn configuration_failure_detail(error: &str) -> String {
+    const FILE: &str = "invalid ripr.toml:";
+    let summary = crate::config::config_error_summary(error);
+    match summary.find(FILE) {
+        Some(at) => summary[at..].to_string(),
+        None => summary,
+    }
+}
+
+/// The recovery for a latched blocking failure. Only a configuration error is
+/// one the user can find in the file, so only that one is named.
+fn fix_configuration(failure: &AnalysisFailure) -> AnalysisPendingRecovery {
+    AnalysisPendingRecovery::FixConfiguration {
+        detail: (failure.kind == AnalysisFailureKind::ConfigInvalid)
+            .then(|| failure.message.clone()),
+    }
 }
 
 /// The on-screen config failure notice (#4532): the source-free summary, not
@@ -5920,240 +5841,15 @@ impl Backend {
         }
     }
 
-    /// `ripr/listActionableItems` custom request handler (#1603).
-    ///
-    /// Returns the diagnostic-budget selected/omitted items as a typed
-    /// envelope. The budget result already carries every field the response
-    /// needs — this is a pure transform, no new analysis.
+    fn commands(&self) -> CommandHandler<'_> {
+        CommandHandler { backend: self }
+    }
+
     pub(super) async fn ripr_list_actionable_items(
         &self,
         params: LSPAny,
     ) -> LspResult<Option<LSPAny>> {
-        // Ingress payload bound (#2034) before any snapshot access or
-        // early-return fast path; the handler reads no client-supplied
-        // fields, so only the params blob size is enforced.
-        check_list_actionable_items_params(&params)?;
-        // A poisoned lock and an empty slot both fail closed to `no_snapshot`;
-        // `and_then` flattens the stored `Option<Arc<AnalysisSnapshot>>`.
-        let snapshot = self
-            .latest_analysis
-            .lock()
-            .ok()
-            .and_then(|guard| (*guard).clone());
-        let Some(snapshot) = snapshot else {
-            return Ok(Some(serde_json::json!({
-                "error": {
-                    "kind": "no_snapshot",
-                    "message": "No analysis snapshot is available.",
-                    "recovery_route": "refresh",
-                }
-            })));
-        };
-        let Some(delivery) = &snapshot.delivery_selection else {
-            return Ok(Some(serde_json::json!({
-                "error": {
-                    "kind": "analysis_in_flight",
-                    "message": "Analysis is in progress.",
-                    "recovery_route": "refresh",
-                }
-            })));
-        };
-        let result = match &delivery.outcome {
-            crate::lsp::diagnostic_budget::DiagnosticDeliveryOutcome::Applied {
-                result, ..
-            } => result,
-            crate::lsp::diagnostic_budget::DiagnosticDeliveryOutcome::Unavailable { .. } => {
-                return Ok(Some(serde_json::json!({
-                    "error": {
-                        "kind": "analysis_in_flight",
-                        "message": "Diagnostic budget is unavailable for this snapshot.",
-                        "recovery_route": "refresh",
-                    }
-                })));
-            }
-        };
-        // The item lists make this route an answer rather than a loop: it
-        // names itself as the continuation route, so counts alone left a
-        // client with nothing new to inspect. `selected` is already bounded
-        // by the workspace item budget; `omitted` is capped here.
-        let selected = result
-            .selected
-            .iter()
-            .map(|item| {
-                serde_json::json!({
-                    "canonical_id": item.canonical_id,
-                    "document": item.document,
-                })
-            })
-            .collect::<Vec<_>>();
-        let omitted = result
-            .omitted
-            .iter()
-            .take(LIST_ACTIONABLE_OMITTED_MAX)
-            .map(|item| {
-                serde_json::json!({
-                    "canonical_id": item.canonical_id,
-                    "reason": omitted_diagnostic_reason_name(item.reason),
-                })
-            })
-            .collect::<Vec<_>>();
-        // Gaps the actionable profile hides because they have no bounded repair
-        // route (a new function no test calls is the common case). They are not
-        // diagnostics by design (RIPR-SPEC-0069), so this list is the only
-        // LSP surface that names them for an agent; each id is a valid
-        // `ripr.collectContext` `finding_id`.
-        // Filter canonical-group primaries, as publishing does, so a group
-        // counts once and a published group's other members are not listed.
-        // Only the three gap classes qualify: the `*_unknown` classes are
-        // missing static evidence, not gaps, and must not be named as such.
-        let hidden = if snapshot.diagnostic_profile == LspDiagnosticProfile::Actionable {
-            super::diagnostics::canonical_finding_groups(&snapshot.findings)
-                .into_iter()
-                .map(|(primary, _)| primary)
-                .filter(|finding| {
-                    finding.is_candidate_actionable()
-                        && matches!(
-                            finding.class,
-                            crate::domain::ExposureClass::WeaklyExposed
-                                | crate::domain::ExposureClass::ReachableUnrevealed
-                                | crate::domain::ExposureClass::NoStaticPath
-                        )
-                        && !super::diagnostics::finding_is_visible_in_profile(
-                            LspDiagnosticProfile::Actionable,
-                            finding,
-                        )
-                })
-                .collect::<Vec<_>>()
-        } else {
-            Vec::new()
-        };
-        let hidden_gaps = hidden
-            .iter()
-            .take(LIST_ACTIONABLE_HIDDEN_MAX)
-            .map(|finding| {
-                serde_json::json!({
-                    "finding_id": finding.id,
-                    // The shared finding-location owner (#5996): the same
-                    // workspace-relative string the check/context/MCP
-                    // surfaces emit for this finding.
-                    "file": crate::analysis::finding_location_text(
-                        &snapshot.root,
-                        &finding.probe.location.file,
-                    ),
-                    "line": finding.probe.location.line,
-                    "class": finding.class.as_str(),
-                })
-            })
-            .collect::<Vec<_>>();
-        // The `*_unknown` findings the actionable profile withholds from
-        // diagnostics AND from `hidden_gaps` (#4418) are disclosed as their
-        // own additive list (#5276): `status: "ok"` with all-zero counts
-        // must never be the only word about a live finding.
-        // The `*_unknown` findings the actionable profile withholds from
-        // diagnostics AND from `hidden_gaps` (#4418) are disclosed as their
-        // own additive list (#5276): `status: "ok"` with all-zero counts
-        // must never be the only word about a live finding. A member of a
-        // mixed canonical group counts only when the group itself is not
-        // published; a published group already represents its members.
-        let withheld_unknown = if snapshot.diagnostic_profile == LspDiagnosticProfile::Actionable {
-            super::diagnostics::canonical_group_members(&snapshot.findings)
-                .into_iter()
-                .filter(|(primary, _)| {
-                    !super::diagnostics::finding_is_visible_in_profile(
-                        LspDiagnosticProfile::Actionable,
-                        primary,
-                    )
-                })
-                .flat_map(|(_, members)| {
-                    members
-                        .into_iter()
-                        .filter(|finding| finding_is_withheld_unknown(finding))
-                        .cloned()
-                        .collect::<Vec<_>>()
-                })
-                .collect::<Vec<_>>()
-        } else {
-            Vec::new()
-        };
-        let withheld_unknown_items = withheld_unknown
-            .iter()
-            .take(LIST_ACTIONABLE_HIDDEN_MAX)
-            .map(|finding| {
-                serde_json::json!({
-                    "finding_id": finding.id,
-                    // The shared finding-location owner (#5996): the same
-                    // workspace-relative string the check/context/MCP
-                    // surfaces emit for this finding.
-                    "file": crate::analysis::finding_location_text(
-                        &snapshot.root,
-                        &finding.probe.location.file,
-                    ),
-                    "line": finding.probe.location.line,
-                    "class": finding.class.as_str(),
-                })
-            })
-            .collect::<Vec<_>>();
-        let suppression_disclosure = (!withheld_unknown.is_empty()).then(|| {
-            format!(
-                "{} finding(s) withheld by the actionable diagnostic profile (RIPR-SPEC-0069: missing static evidence is not published as a diagnostic or a gap); {}",
-                withheld_unknown.len(),
-                diagnostic_profile_full_recovery_route()
-            )
-        });
-        // #12416: an empty-scope committed snapshot must not read as an
-        // all-clear through a clean zero-item envelope. The typed outcome
-        // (the same Serialize the status payload emits) and the
-        // not-all-clear scope sentence ride additive fields under exactly
-        // the MCP `empty_scope_hint` gate; the suppression contract above is
-        // a different fact about withheld live findings and stays separate.
-        let analysis_outcome = snapshot.analysis_outcome.clone();
-        let scope_disclosure = empty_scope_disclosure(
-            snapshot.analysis_outcome.as_ref(),
-            self.analysis_config()
-                .as_ref()
-                .and_then(|config| config.base_ref.as_deref()),
-            result.total_canonical_items != 0,
-            &snapshot.untracked_routed_paths,
-        );
-        Ok(Some(serde_json::json!({
-            "kind": "actionable_items",
-            "status": "ok",
-            // `snapshot_id` echoes the refresh-transaction generation
-            // identity (`RefreshMetadata::snapshot_id`). This is an interim
-            // compatibility state for the first #1603 slice — it is NOT
-            // #1602's immutable snapshot-handle contract, and neither
-            // responses nor docs may represent it as that contract. The
-            // immutable handle binding lands with #1602.
-            "snapshot_id": snapshot.refresh.snapshot_id,
-            // The seam continuation identity (#6848 review): a listed seam
-            // `canonical_id` resolves through `ripr.collectContext` /
-            // `ripr.collectEvidenceContext` only together with this value as
-            // `evidence_identity` (`seam_command_stale_reason` rejects a
-            // seam id cited without one on a current snapshot).
-            "seam_evidence_identity": snapshot.evidence_identity(),
-            "selected_count": result.selected.len(),
-            "omitted_count": result.omitted.len(),
-            "total_count": result.total_canonical_items,
-            "selected": selected,
-            "omitted": omitted,
-            "omitted_truncated": result.omitted.len() > LIST_ACTIONABLE_OMITTED_MAX,
-            "hidden_gaps": hidden_gaps,
-            "hidden_gap_count": hidden.len(),
-            "withheld_unknown_count": withheld_unknown.len(),
-            "withheld_unknown_findings": withheld_unknown_items,
-            "withheld_unknown_truncated": withheld_unknown.len() > LIST_ACTIONABLE_HIDDEN_MAX,
-            "suppression_disclosure": suppression_disclosure,
-            // #12416: the typed producer outcome and, for an empty scope,
-            // the not-all-clear sentence. Additive; `null` when the snapshot
-            // carries no typed outcome or the scope is a real answer.
-            "analysis_outcome": analysis_outcome,
-            "scope_disclosure": scope_disclosure,
-            "budget_identity": result.snapshot_profile_budget_identity,
-            "complete_evidence_identity": result.complete_evidence_identity,
-            "continuation_or_inspect_route": result.continuation_or_inspect_route,
-            "allowed_edit_surface": "read_only",
-            "must_not_change": ["source_edits", "workspace_edit", "autonomous_repair"],
-        })))
+        self.commands().ripr_list_actionable_items(params).await
     }
 
     /// Bounded params byte count for `verbose` traces, or `None` below
@@ -6370,7 +6066,8 @@ impl LanguageServer for Backend {
         self.set_workspace_root_authority(WorkspaceRootAuthority::unavailable(
             "initial workspace root resolution pending",
         ));
-        self.apply_workspace_root_resolution(resolution).await;
+        self.apply_workspace_root_authority(WorkspaceRootAuthority::from_resolution(resolution))
+            .await;
         if let Some(rejection) = folder_rejection {
             let previous = self.workspace_root_authority();
             self.reject_workspace_folder_update(rejection).await;
@@ -6523,6 +6220,8 @@ impl LanguageServer for Backend {
                 let previous = self.workspace_root_authority();
                 self.reject_workspace_folder_update(rejection).await;
                 self.disclose_blocked_root_transition(&previous).await;
+                self.refresh_open_documents_after_root_transition(&previous)
+                    .await;
                 return;
             }
         };
@@ -6585,6 +6284,8 @@ impl LanguageServer for Backend {
                 let previous = self.workspace_root_authority();
                 self.reject_workspace_folder_update(rejection).await;
                 self.disclose_blocked_root_transition(&previous).await;
+                self.refresh_open_documents_after_root_transition(&previous)
+                    .await;
                 return;
             }
             Some(Ok(folder_set_epoch)) => folder_set_epoch,
@@ -6645,7 +6346,8 @@ impl LanguageServer for Backend {
             Some(resolution) => WorkspaceRootAuthority::from_resolution(resolution),
         };
         let previous = self.workspace_root_authority();
-        self.apply_workspace_folder_set_authority(authority, folder_set_epoch)
+        WorkspaceRootTransition::for_folder_set(authority, folder_set_epoch)
+            .apply(self)
             .await;
         self.disclose_blocked_root_transition(&previous).await;
         // Announce only a root that actually stayed selected: a kept root
@@ -6660,6 +6362,8 @@ impl LanguageServer for Backend {
             }
         }
         self.reload_repository_config().await;
+        self.refresh_open_documents_after_root_transition(&previous)
+            .await;
     }
 
     async fn shutdown(&self) -> LspResult<()> {
@@ -6789,10 +6493,11 @@ impl LanguageServer for Backend {
             // be the first event advertising a newly persisted example.
             && !self.opened_python_doctest(&uri)
             && self.configuration_failure().is_none()
+            && !self.mark_untracked_on_open(&uri).await
         {
             return;
         }
-        self.advance_workspace_revision();
+        self.refresh.advance_workspace_revision();
         // Interactive path: defer the seam inventory (RIPR-SPEC-0105).
         // Diff-scoped findings are complete; seams run on explicit refresh only.
         self.refresh_diagnostics(RefreshScope::Interactive, RefreshReason::DidOpen)
@@ -6892,7 +6597,7 @@ impl LanguageServer for Backend {
         }
         self.close_document(params);
         drop(close_guard);
-        self.advance_workspace_revision();
+        self.refresh.advance_workspace_revision();
         // Interactive path: defer the seam inventory (RIPR-SPEC-0105).
         self.refresh_diagnostics(RefreshScope::Interactive, RefreshReason::DidClose)
             .await;
@@ -7066,11 +6771,15 @@ impl LanguageServer for Backend {
         let result = if self.document_quarantine(uri).is_some() {
             Ok(Some(Vec::new()))
         } else {
-            Ok(Some(code_lens_response(
+            let mut lenses = code_lens_response(
                 uri,
                 snapshot.as_ref().map(|snapshot| snapshot.as_ref()),
                 &self.client_feature_profile(),
-            )))
+            );
+            if snapshot.is_some_and(|snapshot| self.lenses_are_stale(&snapshot)) {
+                mark_lenses_stale(&mut lenses);
+            }
+            Ok(Some(lenses))
         };
         self.trace_response("textDocument/codeLens", &result).await;
         result
@@ -7083,7 +6792,7 @@ impl LanguageServer for Backend {
             self.verbose_params_bytes(&params),
         )
         .await;
-        let result = self.execute_command_inner(params).await;
+        let result = self.commands().execute_command_inner(params).await;
         self.trace_response("workspace/executeCommand", &result)
             .await;
         result
@@ -7284,7 +6993,11 @@ impl Backend {
                     full_document_diagnostic_report:
                         tower_lsp_server::ls_types::FullDocumentDiagnosticReport {
                             result_id: Some(result_id),
-                            items: withdrawn_quarantine_diagnostics(marker.reason),
+                            items: paused_document_diagnostics(
+                                Some(&snapshot),
+                                &uri,
+                                marker.reason,
+                            ),
                         },
                 })
                 .into(),
@@ -7443,7 +7156,7 @@ impl Backend {
             let diagnostics = if let Some(marker) = quarantine {
                 self.disclose_pull_withdrawal(&snapshot, &uri, &marker)
                     .await;
-                withdrawn_quarantine_diagnostics(marker.reason)
+                paused_document_diagnostics(Some(&snapshot), &uri, marker.reason)
             } else {
                 result_ids.delivered_diagnostics_for_uri(&snapshot, &uri)
             };
@@ -7460,151 +7173,6 @@ impl Backend {
             ));
         }
         Ok(WorkspaceDiagnosticReport { items }.into())
-    }
-
-    /// Inner `workspace/executeCommand` handler, wrapped by the trait
-    /// method so redacted protocol tracing (#2035, RIPR-SPEC-0137)
-    /// covers every exit point.
-    async fn execute_command_inner(
-        &self,
-        params: ExecuteCommandParams,
-    ) -> LspResult<Option<LSPAny>> {
-        // Typed ingress bound (#2034): reject oversized argument payloads
-        // before any command dispatch, refresh, or packet lookup.
-        check_execute_command_arguments(&params.arguments)?;
-        if params.command == REFRESH_COMMAND {
-            if self.configuration_failure().is_some() {
-                // A retry must re-read the repository configuration. The
-                // normal refresh guard intentionally refuses to run while a
-                // config error is latched, so relying on a later file-watch
-                // event would make the advertised retry route dishonest.
-                self.reload_repository_config().await;
-                return Ok(None);
-            }
-            // #16548: a settings change the client announced just before
-            // this command may still be awaiting its `workspace/configuration`
-            // answer. Starting now would run the full inventory under the
-            // previous settings, and the pull would then invalidate it and
-            // replace it with a deferred-seam run, so the seam evidence this
-            // command asks for would never be published. Wait for the pull,
-            // bounded; an unanswered pull does not hold the command.
-            self.config_pull
-                .wait_until_settled(EXPLICIT_REFRESH_SETTINGS_WAIT)
-                .await;
-            // Explicit refresh: run the full seam inventory (RIPR-SPEC-0105).
-            // This is the demand path that transitions a seams_deferred snapshot
-            // to full/limited with complete seam evidence.
-            self.refresh_diagnostics(RefreshScope::Full, RefreshReason::ExplicitRefresh)
-                .await;
-            return Ok(None);
-        }
-        // A context command that cannot answer returns a typed InvalidParams
-        // error naming the accepted argument shapes, never a bare null: a
-        // null gave editor and agent clients nothing to correct.
-        if params.command == COLLECT_CONTEXT_COMMAND {
-            let (key, id) = context_command_target(
-                COLLECT_CONTEXT_COMMAND,
-                &params.arguments,
-                &["gap_id", "seam_id", "finding_id"],
-                COLLECT_CONTEXT_ARGUMENT_SHAPES,
-            )?;
-            return match self.collect_context_packet(&params.arguments).await {
-                Some(packet) => Ok(Some(packet)),
-                None => Err(context_target_not_found(COLLECT_CONTEXT_COMMAND, key, &id)),
-            };
-        }
-        if params.command == COLLECT_EVIDENCE_CONTEXT_COMMAND {
-            let (key, id) = context_command_target(
-                COLLECT_EVIDENCE_CONTEXT_COMMAND,
-                &params.arguments,
-                &["seam_id"],
-                COLLECT_EVIDENCE_CONTEXT_ARGUMENT_SHAPES,
-            )?;
-            return match self.collect_evidence_context_packet(&params.arguments) {
-                Some(packet) => Ok(Some(packet)),
-                None => Err(context_target_not_found(
-                    COLLECT_EVIDENCE_CONTEXT_COMMAND,
-                    key,
-                    &id,
-                )),
-            };
-        }
-        if params.command == COLLECT_WORKSPACE_STATUS_COMMAND {
-            return Ok(self.collect_workspace_status());
-        }
-        if params.command == COLLECT_REPAIR_PACKET_COMMAND {
-            let gap_id = match params.arguments.first() {
-                None | Some(serde_json::Value::Null) => None,
-                Some(serde_json::Value::Object(args)) => optional_id_argument(
-                    COLLECT_REPAIR_PACKET_COMMAND,
-                    args,
-                    "gap_id",
-                    COLLECT_REPAIR_PACKET_ARGUMENT_SHAPES,
-                )?
-                .map(str::trim),
-                Some(_) => {
-                    return Err(LspError::invalid_params(format!(
-                        "`{COLLECT_REPAIR_PACKET_COMMAND}` expects \
-{COLLECT_REPAIR_PACKET_ARGUMENT_SHAPES}"
-                    )));
-                }
-            };
-            return Ok(self.collect_repair_packet(gap_id));
-        }
-        if params.command == COLLECT_TOP_LIMITATION_COMMAND {
-            return Ok(self.collect_top_limitation());
-        }
-        if params.command == COLLECT_RECEIPT_STATUS_COMMAND {
-            return Ok(self.collect_receipt_status());
-        }
-        if params.command == SHOW_RELATED_TEST_COMMAND {
-            // Generic-client related-test navigation: answer with
-            // `window/showDocument`, guarded by the negotiated capability
-            // and the current snapshot. Navigation only.
-            let snapshot = if self
-                .analysis_health_for_currentness()
-                .allows_current_repairs()
-                && self.workspace_root_authority().allows_analysis()
-            {
-                self.latest_analysis
-                    .lock()
-                    .ok()
-                    .and_then(|value| value.clone())
-            } else {
-                None
-            };
-            let client_features = self
-                .client_features
-                .lock()
-                .map(|features| features.clone())
-                .unwrap_or_else(|_| ClientFeatureProfile::unsupported());
-            let show = super::actions::show_related_test_params(
-                &params.arguments,
-                snapshot.as_ref().map(|snapshot| snapshot.as_ref()),
-                &client_features,
-            )
-            .map_err(LspError::invalid_params)?;
-            // Bounded by the shared client-request liveness bound (#5278): a
-            // client that advertises showDocument but never answers must not
-            // park the command handler. Any failure or timeout reports
-            // `shown: false`.
-            let shown = self
-                .bounded_client_request(self.client.show_document(show))
-                .await;
-            return Ok(Some(
-                serde_json::json!({ "shown": matches!(shown, Ok(true)) }),
-            ));
-        }
-        // Stable unsupported-command response (#1628): a command the server
-        // does not execute — including client-registered `ripr.copy*` and
-        // `ripr.openRelatedTest` commands, which run client-side — is
-        // rejected with a determinate protocol error instead of a silent
-        // no-op, so a client that forwards an unadvertised command learns
-        // about it.
-        Err(LspError::invalid_params(format!(
-            "unsupported command `{}`: not a server-executed ripr command",
-            params.command
-        )))
     }
 
     /// Inner `codeAction/resolve` handler, wrapped by the trait method so
@@ -7635,563 +7203,6 @@ impl Backend {
             &client_features,
         )
         .map_err(LspError::invalid_params)
-    }
-
-    async fn collect_context_packet(&self, arguments: &[LSPAny]) -> Option<LSPAny> {
-        let args = context_arguments(arguments)?;
-        let snapshot = self.latest_analysis.lock().ok()?.clone();
-        if let Some(gap_id) = args.get("gap_id").and_then(|v| v.as_str()) {
-            let snapshot = snapshot.as_ref()?;
-            let config = self.analysis_config()?;
-            if let Some(packet) = collect_gap_record_context_packet(
-                &snapshot.root,
-                config.repo_config(),
-                args,
-                gap_id,
-            ) {
-                return Some(packet);
-            }
-            // #16984: a finding diagnostic publishes its canonical gap id as
-            // `data.diagnostic_id`, and the LSP never writes a gap ledger, so
-            // a client copying that id had no route but `finding_id`. Without
-            // an explicitly named ledger, resolve the id through the current
-            // snapshot's unique finding that carries it; an explicit
-            // `gap_ledger` keeps the ledger as the only source.
-            let explicit_ledger = args
-                .get("gap_ledger")
-                .and_then(|value| value.as_str())
-                .is_some_and(|value| !value.trim().is_empty());
-            if explicit_ledger {
-                return None;
-            }
-            let finding = snapshot.finding_by_canonical_gap_id(gap_id.trim())?;
-            return self.finding_context_packet(snapshot, finding);
-        }
-        if let Some(seam_id) = args.get("seam_id").and_then(|v| v.as_str()) {
-            let Some(snapshot) = snapshot.as_ref() else {
-                return Some(self.stale_seam_evidence_response(
-                    args,
-                    "the workspace input changed and no current analysis snapshot is available",
-                ));
-            };
-            if let Some(reason) = self.seam_command_stale_reason(args, snapshot) {
-                return Some(self.stale_seam_evidence_response(args, reason));
-            }
-            let seam = snapshot.classified_seam_by_id(seam_id)?;
-            let (causal_projection, causal_projection_warning) =
-                crate::app::causal_projection::CausalDeltaArtifact::load_optional(
-                    &snapshot.root,
-                    crate::app::causal_projection::CausalDeltaSubject::checkout_head(
-                        &snapshot.root,
-                    )
-                    .as_ref(),
-                );
-            if let Some(warning) = causal_projection_warning {
-                // Client-visible warning, not hidden stderr (#1997): the
-                // bounded/redacted message goes to the standard log channel.
-                self.client
-                    .log_message(
-                        MessageType::WARNING,
-                        super::component_outcome::bounded_message_with_recovery(
-                            crate::app::causal_projection::CANONICAL_DELTA_RECOVERY,
-                            &warning,
-                        ),
-                    )
-                    .await;
-            }
-            let packet =
-                crate::output::agent_seam_packets::render_agent_seam_packets_json_with_causal(
-                    std::slice::from_ref(seam),
-                    None,
-                    causal_projection.as_ref(),
-                    self.analysis_config()
-                        .as_ref()
-                        .map(|config| config.repo_config()),
-                );
-            return serde_json::from_str(&packet).ok();
-        }
-        let snapshot = snapshot?;
-        let finding_id = args.get("finding_id").and_then(|v| v.as_str())?;
-        let finding = snapshot.finding_by_id(finding_id)?;
-        self.finding_context_packet(&snapshot, finding)
-    }
-
-    /// The context packet for one snapshot finding, shared by the
-    /// `finding_id` route and the canonical-gap-id route of
-    /// `ripr.collectContext`.
-    fn finding_context_packet(
-        &self,
-        snapshot: &AnalysisSnapshot,
-        finding: &crate::domain::Finding,
-    ) -> Option<LSPAny> {
-        let max_related_tests = self
-            .analysis_config()
-            .map(|config| config.repo_config().reports().max_related_tests())
-            .unwrap_or(crate::config::DEFAULT_CONTEXT_RELATED_TESTS);
-        // #5994: this session's evidence came from the saved-worktree
-        // analysis (staged and unstaged tracked edits), so the packet's
-        // witness command must replay that diff source — the same override
-        // the CLI context route applies (#4909). Without it the packet ships
-        // a command that cannot see its own finding.
-        let explain_command = self.analysis_config().map(|config| {
-            let input = config.check_input(&snapshot.root);
-            crate::app::finding_navigation_with_worktree(&input, None, false, true)
-                .explain_command(&finding.id)
-        });
-        // #8743: severity resolves through this session's repo config so the
-        // packet stays wire-identical to the CLI route; without a loaded
-        // config the class profile default applies, as in the DTO.
-        let session_config = self.analysis_config();
-        let default_config;
-        let config: &crate::config::RiprConfig = match session_config.as_ref() {
-            Some(config) => config.repo_config(),
-            None => {
-                default_config = crate::config::RiprConfig::default();
-                &default_config
-            }
-        };
-        let rendered = crate::output::json::render_context_packet_with_explain_command(
-            finding,
-            max_related_tests,
-            config,
-            explain_command,
-            &snapshot.root,
-        );
-        serde_json::from_str(&rendered).ok()
-    }
-
-    fn collect_evidence_context_packet(&self, arguments: &[LSPAny]) -> Option<LSPAny> {
-        let args = context_arguments(arguments)?;
-        let snapshot = self.latest_analysis.lock().ok()?.clone();
-        let seam_id = args.get("seam_id").and_then(|v| v.as_str())?;
-        let Some(snapshot) = snapshot.as_ref() else {
-            return Some(self.stale_seam_evidence_response(
-                args,
-                "the workspace input changed and no current analysis snapshot is available",
-            ));
-        };
-        if let Some(reason) = self.seam_command_stale_reason(args, snapshot) {
-            return Some(self.stale_seam_evidence_response(args, reason));
-        }
-        let seam = snapshot.classified_seam_by_id(seam_id)?;
-        let config = self.analysis_config();
-        Some(evidence_context_packet(
-            snapshot,
-            seam,
-            config.as_ref().map(|config| config.repo_config()),
-        ))
-    }
-
-    fn seam_command_stale_reason(
-        &self,
-        args: &serde_json::Map<String, serde_json::Value>,
-        snapshot: &AnalysisSnapshot,
-    ) -> Option<&'static str> {
-        let health = self.analysis_health_snapshot();
-        let legacy_test_snapshot = health.snapshot_id.is_none()
-            && health.attempt_id.is_none()
-            && health.reason.is_none()
-            && health.current_input_identity.is_none();
-        // A same-input refresh that is merely queued or in flight does not
-        // make the committed snapshot's evidence stale: the snapshot's
-        // evidence describes exactly the input the running refresh is
-        // re-deriving, so the copy serves current evidence instead of a
-        // staleness disclosure (#7408 matrix — the save's debounced refresh
-        // racing the context copy read the just-committed full-seam snapshot
-        // as stale). Staleness stays for inputs that genuinely moved.
-        let same_input_refresh_in_flight = matches!(
-            health.state,
-            AnalysisAttemptState::Queued | AnalysisAttemptState::Running
-        ) && health.current_input_identity.is_some()
-            && health.current_input_identity == snapshot.input_identity_id();
-        if !same_input_refresh_in_flight
-            && !legacy_test_snapshot
-            && !health.allows_current_repairs()
-        {
-            return Some("analysis input is no longer current; refresh the workspace evidence");
-        }
-        if snapshot.seams_deferred {
-            return Some(
-                "the current deferred refresh does not retain the cited full spot evidence",
-            );
-        }
-        let cited_identity = args
-            .get("evidence_identity")
-            .filter(|value| !value.is_null());
-        if let Some(cited_identity) = cited_identity {
-            if !AnalysisSnapshot::evidence_identities_match(
-                Some(cited_identity),
-                Some(&snapshot.evidence_identity()),
-            ) {
-                return Some("the cited spot evidence belongs to an older snapshot");
-            }
-        } else if !legacy_test_snapshot {
-            return Some("the cited spot action has no evidence identity");
-        }
-        let seam_id = args.get("seam_id").and_then(|v| v.as_str());
-        if seam_id.is_some_and(|id| snapshot.classified_seam_by_id(id).is_none()) {
-            return Some("the cited spot is absent from the current full spot evidence");
-        }
-        None
-    }
-
-    fn stale_seam_evidence_response(
-        &self,
-        args: &serde_json::Map<String, serde_json::Value>,
-        reason: &str,
-    ) -> LSPAny {
-        let snapshot = self
-            .latest_analysis
-            .lock()
-            .ok()
-            .and_then(|value| value.clone());
-        let health = self.analysis_health_snapshot();
-        let stale_evidence_identity = args
-            .get("evidence_identity")
-            .filter(|value| !value.is_null())
-            .cloned()
-            .unwrap_or_else(|| {
-                serde_json::json!({
-                    "seam_id": args.get("seam_id").and_then(|value| value.as_str()),
-                })
-            });
-        serde_json::json!({
-            "schema_version": "0.1",
-            "tool": "ripr",
-            "kind": "lsp_seam_evidence",
-            "status": "stale",
-            "seam_id": args.get("seam_id").and_then(|value| value.as_str()),
-            "stale_evidence_identity": stale_evidence_identity,
-            "current_snapshot_id": snapshot
-                .as_ref()
-                .and_then(|value| value.refresh.snapshot_id.clone())
-                .or(health.snapshot_id),
-            "current_input_identity": snapshot
-                .as_ref()
-                .and_then(|value| value.input_identity_id())
-                .or(health.current_input_identity),
-            "invalidation_reason": reason,
-            "recovery_route": REFRESH_COMMAND,
-            "recovery_command": REFRESH_COMMAND,
-            "limits_note": "Static editor evidence only; refresh before using gap context or repair guidance.",
-        })
-    }
-
-    /// Per-document dirty/quarantine projection for the workspace status
-    /// payload (#1970). Names each open document's buffer state and the
-    /// saved/analyzed content identities so the status surface shows the
-    /// saved-workspace authority explicitly instead of presenting
-    /// saved-state diagnostics as current for a dirty buffer. Identities
-    /// are SHA-256 digests of saved content only; unsaved buffer text is
-    /// never included.
-    ///
-    /// #5998: a document whose changed lines sit outside the committed
-    /// snapshot's analyzed partition is reported `not_analyzed` — never
-    /// `clean`/`served` — with the budget raise and sidecar restart as the
-    /// recovery, so "no diagnostics" can never read as "analyzed and clean".
-    ///
-    /// #7205: a changed document whose language is configured but not
-    /// enabled has the same honesty gap when no budget stop exists (the
-    /// selector skips disabled languages, so `partial_scope` is never
-    /// recorded). Those rows use a distinct `language_adapter_not_enabled`
-    /// reason so they cannot be mistaken for the #5998 partition case.
-    fn open_document_statuses_json(
-        &self,
-        snapshot: Option<&AnalysisSnapshot>,
-    ) -> serde_json::Value {
-        // Read the root before the document lock so the status projection
-        // discloses the same out-of-root reason as hover and pull (#15462).
-        let effective_root = self.effective_root();
-        let Ok(documents) = self.quarantine.documents.lock() else {
-            return serde_json::json!([]);
-        };
-        let statuses = documents
-            .documents
-            .values()
-            .map(|state| {
-                let quarantined = state.is_quarantined();
-                let relative = snapshot.and_then(|snapshot| {
-                    super::uri::file_uri_relative_to_root(&snapshot.root, &state.uri)
-                });
-                let outside_partition = relative.as_ref().is_some_and(|relative| {
-                    snapshot
-                        .and_then(|snapshot| snapshot.partial_scope.as_ref())
-                        .is_some_and(|scope| scope.changed_outside_partition(relative))
-                });
-                // #5998 wins when both apply: a budget-bound partial run
-                // already named the file `outside_analyzed_partition`.
-                let adapter_language = (!outside_partition)
-                    .then_some(relative.as_ref())
-                    .flatten()
-                    .and_then(|relative| {
-                        snapshot.and_then(|snapshot| {
-                            snapshot
-                                .unavailable_adapter
-                                .not_enabled_language(relative, snapshot.language_view.as_ref())
-                        })
-                    });
-                let not_analyzed = outside_partition || adapter_language.is_some();
-                serde_json::json!({
-                    "uri": state.uri.as_str(),
-                    "path": state.path.display().to_string(),
-                    "version": state.version,
-                    "state": if quarantined {
-                        "quarantined"
-                    } else if not_analyzed {
-                        "not_analyzed"
-                    } else {
-                        "clean"
-                    },
-                    "diagnostics_authority": "saved_workspace",
-                    "line_local_diagnostics": if quarantined {
-                        "withdrawn"
-                    } else if not_analyzed {
-                        "not_analyzed"
-                    } else {
-                        "served"
-                    },
-                    // #5998 reason/recovery stay on a quarantined document:
-                    // `state`/`line_local_diagnostics` already say
-                    // quarantined/withdrawn. The new #7205 reason is gated
-                    // off while dirty so it cannot overwrite that disclosure.
-                    "not_analyzed_reason": if outside_partition {
-                        serde_json::Value::String("outside_analyzed_partition".to_string())
-                    } else if !quarantined && adapter_language.is_some() {
-                        serde_json::Value::String("language_adapter_not_enabled".to_string())
-                    } else {
-                        serde_json::Value::Null
-                    },
-                    "not_analyzed_recovery": if outside_partition {
-                        snapshot
-                            .map(|snapshot| {
-                                serde_json::Value::String(outside_partition_recovery(
-                                    snapshot.partial_scope.as_ref(),
-                                ))
-                            })
-                            .unwrap_or(serde_json::Value::Null)
-                    } else if let (false, Some(language)) = (quarantined, adapter_language) {
-                        let config = self.analysis_config();
-                        serde_json::Value::String(language_adapter_not_enabled_recovery(
-                            language,
-                            config.as_ref(),
-                            1,
-                        ))
-                    } else {
-                        serde_json::Value::Null
-                    },
-                    "staleness_reason": state.quarantine.as_ref().map(|quarantine| {
-                        disclosed_staleness_reason(
-                            effective_root.as_deref(),
-                            &state.path,
-                            quarantine.reason,
-                        )
-                        .as_str()
-                    }),
-                    "last_saved_content_identity": state.saved_digest,
-                    "analyzed_saved_content_identity": state.analyzed_saved_digest,
-                    "analyzed_input_identity": state.analyzed_input_identity,
-                })
-            })
-            .collect::<Vec<_>>();
-        serde_json::Value::Array(statuses)
-    }
-
-    fn collect_workspace_status(&self) -> Option<LSPAny> {
-        // Same currentness projection as hover, code actions and the repair
-        // packet (#13680): a snapshot older than the saved revision, or one
-        // inside the interactive debounce window, is not current, so status
-        // must not report it as current or hand out its top packet (#13783).
-        let health = self.analysis_health_for_currentness();
-        let authority = self.workspace_root_authority();
-        let latest_analysis = self.latest_analysis.lock().ok()?.clone();
-        let open_documents = self.open_document_statuses_json(latest_analysis.as_deref());
-        let snapshot = match latest_analysis {
-            None => {
-                let top_limitation = top_limitation_dto(&health, None, &authority).into_json();
-                return Some(serde_json::json!({
-                    "schema_version": "0.1",
-                    "tool": "ripr",
-                    "kind": "workspace_status",
-                    "run_status": health.run_status(),
-                    "analysis_status": self.analysis_status_payload_for_health(&health),
-                    "snapshot_age_ms": serde_json::Value::Null,
-                    "snapshot_duration_ms": serde_json::Value::Null,
-                    "diagnostics": serde_json::Value::Null,
-                    "diagnostic_budget": serde_json::Value::Null,
-                    "diagnostic_budget_state": {
-                        "status": "unavailable",
-                        "reason": "no_snapshot",
-                    },
-                    "top_actionable_packet": serde_json::Value::Null,
-                    "gap_artifact_currentness": [],
-                    "top_limitation": top_limitation,
-                    "open_documents": open_documents,
-                    "report_paths": workspace_status_report_paths(),
-                    "refresh_command": REFRESH_COMMAND,
-                    "limits_note": "Static evidence only; advisory, not a gate decision.",
-                }));
-            }
-            Some(snapshot) => snapshot,
-        };
-        let health = self.effective_health_for_snapshot(health, &snapshot);
-        let analysis_status = self.analysis_status_payload_for_health(&health);
-
-        let age_ms = snapshot
-            .refresh
-            .age()
-            .map(|d| serde_json::Value::from(d.as_millis() as u64))
-            .unwrap_or(serde_json::Value::Null);
-        let duration_ms = snapshot
-            .refresh
-            .duration
-            .map(|d| serde_json::Value::from(d.as_millis() as u64))
-            .unwrap_or(serde_json::Value::Null);
-
-        let total_diagnostics = snapshot.diagnostic_count();
-        let files = snapshot.diagnostic_uri_count();
-        let raw_signals = snapshot.finding_count();
-        let canonical_items = snapshot.canonical_finding_count();
-        let actionable_diagnostics = snapshot.actionable_diagnostic_count();
-        let seam_diagnostics = snapshot.seam_diagnostic_count();
-        let gap_artifacts = snapshot.gap_artifacts.len();
-        let actionable_gap_artifacts = snapshot
-            .gap_artifacts
-            .iter()
-            .filter(|a| a.is_actionable_gap())
-            .count();
-        let gap_artifact_rejections = snapshot.gap_artifact_rejections.len();
-        let gap_artifact_currentness = snapshot
-            .gap_artifacts
-            .iter()
-            .filter_map(|artifact| artifact.corpus_currentness_json())
-            .collect::<Vec<_>>();
-
-        // Project the stored delivery selection (#1973): the same outcome
-        // push publication and both pull handlers serve, not a re-evaluated
-        // budget. A snapshot without a committed selection (unit-test
-        // fixture) reports the selection state honestly as not committed.
-        let (diagnostic_budget_json, diagnostic_budget_state) = match &snapshot.delivery_selection {
-            Some(selection) => match &selection.outcome {
-                DiagnosticDeliveryOutcome::Applied { result, .. } => (
-                    diagnostic_budget_result_json(result),
-                    serde_json::json!({
-                        "status": "available",
-                        "inline_detail_measurement": "not_available",
-                    }),
-                ),
-                DiagnosticDeliveryOutcome::Unavailable { reason, detail } => (
-                    serde_json::Value::Null,
-                    diagnostic_budget_unavailable_state(reason.as_status_reason(), detail),
-                ),
-            },
-            None => (
-                serde_json::Value::Null,
-                serde_json::json!({
-                    "status": "unavailable",
-                    "reason": "selection_not_committed",
-                }),
-            ),
-        };
-
-        let top_actionable_packet =
-            if health.allows_current_repairs() && authority.allows_analysis() {
-                workspace_status_top_actionable_packet(&snapshot)
-            } else {
-                serde_json::Value::Null
-            };
-        let top_limitation = top_limitation_dto(&health, Some(&snapshot), &authority).into_json();
-
-        let run_status = health.run_status();
-
-        // Compact receipt/outcome summary — reuses the same artifact readers
-        // as collect_receipt_status so the cockpit's single status call
-        // surfaces receipt state without a second round-trip.
-        let root = match self.root.lock().ok() {
-            Some(r) => r.clone(),
-            None => {
-                return Some(serde_json::json!({
-                    "schema_version": "0.1",
-                    "tool": "ripr",
-                    "kind": "workspace_status",
-                    "run_status": run_status,
-                    "analysis_status": analysis_status,
-                    "snapshot_age_ms": age_ms,
-                    "snapshot_duration_ms": duration_ms,
-                    "diagnostics": {
-                        "total": total_diagnostics,
-                        "files": files,
-                        "findings": raw_signals,
-                        "raw_signals": raw_signals,
-                        "canonical_items": canonical_items,
-                        "actionable_diagnostics": actionable_diagnostics,
-                        "seam_diagnostics": seam_diagnostics,
-                        "gap_artifacts": gap_artifacts,
-                        "actionable_gap_artifacts": actionable_gap_artifacts,
-                        "gap_artifact_rejections": gap_artifact_rejections,
-                        "out_of_scope_test_file_findings": snapshot.out_of_scope_test_file_findings,
-                        "owner_opt_out_findings": snapshot.owner_opt_out_findings,
-                        "owner_opt_out_reason": owner_opt_out_reason(snapshot.owner_opt_out_findings),
-                    },
-                    "diagnostic_budget": diagnostic_budget_json.clone(),
-                    "diagnostic_budget_state": diagnostic_budget_state.clone(),
-                    "top_actionable_packet": top_actionable_packet,
-                    "gap_artifact_currentness": gap_artifact_currentness,
-                    "top_limitation": top_limitation,
-                    "receipt_status_summary": serde_json::Value::Null,
-                    "open_documents": open_documents,
-                    "report_paths": workspace_status_report_paths(),
-                    "refresh_command": REFRESH_COMMAND,
-                    "limits_note": SAVED_WORKTREE_LIMITS_NOTE,
-                }));
-            }
-        };
-        let receipt_status_summary = workspace_status_receipt_summary(&root, &snapshot);
-
-        let mut status_json = serde_json::json!({
-            "schema_version": "0.1",
-            "tool": "ripr",
-            "kind": "workspace_status",
-            "run_status": run_status,
-            "analysis_status": analysis_status,
-            "snapshot_age_ms": age_ms,
-            "snapshot_duration_ms": duration_ms,
-            "diagnostics": {
-                "total": total_diagnostics,
-                "files": files,
-                "findings": raw_signals,
-                "raw_signals": raw_signals,
-                "canonical_items": canonical_items,
-                "actionable_diagnostics": actionable_diagnostics,
-                "seam_diagnostics": seam_diagnostics,
-                "gap_artifacts": gap_artifacts,
-                "actionable_gap_artifacts": actionable_gap_artifacts,
-                "gap_artifact_rejections": gap_artifact_rejections,
-                "out_of_scope_test_file_findings": snapshot.out_of_scope_test_file_findings,
-                        "owner_opt_out_findings": snapshot.owner_opt_out_findings,
-                        "owner_opt_out_reason": owner_opt_out_reason(snapshot.owner_opt_out_findings),
-            },
-            "diagnostic_budget": diagnostic_budget_json,
-            "diagnostic_budget_state": diagnostic_budget_state,
-            "top_actionable_packet": top_actionable_packet,
-            "gap_artifact_currentness": gap_artifact_currentness,
-            "top_limitation": top_limitation,
-            "receipt_status_summary": receipt_status_summary,
-            "harness_registry": workspace_status_harness_summary(&snapshot),
-            "open_documents": open_documents,
-            "report_paths": workspace_status_report_paths(),
-            "refresh_command": REFRESH_COMMAND,
-            "limits_note": SAVED_WORKTREE_LIMITS_NOTE,
-        });
-        // Repositories without registrations keep the documented absent-field
-        // contract: the key is removed rather than serialized as null.
-        if matches!(
-            snapshot.harness_facts,
-            crate::lsp::state::HarnessFactsOnSnapshot::NotRegistered
-        ) && let Some(object) = status_json.as_object_mut()
-        {
-            object.remove("harness_registry");
-        }
-        Some(status_json)
     }
 }
 
@@ -8493,9 +7504,9 @@ pub(super) fn compute_delivery_selection(
         .input_identity_id()
         .unwrap_or_else(|| complete_evidence_identity.clone());
     Arc::new(
-        crate::lsp::diagnostic_budget::DiagnosticDeliverySelection::evaluate(
+        crate::lsp::diagnostic_budget::DiagnosticDeliverySelection::evaluate_for_findings(
             &snapshot.diagnostics_by_uri,
-            &crate::lsp::diagnostic_budget::DiagnosticBudget::default(),
+            &snapshot.findings,
             &snapshot_profile_identity,
             &complete_evidence_identity,
         ),
@@ -8681,8 +7692,8 @@ fn analysis_pending_recovery_for(
     configuration_failure: Option<&AnalysisFailure>,
     authority: &WorkspaceRootAuthority,
 ) -> AnalysisPendingRecovery {
-    if configuration_failure.is_some() {
-        return AnalysisPendingRecovery::FixConfiguration;
+    if let Some(failure) = configuration_failure {
+        return fix_configuration(failure);
     }
     if authority.effective_root.is_none() || !authority.allows_analysis() {
         return AnalysisPendingRecovery::RootBlocked(root_recovery_route(&authority.state));
@@ -8825,10 +7836,10 @@ fn quarantine_withdrawal_log_message(path: &Path, reason: DocumentStalenessReaso
             "close other open files, then reopen this file so ripr can track it"
         }
         DocumentStalenessReason::NoAnalyzedSavedContent => {
-            "save the file if it is new, then refresh (`ripr.refresh`)"
+            "save the file if it is new, then run `ripr: Refresh Full Analysis` (`ripr.refresh`)"
         }
         DocumentStalenessReason::SavedContentNotYetAnalyzed => {
-            "they return when ripr analyzes the saved file; run `ripr.refresh` if they do not"
+            "they return when ripr analyzes the saved file; run `ripr: Refresh Full Analysis` (`ripr.refresh`) if they do not"
         }
         DocumentStalenessReason::DeletedOnDisk => {
             "they return when the file exists again; restore it, or close the editor"
@@ -8981,6 +7992,9 @@ fn workspace_status_receipt_summary(
     let receipt_movement = top_gap
         .map(|artifact| receipt_status_from_ledger(root, &ledger_path, artifact).0)
         .unwrap_or_else(|| serde_json::Value::String("not_available".to_string()));
+    // The value `ripr.collectReceiptStatus` reports, which also reads the
+    // receipt the offered command writes (#20523).
+    let receipt_status = collect_receipt_status_fields(root, top_gap, snapshot).0;
 
     // latest_attempt_outcome from swarm-attempt-ledger.json.
     let attempt_ledger_path = root.join("target/ripr/reports/swarm-attempt-ledger.json");
@@ -8992,6 +8006,7 @@ fn workspace_status_receipt_summary(
 
     serde_json::json!({
         "receipt_movement": receipt_movement,
+        "receipt_status": receipt_status,
         "latest_attempt_outcome": latest_attempt_outcome,
         "route_quality_summary": route_quality_summary,
     })
@@ -9098,8 +8113,8 @@ fn lsp_recovery_from_availability_report(
         return language.unavailable_adapter_recovery();
     }
     let mut recovery = format!(
-        "add \"{}\" to [languages] enabled in ripr.toml, then restart the language server \
-         so the enabled adapter is read",
+        "add \"{}\" to [languages] enabled in ripr.toml and save it; if this notice \
+         stays, restart the language server",
         language.as_str()
     );
     if let Some(prerequisite) = language.enable_prerequisite() {
@@ -9215,7 +8230,8 @@ fn workspace_status_top_actionable_packet(snapshot: &AnalysisSnapshot) -> serde_
         .map(String::as_str)
         .unwrap_or("");
     let repair_kind = artifact
-        .gap_state()
+        .repair_kind()
+        .or_else(|| artifact.gap_state())
         .unwrap_or(crate::domain::EvidenceState::Actionable.as_str());
     let mut packet = serde_json::json!({
         "canonical_gap_id": canonical_gap_id,
@@ -9775,148 +8791,6 @@ fn workspace_status_rejection_repair(
             "upgrade_ripr",
             "gap artifact kind is not supported by this ripr version",
         ),
-    }
-}
-
-impl Backend {
-    /// `gap_id` is already validated by `optional_id_argument`: `None` means
-    /// the caller asked for the top packet, never that a malformed id was
-    /// dropped.
-    fn collect_repair_packet(&self, gap_id: Option<&str>) -> Option<LSPAny> {
-        let health = self.analysis_health_for_currentness();
-        if !health.allows_current_repairs() {
-            // The reason stays `analysis_snapshot_stale` and the packet stays
-            // withheld; the added fields only tell a client whether to retry
-            // or recover (#4427).
-            let (refresh_state, recovery) =
-                health.repair_block_guidance(self.refresh.debounce_is_open());
-            let mut sentinel = repair_packet_sentinel("analysis_snapshot_stale");
-            sentinel["refresh_state"] = serde_json::json!(refresh_state);
-            sentinel["attempt_state"] = serde_json::json!(health.state.as_str());
-            sentinel["recovery"] = serde_json::json!(recovery);
-            return Some(sentinel);
-        }
-        let authority = self.workspace_root_authority();
-        if !authority.allows_analysis() {
-            return Some(repair_packet_sentinel(root_authority_block_reason(
-                &authority.state,
-            )));
-        }
-        let root = self.root.lock().ok()?.clone();
-
-        // Try actionable-gaps.json first (preferred: projection-validated).
-        let config = self.analysis_config()?;
-        let actionable_path = absolute_join(&root, Path::new(DEFAULT_ACTIONABLE_GAPS_OUT));
-        if let Some(result) = collect_repair_packet_from_actionable_gaps(
-            &root,
-            config.repo_config(),
-            &actionable_path,
-            gap_id,
-        ) {
-            return Some(result);
-        }
-
-        // Fallback: gap-decision-ledger.json using the existing GapRecord machinery.
-        let ledger_path = absolute_join(&root, Path::new(DEFAULT_GAP_DECISION_LEDGER_OUT));
-        collect_repair_packet_from_ledger(&root, config.repo_config(), &ledger_path, gap_id)
-            // Neither source holds a packet: say so and name the route,
-            // instead of a null the client can only render as "no response".
-            .or_else(|| {
-                Some(repair_packet_sentinel(&no_repair_packet_reason(
-                    &root, gap_id,
-                )))
-            })
-    }
-
-    fn collect_top_limitation(&self) -> Option<LSPAny> {
-        // Same save-currentness projection as workspace status (#13783).
-        let health = self.analysis_health_for_currentness();
-        let snapshot = self.latest_analysis.lock().ok()?.clone();
-        let health = snapshot
-            .as_ref()
-            .map(|snapshot| self.effective_health_for_snapshot(health.clone(), snapshot))
-            .unwrap_or(health);
-        let authority = self.workspace_root_authority();
-        Some(top_limitation_dto(&health, snapshot.as_deref(), &authority).into_json())
-    }
-
-    fn collect_receipt_status(&self) -> Option<LSPAny> {
-        let authority = self.workspace_root_authority();
-        if !authority.allows_analysis() {
-            return Some(root_authority_receipt_status(
-                &authority.state,
-                self.client_features_projection(),
-            ));
-        }
-        let root = self.root.lock().ok()?.clone();
-        let snapshot = match self.latest_analysis.lock().ok()? {
-            guard if guard.is_none() => {
-                // No snapshot yet — all fields not_available.
-                return Some(serde_json::json!({
-                    "schema_version": "0.1",
-                    "tool": "ripr",
-                    "kind": "receipt_status",
-                    "status": "no_snapshot",
-                    "receipt_status": "not_available",
-                    "missing_receipt_reason": "not_available",
-                    "copy_receipt_command": "not_available",
-                    "open_attempt_ledger": "not_available",
-                    "latest_attempt_outcome": "not_available",
-                    "route_quality_summary": "not_available",
-                    "client_features": self.client_features_projection(),
-                    "limits_note": "Static evidence only; advisory, not a gate decision.",
-                }));
-            }
-            guard => guard.clone()?,
-        };
-
-        // Derive receipt_status fields from the gap-decision-ledger via the
-        // top actionable gap artifact in the snapshot. All counts and outcomes
-        // come from real artifact reads — never fabricated.
-        let top_gap = snapshot
-            .gap_artifacts
-            .iter()
-            .find(|a| a.is_safe_projection_input() && a.is_actionable_gap());
-
-        // receipt_status: real movement from the top gap's receipt object
-        // (sourced from GapRecord.receipt). movement is the only field
-        // populated in production v0.1; state is best-effort.
-        let (receipt_status_val, missing_receipt_reason_val, copy_receipt_cmd_val) =
-            collect_receipt_status_fields(&root, top_gap, &snapshot);
-
-        // open_attempt_ledger: path to swarm-attempt-ledger.json if it exists.
-        let attempt_ledger_path = root.join("target/ripr/reports/swarm-attempt-ledger.json");
-        let open_attempt_ledger_val = if attempt_ledger_path.is_file() {
-            serde_json::Value::String(display_path(&attempt_ledger_path))
-        } else {
-            serde_json::Value::String("not_available".to_string())
-        };
-
-        // latest_attempt_outcome: read swarm-attempt-ledger.json and surface
-        // the latest attempt's outcome for the top actionable gap. When the
-        // artifact is absent → not_available (absence != no outcome).
-        let latest_attempt_outcome_val = read_latest_attempt_outcome(&attempt_ledger_path, top_gap);
-
-        // route_quality_summary: read route-quality.json (RIPR-SPEC-0080
-        // output), surface compact summary. not_available when absent or
-        // when status = "blocked".
-        let route_quality_path = root.join("target/ripr/reports/route-quality.json");
-        let route_quality_summary_val = read_route_quality_summary(&route_quality_path);
-
-        Some(serde_json::json!({
-            "schema_version": "0.1",
-            "tool": "ripr",
-            "kind": "receipt_status",
-            "receipt_status": receipt_status_val,
-            "missing_receipt_reason": missing_receipt_reason_val,
-            "copy_receipt_command": copy_receipt_cmd_val,
-            "open_attempt_ledger": open_attempt_ledger_val,
-            "latest_attempt_outcome": latest_attempt_outcome_val,
-            "route_quality_summary": route_quality_summary_val,
-            "report_paths": workspace_receipt_status_report_paths(),
-            "client_features": self.client_features_projection(),
-            "limits_note": "Static evidence only; advisory, not a gate decision.",
-        }))
     }
 }
 

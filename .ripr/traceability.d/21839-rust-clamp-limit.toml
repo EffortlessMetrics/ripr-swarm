@@ -1,0 +1,13 @@
+# A clamp's limit neither closes its comparison gap nor is asked for (#21839).
+[[extend]]
+id = "RIPR-SPEC-0186"
+tests = [
+  "crates/ripr/src/analysis/classify/agreeing_sides_tests.rs::every_spelling_of_a_clamp_agrees_at_its_limit",
+  "crates/ripr/src/analysis/classify/agreeing_sides_tests.rs::a_comparison_whose_sides_differ_at_the_limit_keeps_its_reading",
+  "crates/ripr/tests/clamp_limit_repair.rs::a_rust_clamp_asks_for_no_test_at_its_limit_and_credits_none",
+]
+code = [
+  "crates/ripr/src/analysis/classify/activation.rs",
+  "crates/ripr/src/analysis/classify/agreeing_sides.rs",
+  "crates/ripr/src/analysis/test_grip_evidence.rs",
+]

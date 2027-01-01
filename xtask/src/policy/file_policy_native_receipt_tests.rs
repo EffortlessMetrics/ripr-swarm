@@ -290,6 +290,7 @@ fn listed(commands: &[FilePolicyTestCommand]) -> Vec<TestCoverageObservation> {
                 listing: active.then(|| tests.join(": test\n") + ": test\n"),
                 resolved_in_source: false,
                 package_unreached: false,
+                left_to_test_shards: false,
             }
         })
         .collect()
@@ -307,27 +308,32 @@ fn current_linux_ledger_is_exhaustive_and_disjoint() -> Result<(), String> {
     for selector in &split.ripr {
         assert_eq!(selector_package(&selector.command), Some("ripr"));
         let argv = super::super::covered_by_listing_args(LEDGER, selector)?;
-        targets.insert(ripr_target(&argv).ok_or("unhandled RIPR target")?);
+        let (_, target) = ripr_target(&argv).ok_or("unhandled RIPR target")?;
+        let module = selector
+            .command
+            .split_whitespace()
+            .find_map(|word| word.split_once("::"));
+        targets.insert((target, module.map(|(name, _)| name)));
     }
-    // Further eligible targets should join this set. These current targets
-    // must not silently fall back to a duplicate gate build.
-    for target in [
-        "ripr",
-        "causal_delta_fixture",
-        "cross_crate_reach",
-        "kani_report_cli",
-        "mcp_stdio",
-        "npm_consumer",
-        "portable_consumer_packet",
-        "related_window_near_owner",
-        "starter_examples",
-        "uncertain_delivery_helper",
+    // Several declarations share a suite. A target-only check would silently
+    // lose a module when another one in the same suite is still selected.
+    for (suite, module) in [
+        ("suite_c", "causal_delta_fixture"),
+        ("suite_c", "cross_crate_reach"),
+        ("suite_j_l", "kani_report_cli"),
+        ("suite_m", "mcp_stdio"),
+        ("suite_n_p", "npm_consumer"),
+        ("suite_n_p", "portable_consumer_packet"),
+        ("suite_q_r", "related_window_near_owner"),
+        ("suite_s_z", "starter_examples"),
+        ("suite_s_z", "uncertain_delivery_helper"),
     ] {
         assert!(
-            targets.iter().any(|(_, name)| name == target),
-            "missing {target}"
+            targets.contains(&(suite.into(), Some(module))),
+            "missing {suite} {module}::"
         );
     }
+    assert!(targets.iter().any(|(target, _)| target == "ripr"));
     for package in ["repo-policy", "xtask"] {
         assert!(
             split
@@ -391,13 +397,14 @@ fn every_declaration_has_one_exact_host_and_native_subject() -> Result<(), Strin
         let observed = listed(selectors);
         let complete = rows(side, selectors, &observed)?;
         assert_eq!(complete.len(), selectors.len());
-        let mutations: [fn(&mut TestCoverageObservation); 8] = [
+        let mutations: [fn(&mut TestCoverageObservation); 9] = [
             |row| row.selector.command.push_str(" neighbor"),
             |row| row.host = FilePolicyHost::Macos,
             |row| row.selected = Some(vec![]),
             |row| row.selected = Some(vec!["duplicate".into(), "duplicate".into()]),
             |row| row.selected = Some(vec![String::new()]),
             |row| row.package_unreached = true,
+            |row| row.left_to_test_shards = true,
             |row| row.resolved_in_source = true,
             |row| row.listing = row.listing.is_none().then(String::new),
         ];
@@ -414,6 +421,23 @@ fn every_declaration_has_one_exact_host_and_native_subject() -> Result<(), Strin
         let mut neighbor = listed(selectors);
         neighbor[0].selected = Some(vec!["similar_case".into()]);
         refused(rows(side, selectors, &neighbor));
+    }
+    for host in [
+        FilePolicyHost::Unix,
+        FilePolicyHost::Windows,
+        FilePolicyHost::Macos,
+    ] {
+        for command in [
+            "cargo test -p ripr --test portable_consumer_packet",
+            "cargo test -p ripr --offline  --locked --test suite_n_p portable_consumer_packet::",
+            "cargo test -p xtask --bin xtask portable_consumer",
+            PACKET_COMMON_COMMAND,
+            PACKET_NATIVE_COMMAND,
+        ] {
+            commands.push(selector(8, command, Some(host)));
+            refused(partition(&commands));
+            commands.pop();
+        }
     }
     commands.push(commands[2].clone());
     refused(partition(&commands));

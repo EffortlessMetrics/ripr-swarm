@@ -212,7 +212,7 @@ pub(crate) fn collect_workspace_typescript_files_with_handwritten(
 /// `true` when `path` is a component file whose `<script>` block can call a
 /// TypeScript function (`.vue`, `.svelte`, `.astro`); the workspace scan never
 /// reads these.
-fn is_component_source_path(path: &str) -> bool {
+pub(super) fn is_component_source_path(path: &str) -> bool {
     let lowered = path.to_ascii_lowercase();
     [".vue", ".svelte", ".astro"]
         .iter()
@@ -231,7 +231,7 @@ pub(crate) fn workspace_may_hold_component_sources(root: &Path) -> bool {
     let mut total_entries = 0usize;
     let mut stack: Vec<PathBuf> = vec![root.to_path_buf()];
     while let Some(dir) = stack.pop() {
-        let Ok(entries) = std::fs::read_dir(&dir) else {
+        let Ok(entries) = crate::analysis::committed_source::read_dir_at(&dir) else {
             return true;
         };
         for entry in entries {
@@ -343,7 +343,8 @@ pub(crate) fn visit_workspace_with_changed_paths(
             && dir
                 .strip_prefix(root)
                 .is_ok_and(|p| changed_parents.contains(p));
-        let Ok(entries) = std::fs::read_dir(&dir) else {
+        // A committed-history run walks what `HEAD` holds (#21936).
+        let Ok(entries) = crate::analysis::committed_source::read_dir_at(&dir) else {
             unlisted_entries += 1;
             continue;
         };
@@ -458,7 +459,9 @@ pub(crate) fn visit_workspace_with_changed_paths(
                 // source, a minified bundle, or a non-source asset): excluded
                 // by policy, not a link-hidden entry, so it must not inflate
                 // the skipped-link disclosure or the candidate-source cap.
-            } else if is_special_non_link_file(&file_type) {
+            } else if std::fs::symlink_metadata(&path)
+                .is_ok_and(|metadata| is_special_non_link_file(&metadata.file_type()))
+            {
                 // FIFOs, sockets and devices (Unix) are neither directories,
                 // regular files, nor links and cannot carry TypeScript
                 // sources. Counting them as skipped links would disclose a
@@ -674,7 +677,9 @@ fn names_alias_component(haystack: &str, needle: &str) -> bool {
         haystack[start + needle.len()..]
             .chars()
             .next()
-            .is_none_or(|next| !(next.is_alphanumeric() || matches!(next, '_' | '-' | '$' | '@')))
+            .is_none_or(|next| {
+                !(crate::analysis::is_name_letter(next) || matches!(next, '_' | '-' | '$' | '@'))
+            })
     })
 }
 

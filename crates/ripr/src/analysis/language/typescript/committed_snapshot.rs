@@ -38,7 +38,7 @@ pub(super) fn skip_trivia(mut text: &str) -> &str {
 }
 
 fn is_identifier_char(c: char) -> bool {
-    c.is_alphanumeric() || matches!(c, '_' | '$')
+    crate::analysis::is_name_letter(c) || matches!(c, '_' | '$')
 }
 
 /// `true` when the identifier ending at `index` (just before `Snapshot`) is
@@ -424,7 +424,7 @@ fn mentions_named_key(text: &str, key: &str) -> bool {
         let preceded_by_ident = before
             .chars()
             .next_back()
-            .is_some_and(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '$'));
+            .is_some_and(|ch| crate::analysis::is_name_letter(ch) || matches!(ch, '_' | '$'));
         if preceded_by_ident {
             return false;
         }
@@ -608,7 +608,7 @@ fn is_line_terminator(c: char) -> bool {
 /// `text` with every comment replaced by spaces, newlines kept, so offsets
 /// into the result are offsets into `text`. `None` for an unterminated
 /// string or block comment.
-fn blank_comments(text: &str) -> Option<String> {
+pub(super) fn blank_comments(text: &str) -> Option<String> {
     let mut out = String::with_capacity(text.len());
     let mut chars = text.chars().peekable();
     while let Some(ch) = chars.next() {
@@ -1078,7 +1078,8 @@ fn scan_config_directory_uncached(
         {
             return None;
         }
-        mentions_vitest |= file_name.starts_with("vite") || text.contains("vitest");
+        mentions_vitest |=
+            file_name.starts_with("vite") || text.contains("vitest") || text.contains("vite-plus");
     }
     Some(mentions_vitest)
 }
@@ -1123,7 +1124,7 @@ pub(super) fn directories_above_root(root: &Path, limit: usize) -> Option<Vec<Pa
 /// itself is a gitlink. Old-form submodules keep their own Git directory.
 /// A standalone vendored clone remains independent (RIPR-SPEC-0258
 /// known limits).
-fn is_repository_boundary(directory: &Path) -> bool {
+pub(crate) fn is_repository_boundary(directory: &Path) -> bool {
     let marker = directory.join(".git");
     if !marker.exists() {
         return false;
@@ -1263,6 +1264,10 @@ pub(super) fn runner_configs_within(
     directory: &Path,
     above_root_limit: usize,
 ) -> Option<RunnerConfigs> {
+    // An unverified superproject may hold a runner config this walk cannot see.
+    if crate::analysis::committed_source::superproject_unverified(root) {
+        return None;
+    }
     let mut configs = RunnerConfigs {
         mentions_vitest: false,
     };

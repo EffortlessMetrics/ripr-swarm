@@ -157,6 +157,9 @@ pub struct RustIndex {
     /// The identifier the root package's library is imported as (#8999);
     /// `None` when not established. Not serialized, like `macro_owned_crates`.
     pub(crate) root_library_name: Option<String>,
+    /// What a package-narrowed index leaves out (#21287); `None` when it
+    /// leaves out nothing or the caller did not say. Not serialized.
+    pub(crate) package_scope: Option<std::sync::Arc<super::PackageScope>>,
     /// `package_names` plus the crate names of workspace members that have
     /// at least one indexed file. Only the trusted-macro binding scan reads
     /// it: a glob import from such a crate brings in macros whose
@@ -218,6 +221,14 @@ pub struct RustIndex {
     /// workspace-wide reading says about the one owner it asks about
     /// (#20755). Transient, never serialized.
     pub(crate) uncalled_owner_vouch: Option<bool>,
+    /// The root the composition pass ran against, for readers that must
+    /// look at files the index does not hold (#20863). `None` for an index
+    /// assembled without that pass.
+    pub(crate) workspace_root: Option<PathBuf>,
+    /// The text of the Rust files on disk that this index does not hold
+    /// ([`super::skipped_sources::skipped_rust_sources`]), read on first
+    /// use. `None` inside is doubt. Cleared on any membership change.
+    pub(crate) skipped_rust_sources: std::sync::OnceLock<Option<std::sync::Arc<[String]>>>,
     pub include_parents: BTreeMap<PathBuf, ResolvedIncludeParent>,
     pub include_limitations: Vec<RustIncludeLimitation>,
     pub non_utf8_sources: BTreeSet<PathBuf>,
@@ -271,6 +282,9 @@ pub struct RustIndex {
     /// Named trybuild pass-selection limits (#6646). Rebuilt on every pass
     /// registration; never serialized.
     pub(crate) trybuild_pass_limitations: Vec<super::trybuild_pass::TrybuildPassLimitation>,
+    /// Each pass file registered as trybuild test evidence, with the runner
+    /// files that select it (#6979). Rebuilt on every pass registration.
+    pub(crate) trybuild_pass_runners: BTreeMap<PathBuf, BTreeSet<PathBuf>>,
     pub(super) proptest_receipts:
         BTreeMap<(PathBuf, usize, String), super::proptest::ProptestReceipt>,
     /// Analysis-local failed verification, never part of raw FileFacts or a
@@ -692,6 +706,12 @@ impl RustIndex {
             order: Some(&self.function_order),
         }
     }
+    /// Read the doc examples of `other`, an index of the same files at another
+    /// time, as this index's own. Each is a crate of its own in `other`'s lines.
+    pub(crate) fn adopt_doctests_of(&mut self, other: &Self) {
+        self.doctest_sources = other.doctest_sources.clone();
+    }
+
     /// The synthetic source of `test` when it is a registered doc example
     /// (`facts::doctests`), else `None`. The source declares one `#[test]`
     /// function named [`super::DOCTEST_FUNCTION_NAME`] spanning the test's
@@ -747,6 +767,7 @@ impl RustIndex {
     pub fn insert_file(&mut self, path: PathBuf, facts: FileFacts, flat: bool) {
         self.execution_module_parents = None;
         self.unresolved_module_declaration = false;
+        self.skipped_rust_sources = std::sync::OnceLock::new();
         self.cfg_kani_module_files.clear();
         self.cargo_test_skipped_files.clear();
         self.clear_function_derived_memos();
@@ -852,6 +873,7 @@ impl RustIndex {
         self.clear_function_derived_memos();
         self.execution_module_parents = None;
         self.unresolved_module_declaration = false;
+        self.skipped_rust_sources = std::sync::OnceLock::new();
         self.cfg_kani_module_files.clear();
         self.cargo_test_skipped_files.clear();
         // Purge the flat memberships too: `finalize` keeps every record a

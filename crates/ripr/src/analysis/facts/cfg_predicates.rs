@@ -169,8 +169,9 @@ where
 
 /// Availability in a test build: `Some(true)` is enabled, `Some(false)`
 /// disabled, and `None` unestablished. Unlike the test-only role query,
-/// this evaluates `test = true` and empty Boolean combinators. Feature,
-/// target and custom atoms stay unknown; no host configuration is guessed.
+/// this evaluates `test = true`, `miri = false` (only the Miri interpreter
+/// sets it) and empty Boolean combinators. Feature, target and custom atoms
+/// stay unknown; no host configuration is guessed.
 pub(crate) fn attribute_test_build_availability(attr_text: &str) -> Option<bool> {
     attribute_build_availability(attr_text, true)
 }
@@ -830,7 +831,10 @@ fn preserving_attribute(
             };
             match name.as_str() {
                 "crate_name" => {
-                    !value.is_empty() && value.chars().all(|ch| ch.is_alphanumeric() || ch == '_')
+                    !value.is_empty()
+                        && value
+                            .chars()
+                            .all(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
                 }
                 "crate_type" => matches!(
                     value.as_str(),
@@ -1108,6 +1112,9 @@ fn availability_predicate_with(
     }
     match tokens {
         [Token::Word(name)] if name == "test" => Ok(test),
+        // Only the Miri interpreter sets `miri`; the build a reader of `test`
+        // asks about is what Cargo compiles for `cargo test` or a library.
+        [Token::Word(name)] if name == "miri" && test.is_some() => Ok(Some(false)),
         [Token::Word(_)] | [Token::Word(_), Token::Punct('='), Token::Literal] => Ok(None),
         [
             Token::Word(name),
