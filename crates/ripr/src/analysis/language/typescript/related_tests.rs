@@ -8962,69 +8962,46 @@ fn heuristic_relation(
 /// Whether the test body calls a one-expression helper of its own file
 /// (`expression_helpers_in_file`) whose expression calls the owner by the
 /// local name of an import of the owner's module. A namespace import, a file
-/// that mocks the owner's module and a file that spies on anything link
-/// nothing.
+/// that mocks the owner's module and a file that may replace a member
+/// (`file_may_replace_member`) link nothing.
 fn test_helper_references_owner(
     test: &TypeScriptTest,
     owner: &TypeScriptOwner,
     alias_map: Option<&TsAliasMap>,
     workspace_root: Option<&Path>,
 ) -> bool {
-    if test.expression_helpers_in_file.is_empty() {
+    // Cheapest first: this runs for every test and owner that share no
+    // direct reference.
+    let spelled: Vec<&(String, Vec<String>)> = test
+        .expression_helpers_in_file
+        .iter()
+        .filter(|(name, _)| test.body_text.contains(name.as_str()))
+        .collect();
+    if spelled.is_empty() {
         return false;
     }
     let mut from_owner = same_source_once(|import| {
         import_source_matches_owner(import, &test.file, owner, alias_map, workspace_root)
     });
-    let locals: Vec<&str> = test
-        .imports_in_file
+    let helpers: Vec<&str> = spelled
         .iter()
-        .filter(|import| {
-            !import.namespace
-                && from_owner(import)
-                && import.imported.as_deref().is_some_and(|imported| {
-                    (imported == owner.name
-                        && import_of_owner_name_reaches_declaration(imported, owner))
-                        || (imported == "default"
-                            && owner.exported_as_default
-                            && !owner.commonjs_whole_function)
-                })
+        .filter(|(_, called)| {
+            test.imports_in_file.iter().any(|import| {
+                !import.namespace
+                    && called.contains(&import.local)
+                    && import.imported.as_deref().is_some_and(|imported| {
+                        (imported == owner.name
+                            && import_of_owner_name_reaches_declaration(imported, owner))
+                            || (imported == "default"
+                                && owner.exported_as_default
+                                && !owner.commonjs_whole_function)
+                    })
+                    && from_owner(import)
+            })
         })
-        .map(|import| import.local.as_str())
-        .collect();
-    if locals.is_empty() {
-        return false;
-    }
-    let helpers: Vec<&str> = test
-        .expression_helpers_in_file
-        .iter()
-        .filter(|(_, called)| called.iter().any(|name| locals.contains(&name.as_str())))
         .map(|(name, _)| name.as_str())
         .collect();
-    // A spy on the owner's module may stand in for the owner; which member
-    // it replaces is not read. `spyOn(console, ..)` is no such spy.
-    let spies = || {
-        let mut from_owner = same_source_once(|import| {
-            import_source_matches_owner(import, &test.file, owner, alias_map, workspace_root)
-        });
-        let code = test.masked_file_text.first().map_or("", String::as_str);
-        test.imports_in_file
-            .iter()
-            .filter(|import| from_owner(import))
-            .any(|import| {
-                code.match_indices("spyOn").any(|(at, _)| {
-                    code[at + "spyOn".len()..]
-                        .trim_start()
-                        .strip_prefix('(')
-                        .and_then(|rest| rest.trim_start().strip_prefix(import.local.as_str()))
-                        .is_some_and(|rest| !rest.starts_with(is_javascript_identifier_char))
-                })
-            })
-    };
-    if helpers.is_empty()
-        || test_mocks_owner_module(test, owner, alias_map, workspace_root)
-        || spies()
-    {
+    if helpers.is_empty() {
         return false;
     }
     // A name in a string or a comment is no call.
@@ -9037,7 +9014,57 @@ fn test_helper_references_owner(
                 .is_some_and(is_javascript_identifier_char)
                 && super::tests_extract::is_helper_call(&body, at, name)
         })
-    })
+    }) && !test_mocks_owner_module(test, owner, alias_map, workspace_root)
+        && !file_may_replace_member(test, &owner.name)
+}
+
+/// Whether the test's file may put something else in the place of a member
+/// named `name`: a `spyOn(` or `replaceProperty(` whose first argument is not
+/// a plain runtime global (`console`, `window`, ..), or an assignment to a
+/// member `.name`. Which object a spy takes is not resolved (a namespace, a
+/// `require`, an alias, a re-export), so any other spy refuses.
+fn file_may_replace_member(test: &TypeScriptTest, name: &str) -> bool {
+    const GLOBALS: &[&str] = &[
+        "console",
+        "window",
+        "document",
+        "global",
+        "globalThis",
+        "process",
+        "navigator",
+        "Date",
+        "Math",
+        "localStorage",
+        "sessionStorage",
+    ];
+    let code = test.masked_file_text.first().map_or("", String::as_str);
+    let replaces = |word: &str| {
+        code.match_indices(word).any(|(at, _)| {
+            let rest = &code[at + word.len()..];
+            let rest = super::tests_extract::after_type_arguments(rest).unwrap_or(rest);
+            let Some(argument) = rest.trim_start().strip_prefix('(') else {
+                // `jest.spyOn` held as a value, or a longer name.
+                return !rest.starts_with(is_javascript_identifier_char);
+            };
+            let argument = argument.trim_start();
+            !GLOBALS.iter().any(|global| {
+                argument
+                    .strip_prefix(global)
+                    .is_some_and(|rest| !rest.starts_with(is_javascript_identifier_char))
+            })
+        })
+    };
+    let assigned = || {
+        code.match_indices(name).any(|(at, _)| {
+            let after = code[at + name.len()..].trim_start();
+            code[..at].trim_end().ends_with('.')
+                && !code[at + name.len()..].starts_with(is_javascript_identifier_char)
+                && after.starts_with('=')
+                && !after.starts_with("==")
+                && !after.starts_with("=>")
+        })
+    };
+    replaces("spyOn") || replaces("replaceProperty") || assigned()
 }
 
 /// Whether the test body references the changed owner by name, even when the

@@ -13840,9 +13840,17 @@ fn classify_resolved_owner_once(
     let has_oracle_eligible_relation = related_candidates
         .iter()
         .any(|candidate| candidate.relation.uses_oracle());
-    let unresolved_default_object = !related_candidates.is_empty()
+    // A test linked through a helper of its file (#23750) beside such a call
+    // changes nothing: the link earns no reading of its own.
+    let unresolved_default_object = related_candidates
+        .iter()
+        .any(|candidate| candidate.relation == TypeScriptRelationKind::UnresolvedDefaultObjectCall)
         && related_candidates.iter().all(|candidate| {
-            candidate.relation == TypeScriptRelationKind::UnresolvedDefaultObjectCall
+            matches!(
+                candidate.relation,
+                TypeScriptRelationKind::UnresolvedDefaultObjectCall
+                    | TypeScriptRelationKind::TestHelperCall
+            )
         });
     // #23750: every link runs the owner through a helper of the test's file.
     let helper_link_only = !related_candidates.is_empty()

@@ -33,6 +33,11 @@ const IMPORTS: &str = "import { renderHook } from '@testing-library/react';\nimp
 /// The one finding for `useCount`'s changed return under a test file holding
 /// `helpers` at the top level and `tests` below them.
 fn finding(helpers: &str, tests: &str) -> Result<Value, String> {
+    finding_with("", helpers, tests)
+}
+
+/// The same with `source_tail` appended to the hook's module.
+fn finding_with(source_tail: &str, helpers: &str, tests: &str) -> Result<Value, String> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let root = std::env::temp_dir().join(format!(
         "ripr-ts-test-helper-link-{}-{}",
@@ -51,7 +56,9 @@ fn finding(helpers: &str, tests: &str) -> Result<Value, String> {
     write_file(
         root,
         "src/count.ts",
-        "export function useCount(n: number) {\n  return { count: n + 2, step: 1 };\n}\n",
+        &format!(
+            "export function useCount(n: number) {{\n  return {{ count: n + 2, step: 1 }};\n}}\n{source_tail}"
+        ),
     )?;
     write_file(
         root,
@@ -124,6 +131,8 @@ fn a_test_that_calls_a_one_expression_helper_is_named_and_earns_no_credit() -> R
         "const setUp = (n: number) => useCount(n);",
         // A spy on something else does not stand in for the hook.
         "const setUp = (n: number) => renderHook(() => useCount(n));\nconst quiet = () => jest.spyOn(console, 'error').mockImplementation(() => {});",
+        // The helper's result is multiplied, spread, chosen.
+        "const setUp = (n: number) => renderHook(() => useCount(n));\nconst twice = () => [2 * setUp(1).result.current.count, ...setUp(2).result.all];\nconst either = (on: boolean) => (on ? setUp(1) : setUp(2));",
         // No semicolons, and another declaration right below.
         "const setUp = (n: number) => renderHook(() => useCount(n))\nconst other = () => useOther(1)",
     ] {
@@ -316,6 +325,29 @@ fn a_helper_that_is_not_one_expression_over_the_owner_links_nothing() -> Result<
             "import * as hooks from '../src/count';\nconst setUp = (n: number) => renderHook(() => useCount(n));",
             "test('counts', () => {\n  jest.spyOn(hooks, 'useCount').mockReturnValue({ count: 2, step: 1 });\n  const { result } = setUp(1);\n  expect(result.current.count).toBe(2);\n});",
         ),
+        // A spy whose object is not read may stand in for the hook.
+        (
+            SET_UP,
+            "test('counts', () => {\n  jest.spyOn(require('../src/count'), 'useCount').mockReturnValue({ count: 2, step: 1 });\n  expect(setUp(1).result.current.count).toBe(2);\n});",
+        ),
+        (
+            "import * as hooks from '../src/count';\nconst all = hooks;\nconst setUp = (n: number) => renderHook(() => useCount(n));",
+            "test('counts', () => {\n  vi.spyOn<any, any>(all, 'useCount').mockReturnValue({ count: 2, step: 1 });\n  expect(setUp(1).result.current.count).toBe(2);\n});",
+        ),
+        (
+            "import * as hooks from '../src/count';\nconst setUp = (n: number) => renderHook(() => useCount(n));",
+            "test('counts', () => {\n  jest.replaceProperty(hooks, 'useCount', () => ({ count: 2, step: 1 }));\n  expect(setUp(1).result.current.count).toBe(2);\n});",
+        ),
+        (
+            "import * as hooks from '../src/count';\nconst setUp = (n: number) => renderHook(() => useCount(n));",
+            "test('counts', () => {\n  (hooks as any).useCount = () => ({ count: 2, step: 1 });\n  expect(setUp(1).result.current.count).toBe(2);\n});",
+        ),
+        // A method with a return type carries the helper's name; the helper
+        // is never called.
+        (
+            SET_UP,
+            "test('counts', () => {\n  const kit = { setUp(): number { return 1; } };\n  expect(kit).toBeDefined();\n});",
+        ),
         // The name only appears in a string.
         (
             SET_UP,
@@ -378,5 +410,24 @@ fn the_helper_names_the_hook_by_its_import() -> Result<(), String> {
         THROUGH_SET_UP,
     )?;
     assert!(related(&namespace).is_empty(), "{namespace}");
+    Ok(())
+}
+
+/// Beside a call of a default object's member, which already reads unknown,
+/// the helper link changes nothing: no gap is claimed.
+#[test]
+fn a_helper_test_beside_an_unresolved_object_call_stays_unknown() -> Result<(), String> {
+    let finding = finding_with(
+        "export default { useCount };\n",
+        "import api from '../src/count';\nconst setUp = (n: number) => renderHook(() => useCount(n));",
+        "test('helper', () => {\n  expect(setUp(1).result.current.count).toBe(3);\n});\ntest('member', () => {\n  globalThis.kept = api;\n  expect(api.useCount(1).count).toBe(3);\n});",
+    )?;
+    assert_eq!(related(&finding), ["helper", "member"], "{finding}");
+    assert_eq!(finding["classification"], "static_unknown", "{finding}");
+    assert_eq!(
+        finding["stop_reasons"],
+        serde_json::json!(["transitive_reach_unresolved"]),
+        "{finding}"
+    );
     Ok(())
 }

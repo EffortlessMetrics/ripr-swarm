@@ -3325,14 +3325,17 @@ pub(super) fn is_helper_call(code: &str, at: usize, name: &str) -> bool {
             _ => return false,
         }
     };
-    if !is_direct_call(code, at, name) && rest.starts_with('(') {
-        return false;
-    }
     let before = code[..at].trim_end();
-    if before.ends_with(['.', '#', '*']) || before.ends_with("function") {
+    if (before.ends_with('.') && !before.ends_with("..."))
+        || before.ends_with('#')
+        || before.strip_suffix("function").is_some_and(|rest| {
+            !rest
+                .ends_with(|ch: char| ch == '_' || ch == '$' || crate::analysis::is_name_letter(ch))
+        })
+    {
         return false;
     }
-    // What follows the closing parenthesis: `{` opens a definition's body.
+    // What follows the closing parenthesis.
     let mut depth = 0usize;
     for (end, ch) in arguments.char_indices() {
         match ch {
@@ -3343,7 +3346,12 @@ pub(super) fn is_helper_call(code: &str, at: usize, name: &str) -> bool {
                     None => return false,
                 };
                 if depth == 0 {
-                    return !arguments[end + 1..].trim_start().starts_with('{');
+                    // `{` opens a definition's body, and so does a return
+                    // type (`name(): T {`); after `?` the `:` is a
+                    // conditional's.
+                    let after = arguments[end + 1..].trim_start();
+                    return !after.starts_with('{')
+                        && (!after.starts_with(':') || before.ends_with('?'));
                 }
             }
             _ => {}
