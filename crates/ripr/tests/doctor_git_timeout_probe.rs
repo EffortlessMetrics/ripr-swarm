@@ -21,6 +21,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant, SystemTime};
 
+use rustix::fs::{Mode, OFlags};
 #[cfg(target_os = "linux")]
 use rustix::process::{Pid, Signal, kill_process};
 
@@ -28,6 +29,8 @@ use rustix::process::{Pid, Signal, kill_process};
 const BUDGET: Duration = Duration::from_secs(40);
 /// Where the test gives up on a doctor that never returns.
 const HARD_STOP: Duration = Duration::from_mins(3);
+/// Written beside the repository by the wrapper `git` each time it runs.
+const WRAPPER_MARKER: &str = "wrapper-ran";
 
 /// A one-commit repository whose `git status` blocks for ever on a FIFO,
 /// beside a wrapper `git`. Dropping it ends whatever still works inside the
@@ -46,6 +49,14 @@ impl Drop for Fixture {
                 && let Ok(()) = kill_process(pid, Signal::KILL)
             {}
         }
+        // Opening the FIFO for writing and closing it lets a Git still
+        // blocked on it read end of file and finish, on any Unix. With no
+        // reader the open fails at once, which is the clean case.
+        if let Ok(_writer) = rustix::fs::open(
+            self.root.join(".gitattributes"),
+            OFlags::WRONLY | OFlags::NONBLOCK,
+            Mode::empty(),
+        ) {}
         if let Ok(()) = std::fs::remove_dir_all(&self.scratch) {}
     }
 }
@@ -78,6 +89,9 @@ fn run(root: &Path, program: &str, args: &[&str]) -> Result<(), String> {
 fn fixture(label: &str) -> Result<Fixture, String> {
     let scratch =
         std::env::temp_dir().join(format!("ripr-git-timeout-{label}-{}", std::process::id()));
+    // A run that was killed can leave this directory behind, and its FIFO
+    // would block the `git add` below.
+    if let Ok(()) = std::fs::remove_dir_all(&scratch) {}
     let mut fixture = Fixture {
         root: scratch.join("repo"),
         scratch,
@@ -127,10 +141,15 @@ fn fixture(label: &str) -> Result<Fixture, String> {
         .find(|candidate| candidate.is_file())
         .ok_or("git is not on PATH")?;
     let wrapper = bin.join("git");
-    // `exit $?` keeps the shell from replacing itself with Git.
+    // `exit $?` keeps the shell from replacing itself with Git. The marker
+    // proves ripr ran this script and not the Git further along PATH.
     std::fs::write(
         &wrapper,
-        format!("#!/bin/sh\n'{}' \"$@\"\nexit $?\n", real_git.display()),
+        format!(
+            "#!/bin/sh\n: > '{}'\n'{}' \"$@\"\nexit $?\n",
+            fixture.scratch.join(WRAPPER_MARKER).display(),
+            real_git.display()
+        ),
     )
     .map_err(|error| error.to_string())?;
     std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755))
@@ -150,6 +169,16 @@ impl Fixture {
             .env("PATH", &self.search_path)
             .env("RIPR_GIT_TIMEOUT", "2");
         command
+    }
+
+    /// The fixture is built with the Git on the test's own PATH, so only a
+    /// ripr run through the wrapper creates the marker.
+    fn assert_wrapper_ran(&self) -> Result<(), String> {
+        if self.scratch.join(WRAPPER_MARKER).is_file() {
+            Ok(())
+        } else {
+            Err("ripr did not run the wrapper git, so the run proved nothing about it".to_string())
+        }
     }
 }
 
@@ -255,6 +284,7 @@ fn doctor_probe_honours_the_configured_git_timeout() -> Result<(), String> {
         elapsed < BUDGET,
         "doctor took {elapsed:?} with RIPR_GIT_TIMEOUT=2 (budget {BUDGET:?}); stderr:\n{stderr}"
     );
+    fixture.assert_wrapper_ran()?;
     assert_nothing_left_in(&fixture.root, None)
 }
 
@@ -267,6 +297,7 @@ fn check_leaves_no_git_process_after_a_git_timeout() -> Result<(), String> {
         "check should time out on the FIFO; stderr was:\n{stderr}"
     );
     assert_eq!(code, Some(2), "stderr:\n{stderr}");
+    fixture.assert_wrapper_ran()?;
     assert_nothing_left_in(&fixture.root, None)
 }
 
@@ -287,6 +318,7 @@ fn mcp_refresh_leaves_no_git_process_after_a_git_timeout() -> Result<(), String>
             reply.contains("git_invocation_timeout"),
             "the refresh should time out on the FIFO; reply was:\n{reply}"
         );
+        fixture.assert_wrapper_ran()?;
         assert_nothing_left_in(&fixture.root, Some(server.id()))
     });
     if let Ok(()) = server.kill() {}

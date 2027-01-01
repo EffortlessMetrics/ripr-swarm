@@ -1301,7 +1301,8 @@ impl Drop for OwnedProcess {
         // termination path uses. An already-reaped child is left alone on
         // platforms without tree containment, and a failed kill is not
         // followed by an unbounded wait on a process that refused to die.
-        if self.primary_try_wait().is_ok_and(|status| status.is_some()) {
+        let probe = self.primary_try_wait();
+        if probe.as_ref().is_ok_and(|status| status.is_some()) {
             // Even though the primary exited, the containment boundary does
             // not kill on close: descendants it spawned may still hold the
             // job, so ownership release still issues the termination
@@ -1317,9 +1318,12 @@ impl Drop for OwnedProcess {
         }
         // An owner released while its child still runs (an early `?` return
         // past a long-lived session) is a termination too, so it sweeps the
-        // same descendants `terminate_tree` would (#23708).
+        // same descendants `terminate_tree` would (#23708). Like
+        // `terminate_tree`, it sweeps only after the probe confirmed the
+        // primary is still this owner's running child: a failed probe leaves
+        // the process id unconfirmed, and the sweep walks by process id.
         #[cfg(unix)]
-        if self.sweep_descendants {
+        if self.sweep_descendants && probe.is_ok() {
             stop_and_kill_descendants(self.child.id(), platform_parent_links);
         }
         if self.request_kill().is_ok() {
