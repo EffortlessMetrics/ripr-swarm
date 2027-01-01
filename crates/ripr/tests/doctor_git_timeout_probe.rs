@@ -261,7 +261,9 @@ fn finish(mut command: Command) -> Result<(Option<i32>, Duration, String), Strin
     };
     let elapsed = started.elapsed();
     let mut text = String::new();
-    while let Ok(line) = receiver.recv_timeout(Duration::from_secs(1)) {
+    // A clean run ends this at end of file at once; the wait only matters
+    // when a survivor holds the pipe, and then the reader may be slow.
+    while let Ok(line) = receiver.recv_timeout(Duration::from_secs(5)) {
         text.push_str(&line);
         text.push('\n');
     }
@@ -314,10 +316,12 @@ fn mcp_refresh_leaves_no_git_process_after_a_git_timeout() -> Result<(), String>
     let outcome = mcp_refresh(&mut server).and_then(|reply| {
         // The server is still running: a long-lived session must not collect
         // one blocked Git per refresh.
-        assert!(
-            reply.contains("git_invocation_timeout"),
-            "the refresh should time out on the FIFO; reply was:\n{reply}"
-        );
+        // An `Err`, not an assertion: the server below must still be ended.
+        if !reply.contains("git_invocation_timeout") {
+            return Err(format!(
+                "the refresh should time out on the FIFO; reply was:\n{reply}"
+            ));
+        }
         fixture.assert_wrapper_ran()?;
         assert_nothing_left_in(&fixture.root, Some(server.id()))
     });

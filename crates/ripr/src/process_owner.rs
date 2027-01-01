@@ -285,8 +285,9 @@ pub struct OwnedProcess {
     #[cfg(target_os = "linux")]
     group_settlement_deadline: Option<Instant>,
     /// Unix, ungrouped owners only: before the direct kill in
-    /// [`Self::terminate_tree`], stop and kill the primary's descendants
-    /// (#19412, #19417). Set by [`Self::sweep_descendants_on_terminate`].
+    /// [`Self::terminate_tree`], and in `Drop` while the primary still runs
+    /// (#23708), stop and kill the primary's descendants (#19412, #19417).
+    /// Set by [`Self::sweep_descendants_on_terminate`].
     #[cfg(unix)]
     sweep_descendants: bool,
     /// Model a persistently nonterminal snapshot without creating an
