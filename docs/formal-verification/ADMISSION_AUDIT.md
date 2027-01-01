@@ -64,7 +64,7 @@ These are byte/admission bounds, not a wall-time or exact peak-memory guarantee.
 
 | Boundary | Refusal or retained distinction |
 | --- | --- |
-| Decoder | Unknown fields, unknown closed enums, duplicate keys (including bound maps), missing required nullable keys, trailing data and unsupported schema names reject. |
+| Decoder | Unknown fields, unknown closed enums, duplicate keys (including bound maps), missing required nullable keys, trailing data and unsupported schema names reject. Every value must keep its schema JSON kind: an array in place of an object and a `{"VARIANT": null}` object in place of an enum string reject. |
 | Claims | Empty/duplicate IDs, zero generations, blank proposition/domain/observable, missing nonclaims/trust/owners/closure/subjects/negative controls/currentness, empty bounds, invalid unwind and path traversal reject. |
 | Critical claims | Every provider requires nonempty reachability obligations. The provider-specific descriptions declare intent; they are not observed reachability. |
 | Identity | Results must reference selected registered claims and their exact declared subjects. Duplicate result subjects reject. A generation mismatch must remain explicitly stale. |
@@ -132,12 +132,13 @@ placeholders, not authenticated source commitments. The smoke harness manually
 selects five constructors; the example does not claim compile-time exhaustiveness
 or invent an unwind attribute absent from the source.
 
-`examples/admission-controls.json` retains 24 synthetic contradictory
-observations and five consistent controls. The revised JSON Schema rejects 20
-of the contradictions; the other four require relational/count checks. The Rust
-corpus test exercises all 29 through the same auditor. It does not evaluate the
-JSON Schema, so each case's `schema_valid` value needs a schema validator to
-check. No fixture is a native execution receipt.
+`examples/admission-controls.json` retains 30 synthetic contradictory
+observations and six consistent controls. The revised JSON Schemas reject 26
+of the contradictions; the other four require relational/count checks. A case
+with its own `claim` replaces the shared one. The Rust corpus test runs all 36
+from files through the command's entry point. It does not evaluate the JSON
+Schemas, so each case's `schema_valid` value needs a schema validator to check.
+No fixture is a native execution receipt.
 
 ## Integration and maintenance
 

@@ -826,12 +826,71 @@ impl<'de> Deserialize<'de> for UniqueJson {
     }
 }
 
-fn parse_json<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> AuditResult<T> {
-    let UniqueJson(value) = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
-    serde_json::from_value(value).map_err(|e| e.to_string())
+fn json_kind(value: &serde_json::Value) -> &'static str {
+    match value {
+        serde_json::Value::Null => "null",
+        serde_json::Value::Bool(_) => "boolean",
+        serde_json::Value::Number(_) => "number",
+        serde_json::Value::String(_) => "string",
+        serde_json::Value::Array(_) => "array",
+        serde_json::Value::Object(_) => "object",
+    }
 }
 
-fn read_json<T: serde::de::DeserializeOwned>(path: &Path, remaining: &mut u64) -> AuditResult<T> {
+/// Derived Serde decoders are wider than the JSON schemas: they accept an array
+/// of positional fields for a struct and `{"Variant": null}` for a unit enum.
+/// The canonical form of the decoded document uses exactly the schema's kinds,
+/// so every supplied node must have the kind of its canonical counterpart. One
+/// walk covers every struct and enum, including ones added later. It follows
+/// the supplied keys, so an omitted optional key stays admissible.
+fn require_same_kinds(
+    supplied: &serde_json::Value,
+    canonical: &serde_json::Value,
+    at: &str,
+) -> AuditResult<()> {
+    use serde_json::Value;
+    match (supplied, canonical) {
+        (Value::Null, Value::Null)
+        | (Value::Bool(_), Value::Bool(_))
+        | (Value::Number(_), Value::Number(_))
+        | (Value::String(_), Value::String(_)) => Ok(()),
+        (Value::Array(supplied), Value::Array(canonical)) if supplied.len() == canonical.len() => {
+            supplied.iter().zip(canonical).enumerate().try_for_each(
+                |(index, (supplied, canonical))| {
+                    require_same_kinds(supplied, canonical, &format!("{at}/{index}"))
+                },
+            )
+        }
+        (Value::Object(supplied), Value::Object(canonical)) => {
+            supplied.iter().try_for_each(|(key, supplied)| {
+                let at = format!("{at}/{key}");
+                let canonical = canonical
+                    .get(key)
+                    .ok_or_else(|| format!("{at}: key has no decoded counterpart"))?;
+                require_same_kinds(supplied, canonical, &at)
+            })
+        }
+        _ => Err(format!(
+            "{}: expected JSON {}, found {}",
+            if at.is_empty() { "/" } else { at },
+            json_kind(canonical),
+            json_kind(supplied)
+        )),
+    }
+}
+
+fn parse_json<T: serde::de::DeserializeOwned + Serialize>(bytes: &[u8]) -> AuditResult<T> {
+    let UniqueJson(value) = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
+    let typed = T::deserialize(&value).map_err(|e| e.to_string())?;
+    let canonical = serde_json::to_value(&typed).map_err(|e| e.to_string())?;
+    require_same_kinds(&value, &canonical, "")?;
+    Ok(typed)
+}
+
+fn read_json<T: serde::de::DeserializeOwned + Serialize>(
+    path: &Path,
+    remaining: &mut u64,
+) -> AuditResult<T> {
     let metadata =
         std::fs::metadata(path).map_err(|e| format!("inspect {}: {e}", path.display()))?;
     require(metadata.is_file(), "input must be a regular file")?;
@@ -1335,39 +1394,166 @@ mod tests {
         Ok(())
     }
 
+    /// Every case goes through the command's own entry point, from files, so
+    /// the corpus cannot pass through a decoder the command does not use.
     #[test]
     fn retained_admission_controls_have_the_expected_semantic_disposition() -> AuditResult<()> {
-        #[derive(Deserialize)]
+        #[derive(Deserialize, Serialize)]
         #[serde(deny_unknown_fields)]
         struct Case {
             name: String,
             #[serde(rename = "schema_valid")]
             _schema_valid: bool,
             semantic_valid: bool,
-            document: Run,
+            /// Replaces the shared claim when the fault is in the claim file.
+            #[serde(default)]
+            claim: Option<serde_json::Value>,
+            document: serde_json::Value,
         }
-        #[derive(Deserialize)]
+        #[derive(Deserialize, Serialize)]
         #[serde(deny_unknown_fields)]
         struct Corpus {
             #[serde(rename = "description")]
             _description: String,
             #[serde(rename = "schema_source_base")]
             _schema_source_base: String,
-            claim: Claim,
+            claim: serde_json::Value,
             cases: Vec<Case>,
         }
-        let corpus: Corpus = parse_json(include_bytes!(
+        let corpus: Corpus = serde_json::from_slice(include_bytes!(
             "../../docs/formal-verification/examples/admission-controls.json"
-        ))?;
+        ))
+        .map_err(|e| e.to_string())?;
         assert!(!corpus.cases.is_empty());
+        let directory =
+            std::env::temp_dir().join(format!("ripr-formal-corpus-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).map_err(|e| e.to_string())?;
+        let claim_path = directory.join("claim.json");
+        let run_path = directory.join("run.json");
+        let args: Vec<String> = [
+            "--claim".to_string(),
+            claim_path.display().to_string(),
+            "--run".to_string(),
+            run_path.display().to_string(),
+        ]
+        .into();
         for case in corpus.cases {
-            let result = audit(std::slice::from_ref(&corpus.claim), Some(&case.document));
+            let claim = case.claim.as_ref().unwrap_or(&corpus.claim);
+            for (path, value) in [(&claim_path, claim), (&run_path, &case.document)] {
+                let bytes = serde_json::to_vec(value).map_err(|e| e.to_string())?;
+                std::fs::write(path, bytes).map_err(|e| e.to_string())?;
+            }
+            let result = execute(&args);
             assert_eq!(
                 result.is_ok(),
                 case.semantic_valid,
                 "{}: {result:?}",
                 case.name
             );
+        }
+        std::fs::remove_dir_all(&directory).map_err(|e| e.to_string())
+    }
+
+    /// Derived decoding accepts each of these spellings, which the first
+    /// assertion shows, so only the kind check can be what refuses them.
+    #[test]
+    fn every_struct_and_unit_enum_keeps_the_schema_json_kind() -> AuditResult<()> {
+        fn refuses_only_by_kind<T: serde::de::DeserializeOwned + Serialize>(
+            document: &serde_json::Value,
+            pointer: &str,
+            replacement: serde_json::Value,
+        ) -> AuditResult<()> {
+            let mut changed = document.clone();
+            *changed
+                .pointer_mut(pointer)
+                .ok_or_else(|| format!("missing {pointer}"))? = replacement;
+            serde_json::from_value::<T>(changed.clone())
+                .map_err(|e| format!("{pointer}: derived decoding refused the control: {e}"))?;
+            let bytes = serde_json::to_vec(&changed).map_err(|e| e.to_string())?;
+            let refusal = rejection(parse_json::<T>(&bytes).map(|_| ()))?;
+            assert!(
+                refusal.contains("expected JSON"),
+                "{pointer}: refused for another reason: {refusal}"
+            );
+            Ok(())
+        }
+        /// Field values in declaration order, the positional struct spelling.
+        fn positional(
+            document: &serde_json::Value,
+            pointer: &str,
+            fields: &str,
+        ) -> AuditResult<serde_json::Value> {
+            let object = document
+                .pointer(pointer)
+                .and_then(serde_json::Value::as_object)
+                .ok_or_else(|| format!("{pointer} is not an object"))?;
+            Ok(fields
+                .split_whitespace()
+                .map(|field| object.get(field).cloned().unwrap_or_default())
+                .collect())
+        }
+
+        let (claim, run) = fixtures()?;
+        let claim = serde_json::to_value(claim).map_err(|e| e.to_string())?;
+        let run = serde_json::to_value(run).map_err(|e| e.to_string())?;
+        parse_json::<Claim>(&serde_json::to_vec(&claim).map_err(|e| e.to_string())?)?;
+        parse_json::<Run>(&serde_json::to_vec(&run).map_err(|e| e.to_string())?)?;
+
+        let claim_fields = "schema claim_id claim_generation family provider criticality phase \
+            proposition non_claims owners source_closure domain assumptions trust_dependencies \
+            observable bounds subjects required_covers negative_controls result_satisfaction \
+            currentness_inputs transition_policy owner_spec owner_issue";
+        refuses_only_by_kind::<Claim>(&claim, "", positional(&claim, "", claim_fields)?)?;
+        for (pointer, fields) in [
+            (
+                "",
+                "schema run_id repository revision tree worktree_digest source_closure_digest \
+                 claim_registry_generation provider toolchain runner inventory process results",
+            ),
+            ("/provider", "family name version solver_version"),
+            ("/toolchain", "language target"),
+            ("/runner", "generation command_digest deadline_policy"),
+            (
+                "/runner/deadline_policy",
+                "preflight_seconds whole_run_seconds per_subject_seconds",
+            ),
+            (
+                "/inventory",
+                "expected_claim_ids discovered_subjects complete rejection_reasons",
+            ),
+            (
+                "/process",
+                "state exit_code timed_out raw_output_digest cleanup_state",
+            ),
+            (
+                "/results/0",
+                "claim_id claim_generation subject source_digest status native_verdict covers \
+                 assumptions_digest bounds_digest duration_ms peak_memory_bytes raw_block_digest \
+                 current reasons non_claims",
+            ),
+            ("/results/0/covers", "required satisfied unreachable"),
+        ] {
+            refuses_only_by_kind::<Run>(&run, pointer, positional(&run, pointer, fields)?)?;
+        }
+        for (pointer, variant) in [
+            ("/family", "bounded_model_check"),
+            ("/criticality", "critical"),
+            ("/phase", "manual"),
+        ] {
+            let mut map = serde_json::Map::new();
+            map.insert(variant.to_string(), serde_json::Value::Null);
+            refuses_only_by_kind::<Claim>(&claim, pointer, map.into())?;
+        }
+        for (pointer, variant) in [
+            ("/provider/family", "bounded_model_check"),
+            ("/process/state", "completed"),
+            ("/process/cleanup_state", "complete"),
+            ("/results/0/status", "ESTABLISHED"),
+            ("/results/0/native_verdict", "verified"),
+        ] {
+            let mut map = serde_json::Map::new();
+            map.insert(variant.to_string(), serde_json::Value::Null);
+            refuses_only_by_kind::<Run>(&run, pointer, map.into())?;
         }
         Ok(())
     }

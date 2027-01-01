@@ -481,9 +481,9 @@ jobs:
       # below takes its test executable from: the xtask package with its
       # default features and targets (`preparation_args_identity` in
       # `xtask/src/policy/file_policy.rs` asserts that a test-name filter
-      # changes which tests run, never what Cargo compiles, and xtask has no
-      # lib target, so there are no doctests). `--bin xtask` is deliberately
-      # absent because the facade step selects the whole package. The step runs under `!cancelled()` with its own 25-minute budget
+      # changes which tests run, never what Cargo compiles, and `--no-run`
+      # compiles no doctests). `--bin xtask` is deliberately absent because
+      # the facade step selects the whole package. The step runs under `!cancelled()` with its own 25-minute budget
       # and fails closed: a failed or timed-out warm-up fails this step and the
       # job, while the facade and admission steps still run under their own
       # `!cancelled()` guards and admission still refuses missing evidence. The
@@ -586,7 +586,7 @@ jobs:
       # reported spawn status 127, or an expected test is missing, duplicated or ignored
       # in the log. The guard is the step's last command, so its refusal is the step's
       # own exit status. The three doctor tests are `ripr` lib unit tests and the sweep
-      # test is a unit test of the `xtask` binary, which has no lib target, so the step
+      # test is a unit test of the `xtask` binary, not of the `xtask` lib, so the step
       # builds only lib and bin test targets, a subset of what runs 1 and 2 already built:
       # an integration target that fails to compile cannot delete the observation, and a
       # compile error is quoted in the summary and named by the guard (#17202).
