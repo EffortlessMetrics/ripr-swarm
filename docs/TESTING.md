@@ -132,7 +132,8 @@ id and a per-file counter therefore need different name prefixes.
 
 A record in `policy/flaky-tests.toml` or `policy/test-time-budget.toml` names a
 suite member's test by its suite: `ripr::suite_python <file>::<test>`, not
-`ripr::<file> <test>`. The membership check refuses the second form, and a
+`ripr::<file> <test>` or a bare `<file>::<test>`. The membership check refuses
+those forms, and a
 suite id whose file the suite does not mount, so a record does not stop
 matching when its file joins a suite.
 
