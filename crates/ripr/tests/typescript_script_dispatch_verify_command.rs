@@ -764,6 +764,23 @@ fn a_pnpm_root_that_may_not_run_the_file_names_no_command() -> Result<(), Box<dy
             SPREAD_CONFIG,
             unchanged,
         ),
+        (
+            "comment does not enable globals",
+            globals.as_str(),
+            "export default { test: { /* globals: true */ globals: false } };",
+            unchanged,
+        ),
+        (
+            "member comment does not enable globals",
+            globals.as_str(),
+            PROJECTS_CONFIG,
+            |root| {
+                std::fs::write(
+                    root.join("packages/a/vitest.config.ts"),
+                    "export default { test: { /* globals: true */ globals: false } };",
+                )
+            },
+        ),
         ("another runner", UVU_TEST_JS, SPREAD_CONFIG, unchanged),
         ("not a member", MEMBER_TEST, SPREAD_CONFIG, |root| {
             std::fs::write(root.join("pnpm-workspace.yaml"), "packages:\n  - apps/*\n")
