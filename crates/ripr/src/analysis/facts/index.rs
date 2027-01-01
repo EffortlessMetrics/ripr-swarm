@@ -228,10 +228,10 @@ pub struct RustIndex {
     /// The answers of [`Self::has_relative_imports`], each read from disk
     /// once. Cleared by the composition pass.
     pub(crate) relative_imports_memo: std::sync::Arc<std::sync::Mutex<BTreeMap<PathBuf, bool>>>,
-    /// The text of the Rust files on disk that this index does not hold
-    /// ([`super::skipped_sources::skipped_rust_sources`]), read on first
-    /// use. `None` inside is doubt. Cleared on any membership change.
-    pub(crate) skipped_rust_sources: std::sync::OnceLock<Option<std::sync::Arc<[String]>>>,
+    /// The Rust files on disk that this index does not hold
+    /// ([`super::skipped_sources::shared`]), read on first use. Cleared on
+    /// any membership change.
+    pub(crate) skipped_rust_sources: std::sync::OnceLock<super::skipped_sources::SkippedReading>,
     pub include_parents: BTreeMap<PathBuf, ResolvedIncludeParent>,
     pub include_limitations: Vec<RustIncludeLimitation>,
     pub non_utf8_sources: BTreeSet<PathBuf>,

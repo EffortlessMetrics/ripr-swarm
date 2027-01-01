@@ -65,6 +65,7 @@
     "fixtures/evidence-promotion-honesty-corpus/reports/rust-repo-exposure-proximity-other-function.json",
     "fixtures/evidence-promotion-honesty-corpus/reports/rust-repo-exposure-error-variant-other-function.json",
     "fixtures/evidence-promotion-honesty-corpus/reports/rust-repo-exposure-uncalled-sibling.json",
+    "fixtures/evidence-promotion-honesty-corpus/reports/rust-repo-exposure-call-free-proximity.json",
     "fixtures/evidence-promotion-honesty-corpus/reports/rust-repo-exposure-unentered-if-branch.json",
     "fixtures/evidence-promotion-honesty-corpus/reports/rust-repo-exposure-early-return-taken.json",
     "fixtures/evidence-promotion-honesty-corpus/reports/rust-repo-exposure-literal-unused-callback.json",
@@ -16776,6 +16777,60 @@
       ]
     },
     {
+      "id": "rust_repo_exposure_call_free_proximity_lends_no_oracle",
+      "language": "rust",
+      "tier": "pure",
+      "source_report": "fixtures/evidence-promotion-honesty-corpus/reports/rust-repo-exposure-call-free-proximity.json",
+      "report_subject": "fixtures/evidence-promotion-honesty-corpus/repo-exposure-subjects/call-free-proximity",
+      "vector": "repo_exposure_call_free_proximity_assertion_is_not_the_owners_oracle",
+      "assertions": [
+        {
+          "type": "expected_repo_seam_grip",
+          "owner": "src/lib.rs::read_word",
+          "expression": "u32::from_be_bytes(bytes) | 0",
+          "grip_class": "activation_unknown",
+          "reach": "weak"
+        },
+        {
+          "type": "expected_repo_seam_related_test",
+          "owner": "src/lib.rs::read_word",
+          "expression": "u32::from_be_bytes(bytes) | 0",
+          "test": "masking_twice_restores_the_payload",
+          "file": "src/lib.rs",
+          "oracle_strength": "none",
+          "relation_reason": "same_test_file"
+        }
+      ]
+    },
+    {
+      "id": "rust_repo_exposure_call_free_proximity_keeps_a_function_value_oracle",
+      "language": "rust",
+      "tier": "pure",
+      "source_report": "fixtures/evidence-promotion-honesty-corpus/reports/rust-repo-exposure-call-free-proximity.json",
+      "report_subject": "fixtures/evidence-promotion-honesty-corpus/repo-exposure-subjects/call-free-proximity",
+      "vector": "repo_exposure_function_passed_by_value_keeps_its_oracle",
+      "assertions": [
+        {
+          "type": "expected_repo_seam_related_test",
+          "owner": "src/lib.rs::widen",
+          "expression": "u32::from(byte) | 512",
+          "test": "widening_fills_the_buffer",
+          "file": "src/lib.rs",
+          "oracle_strength": "strong",
+          "relation_reason": "same_test_file"
+        },
+        {
+          "type": "expected_repo_seam_related_test",
+          "owner": "src/lib.rs::widen",
+          "expression": "u32::from(byte) | 512",
+          "test": "masking_twice_restores_the_payload",
+          "file": "src/lib.rs",
+          "oracle_strength": "none",
+          "relation_reason": "same_test_file"
+        }
+      ]
+    },
+    {
       "id": "rust_repo_exposure_uncalled_sibling_not_promoted",
       "language": "rust",
       "tier": "pure",
@@ -16796,6 +16851,24 @@
           "expression": "1024.0",
           "grip_class": "strongly_gripped",
           "reach": "yes"
+        },
+        {
+          "type": "expected_repo_seam_related_test",
+          "owner": "src/lib.rs::impl Size::as_kb",
+          "expression": "1000.0",
+          "test": "zero_size",
+          "file": "src/lib.rs",
+          "oracle_strength": "none",
+          "relation_reason": "same_test_file"
+        },
+        {
+          "type": "expected_repo_seam_related_test",
+          "owner": "src/lib.rs::impl Size::as_kib",
+          "expression": "1024.0",
+          "test": "conversions",
+          "file": "src/lib.rs",
+          "oracle_strength": "strong",
+          "relation_reason": "direct_owner_call"
         }
       ]
     },

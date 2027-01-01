@@ -1,5 +1,12 @@
 # Golden Output Changes
 
+## Pending - corpus cache generation 1.255 for call-free proximity oracles (#12256)
+
+The classified corpus generation advances from 1.254 to 1.255. The portable
+`first-useful-action/unchanged-after-attempt` snapshots carry the new
+generation; their content commitments, verify bindings and receipt hashes were
+recomputed. No judged evidence changed.
+
 ## Pending - agent brief next commands are single plain commands (#20656)
 
 `editor-agent-loop/agent-brief.json` drops the `mkdir -p ... &&` prefix from

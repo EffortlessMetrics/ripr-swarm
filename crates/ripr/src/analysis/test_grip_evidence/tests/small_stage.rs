@@ -98,13 +98,13 @@ fn the_files_of_the_related_tests_are_read_on_the_pool() -> Result<(), String> {
         None,
     );
     let here = nesting_parse_calls() - before;
-    assert_eq!(views.len(), related.len());
+    assert_eq!(views.views.len(), related.len());
     let expected = if rayon::current_num_threads() > 1 {
         0
     } else {
         FILES
     };
     assert_eq!(here, expected, "test files the calling thread read itself");
-    assert!(views.iter().all(|view| view.assertions.len() == 1));
+    assert!(views.views.iter().all(|view| view.assertions.len() == 1));
     Ok(())
 }

@@ -1415,14 +1415,22 @@ pub(super) fn find_related_tests_compact<'a>(
 /// Every related test for `seam` with its relation, in rank order. Compact
 /// evidence caps the tests it scores but decides reach over this full list,
 /// so a reach-bearing relation ranked below the cap still counts.
+pub(super) fn find_related_tests_ranked_with_oracles<'a>(
+    seam: &RepoSeam,
+    context: &'a CompactGripContext<'_>,
+) -> (Vec<(&'a CompactTest<'a>, RelationReason)>, Vec<BestOracle>) {
+    let mut related = find_related_tests_with_context(seam, context);
+    let owner_fn = context.owner_function(seam.file(), seam.display_line());
+    let best_oracles = sort_related_tests_for_seam(seam, context, owner_fn, &mut related);
+    (related, best_oracles)
+}
+
+#[cfg(test)]
 pub(super) fn find_related_tests_ranked<'a>(
     seam: &RepoSeam,
     context: &'a CompactGripContext<'_>,
 ) -> Vec<(&'a CompactTest<'a>, RelationReason)> {
-    let mut related = find_related_tests_with_context(seam, context);
-    let owner_fn = context.owner_function(seam.file(), seam.display_line());
-    let _best_oracles = sort_related_tests_for_seam(seam, context, owner_fn, &mut related);
-    related
+    find_related_tests_ranked_with_oracles(seam, context).0
 }
 
 #[derive(Clone, Eq, PartialEq, Ord, PartialOrd)]
@@ -1483,26 +1491,31 @@ pub(super) fn sort_related_tests_for_seam<'a>(
             )
         })
     });
-    let credited_views = ((refuse || claims_pin.is_some() || macro_held) && !related.is_empty())
-        .then(|| {
-            let related_pairs: Vec<_> = related
-                .iter()
-                .map(|&(indexed, reason)| (indexed.test, reason))
-                .collect();
-            super::credited_related_tests(
-                context,
-                owner_fn,
-                &related_pairs,
-                refuse,
-                seam.kind(),
-                seam.expression(),
-                claims_pin.as_ref(),
-            )
-        });
+    let unreached = owner_fn.is_some()
+        && related
+            .iter()
+            .any(|(_, reason)| super::related_without_a_call(*reason));
+    let credited_views = ((refuse || claims_pin.is_some() || macro_held || unreached)
+        && !related.is_empty())
+    .then(|| {
+        let related_pairs: Vec<_> = related
+            .iter()
+            .map(|&(indexed, reason)| (indexed.test, reason))
+            .collect();
+        super::credited_related_tests(
+            context,
+            owner_fn,
+            &related_pairs,
+            refuse,
+            seam.kind(),
+            seam.expression(),
+            claims_pin.as_ref(),
+        )
+    });
     debug_assert!(
         credited_views
             .as_ref()
-            .is_none_or(|views| views.len() == related.len())
+            .is_none_or(|credited| credited.views.len() == related.len())
     );
     // #15026: one bounded reverse name walk for the seam, and only when there
     // is an order to decide. Not `owner_reach`: its dispatch and untraced-path
@@ -1521,7 +1534,7 @@ pub(super) fn sort_related_tests_for_seam<'a>(
             // boundary (#12434).
             let credited_test = credited_views
                 .as_ref()
-                .and_then(|views| views.get(i))
+                .and_then(|credited| credited.views.get(i))
                 .map_or(indexed.test, AsRef::as_ref);
             let oracle = best_oracle(
                 credited_test,

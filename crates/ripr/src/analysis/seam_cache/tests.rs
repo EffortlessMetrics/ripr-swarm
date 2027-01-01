@@ -684,7 +684,8 @@ fn schema_versions_pin_the_role_composition_generation() {
     // 1.241 -> 1.243: a selected enum-variant arm starts a repair (#11111).
     // 1.243 -> 1.248: a tuple-element return is evaluated (#17430).
     // 1.248 -> 1.253: an inline-module import names a wrapper's limit (#12886).
-    assert_eq!(CACHE_SCHEMA_VERSION, "1.254");
+    // 1.254 -> 1.255: a test that cannot run the owner lends no oracle (#12256).
+    assert_eq!(CACHE_SCHEMA_VERSION, "1.255");
     // 1.168 -> 1.169: plain `assert_eq!` literal withhold in the audit (#13005).
     // 0.12 -> 0.13 through 0.14 / 0.15 / 0.16 / 0.17 / 0.18: same
     // #3731 semantic transition as the outer classified-seam cache,
@@ -897,7 +898,7 @@ fn schema_versions_pin_the_role_composition_generation() {
     // 0.243 -> 0.245: same variant-arm repair start as full 1.243 (#11111).
     // 0.245 -> 0.250: same tuple-element return evaluation as full 1.248 (#17430).
     // 0.250 -> 0.255: same inline-module wrapper import as full 1.253 (#12886).
-    assert_eq!(SHARDED_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION, "0.256");
+    assert_eq!(SHARDED_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION, "0.257");
     // 0.170 -> 0.171: same plain `assert_eq!` literal withhold as full 1.169 (#13005).
 }
 
@@ -1742,6 +1743,93 @@ fn unavailable_cargo_identity_refuses_valid_full_cache_payloads() -> Result<(), 
         std::fs::remove_dir_all(dir).map_err(|error| error.to_string())?;
     }
     Ok(())
+}
+
+/// #12256: skipped sources past the bound are unknown, not a constant
+/// identity: a payload stored under such a key is never served.
+#[test]
+fn unreadable_skipped_sources_refuse_valid_full_cache_payloads() -> Result<(), String> {
+    let root = isolated_dir("skipped-unknown");
+    std::fs::create_dir_all(root.join("src")).map_err(|error| error.to_string())?;
+    std::fs::write(root.join("src/generated.rs"), "").map_err(|error| error.to_string())?;
+    write_own_workspace(&root)?;
+    // Without the fault there is an identity, so the refusal below is its own.
+    assert!(portable_workspace_identity(&root, &Default::default()).is_some());
+    let _fault = crate::analysis::facts::skipped_sources::faults::error(
+        root.join("src/generated.rs"),
+        std::io::ErrorKind::Other,
+    );
+    let key = WorkspaceState {
+        workspace_root: &root,
+        ..empty_state()
+    }
+    .cache_key();
+    assert!(!key.is_reusable());
+    match key.require_reusable() {
+        Err(reason) => assert!(reason.contains(SKIPPED_SOURCE_IDENTITY_UNAVAILABLE)),
+        Ok(()) => return Err("unknown skipped sources passed admission".to_string()),
+    }
+    assert_eq!(
+        portable_workspace_identity(&root, &Default::default()),
+        None
+    );
+    let cache = RepoSeamFactCache::at_dir(root.join("cache"));
+    std::fs::create_dir_all(root.join("cache")).map_err(|error| error.to_string())?;
+    let envelope = CacheEnvelope::new(key.clone(), vec![sample_classified()], None);
+    std::fs::write(cache.entry_path(&key), codec::encode(&envelope)?)
+        .map_err(|error| error.to_string())?;
+    assert!(matches!(
+        cache.load_single_classified_seams(&key)?,
+        CacheLoad::Hit(_)
+    ));
+    assert!(matches!(
+        cache.load_classified_seams_with_fallback(&key)?,
+        CacheLoad::Miss
+    ));
+    std::fs::remove_dir_all(root).map_err(|error| error.to_string())
+}
+
+/// A package that takes no Cargo input from a parent directory, so it has a
+/// portable identity even when `TMPDIR` lies inside another workspace (the
+/// repository's `.cargo/config.toml` default is `target`).
+fn write_own_workspace(root: &Path) -> Result<(), String> {
+    std::fs::write(
+        root.join("Cargo.toml"),
+        "[package]\nname = \"p\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[workspace]\n",
+    )
+    .and_then(|()| std::fs::write(root.join("Cargo.lock"), "version = 4\n"))
+    .map_err(|error| error.to_string())
+}
+
+/// #12256: the portable identity follows the sources discovery skips.
+#[test]
+fn portable_identity_follows_a_skipped_source() -> Result<(), String> {
+    let root = isolated_dir("skipped-portable");
+    let write = |name: &str, text: &str| {
+        std::fs::write(root.join(name), text).map_err(|error| error.to_string())
+    };
+    std::fs::create_dir_all(root.join("src")).map_err(|error| error.to_string())?;
+    write_own_workspace(&root)?;
+    write("src/lib.rs", "mod generated;\n")?;
+    let identity = || portable_workspace_identity(&root, &Default::default());
+    let without = identity();
+    assert!(without.is_some());
+    write("src/generated.rs", "pub fn one() {}\n")?;
+    let one = identity();
+    assert!(one.is_some());
+    assert_ne!(one, without);
+    write("src/generated.rs", "pub fn two() {}\n")?;
+    assert_ne!(identity(), one);
+    // The same text under another module name reads differently.
+    write("src/generated.rs", "pub fn one() {}\n")?;
+    assert_eq!(identity(), one);
+    std::fs::rename(
+        root.join("src/generated.rs"),
+        root.join("src/generated_other.rs"),
+    )
+    .map_err(|error| error.to_string())?;
+    assert_ne!(identity(), one);
+    std::fs::remove_dir_all(root).map_err(|error| error.to_string())
 }
 
 pub(super) fn sample_classified() -> ClassifiedSeam {

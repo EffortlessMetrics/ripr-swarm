@@ -395,6 +395,29 @@ fn evidence_record_fails_closed_for_production_helper_test_target() {
     );
 }
 
+/// #12256: with reach `no`, an oracle-less related test is never said to
+/// reach the seam; the record asks to extend it instead.
+#[test]
+fn a_related_test_without_reach_is_not_said_to_reach_the_seam() {
+    let mut entry = sample_classified(StageState::Yes, SeamGripClass::WeaklyGripped);
+    std::sync::Arc::make_mut(&mut entry.evidence.related_tests[0]).oracle_strength =
+        OracleStrength::None;
+    for (reach, class) in [
+        (StageState::Yes, "actionable_assertion_upgrade"),
+        (StageState::No, "actionable_related_test_extension"),
+    ] {
+        entry.evidence.reach.state = reach;
+        let actionability = actionability_for(&entry, &[]);
+        assert_eq!(actionability.class, class, "{}", actionability.reason);
+        assert_eq!(
+            actionability.reason.starts_with("related tests reach"),
+            class == "actionable_assertion_upgrade",
+            "{}",
+            actionability.reason
+        );
+    }
+}
+
 #[test]
 fn evidence_record_names_owner_no_test_reaches_as_test_gap() {
     let mut entry = sample_classified(StageState::No, SeamGripClass::Ungripped);

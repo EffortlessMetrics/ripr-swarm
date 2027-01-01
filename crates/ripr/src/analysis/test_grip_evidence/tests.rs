@@ -21343,6 +21343,662 @@ const UNCALLED_SIBLING_LIB: &str = "pub struct Size(pub u64);\n\
          }\n\
      }\n";
 
+/// #12256: `(oracle strength by test name, compact and full stage states)`
+/// for the return seam `expression` of a one-file workspace.
+fn call_free_case(
+    production: &str,
+    tests: &str,
+    expression: &str,
+) -> Result<(TestGripEvidence, TestGripEvidence), String> {
+    let source =
+        format!("{production}\n#[cfg(test)]\nmod tests {{\n    use super::*;\n{tests}\n}}\n");
+    let files: Vec<(PathBuf, &str)> = vec![(PathBuf::from("src/lib.rs"), source.as_str())];
+    let index = index_from_files(&files)?;
+    let seams = inventory_seams_from_index(&[PathBuf::from("src/lib.rs")], &index);
+    let seam = seams
+        .iter()
+        .find(|s| s.kind() == SeamKind::ReturnValue && s.expression().contains(expression))
+        .ok_or_else(|| format!("return seam `{expression}` present in {seams:?}"))?;
+    let context = CompactGripContext::new(&index);
+    Ok((
+        evidence_for_seam(seam, &index),
+        compact_evidence_for_seam(seam, &context),
+    ))
+}
+
+#[test]
+fn proximity_test_with_no_call_path_lends_no_oracle() -> Result<(), String> {
+    const OWNER: &str = "pub fn read_word(a: u8) -> u32 { u32::from(a) | 256 }\n\
+         pub fn mask(payload: &mut [u8]) { payload.reverse(); }";
+    const PINS: [(&str, &str); 6] = [
+        ("call free", "#[test] fn pins() { assert_eq!(0, 0); }"),
+        (
+            "local value",
+            "#[test] fn pins() { let mut p = *b\"ab\"; mask(&mut p); mask(&mut p); assert_eq!(&p, b\"ab\"); }",
+        ),
+        (
+            "other function",
+            "#[test] fn pins() { let mut p = [1u8]; mask(&mut p); assert_eq!(p.len(), 1); }",
+        ),
+        (
+            "unrelated type",
+            "struct Size(u32);\n#[test] fn pins() { assert_eq!(Size(0).0, 0); }",
+        ),
+        (
+            "owner named in a comment",
+            "#[test] fn pins() { /* read_word */ assert_eq!(0, 0); }",
+        ),
+        (
+            "unmentioned helper beside one that runs the owner",
+            "fn helper() -> u32 { read_word(1) }\n\
+             #[test] fn other() { let _ = helper(); }\n\
+             #[test] fn pins() { let p = [1u8]; assert_eq!(p, [1]); }",
+        ),
+    ];
+    for (label, tests) in PINS {
+        let (full, compact) = call_free_case(OWNER, tests, "| 256")?;
+        assert!(
+            full.related_tests
+                .iter()
+                .any(|test| test.test_name == "pins")
+                && full
+                    .related_tests
+                    .iter()
+                    .all(|test| test.oracle_strength == OracleStrength::None),
+            "{label}: {:?}",
+            full.related_tests
+        );
+        for evidence in [&full, &compact] {
+            // An unreached seam reads as one with no related test, so
+            // the uncalled-owner value start is not lost.
+            if evidence.reach.state == StageState::No {
+                assert_eq!(evidence.propagate.state, StageState::No, "{label}");
+            }
+            assert_ne!(evidence.observe.state, StageState::Yes, "{label}");
+            assert_ne!(evidence.discriminate.state, StageState::Yes, "{label}");
+        }
+        assert_eq!(full.observe.state, compact.observe.state, "{label}");
+        assert_eq!(
+            full.discriminate.state, compact.discriminate.state,
+            "{label}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn proximity_test_that_may_run_the_owner_keeps_its_oracle() -> Result<(), String> {
+    const FREE: &str = "pub fn read_word(a: u8) -> u32 { u32::from(a) | 256 }";
+    // Each shape may run `read_word` without the relation seeing a call:
+    // (label, production items beside the owner, test items, with `pins`).
+    let cases: [(&str, &str, &str); 24] = [
+        (
+            "test-module helper",
+            "",
+            "fn helper() -> u32 { read_word(1) }\n\
+             #[test] fn pins() { helper(); assert_eq!(257, 257); }",
+        ),
+        (
+            "function value",
+            "",
+            "#[test] fn pins() { let f = read_word; assert_eq!(f(1), 257); }",
+        ),
+        (
+            "test-local macro",
+            "",
+            "macro_rules! run { () => { read_word(1) } }\n\
+             #[test] fn pins() { let _ = run!(); assert_eq!(257, 257); }",
+        ),
+        (
+            "static initializer",
+            "pub static WORD: std::sync::LazyLock<u32> = std::sync::LazyLock::new(|| read_word(1));",
+            "#[test] fn pins() { assert_eq!(*WORD, 257); }",
+        ),
+        (
+            "renamed re-export",
+            "pub use self::read_word as word;",
+            "#[test] fn pins() { assert_eq!(word(1), 257); }",
+        ),
+        (
+            "fixture parameter",
+            "",
+            "#[rstest] fn pins(word: u32) { assert_eq!(word, 257); }",
+        ),
+        (
+            "parenthesized callee",
+            "pub struct Table { pub run: fn(u8) -> u32 }",
+            "#[test] fn pins() { let t = table(); assert_eq!((t.run)(1), 257); }",
+        ),
+        (
+            "production function value behind an out parameter",
+            "pub fn fill(o: &mut Vec<u32>) { o.extend([1u8].iter().copied().map(read_word)); }",
+            "#[test] fn pins() { let mut o = vec![]; fill(&mut o); assert_eq!(o, [257]); }",
+        ),
+        (
+            "production function value behind a returned value",
+            "pub fn all(v: &[u8]) -> Vec<u32> { v.iter().copied().map(read_word).collect() }",
+            "#[test] fn pins() { let got = all(&[1]); assert_eq!(got, vec![257]); }",
+        ),
+        (
+            "Self method value",
+            "pub struct P;\nimpl P { pub fn run(&self, o: &mut Vec<u32>) { o.extend([1u8].iter().copied().map(Self::word)); }\n\
+             fn word(a: u8) -> u32 { read_word(a) } }",
+            "#[test] fn pins() { let mut o = vec![]; P.run(&mut o); assert_eq!(o, [257]); }",
+        ),
+        (
+            "thread worker",
+            "fn worker() -> u32 { [1u8].iter().copied().map(read_word).sum() }\n\
+             pub fn start(o: &mut u32) { *o = std::thread::spawn(worker).join().unwrap_or(0); }",
+            "#[test] fn pins() { let mut o = 0; start(&mut o); assert_eq!(o, 257); }",
+        ),
+        (
+            "function pointer stored by a constructor",
+            "pub struct Codec { f: fn(u8) -> u32 }\n\
+             impl Codec { pub fn new() -> Self { Codec { f: read_word } }\n\
+             pub fn apply(&self, x: u8, o: &mut u32) { *o = (self.f)(x); } }",
+            "#[test] fn pins() { let c = Codec::new(); let mut o = 0; c.apply(1, &mut o); assert_eq!(o, 257); }",
+        ),
+        (
+            "function pointer stored in a returned struct",
+            "pub struct Ops { pub go: fn(u8) -> u32 }\npub fn ops() -> Ops { Ops { go: read_word } }\n\
+             pub fn drive(o: &Ops, out: &mut u32) { let g = o.go; *out = g(1); }",
+            "#[test] fn pins() { let o = ops(); let mut r = 0; drive(&o, &mut r); assert_eq!(r, 257); }",
+        ),
+        (
+            "test helper passed by value",
+            "",
+            "fn helper(x: u8) -> u32 { read_word(x) }\n\
+             #[test] fn pins() { let v: Vec<u32> = [1u8].into_iter().map(helper).collect(); assert_eq!(v, vec![257]); }",
+        ),
+        (
+            "test helper passed by value beside a direct call",
+            "",
+            "#[test] fn direct() { assert!(read_word(1) > 0); }\n\
+             fn helper(x: u8) -> u32 { read_word(x) }\n\
+             #[test] fn pins() { let v: Vec<u32> = [1u8].into_iter().map(helper).collect(); assert_eq!(v, vec![257]); }",
+        ),
+        (
+            "test static built from a helper",
+            "",
+            "fn helper() -> u32 { read_word(1) }\n\
+             static W: std::sync::LazyLock<u32> = std::sync::LazyLock::new(helper);\n\
+             #[test] fn pins() { assert_eq!(*W, 257); }",
+        ),
+        (
+            "test-local Drop",
+            "",
+            "struct G<'a>(&'a mut u32);\n\
+             impl Drop for G<'_> { fn drop(&mut self) { *self.0 = read_word(1); } }\n\
+             #[test] fn pins() { let mut o = 0; { let _g = G(&mut o); } assert_eq!(o, 257); }",
+        ),
+        (
+            "test-local Add",
+            "",
+            "#[derive(PartialEq, Debug)] struct N(u32);\n\
+             impl std::ops::Add for N { type Output = N; fn add(self, b: N) -> N { N(read_word(1) + b.0 + self.0) } }\n\
+             #[test] fn pins() { assert_eq!(N(0) + N(0), N(257)); }",
+        ),
+        (
+            "test-local Display",
+            "",
+            "struct W;\n\
+             impl std::fmt::Display for W { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { write!(f, \"{}\", read_word(1)) } }\n\
+             #[test] fn pins() { let s = format!(\"{}\", W); assert_eq!(s, \"257\"); }",
+        ),
+        (
+            "Display of an enum reached by its variant",
+            "pub enum E { A }\nuse E::A;\n\
+             impl std::fmt::Display for E { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { write!(f, \"{}\", read_word(1)) } }",
+            "#[test] fn pins() { let s = format!(\"{}\", A); assert_eq!(s, \"257\"); }",
+        ),
+        (
+            "PartialOrd",
+            "#[derive(PartialEq)] pub struct N(pub u8);\n\
+             impl PartialOrd for N { fn partial_cmp(&self, o: &N) -> Option<std::cmp::Ordering> { read_word(self.0).partial_cmp(&read_word(o.0)) } }",
+            "#[test] fn pins() { assert!(N(1) < N(2)); }",
+        ),
+        (
+            "Deref behind a returned type",
+            "pub struct D(u32);\npub fn make() -> D { D(0) }\n\
+             impl std::ops::Deref for D { type Target = u32; fn deref(&self) -> &u32 { let _ = read_word(1); &self.0 } }",
+            "#[test] fn pins() { let d = make(); assert_eq!(*d, 0); }",
+        ),
+        (
+            "item macro that names the owner",
+            "thread_local! { static W: u32 = read_word(1); }",
+            "#[test] fn pins() { let got = W.with(|w| *w); assert_eq!(got, 257); }",
+        ),
+        (
+            "function table",
+            "pub static TABLE: [fn(u8) -> u32; 1] = [read_word];",
+            "#[test] fn pins() { for f in TABLE.iter() { assert_eq!(f(1), 257); } }",
+        ),
+    ];
+    for (label, production, tests) in cases {
+        let (full, _) = call_free_case(&format!("{FREE}\n{production}"), tests, "| 256")?;
+        assert!(
+            full.related_tests.iter().any(|test| {
+                test.test_name == "pins" && test.oracle_strength != OracleStrength::None
+            }),
+            "{label}: {:?}",
+            full.related_tests
+        );
+    }
+    Ok(())
+}
+
+/// Production items shared by the #12256 cases below: `note` runs the owner
+/// and leaves the result in a static, so no assertion has to call anything.
+const SEEN_BY_NOTE: &str = "pub fn read_word(a: u8) -> u32 { u32::from(a) | 256 }\n\
+     pub static mut SEEN: u32 = 0;\n\
+     fn note() { unsafe { SEEN = read_word(5) } }\n\
+     pub mod types { pub struct Request(pub u8); pub struct Other(pub u8); }\n\
+     pub fn mk() -> types::Request { types::Request(0) }";
+
+const PINS_SEEN: &str = "#[test] fn pins() { let got = unsafe { SEEN }; assert_eq!(got, 261); }";
+
+/// `impl Write` for `name`, running `body` when written to.
+fn writes(name: &str, body: &str) -> String {
+    format!(
+        "impl std::fmt::Write for {name} {{ fn write_str(&mut self, _s: &str) -> std::fmt::Result {{ {body} Ok(()) }} }}"
+    )
+}
+
+fn pins_keeps_an_oracle(production: &str, tests: &str) -> Result<bool, String> {
+    let (full, _) = call_free_case(&format!("{SEEN_BY_NOTE}\n{production}"), tests, "| 256")?;
+    full.related_tests
+        .iter()
+        .find(|test| test.test_name == "pins")
+        .map(|test| test.oracle_strength != OracleStrength::None)
+        .ok_or_else(|| format!("`pins` is related: {:?}", full.related_tests))
+}
+
+/// #12256: the owner is run through a second name of a type, a module or type
+/// named in an attribute, or an item registered without being named.
+#[test]
+fn a_use_by_another_spelling_keeps_the_oracle() -> Result<(), String> {
+    const WRITES: &str = "#[test] fn pins() { let mut r = mk(); let _ = write!(r, \"a\"); \
+         let got = unsafe { SEEN }; assert_eq!(got, 261); }";
+    const DUMPS: &str = "#[test] fn pins() { let mut o = vec![]; dump(&Cfg { id: 5 }, &mut o); assert_eq!(o, [261]); }";
+    const DUMPED: &str =
+        "pub fn dump(c: &Cfg, o: &mut Vec<u8>) { serde_json::to_writer(o, c).ok(); }";
+    let serde = |with: &str, items: &str| {
+        format!(
+            "{items}\n#[derive(Serialize)] pub struct Cfg {{ #[serde(with = \"{with}\")] pub id: u32 }}\n{DUMPED}"
+        )
+    };
+    const SERIALIZE: &str = "pub fn serialize<S>(v: &u32, s: S) { s.put(super::read_word(*v)) }";
+    let cases: Vec<(&str, String, &str)> = vec![
+        (
+            "trait impl on a type alias",
+            format!("pub type Req = types::Request;\n{}", writes("Req", "note();")),
+            WRITES,
+        ),
+        (
+            "trait impl on an alias of an alias",
+            format!(
+                "pub type Inner = types::Request;\npub type Req = Inner;\n{}",
+                writes("Req", "note();")
+            ),
+            WRITES,
+        ),
+        (
+            "trait impl on a renamed import",
+            format!("use types::Request as Req;\n{}", writes("Req", "note();")),
+            WRITES,
+        ),
+        (
+            "awaited future on a type alias",
+            "pub type Req = types::Request;\n\
+             impl std::future::Future for Req { type Output = (); fn poll(self: Pin<&mut Self>, _c: &mut Context<'_>) -> Poll<()> { note(); Poll::Ready(()) } }"
+                .to_string(),
+            "#[tokio::test] async fn pins() { mk().await; let got = unsafe { SEEN }; assert_eq!(got, 261); }",
+        ),
+        (
+            "serde with a module",
+            serde("crate::codec", &format!("mod codec {{ {SERIALIZE} }}")),
+            DUMPS,
+        ),
+        (
+            "serde with a type",
+            serde(
+                "Codec",
+                "pub struct Codec; impl Codec { pub fn serialize<S>(v: &u32, s: S) { s.put(read_word(*v)) } }",
+            ),
+            DUMPS,
+        ),
+        (
+            "serde with a type alias",
+            serde(
+                "Codec",
+                "pub struct Real; impl Real { pub fn serialize<S>(v: &u32, s: S) { s.put(read_word(*v)) } }\npub type Codec = Real;",
+            ),
+            DUMPS,
+        ),
+        (
+            "serde with a re-exporting module",
+            serde(
+                "codec",
+                &format!("mod real {{ {SERIALIZE} }}\nmod codec {{ pub use super::real::serialize; }}"),
+            ),
+            DUMPS,
+        ),
+        (
+            "serde with a glob re-exporting module",
+            serde(
+                "codec",
+                &format!("mod real {{ {SERIALIZE} }}\nmod codec {{ pub use super::real::*; }}"),
+            ),
+            DUMPS,
+        ),
+        (
+            "serde with a renamed module",
+            serde("short", &format!("mod codec {{ {SERIALIZE} }}\nuse codec as short;")),
+            DUMPS,
+        ),
+        (
+            "item macro given a module",
+            format!("mod codec {{ {SERIALIZE} }}\ndep::register!(codec);"),
+            PINS_SEEN,
+        ),
+        (
+            "test attribute given a module",
+            "mod codec { pub fn run() { super::note() } }".to_string(),
+            "#[test] #[with_codec(codec)] fn pins() { let got = unsafe { SEEN }; assert_eq!(got, 261); }",
+        ),
+        (
+            "global allocator",
+            "struct Counting;\n\
+             unsafe impl GlobalAlloc for Counting { unsafe fn alloc(&self, l: Layout) -> *mut u8 { note(); System.alloc(l) } }\n\
+             #[global_allocator] static A: Counting = Counting;"
+                .to_string(),
+            "#[test] fn pins() { let _b = vec![1u8; 8]; let got = unsafe { SEEN }; assert_eq!(got, 261); }",
+        ),
+        (
+            "export name",
+            "#[export_name = \"hook\"] pub extern \"C\" fn first() { note() }".to_string(),
+            PINS_SEEN,
+        ),
+        (
+            "unmangled symbol",
+            "#[unsafe(no_mangle)] pub extern \"C\" fn hook() { note() }".to_string(),
+            PINS_SEEN,
+        ),
+        (
+            "link section",
+            "#[used] #[link_section = \".init_array\"] static INIT: fn() = note;".to_string(),
+            PINS_SEEN,
+        ),
+    ];
+    for (label, production, tests) in &cases {
+        assert!(
+            pins_keeps_an_oracle(production, tests).map_err(|e| format!("{label}: {e}"))?,
+            "{label}"
+        );
+    }
+    Ok(())
+}
+
+/// The same constructs, where nothing the test writes leads to the owner.
+#[test]
+fn another_spelling_that_does_not_lead_to_the_owner_lends_no_oracle() -> Result<(), String> {
+    const WRITES: &str = "#[test] fn pins() { let mut r = mk(); let _ = write!(r, \"a\"); \
+         let got = unsafe { SEEN }; assert_eq!(got, 261); }";
+    let cases: Vec<(&str, String, &str)> = vec![
+        (
+            "alias impl that does not run the owner",
+            format!("pub type Req = types::Request;\n{}", writes("Req", "")),
+            WRITES,
+        ),
+        (
+            "alias of a type the test does not use",
+            format!("pub type Req = types::Other;\n{}", writes("Req", "note();")),
+            WRITES,
+        ),
+        (
+            "alias impl beside a test that names neither",
+            format!(
+                "pub type Req = types::Request;\n{}",
+                writes("Req", "note();")
+            ),
+            PINS_SEEN,
+        ),
+        (
+            "serde module beside a test that names nothing",
+            "mod codec { pub fn serialize() { super::note() } }\n\
+             pub struct Cfg { #[serde(with = \"codec\")] pub id: u32 }"
+                .to_string(),
+            PINS_SEEN,
+        ),
+        (
+            "serde with a module that does not run the owner",
+            "mod codec { pub fn serialize() {} }\nmod other { pub fn run() { super::note() } }\n\
+             pub struct Cfg { #[serde(with = \"codec\")] pub id: u32 }"
+                .to_string(),
+            "#[test] fn pins() { let _c = Cfg { id: 5 }; let got = unsafe { SEEN }; assert_eq!(got, 261); }",
+        ),
+        (
+            "global allocator that does not run the owner",
+            "struct Counting;\nunsafe impl GlobalAlloc for Counting {}\n\
+             #[global_allocator] static A: Counting = Counting;"
+                .to_string(),
+            PINS_SEEN,
+        ),
+        (
+            "registration words in prose",
+            "#[deprecated(note = \"used by no_mangle callers\")] pub fn old() { note() }"
+                .to_string(),
+            PINS_SEEN,
+        ),
+    ];
+    for (label, production, tests) in &cases {
+        assert!(!pins_keeps_an_oracle(production, tests)?, "{label}");
+    }
+    Ok(())
+}
+
+/// #12256: a module held in its own file, under its own name or one a
+/// `#[path]` gives it.
+#[test]
+fn a_file_module_named_in_an_attribute_keeps_the_oracle() -> Result<(), String> {
+    const TESTS: &str = "#[cfg(test)]\nmod tests {\n    use super::*;\n\
+         #[test] fn pins() { let c = Cfg { id: 5 }; let got = unsafe { SEEN }; assert_eq!(got, 261); }\n}\n";
+    for (label, declaration, file, keeps) in [
+        ("file stem", "mod codec;", "src/codec.rs", true),
+        ("directory", "mod codec;", "src/codec/mod.rs", true),
+        (
+            "path attribute",
+            "#[path = \"other_impl.rs\"] mod codec;",
+            "src/other_impl.rs",
+            true,
+        ),
+        ("another module", "mod wire;", "src/wire.rs", false),
+    ] {
+        let source = format!(
+            "{SEEN_BY_NOTE}\n{declaration}\n\
+             pub struct Cfg {{ #[serde(with = \"codec\")] pub id: u32 }}\n{TESTS}"
+        );
+        let files = [
+            (PathBuf::from("src/lib.rs"), source.as_str()),
+            (
+                PathBuf::from(file),
+                "pub fn serialize() { super::note() }\n",
+            ),
+        ];
+        let index = index_from_files(&files)?;
+        let seams = inventory_seams_from_index(&[PathBuf::from("src/lib.rs")], &index);
+        let seam = seams
+            .iter()
+            .find(|s| s.kind() == SeamKind::ReturnValue && s.expression().contains("| 256"))
+            .ok_or_else(|| format!("{label}: return seam present in {seams:?}"))?;
+        let evidence = evidence_for_seam(seam, &index);
+        assert_eq!(
+            evidence.related_tests.iter().any(|test| {
+                test.test_name == "pins" && test.oracle_strength != OracleStrength::None
+            }),
+            keeps,
+            "{label}: {:?}",
+            evidence.related_tests
+        );
+    }
+    Ok(())
+}
+
+/// #12256: the source writes `r#match`, the reading splits out `match`.
+#[test]
+fn raw_identifiers_on_a_mention_chain_keep_the_oracle() -> Result<(), String> {
+    const PINS: &str =
+        "#[test] fn pins() { let mut o = vec![]; all(&mut o); assert_eq!(o, [257]); }";
+    let cases = [
+        (
+            "raw owner",
+            "pub fn r#match(a: u8) -> u32 { u32::from(a) | 256 }\n\
+             pub fn all(o: &mut Vec<u32>) { o.extend([1u8].iter().copied().map(r#match)); }",
+        ),
+        (
+            "raw intermediate",
+            "pub fn read_word(a: u8) -> u32 { u32::from(a) | 256 }\n\
+             fn r#loop(a: u8) -> u32 { read_word(a) }\n\
+             pub fn all(o: &mut Vec<u32>) { o.extend([1u8].iter().copied().map(r#loop)); }",
+        ),
+    ];
+    for (label, production) in cases {
+        let (full, _) = call_free_case(production, PINS, "| 256")?;
+        assert!(
+            full.related_tests.iter().any(|test| {
+                test.test_name == "pins" && test.oracle_strength != OracleStrength::None
+            }),
+            "{label}: {:?}",
+            full.related_tests
+        );
+    }
+    // An assertion that calls a raw-named function is not call-free, so it is
+    // left to the other-function refusals.
+    let (full, _) = call_free_case(
+        "pub fn read_word(a: u8) -> u32 { u32::from(a) | 256 }\n\
+         pub fn r#match(a: u8) -> u32 { u32::from(a) }",
+        "#[test] fn pins() { assert_eq!(r#match(1), 1); }",
+        "| 256",
+    )?;
+    assert!(
+        full.related_tests
+            .iter()
+            .any(|test| test.oracle_strength != OracleStrength::None),
+        "{:?}",
+        full.related_tests
+    );
+    // A raw name that leads elsewhere still lends nothing.
+    let (full, _) = call_free_case(
+        "pub fn r#match(a: u8) -> u32 { u32::from(a) | 256 }\n\
+         pub fn all(o: &mut Vec<u32>) { o.push(257); }",
+        PINS,
+        "| 256",
+    )?;
+    assert!(
+        full.related_tests
+            .iter()
+            .all(|test| test.oracle_strength == OracleStrength::None),
+        "{:?}",
+        full.related_tests
+    );
+    Ok(())
+}
+
+/// #12256: discovery skips `src/generated.rs`, which a `mod` still compiles,
+/// so what it names counts as much as what an indexed file names.
+#[test]
+fn a_source_discovery_skips_is_read_for_mentions() -> Result<(), String> {
+    const SOURCE: &str = "pub fn read_word(a: u8) -> u32 { u32::from(a) | 256 }\n\
+         mod generated;\npub use generated::*;\n\
+         #[cfg(test)]\nmod tests {\n    use super::*;\n\
+         #[test] fn pins() { let mut o = vec![]; G.all(&mut o); assert_eq!(o, [257]); }\n}\n";
+    for (label, body, keeps) in [
+        (
+            "names the owner",
+            "o.extend([1u8].iter().copied().map(super::read_word));",
+            true,
+        ),
+        ("names nothing", "o.push(257);", false),
+    ] {
+        let mut index = index_from_files(&[(PathBuf::from("src/lib.rs"), SOURCE)])?;
+        let root = index._fixture_root.to_path_buf();
+        index.index.workspace_root = Some(root.clone());
+        fs::write(
+            root.join("src/generated.rs"),
+            format!(
+                "pub struct G;\nimpl G {{ pub fn all(&self, o: &mut Vec<u32>) {{ {body} }} }}\n"
+            ),
+        )
+        .map_err(|error| error.to_string())?;
+        let seams = inventory_seams_from_index(&[PathBuf::from("src/lib.rs")], &index);
+        let seam = seams
+            .iter()
+            .find(|s| s.kind() == SeamKind::ReturnValue && s.expression().contains("| 256"))
+            .ok_or_else(|| format!("{label}: return seam present in {seams:?}"))?;
+        let evidence = evidence_for_seam(seam, &index);
+        assert_eq!(
+            evidence.related_tests.iter().any(|test| {
+                test.test_name == "pins" && test.oracle_strength != OracleStrength::None
+            }),
+            keeps,
+            "{label}: {:?}",
+            evidence.related_tests
+        );
+    }
+    Ok(())
+}
+
+/// #12256: a skipped file's module named by an item macro, a renaming `use`
+/// or an attribute reaches the items in that file.
+#[test]
+fn a_skipped_module_named_without_its_items_keeps_the_oracle() -> Result<(), String> {
+    const RUNS: &str = "pub fn serialize() { super::note() }";
+    for (label, mount, body, keeps) in [
+        (
+            "item macro",
+            "mod generated;\ndep::register!(generated);",
+            RUNS,
+            true,
+        ),
+        (
+            "item macro, module that does not run the owner",
+            "mod generated;\ndep::register!(generated);",
+            "pub fn serialize() {}",
+            false,
+        ),
+        (
+            "item macro naming another module",
+            "mod generated;\ndep::register!(other);",
+            "pub fn run() { super::read_word(1); }",
+            false,
+        ),
+        ("module declaration alone", "mod generated;", RUNS, false),
+    ] {
+        let source = format!(
+            "{SEEN_BY_NOTE}\n{mount}\n#[cfg(test)]\nmod tests {{\n    use super::*;\n    {PINS_SEEN}\n}}\n"
+        );
+        let mut index = index_from_files(&[(PathBuf::from("src/lib.rs"), source.as_str())])?;
+        let root = index._fixture_root.to_path_buf();
+        index.index.workspace_root = Some(root.clone());
+        fs::write(root.join("src/generated.rs"), body).map_err(|error| error.to_string())?;
+        let seams = inventory_seams_from_index(&[PathBuf::from("src/lib.rs")], &index);
+        let seam = seams
+            .iter()
+            .find(|s| s.kind() == SeamKind::ReturnValue && s.expression().contains("| 256"))
+            .ok_or_else(|| format!("{label}: return seam present in {seams:?}"))?;
+        let evidence = evidence_for_seam(seam, &index);
+        assert_eq!(
+            evidence.related_tests.iter().any(|test| {
+                test.test_name == "pins" && test.oracle_strength != OracleStrength::None
+            }),
+            keeps,
+            "{label}: {:?}",
+            evidence.related_tests
+        );
+    }
+    Ok(())
+}
+
 #[test]
 fn called_sibling_stays_strongly_gripped_beside_an_uncalled_one() -> Result<(), String> {
     let (evidence, class, compact_reach) = proximity_reach_case(
@@ -28034,5 +28690,131 @@ fn an_owner_let_in_a_block_holding_the_seam_keeps_its_grip() -> Result<(), Strin
         StageState::Yes,
         "a rebind in scope at the seam keeps the reaching call's grip"
     );
+    Ok(())
+}
+
+/// #12256: compact evidence reads twelve relations. A retained oracle ranked
+/// past them must not leave compact saying less than the full view.
+#[test]
+fn an_oracle_retained_past_the_compact_cap_keeps_compact_and_full_alike() -> Result<(), String> {
+    const OWNER: &str = "src/pricing/word.rs";
+    let silent: String = (0..12)
+        .map(|n| format!("#[test] fn a{n:02}() {{ assert_eq!(0, 0); }}\n"))
+        .collect();
+    let silent = format!("#[cfg(test)]\nmod tests {{\n{silent}}}\n");
+    // A weak assertion that calls a function, ranked inside the cap: it
+    // survives the rule, so only the stronger one past the cap decides.
+    let weak = "#[cfg(test)]\nmod tests {\n#[test] fn weak() { assert!(crate::pricing::word::other() > 0); }\n}\n";
+    for (body, keeps, weak_row) in [
+        ("assert_eq!(other(), 1);", true, false),
+        ("assert_eq!(1, 1);", false, false),
+        ("assert_eq!(other(), 1);", true, true),
+    ] {
+        let silent = if weak_row {
+            silent.replace("#[test] fn a11() { assert_eq!(0, 0); }\n", "")
+        } else {
+            silent.clone()
+        };
+        let owner = format!(
+            "pub fn read_word(a: u8) -> u32 {{ u32::from(a) | 256 }}\n\
+             pub fn other() -> u32 {{ 1 }}\n\
+             #[cfg(test)]\nmod tests {{\n    use super::*;\n    #[test] fn last() {{ {body} }}\n}}\n"
+        );
+        let mut files = vec![
+            (PathBuf::from(OWNER), owner.as_str()),
+            (PathBuf::from("src/pricing/sibling.rs"), silent.as_str()),
+        ];
+        if weak_row {
+            files.push((PathBuf::from("src/pricing/weak.rs"), weak));
+        }
+        let index = index_from_files(&files)?;
+        let seams = inventory_seams_from_index(&[PathBuf::from(OWNER)], &index);
+        let seam = seams
+            .iter()
+            .find(|s| s.kind() == SeamKind::ReturnValue && s.expression().contains("| 256"))
+            .ok_or_else(|| format!("return seam present in {seams:?}"))?;
+        let full = evidence_for_seam(seam, &index);
+        let compact = compact_evidence_for_seam(seam, &CompactGripContext::new(&index));
+        // The twelve same-module rows outrank the same-file one.
+        assert_eq!(full.related_tests.len(), 13, "{:?}", full.related_tests);
+        assert_eq!(
+            full.related_tests
+                .iter()
+                .filter(|test| test.relation_reason == RelationReason::SameModule)
+                .count(),
+            12,
+            "{:?}",
+            full.related_tests
+        );
+        assert_eq!(
+            full.related_tests
+                .iter()
+                .any(|test| test.oracle_strength != OracleStrength::None),
+            keeps,
+            "{:?}",
+            full.related_tests
+        );
+        if weak_row {
+            let last = full
+                .related_tests
+                .last()
+                .map(|test| test.test_name.as_str());
+            assert_eq!(last, Some("last"), "{:?}", full.related_tests);
+        }
+        assert_eq!(compact.propagate.state, full.propagate.state, "{body}");
+        assert_eq!(compact.observe.state, full.observe.state, "{body}");
+        assert_eq!(
+            compact.discriminate.state, full.discriminate.state,
+            "{body}"
+        );
+        assert_eq!(full.observe.state == StageState::Yes, keeps, "{body}");
+    }
+    Ok(())
+}
+
+/// #12256: `include!` in an expression or a macro's arguments splices code
+/// this reading does not follow, so no proximity test is shown unable to
+/// run the owner.
+#[test]
+fn include_in_any_position_keeps_the_oracle() -> Result<(), String> {
+    const PINS: &str = "#[test] fn pins() { let mut o = 0; fill(&mut o); assert_eq!(o, 257); }";
+    for (label, body, keeps) in [
+        ("expression", "*o = include!(\"generated/expr.inc\");", true),
+        ("statement", "include!(\"generated/stmt.inc\");", true),
+        (
+            "macro argument",
+            "*o = vec![include!(\"generated/expr.inc\")][0];",
+            true,
+        ),
+        (
+            "renamed",
+            "use core::include as splice; *o = splice!(\"e.inc\");",
+            true,
+        ),
+        (
+            "data only",
+            "*o = include_str!(\"expr.txt\").len() as u32;",
+            false,
+        ),
+        (
+            "a local named include",
+            "let include = 1; *o = u32::from(include != 2);",
+            false,
+        ),
+    ] {
+        let production = format!(
+            "pub fn read_word(a: u8) -> u32 {{ u32::from(a) | 256 }}\n\
+             pub fn fill(o: &mut u32) {{ {body} }}"
+        );
+        let (full, _) = call_free_case(&production, PINS, "| 256")?;
+        assert_eq!(
+            full.related_tests
+                .iter()
+                .any(|test| test.oracle_strength != OracleStrength::None),
+            keeps,
+            "{label}: {:?}",
+            full.related_tests
+        );
+    }
     Ok(())
 }

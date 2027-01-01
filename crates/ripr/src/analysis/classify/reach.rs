@@ -1,4 +1,5 @@
 use super::super::facts::FunctionContainer;
+use super::super::facts::skipped_sources::SkippedSource;
 use super::super::rust_index::{FunctionSummary, RustIndex, TestSummary};
 use super::related_tests::{is_established_free_function, package_prefix};
 use crate::analysis::extract::mask_comments_and_strings;
@@ -382,73 +383,16 @@ fn skipped_source_names(index: &RustIndex, name: &str) -> bool {
     let Some(root) = index.workspace_root.as_deref() else {
         return false;
     };
-    let skipped = index.skipped_rust_sources.get_or_init(|| {
-        crate::analysis::facts::skipped_sources::skipped_rust_sources(index, root)
-            .map(std::sync::Arc::from)
-    });
-    match skipped {
+    match crate::analysis::facts::skipped_sources::shared(index, root) {
         Some(sources) => any_source_names(sources, name),
         None => true,
     }
 }
 
-/// Whether a Rust file that discovery skips below `root` now names one of
-/// `owners`, functions a stored result calls uncalled, each given with the
-/// file that defines it (#20863). Such files are in no cache key, so a stored
-/// claim is read against the disk again before it is served.
-///
-/// No index is at hand here. The claim was true when stored, so no indexed
-/// file named an owner outside its own definition; the defining files are
-/// therefore the only indexed files a link could repeat with the name in
-/// them, and they stand in for the index. Without them a link to the
-/// defining file would reject the stored result on every load. Every other
-/// indexed file behind a link is read as skipped text here, which is
-/// harmless until it carries the walk past its bounds: then the doubt
-/// rejects the stored result on each load.
-pub(in crate::analysis) fn skipped_source_names_any(
-    owners: &[(&str, &std::path::Path)],
-    root: &std::path::Path,
-) -> bool {
-    if owners.is_empty() {
-        return false;
-    }
-    let mut index = RustIndex::default();
-    let files: std::collections::BTreeSet<&std::path::Path> = owners
-        .iter()
-        .map(|(_, file)| file.strip_prefix(root).unwrap_or(file))
-        .collect();
-    for file in files {
-        index.insert_file(file.to_path_buf(), Default::default(), false);
-    }
-    let Some(sources) = crate::analysis::facts::skipped_sources::skipped_rust_sources(&index, root)
-    else {
-        return true;
-    };
-    // One pass over the text, whatever the number of owners: a whole-word
-    // match is a maximal identifier run equal to the name.
-    let is_ident = |c: char| c.is_alphanumeric() || c == '_';
-    let words: std::collections::BTreeSet<&str> = sources
-        .iter()
-        .flat_map(|source| source.split(|c: char| !is_ident(c)))
-        .collect();
-    owners.iter().any(|(owner, _)| {
-        let name = owner.rsplit("::").next().unwrap_or(owner);
-        let name = name.strip_prefix("r#").unwrap_or(name);
-        // A Rust identifier may hold a character the split takes for a
-        // separator (a combining mark, U+00B7); such a name is never one
-        // of the words, so it is searched for the way the claim was made.
-        if name.chars().all(is_ident) {
-            words.contains(name)
-        } else {
-            any_source_names(&sources, name)
-        }
+fn any_source_names(sources: &[SkippedSource], name: &str) -> bool {
+    sources.iter().any(|source| {
+        source.text.contains(name) && source.text.lines().any(|line| contains_word(line, name))
     })
-}
-
-fn any_source_names(sources: &[String], name: &str) -> bool {
-    sources
-        .iter()
-        .any(|source| source.contains(name) && source.lines().any(|line| contains_word(line, name)))
 }
 
 /// Whether every attribute on `owner` and on its `impl` is one of

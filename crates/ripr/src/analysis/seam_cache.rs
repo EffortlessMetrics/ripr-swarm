@@ -50,6 +50,7 @@
 
 use super::cancellation;
 use super::facts::FileFacts;
+use super::facts::skipped_sources::SkippedIdentity;
 #[cfg(feature = "lang-python")]
 use super::language::PythonFileFactStore;
 #[cfg(feature = "lang-typescript")]
@@ -900,7 +901,9 @@ pub(crate) struct CachedSeamLimitInfo {
 /// 1.252 are claimed in flight.
 /// `1.254`: repair packets carry every target-file function name for suggested
 /// test uniquification (#19135).
-pub(crate) const CACHE_SCHEMA_VERSION: &str = "1.254";
+/// `1.255`: a proximity or assertion-affinity test that provably cannot run
+/// the seam's owner lends it no oracle (#12256).
+pub(crate) const CACHE_SCHEMA_VERSION: &str = "1.255";
 /// `0.2` → `0.3`: same semantic transition as the outer cache (#3273 /
 /// #3286) — sharded entries derive from the same facts and cannot bypass
 /// the outer generation bump.
@@ -1176,7 +1179,8 @@ pub(crate) const CACHE_SCHEMA_VERSION: &str = "1.254";
 /// `0.250`: same tuple-element return evaluation as full `1.248` (#17430).
 /// `0.255`: same inline-module wrapper import as full `1.253` (#12886).
 /// `0.256`: same target-file function-name authority as full `1.254` (#19135).
-const SHARDED_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION: &str = "0.256";
+/// `0.257`: same no-call-path oracle withholding as full `1.255` (#12256).
+const SHARDED_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION: &str = "0.257";
 
 /// Compact class-count cache used by repo badge rendering. It keys off
 /// the same workspace state as the full fact cache, but stores only
@@ -1779,6 +1783,7 @@ pub(crate) fn seam_limit_key_for(
 }
 
 const CARGO_INPUT_IDENTITY_UNAVAILABLE: &str = "cargo_configuration_identity_unavailable";
+const SKIPPED_SOURCE_IDENTITY_UNAVAILABLE: &str = "skipped_rust_source_identity_unavailable";
 
 /// Canonical spelling of a file-fact cache identity (#13887). Callers reach
 /// the same file through native separators (discovery), forward slashes
@@ -1887,17 +1892,28 @@ impl RepoFileFactCacheKey {
 }
 
 impl RepoSeamCacheKey {
-    /// Unknown Cargo configuration must never admit or publish classified
-    /// evidence. Per-file parser facts remain independently reusable.
+    /// Unknown Cargo configuration or skipped Rust sources must never admit
+    /// or publish classified evidence. Per-file parser facts remain
+    /// independently reusable.
     pub(crate) fn is_reusable(&self) -> bool {
-        !self
-            .workspace_manifests_hash
-            .ends_with(CARGO_INPUT_IDENTITY_UNAVAILABLE)
+        ![
+            CARGO_INPUT_IDENTITY_UNAVAILABLE,
+            SKIPPED_SOURCE_IDENTITY_UNAVAILABLE,
+        ]
+        .iter()
+        .any(|marker| self.workspace_manifests_hash.ends_with(marker))
     }
 
     pub(crate) fn require_reusable(&self) -> Result<(), String> {
         if self.is_reusable() {
             Ok(())
+        } else if self
+            .workspace_manifests_hash
+            .ends_with(SKIPPED_SOURCE_IDENTITY_UNAVAILABLE)
+        {
+            Err(format!(
+                "{SKIPPED_SOURCE_IDENTITY_UNAVAILABLE}: reading the Rust sources file discovery skips (generated, linked) failed; repair the failing path, then retry"
+            ))
         } else {
             Err(format!(
                 "{CARGO_INPUT_IDENTITY_UNAVAILABLE}: restore readable regular Cargo/toolchain configuration within the 1 MiB per-file and 16 MiB total identity limits, and ensure Cargo home can be discovered, then retry"
@@ -2174,6 +2190,19 @@ impl WorkspaceKeyContext<'_> {
             )),
             None => workspace_manifests_hash,
         };
+        // #12256, #20863: a Rust file discovery skips is in no content hash,
+        // yet the mention and uncalled-function readings read its text. Fold
+        // it into the key. A workspace without skipped sources keeps its key.
+        let skipped_identity = providers.skipped_sources(self.rust_config);
+        let workspace_manifests_hash = match skipped_identity {
+            SkippedIdentity::Digests(identity) => hash_str(&format!(
+                "{workspace_manifests_hash}:skipped-rust-sources:{identity}"
+            )),
+            SkippedIdentity::Doubt(identity) => hash_str(&format!(
+                "{workspace_manifests_hash}:skipped-rust-sources-doubt:{identity}"
+            )),
+            SkippedIdentity::Empty | SkippedIdentity::Unknown => workspace_manifests_hash,
+        };
         // The registered-harness premise is producer-owned Cargo metadata.
         // Raw configuration, including malformed bytes and absence, changes
         // that premise independently of Rust sources, HEAD and ripr.toml.
@@ -2186,6 +2215,12 @@ impl WorkspaceKeyContext<'_> {
             .unwrap_or_else(|| {
                 format!("{workspace_manifests_hash}:{CARGO_INPUT_IDENTITY_UNAVAILABLE}")
             });
+        // Last, so the marker stays the key's suffix.
+        let workspace_manifests_hash = if *skipped_identity == SkippedIdentity::Unknown {
+            format!("{workspace_manifests_hash}:{SKIPPED_SOURCE_IDENTITY_UNAVAILABLE}")
+        } else {
+            workspace_manifests_hash
+        };
         let lockfile_hash = hash_named_workspace_files(self.workspace_root, "Cargo.lock");
         let toolchain_hash = hash_str(
             std::env::var("RUSTUP_TOOLCHAIN")
@@ -2201,6 +2236,7 @@ impl WorkspaceKeyContext<'_> {
             symlinks: symlinks_identity,
             lockfile: lockfile_hash.clone(),
             has_out_of_root_members,
+            skipped_sources: skipped_identity.clone(),
         };
         let key = RepoSeamCacheKey {
             schema_version: CACHE_SCHEMA_VERSION.to_string(),
@@ -5027,8 +5063,8 @@ fn declared_root_identity(
 
 /// The in-tree values the cache key computes while it is built (#10166): the
 /// Cargo manifests and language markers, the `.snap` listing, linked crate
-/// roots, workspace symlinks, `Cargo.lock` and whether a workspace member lies
-/// outside the root. [`Self::fold`] turns them into the checkout-path
+/// roots, workspace symlinks, `Cargo.lock`, the sources discovery skips and
+/// whether a workspace member lies outside the root. [`Self::fold`] turns them into the checkout-path
 /// independent workspace identity, so the producer pays no further workspace
 /// walk and the identity describes the same bytes as the key.
 pub(crate) struct PortableKeyInputs {
@@ -5038,6 +5074,7 @@ pub(crate) struct PortableKeyInputs {
     symlinks: Option<String>,
     lockfile: String,
     has_out_of_root_members: bool,
+    skipped_sources: SkippedIdentity,
 }
 
 impl PortableKeyInputs {
@@ -5053,6 +5090,7 @@ impl PortableKeyInputs {
                 .flatten(),
             lockfile: hash_named_workspace_files(root, "Cargo.lock"),
             has_out_of_root_members: super::classify::out_of_root_member_identity(root).is_some(),
+            skipped_sources: super::facts::skipped_sources::cache_identity(root, rust_config),
         }
     }
 
@@ -5100,8 +5138,18 @@ impl PortableKeyInputs {
             Some(identity) => identity,
         };
         let configuration = super::workspace::in_root_configuration_identity(root)?;
+        // Appended only when there are such sources, so a tree without
+        // them keeps its identity.
+        let skipped = match &self.skipped_sources {
+            SkippedIdentity::Empty => String::new(),
+            SkippedIdentity::Digests(identity) => format!("\nskipped-rust-sources={identity}"),
+            SkippedIdentity::Doubt(identity) => {
+                format!("\nskipped-rust-sources-doubt={identity}")
+            }
+            SkippedIdentity::Unknown => return None,
+        };
         Some(hash_str(&format!(
-            "portable-workspace-v2\nmay-select-a-target={may_select_a_target}\nmanifests={}\nlockfile={}\nsnapshots={}\nlinked-roots={}\nsymlinks={symlinks}\ncargo-configuration={configuration}",
+            "portable-workspace-v2\nmay-select-a-target={may_select_a_target}\nmanifests={}\nlockfile={}\nsnapshots={}\nlinked-roots={}\nsymlinks={symlinks}\ncargo-configuration={configuration}{skipped}",
             self.manifests,
             self.lockfile,
             self.snapshots,

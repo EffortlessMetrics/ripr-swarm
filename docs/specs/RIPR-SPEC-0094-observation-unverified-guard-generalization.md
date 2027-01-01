@@ -794,6 +794,115 @@ decision (#12056, #12264). `let r = reduce(3); assert_eq!(r, ..)` lends the
 owner no oracle, while a local bound to the owner's own call keeps its credit.
 Proof: `proximity_assertion_on_a_local_bound_to_another_function_lends_no_oracle`.
 
+### Tests that cannot run the owner (#12256)
+
+The repo-seam grip view drops an assertion that calls no indexed function when
+its test is tied to the owner only by proximity or assertion affinity and ripr
+can show the test cannot run the owner. This holds with or without another test
+that reaches the owner. Locals the assertion reads count with their
+initializers.
+
+`ripr check` in diff mode reads the same view when it asks whether a repair can
+start, so its output changes where a proximity test's call-free assertion was
+the borrowed evidence (the reason no repair start is offered, for one), and
+only there.
+
+An assertion that calls an indexed function is not judged here. The
+other-function refusals above decide it, so a seam whose related tests are all
+proximity-only still keeps such an assertion's credit (#12434, #12600).
+
+"Cannot run" is read over names, not call edges. Any item that writes a marked
+name is marked, and every name that brings a marked item into use is marked in
+turn, starting from the owner's name. Items include functions (test functions
+too), statics, constants, types, traits, `macro_rules!` definitions and `use`
+renames. A trait impl is brought into use by its type's name, because `Drop`,
+`Add`, `Display` or `Deref` run with no method named. So a function passed by
+value, a function pointer held in a struct or a `static`, a helper passed to
+`map` and an implicit trait impl keep the test's credit. A raw identifier is
+the same name as its plain spelling (`r#match` is `match`). Rust sources that
+file discovery skips but a `mod` can still mount (`src/generated.rs`, a
+`// @generated` file) are read the same way (#20863). No content hash covers
+those files, so the seam cache key folds a digest of their names and text. An
+edit to one of them is a cache miss. The portable identity folds the same
+digest. A workspace without such files keeps its key and identity.
+
+The key's walk stops past 500,000 directory entries or 256 MiB of skipped
+text. A tree past either bound has one constant identity, and a path that
+permission hides is named in the identity beside the digests of the rest. Both
+are reused: the readings ask the key's identity first, and in either state they
+read none of the skipped text and keep credit. The readings are also in doubt
+past their own 16 MiB bound, where the key still follows every file's text. Any
+other read failure makes the key never reused and withholds the portable
+identity.
+
+The key digests those files before the analysis reads them. A result is stored
+only when the texts the analysis read are the ones the key digested, and not
+when that read failed, so an edit or a one-off read error during a run is not
+replayed by a later one.
+
+Some uses do not write the item's own name, so the reading also follows these:
+
+- A type alias or a `use .. as` rename: a marked alias marks the types it
+  stands for, so `impl Write for Req` is reached through `Request`. An
+  attribute naming the alias of a type that holds a marked item
+  (`with = "Codec"`) is reached too.
+- A module or type that holds a marked item, named in an attribute (strings
+  and fields included, as in `#[serde(with = "crate::codec")]`), in a `use`,
+  an item macro or a `#[path]` module declaration. Modules are read from
+  inline `mod` blocks and from file paths, skipped sources' included. A string
+  can name a skipped source by a path this reading does not follow, so a
+  marked item there is also taken to be named by any string-valued
+  attribute.
+- An item registered or exported without being named (`global_allocator`,
+  `panic_handler`, `alloc_error_handler`, `export_name`, `no_mangle`,
+  `link_section`, `linkage`, `used`, `typetag`, beside `ctor`, `dtor` and
+  `distributed_slice`): if it writes a marked name, every test keeps credit.
+
+Anything the reading cannot close keeps the earlier credit: the test takes
+parameters; it has a macro ripr cannot read or a parenthesized callee; it makes
+a call ripr cannot place (a test helper called by name, an unindexed free
+function, or an unindexed method while a trait method leads to the owner); the
+name walk cannot follow the owner; a source file does not parse, or the
+skipped sources cannot be read; the workspace
+writes `include!` anywhere (as an item,
+inside an expression or a macro's arguments, or renamed by a `use`) or has a
+proc macro; or an item in use without being named (an item
+macro other than `proptest!` and `quickcheck!`, a blanket impl, a `ctor` or
+distributed-slice registration) writes a marked name. Names are bare, so a
+shared name such as `new` also keeps credit.
+
+When this rule removes an assertion, no related test calls the owner and none
+keeps an oracle, the stages read as follows. With `reach: no` they are `no`, as
+for a seam with no related test, so the uncalled-owner value start is kept.
+Otherwise `observe` and `discriminate` read `unknown`, not `no`, so no new
+`reachable_unrevealed` claim follows. The compact view reads the twelve
+highest-ranked relations; when the rule leaves them with no oracle it reads the
+rest, so it agrees with the full view. With `reach: no` the evidence record
+never says that related tests reach the seam.
+
+Proof: `proximity_test_with_no_call_path_lends_no_oracle`,
+`proximity_test_that_may_run_the_owner_keeps_its_oracle`,
+`raw_identifiers_on_a_mention_chain_keep_the_oracle`,
+`a_use_by_another_spelling_keeps_the_oracle`,
+`another_spelling_that_does_not_lead_to_the_owner_lends_no_oracle`,
+`a_file_module_named_in_an_attribute_keeps_the_oracle`,
+`a_source_discovery_skips_is_read_for_mentions`,
+`include_in_any_position_keeps_the_oracle`,
+`an_oracle_retained_past_the_compact_cap_keeps_compact_and_full_alike`,
+`a_skipped_reading_unlike_the_keyed_one_is_not_stored`,
+`a_skipped_module_named_without_its_items_keeps_the_oracle`,
+`key_walk_reads_linked_indexed_text_without_doubting`,
+`unreadable_skipped_sources_refuse_valid_full_cache_payloads`,
+`portable_identity_follows_a_skipped_source`,
+`a_skipped_source_edit_moves_the_cached_mention_reading`,
+`analysis_only_doubt_still_moves_the_key_with_the_skipped_text`,
+`denied_paths_are_named_and_other_read_errors_are_unknown`,
+`a_directory_without_read_permission_is_a_stable_identity`,
+`a_stable_skipped_source_doubt_is_reused_and_keeps_credit`, and the honesty
+cases `rust_repo_exposure_call_free_proximity_lends_no_oracle`,
+`rust_repo_exposure_call_free_proximity_keeps_a_function_value_oracle` and
+`rust_repo_exposure_uncalled_sibling_not_promoted`.
+
 ## Owner-scoped tokens and self-computed expected values (#5830)
 
 A token confirms observation only when the shared word can name the same

@@ -356,40 +356,6 @@ fn reject_stand_in_entry(
     }
 }
 
-/// #20863: the claim that nothing calls a function also rests on files that
-/// discovery skips, and no cache key covers those. An entry whose claim such a
-/// file now contradicts is a miss, and the walk recomputes it.
-fn reject_outdated_uncalled_claim(
-    root: &Path,
-    load: CacheLoad<(
-        Vec<ClassifiedSeam>,
-        Option<CachedSeamLimitInfo>,
-        Vec<PathBuf>,
-    )>,
-) -> CacheLoad<(
-    Vec<ClassifiedSeam>,
-    Option<CachedSeamLimitInfo>,
-    Vec<PathBuf>,
-)> {
-    match load {
-        CacheLoad::Hit((seams, ..)) if uncalled_claim_is_outdated(root, &seams) => CacheLoad::Miss,
-        other => other,
-    }
-}
-
-/// Whether a stored seam says that nothing calls its function while a file
-/// discovery skips names that function. The files are read only when a seam
-/// makes the claim.
-fn uncalled_claim_is_outdated(root: &Path, seams: &[ClassifiedSeam]) -> bool {
-    let owners: std::collections::BTreeSet<(&str, &Path)> = seams
-        .iter()
-        .filter(|seam| seam.evidence.owner_is_uncalled_value())
-        .map(|seam| (seam.seam.owner(), seam.seam.file()))
-        .collect();
-    let owners: Vec<(&str, &Path)> = owners.into_iter().collect();
-    super::classify::skipped_source_names_any(&owners, root)
-}
-
 /// Walk production Rust files at `root` and emit per-seam evidence and
 /// classification. This is the input to `output/repo-exposure-report-v1`.
 /// The discard hook in `inventory_seams_at` from #237 is replaced by
@@ -672,10 +638,7 @@ fn inventory_classified_seams_report_collect(
     };
     let load = |key: &RepoSeamCacheKey| -> Result<_, String> {
         let started = Instant::now();
-        let ordinary = reject_outdated_uncalled_claim(
-            root,
-            reject_stand_in_entry(cache.load_classified_seams_with_fallback(key)?),
-        );
+        let ordinary = reject_stand_in_entry(cache.load_classified_seams_with_fallback(key)?);
         if let Some(ceiling) = repair_ceiling {
             match &ordinary {
                 CacheLoad::Miss => {}
@@ -693,10 +656,8 @@ fn inventory_classified_seams_report_collect(
                 _ => return Ok((None, ordinary)),
             }
             let widened = repair_key(key, ceiling);
-            let loaded = reject_outdated_uncalled_claim(
-                root,
-                reject_stand_in_entry(cache.load_classified_seams_with_fallback(&widened)?),
-            );
+            let loaded =
+                reject_stand_in_entry(cache.load_classified_seams_with_fallback(&widened)?);
             return Ok((Some(widened), loaded));
         }
         Ok((None, ordinary))
@@ -734,7 +695,9 @@ fn inventory_classified_seams_report_collect(
 
     // Stat-only fast path (issue #2108): when the corpus fingerprint store
     // holds a mapping for the current (path, mtime, size, ctime, device, inode on unix)
-    // signature, the cache key is rebuilt without reading any file contents.
+    // signature, the cache key is rebuilt without reading the corpus files.
+    // The sources discovery skips are in no signature, so the key reads them,
+    // once per `inputs`.
     let mut fingerprint_miss_key: Option<RepoSeamCacheKey> = None;
     if let Some((key, portable_inputs)) =
         fingerprint_cached_key_and_portable_inputs(root, &inputs, fingerprint.as_deref())
@@ -950,7 +913,7 @@ fn inventory_classified_seams_report_collect(
     };
     let compute_started = Instant::now();
     trace_latency_phase("cold_compute", "start", Duration::ZERO);
-    let (classified, limit_info, lexical_fallback_files, evidence_limitations) =
+    let (classified, limit_info, lexical_fallback_files, evidence_limitations, skipped_match) =
         match inventory_classified_seams_from_state_with_config(
             &state,
             cached_index,
@@ -1003,9 +966,10 @@ fn inventory_classified_seams_report_collect(
     between_passes::run_before_store(root);
     let store_status = if !evidence_limitations.is_empty() {
         "skipped_evidence_incomplete".to_owned()
-    } else if classified
-        .iter()
-        .any(|seam| test_grip_evidence::is_currentness_withdrawn(&seam.evidence))
+    } else if !skipped_match
+        || classified
+            .iter()
+            .any(|seam| test_grip_evidence::is_currentness_withdrawn(&seam.evidence))
         || !state.corpus_still_reads_as_hashed(pre_read_fingerprint.as_deref())?
     {
         "skipped_corpus_changed".to_owned()
@@ -1096,7 +1060,8 @@ fn workspace_cache_key_for_corpus(
 ) -> Result<RepoSeamCacheKey, String> {
     let inputs = workspace_key_inputs(root, config);
     // Fingerprint fast path (issue #2108): a stored mapping yields the
-    // byte-identical key without reading any file contents.
+    // byte-identical key without reading the corpus files (sources discovery
+    // skips are still read).
     if let Some(key) =
         fingerprint_cached_workspace_key(root, &inputs, corpus.fingerprint.as_deref())
     {
@@ -1456,6 +1421,8 @@ type ClassifiedSeamInventory = (
     Option<SeamLimitInfo>,
     Vec<PathBuf>,
     Vec<AnalysisLimitation>,
+    // Whether the skipped sources read are the ones the key digested.
+    bool,
 );
 
 fn inventory_classified_seams_from_state_with_config(
@@ -1484,6 +1451,8 @@ fn inventory_classified_seams_from_state_with_config(
     trace_file_fact_cache(&cached.file_fact_cache);
     let policy_started = Instant::now();
     rust_index::apply_oracle_policy(&mut cached.index, config.oracles());
+    #[cfg(test)]
+    between_passes::run_before_evidence(&state.workspace_root);
     let lexical_fallback_files = rust_index::lexical_fallback_files(&cached.index);
     trace_latency_phase("apply_oracle_policy", "ok", policy_started.elapsed());
     let seams_started = Instant::now();
@@ -1551,11 +1520,18 @@ fn inventory_classified_seams_from_state_with_config(
     );
     cancellation::checkpoint()?;
     trace_latency_phase("classify_seams", "ok", classify_started.elapsed());
+    // #12256: the skipped sources are in no corpus hash.
+    let skipped_match = skipped_reading_matches(
+        &cached.index,
+        &state.workspace_root,
+        &config.languages().rust,
+    );
     Ok((
         classified,
         limit_info,
         lexical_fallback_files,
         evidence_limitations,
+        skipped_match,
     ))
 }
 
@@ -3801,7 +3777,6 @@ fn inventory_diff_scoped_classified_seams_inner<'a>(
     };
     if let (Some(identity), Some(key)) = (reuse_identity, workspace_cache_key.as_ref())
         && let Some(mut reused) = bound_inventory_reuse::lookup(key, identity)
-        && !uncalled_claim_is_outdated(root, &reused.classified)
     {
         trace_latency_phase(
             "diff_scoped_inventory",
@@ -3828,7 +3803,6 @@ fn inventory_diff_scoped_classified_seams_inner<'a>(
     if let (Some(identity), Some(key)) = (reuse_identity, workspace_cache_key.as_ref())
         && let Some(cache) = persisted_cache.as_ref()
         && let Some(mut persisted) = persisted_bound_inventory::lookup(cache, key, identity)
-        && !uncalled_claim_is_outdated(root, &persisted.classified)
     {
         trace_latency_phase(
             "diff_scoped_inventory",
@@ -3886,6 +3860,8 @@ fn inventory_diff_scoped_classified_seams_inner<'a>(
             (prepared, DiffScopedCacheStatsAttribution::Preparation, None)
         }
     };
+    #[cfg(test)]
+    between_passes::run_before_evidence(root);
     let mut inventory = evaluate_diff_scoped_classified_seams_from_prepared(
         &prepared,
         PreparedDiffScopedEvaluationInput {
@@ -3901,7 +3877,9 @@ fn inventory_diff_scoped_classified_seams_inner<'a>(
     if let Some(consumed) = own_observation {
         inventory.consumed_sources = consumed;
     }
-    if let Some(identity) = reuse_identity {
+    if let Some(identity) = reuse_identity
+        && skipped_reading_matches(&prepared.cached.index, root, &config.languages().rust)
+    {
         bound_inventory_reuse::store(&inventory.workspace_cache_key, identity, &inventory);
         if let Some(cache) = persisted_cache.as_ref() {
             persisted_bound_inventory::store(
@@ -3926,6 +3904,21 @@ pub(crate) mod diff_scoped_preparation_probe;
 #[cfg(test)]
 #[path = "seam_inventory/evaluation_probe_tests.rs"]
 pub(crate) mod evaluation_probe;
+
+/// Whether the skipped sources `index` read are the ones its key digested
+/// ([`super::facts::skipped_sources::reading_matches_key`]).
+fn skipped_reading_matches(
+    index: &RustIndex,
+    root: &Path,
+    rust_config: &crate::config::RustLanguageConfig,
+) -> bool {
+    let providers = index.drop_in_manifests.providers_for(root);
+    super::facts::skipped_sources::reading_matches_key(
+        index,
+        root,
+        providers.skipped_sources(rust_config),
+    )
+}
 
 /// The seam-limit fact of one index: the cut, if any, or the invalid
 /// override's message.

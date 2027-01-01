@@ -12452,3 +12452,279 @@ fn cancelled_fingerprint_cannot_publish_or_reuse_a_key() -> Result<(), String> {
     );
     std::fs::remove_dir_all(root).map_err(|e| e.to_string())
 }
+
+/// #12256: discovery skips `src/generated.rs`, so no content hash covers it,
+/// yet its names decide whether a proximity test's oracle is lent. Editing it
+/// between two runs, in either direction, must not replay the stored result.
+#[test]
+fn a_skipped_source_edit_moves_the_cached_mention_reading() -> Result<(), String> {
+    let silent = "o.push(257);";
+    let naming = "o.extend([1u8].iter().copied().map(super::read_word));";
+    // Each order starts cold, so both edits are read by a fresh computation.
+    for bodies in [
+        &[(silent, false), (naming, true), (silent, false)][..],
+        &[(naming, true), (silent, false)][..],
+    ] {
+        skipped_edits_move_the_reading(bodies)?;
+    }
+    Ok(())
+}
+
+fn skipped_edits_move_the_reading(bodies: &[(&str, bool)]) -> Result<(), String> {
+    use crate::domain::OracleStrength;
+    let root = make_tempdir("skipped-key")?;
+    write_file(
+        &root.join("Cargo.toml"),
+        "[package]\nname = \"skipped-key\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    )?;
+    write_file(
+        &root.join("src/lib.rs"),
+        "pub fn read_word(a: u8) -> u32 { u32::from(a) | 256 }\n\
+         pub fn low() -> u32 { read_word(0) }\n\
+         mod generated;\npub use generated::*;\n\
+         #[cfg(test)]\nmod tests {\n    use super::*;\n\
+         #[test] fn pins() { let mut o = vec![]; G.all(&mut o); assert_eq!(o, [257]); }\n}\n",
+    )?;
+    let generate = |body: &str| {
+        write_file(
+            &root.join("src/generated.rs"),
+            &format!(
+                "pub struct G;\nimpl G {{ pub fn all(&self, o: &mut Vec<u32>) {{ {body} }} }}\n"
+            ),
+        )
+    };
+    let keeps =
+        |classified: &[ClassifiedSeam]| -> Result<bool, String> {
+            let seam = classified
+                .iter()
+                .find(|c| {
+                    c.seam.kind() == SeamKind::ReturnValue && c.seam.expression().contains("| 256")
+                })
+                .ok_or_else(|| "owner return seam present".to_string())?;
+            Ok(seam.evidence.related_tests.iter().any(|test| {
+                test.test_name == "pins" && test.oracle_strength != OracleStrength::None
+            }))
+        };
+    let cache = RepoSeamFactCache::at(&root);
+    for &(body, expected) in bodies {
+        generate(body)?;
+        let cold = super::inventory_classified_seams_at(&root)?;
+        assert_eq!(keeps(&cold)?, expected, "after `{body}`");
+        // The entry under this key is what a warm run serves: replace it with
+        // a marker no computation produces and read the marker back.
+        let key = workspace_cache_key_at_with_config(&root, &RiprConfig::default())?;
+        assert!(
+            matches!(
+                cache.load_classified_seams_with_fallback(&key)?,
+                CacheLoad::Hit(_)
+            ),
+            "stored `{body}`"
+        );
+        let marker: Vec<ClassifiedSeam> = cold
+            .iter()
+            .filter(|c| c.seam.expression().contains("| 256"))
+            .cloned()
+            .collect();
+        assert!(marker.len() < cold.len(), "the marker is a strict subset");
+        cache.store_classified_seams_with_limit_and_fallback(&key, &marker, None, &[], 20_000)?;
+        let warm = super::inventory_classified_seams_at(&root)?;
+        assert_eq!(warm.len(), marker.len(), "disk hit for `{body}`");
+        assert_eq!(keeps(&warm)?, expected, "warm `{body}`");
+        // Restore the true entry for a later return to these bytes.
+        cache.store_classified_seams_with_limit_and_fallback(&key, &cold, None, &[], 20_000)?;
+    }
+    std::fs::remove_dir_all(&root).map_err(|error| error.to_string())
+}
+
+/// A skipped-source state the tree stays in (permission denied, past a
+/// bound) still admits a warm hit, and the run that computed the entry read
+/// none of the skipped text: an edit there replays nothing it could change.
+#[test]
+fn a_stable_skipped_source_doubt_is_reused_and_keeps_credit() -> Result<(), String> {
+    use crate::analysis::facts::skipped_sources::faults;
+    use crate::domain::OracleStrength;
+    for overflow in [false, true] {
+        let root = make_tempdir("skipped-doubt")?;
+        write_file(
+            &root.join("Cargo.toml"),
+            "[package]\nname = \"skipped-doubt\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+        )?;
+        write_file(
+            &root.join("src/lib.rs"),
+            "pub fn read_word(a: u8) -> u32 { u32::from(a) | 256 }\n\
+             pub fn low() -> u32 { read_word(0) }\n\
+             mod generated;\npub use generated::*;\n\
+             #[cfg(test)]\nmod tests {\n    use super::*;\n\
+             #[test] fn pins() { let mut o = vec![]; G.all(&mut o); assert_eq!(o, [257]); }\n}\n",
+        )?;
+        let generate = |body: &str| {
+            write_file(
+                &root.join("src/generated.rs"),
+                &format!(
+                    "pub struct G;\nimpl G {{ pub fn all(&self, o: &mut Vec<u32>) {{ {body} }} }}\n"
+                ),
+            )
+        };
+        // This body names nothing, so a reading of it would drop the oracle.
+        generate("o.push(257);")?;
+        write_file(&root.join("data/pg/keep"), "")?;
+        let _fault = if overflow {
+            faults::entries(root.clone(), 1)
+        } else {
+            faults::error(root.join("data/pg"), std::io::ErrorKind::PermissionDenied)
+        };
+        let keeps = |classified: &[ClassifiedSeam]| {
+            classified.iter().any(|c| {
+                c.seam.kind() == SeamKind::ReturnValue
+                    && c.seam.expression().contains("| 256")
+                    && c.evidence.related_tests.iter().any(|test| {
+                        test.test_name == "pins" && test.oracle_strength != OracleStrength::None
+                    })
+            })
+        };
+        let cache = RepoSeamFactCache::at(&root);
+        let cold = super::inventory_classified_seams_at(&root)?;
+        assert!(keeps(&cold), "doubt keeps credit, overflow={overflow}");
+        let key = workspace_cache_key_at_with_config(&root, &RiprConfig::default())?;
+        assert!(matches!(
+            cache.load_classified_seams_with_fallback(&key)?,
+            CacheLoad::Hit(_)
+        ));
+        let marker: Vec<ClassifiedSeam> = cold
+            .iter()
+            .filter(|c| c.seam.expression().contains("| 256"))
+            .cloned()
+            .collect();
+        assert!(marker.len() < cold.len(), "the marker is a strict subset");
+        cache.store_classified_seams_with_limit_and_fallback(&key, &marker, None, &[], 20_000)?;
+        let warm = super::inventory_classified_seams_at(&root)?;
+        assert_eq!(warm.len(), marker.len(), "disk hit, overflow={overflow}");
+        std::fs::remove_dir_all(&root).map_err(|error| error.to_string())?;
+    }
+    Ok(())
+}
+
+/// #12256: the key digests the skipped sources before the analysis reads
+/// them. A result whose reading disagrees with that digest, or whose read
+/// failed, answers no tree the key names and must not be stored.
+#[test]
+fn a_skipped_reading_unlike_the_keyed_one_is_not_stored() -> Result<(), String> {
+    use crate::analysis::facts::skipped_sources::faults;
+    for change in ["none", "edit", "remove", "add", "read failure"] {
+        let root = make_tempdir("skipped-race")?;
+        write_file(
+            &root.join("Cargo.toml"),
+            "[package]\nname = \"skipped-race\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+        )?;
+        write_file(
+            &root.join("src/lib.rs"),
+            "pub fn read_word(a: u8) -> u32 { u32::from(a) | 256 }\n\
+             pub fn low() -> u32 { read_word(0) }\n\
+             mod generated;\npub use generated::*;\n\
+             #[cfg(test)]\nmod tests {\n    use super::*;\n\
+             #[test] fn pins() { let mut o = vec![]; G.all(&mut o); assert_eq!(o, [257]); }\n}\n",
+        )?;
+        let generated = root.join("src/generated.rs");
+        write_file(
+            &generated,
+            "pub struct G;\nimpl G { pub fn all(&self, o: &mut Vec<u32>) { o.push(257); } }\n",
+        )?;
+        let fault = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let ran = std::rc::Rc::new(std::cell::Cell::new(false));
+        {
+            let (fault, ran, generated, added) = (
+                fault.clone(),
+                ran.clone(),
+                generated.clone(),
+                root.join("src/fixtures/mod.rs"),
+            );
+            between_passes::install_before_evidence(&root, move || {
+                let changed = match change {
+                    "edit" => std::fs::write(&generated, "pub struct G;\n").is_ok(),
+                    "remove" => std::fs::remove_file(&generated).is_ok(),
+                    "add" => write_file(&added, "pub fn extra() {}\n").is_ok(),
+                    "read failure" => {
+                        *fault.borrow_mut() = Some(faults::error(
+                            generated.clone(),
+                            std::io::ErrorKind::Interrupted,
+                        ));
+                        true
+                    }
+                    _ => true,
+                };
+                ran.set(changed);
+            });
+        }
+        super::inventory_classified_seams_at(&root)?;
+        assert!(ran.get(), "{change}: the change was made");
+        drop(fault.borrow_mut().take());
+        // Restore the keyed bytes: the entry a later run would replay.
+        write_file(
+            &generated,
+            "pub struct G;\nimpl G { pub fn all(&self, o: &mut Vec<u32>) { o.push(257); } }\n",
+        )?;
+        let _ = std::fs::remove_dir_all(root.join("src/fixtures"));
+        let key = workspace_cache_key_at_with_config(&root, &RiprConfig::default())?;
+        let stored = matches!(
+            RepoSeamFactCache::at(&root).load_classified_seams_with_fallback(&key)?,
+            CacheLoad::Hit(_)
+        );
+        assert_eq!(stored, change == "none", "{change}");
+        std::fs::remove_dir_all(&root).map_err(|error| error.to_string())?;
+    }
+    Ok(())
+}
+
+/// #12256: the complete-scope reuse stores, in process and on disk, only a
+/// result whose skipped reading is the keyed one.
+#[test]
+fn a_scoped_skipped_reading_unlike_the_keyed_one_is_not_reused() -> Result<(), String> {
+    const GENERATED: &str =
+        "pub struct G;\nimpl G { pub fn all(&self, o: &mut Vec<u32>) { o.push(257); } }\n";
+    let file = Path::new("src/lib.rs");
+    for change in ["none", "edit"] {
+        let root = make_tempdir("scoped-skipped-race")?;
+        write_file(
+            &root.join("Cargo.toml"),
+            "[package]\nname = \"skipped-race\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+        )?;
+        write_file(
+            &root.join(file),
+            "pub fn read_word(a: u8) -> u32 { u32::from(a) | 256 }\n\
+             pub fn low() -> u32 { read_word(0) }\n\
+             mod generated;\npub use generated::*;\n\
+             #[cfg(test)]\nmod tests {\n    use super::*;\n\
+             #[test] fn pins() { let mut o = vec![]; G.all(&mut o); assert_eq!(o, [257]); }\n}\n",
+        )?;
+        let generated = root.join("src/generated.rs");
+        write_file(&generated, GENERATED)?;
+        let ran = std::rc::Rc::new(std::cell::Cell::new(false));
+        {
+            let (ran, generated) = (ran.clone(), generated.clone());
+            between_passes::install_before_evidence(&root, move || {
+                ran.set(change == "none" || std::fs::write(&generated, "pub struct G;\n").is_ok());
+            });
+        }
+        let config = RiprConfig::default();
+        let inventory = super::inventory_file_guidance_at_with_config(&root, &config, file)?;
+        assert!(ran.get(), "{change}: the hook ran");
+        // Restore the keyed bytes: what a later run would replay.
+        write_file(&generated, GENERATED)?;
+        let identity = super::file_guidance_reuse_identity(file);
+        let key = &inventory.workspace_cache_key;
+        let stored = change == "none";
+        assert_eq!(
+            super::bound_inventory_reuse::lookup(key, &identity).is_some(),
+            stored,
+            "{change}: in process"
+        );
+        let cache = crate::analysis::seam_cache::RepoScopedInventoryCache::at(&root);
+        assert_eq!(
+            super::persisted_bound_inventory::lookup(&cache, key, &identity).is_some(),
+            stored,
+            "{change}: persisted"
+        );
+        std::fs::remove_dir_all(&root).map_err(|error| error.to_string())?;
+    }
+    Ok(())
+}

@@ -24,6 +24,7 @@ mod isolated_calls;
 mod macro_hop;
 mod reach_kind;
 
+use super::mention_closure::{MentionGraph, OwnerMentions};
 use crate::analysis::classify::call_identity::{
     path_qualified_call_types, production_text_calls_owner, shared_owner_call_identity,
 };
@@ -257,6 +258,10 @@ struct ReachGraph<'a> {
     /// Call name to the indexes of the tests that call it, ascending; built
     /// on first use. See [`Self::tests_calling_any`].
     tests_by_call: OnceLock<HashMap<&'a str, Vec<usize>>>,
+    /// Names of functions in test code, filled on first use.
+    evidence_function_names: OnceLock<HashSet<&'a str>>,
+    /// Built on first use; see [`MentionGraph`].
+    mention_graph: OnceLock<MentionGraph>,
     /// Built on first use; see [`Self::test_entered_names`].
     test_entered: OnceLock<HashSet<&'a str>>,
     /// Built on the first macro sweep; see [`Self::macro_invocations`].
@@ -612,6 +617,8 @@ impl<'a> ReachGraph<'a> {
             unique_macro_identifiers,
             tests_by_call: OnceLock::new(),
             test_entered: OnceLock::new(),
+            evidence_function_names: OnceLock::new(),
+            mention_graph: OnceLock::new(),
             name_graph: OnceLock::new(),
             macro_invocations: OnceLock::new(),
             macro_definitions,
@@ -1543,6 +1550,48 @@ pub(super) const IMPLICIT_DISPATCH_METHODS: &[&str] = &[
     "from_output",
 ];
 
+/// The `(name, is a method call)` of every call written in a masked test
+/// body, or `None` when the body holds a call this reading cannot name (a
+/// parenthesized or indexed callee) or the test takes parameters, which a
+/// fixture or generator may fill by running the owner. The first `fn` of the
+/// body is the test itself (a doctest's wrapper is not named after it).
+fn closed_calls(body: &str) -> Option<Vec<(&str, bool)>> {
+    let mut calls = Vec::new();
+    let mut signature_seen = false;
+    for (open, _) in body.match_indices('(') {
+        let before = body.get(..open).unwrap_or_default().trim_end();
+        if before.ends_with([')', ']']) {
+            return None;
+        }
+        // `name::<T>(..)`: step back over the generic arguments.
+        let before = match before.strip_suffix('>') {
+            Some(_) => before.get(..before.rfind("::<")?)?,
+            None => before,
+        };
+        let head = before.trim_end_matches(|ch: char| ch.is_alphanumeric() || ch == '_');
+        let name = before.get(head.len()..).unwrap_or_default();
+        if name.is_empty()
+            || matches!(
+                name,
+                "if" | "in" | "for" | "let" | "match" | "while" | "return" | "else" | "move"
+            )
+        {
+            continue;
+        }
+        let head = head.trim_end();
+        if !signature_seen && head.ends_with("fn") {
+            signature_seen = true;
+            let rest = body.get(open + 1..).unwrap_or_default();
+            if !rest.trim_start().starts_with(')') {
+                return None;
+            }
+            continue;
+        }
+        calls.push((name, head.ends_with('.') && !head.ends_with("..")));
+    }
+    Some(calls)
+}
+
 /// The owner and the names the bounded reverse walk says reach it (#15026).
 pub(in crate::analysis) struct OwnerCallers<'a> {
     owner_name: String,
@@ -1596,6 +1645,9 @@ struct OwnerDispatch<'a> {
     /// The part of `path_untraced` no test can be told apart by: a chain past
     /// `MAX_TRANSITIVE_DEPTH`. Any test may run the owner.
     past_depth_bound: OnceLock<bool>,
+    /// The names that lead to the owner by mention (#12256); see
+    /// [`OwnerReach::test_cannot_run_owner`].
+    mentions: OnceLock<OwnerMentions>,
     /// The macro hops to the owner, built when `path_untraced` first leaves a
     /// test's reach open (#21005).
     macro_hops: OnceLock<macro_hop::MacroHops<'a>>,
@@ -2281,6 +2333,68 @@ impl OwnerReach<'_, '_> {
                             .any(|function| function.name == name))
             })
             || super::reach::invokes_opaque_macro(body)
+    }
+
+    /// Whether `test` provably cannot run `owner` (#12256). A closed reading
+    /// that answers `false` for anything it cannot read, so it only withholds
+    /// credit: the test takes no parameters (no fixture), it invokes no macro
+    /// ripr cannot read, its body writes no name that leads to the owner by
+    /// any chain of mentions ([`MentionGraph`]: functions passed by value,
+    /// statics, struct fields, implicit trait impls), and every call in it is
+    /// a constructor, an indexed production function, or a method no indexed
+    /// function is named after while no trait method leads to the owner.
+    pub(in crate::analysis) fn test_cannot_run_owner(
+        &self,
+        owner: &FunctionSummary,
+        test: &TestFact,
+    ) -> bool {
+        if self.name_walk_is_blind(owner) || super::reach::invokes_opaque_macro(&test.body) {
+            return false;
+        }
+        let body = crate::analysis::extract::mask_comments_and_strings(&test.body);
+        let Some(calls) = closed_calls(&body) else {
+            return false;
+        };
+        let test_code = self.graph.evidence_function_names.get_or_init(|| {
+            self.index
+                .functions()
+                .iter()
+                .filter(|function| function.source_role.is_evidence_role())
+                .map(|function| function.name.as_str())
+                .collect()
+        });
+        let every_call_is_known = calls.iter().all(|&(name, method)| {
+            name.starts_with(char::is_uppercase)
+                || (!test_code.contains(name)
+                    && !self.graph.is_test_name(name)
+                    && (self.graph.by_name.contains_key(name)
+                        || (method && !self.dispatch.trait_dispatch_reachable)))
+        });
+        every_call_is_known
+            && !self
+                .dispatch
+                .mentions
+                .get_or_init(|| {
+                    self.graph
+                        .mention_graph
+                        .get_or_init(|| MentionGraph::build(self.index))
+                        .leading_to(&self.owner_name)
+                })
+                .may_run(&test.body)
+    }
+
+    /// Whether `assertion`, read with the initializers of the locals it names,
+    /// calls an indexed function. Such an assertion is the other-function
+    /// refusals' to judge (#12434, #12600); #12256 reads only the rest.
+    pub(in crate::analysis) fn text_calls_indexed_function(&self, assertion_text: &str) -> bool {
+        super::reveal::called_names(assertion_text)
+            .iter()
+            .any(|name| {
+                // A call is read without `r#`; a declaration keeps it.
+                [name.clone(), format!("r#{name}")].iter().any(|name| {
+                    self.graph.by_name.contains_key(name.as_str()) || self.graph.is_test_name(name)
+                })
+            })
     }
 
     /// Whether `test` names a call path to the owner (#18943): it calls the
@@ -3369,6 +3483,7 @@ impl<'a> TransitiveReachIndex<'a> {
             // the name walk.
             path_untraced,
             past_depth_bound: OnceLock::new(),
+            mentions: OnceLock::new(),
             macro_hops: OnceLock::new(),
         }
     }

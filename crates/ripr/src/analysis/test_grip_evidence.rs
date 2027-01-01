@@ -88,9 +88,11 @@ pub(in crate::analysis) use value_contradiction::{
 };
 
 pub(crate) use related_tests::CompactGripContext;
+#[cfg(test)]
+use related_tests::find_related_tests_ranked;
 use related_tests::{
     CompactTest, PoolDirectCalls, assertion_target_tokens, call_text_contains_named_call,
-    find_related_tests_ranked, find_related_tests_with_context, relates_to_pool_test,
+    find_related_tests_ranked_with_oracles, find_related_tests_with_context, relates_to_pool_test,
     required_discriminator_text, sort_related_tests_for_seam, strip_comments_and_strings,
     test_assertion_mentions_any_target_token,
 };
@@ -1419,8 +1421,9 @@ fn credited_related_tests<'a>(
     seam_kind: SeamKind,
     seam_expression: &str,
     claims_pin: Option<&claims_payload_pin::ClaimsPayloadPin<'_>>,
-) -> Vec<std::borrow::Cow<'a, TestSummary>> {
-    let owner_reach = refuse_other_function_oracle
+) -> CreditedViews<'a> {
+    let mut unrun_withheld = false;
+    let owner_reach = (refuse_other_function_oracle || any_related_without_a_call(related.iter()))
         .then(|| {
             owner_fn.map(|owner| {
                 #[cfg(test)]
@@ -1429,6 +1432,11 @@ fn credited_related_tests<'a>(
             })
         })
         .flatten();
+    // The refusals below wait for the seam-level gate; the no-call-path rule
+    // (#12256) does not.
+    let refusing_reach = owner_reach
+        .as_ref()
+        .filter(|_| refuse_other_function_oracle);
     // A local the assertion reads is the function that bound it, so its
     // initializer joins the text, the same attribution `ripr check` makes
     // (#12056, #12264).
@@ -1436,7 +1444,7 @@ fn credited_related_tests<'a>(
                                test: &TestSummary,
                                oracle: &OracleFact,
                                direct_kind: Option<SeamKind>| {
-        owner_reach.as_ref().is_some_and(|(_, reach)| {
+        refusing_reach.is_some_and(|(_, reach)| {
             context.other_function_pin_decision(owner, test, oracle, direct_kind, || {
                 if let Some(kind) = direct_kind.filter(|kind| *kind != SeamKind::FieldConstruction)
                 {
@@ -1485,9 +1493,7 @@ fn credited_related_tests<'a>(
     // the oracle of a test that does run it would publish a seam with no
     // oracle, where `ripr check` only weakens the same assertion.
     let constant_name_refusal = (seam_kind == SeamKind::ReturnValue
-        && owner_reach
-            .as_ref()
-            .is_some_and(|(owner, reach)| !reach.name_walk_is_blind(owner))
+        && refusing_reach.is_some_and(|(owner, reach)| !reach.name_walk_is_blind(owner))
         && !related.iter().any(|(test, reason)| {
             reason.establishes_reach(true) && super::classify::invokes_opaque_macro(&test.body)
         }))
@@ -1506,7 +1512,7 @@ fn credited_related_tests<'a>(
                         | SeamKind::ReturnValue
                         | SeamKind::FieldConstruction
                 );
-            if let Some((owner, _)) = owner_reach.as_ref()
+            if let Some((owner, _)) = refusing_reach
                 && (direct
                     || reason.is_proximity_only()
                     || *reason == RelationReason::AssertionTargetAffinity)
@@ -1533,9 +1539,7 @@ fn credited_related_tests<'a>(
                 && (reason.is_proximity_only()
                     || *reason == RelationReason::AssertionTargetAffinity)
                 && !super::classify::invokes_opaque_macro(&test.body)
-                && !owner_reach
-                    .as_ref()
-                    .is_some_and(|(_, reach)| reach.test_calls_owner_reaching(test))
+                && !refusing_reach.is_some_and(|(_, reach)| reach.test_calls_owner_reaching(test))
             {
                 let keep: Vec<bool> = view
                     .assertions
@@ -1597,14 +1601,134 @@ fn credited_related_tests<'a>(
     // test's own file, and an owner may have tests in hundreds of them, so the
     // files are read together before the views are asked one by one (#8629).
     always_failing_pin::prime(&views, context.index, context.pin_syntax());
-    for view in &mut views {
+    for ((test, reason), view) in related.iter().zip(&mut views) {
         if let Some(assertions) =
             always_failing_pin::demoted_view(view, context.index, context.pin_syntax())
         {
             view.to_mut().assertions = assertions;
         }
+        // #12256: a test tied to the owner only by proximity or assertion
+        // affinity that provably cannot run it observes nothing of it
+        // through an assertion that calls nothing. An assertion that calls
+        // a function is left to the other-function refusals above, so a
+        // seam with no runner keeps that credit (#12434, #12600).
+        if let Some((owner, reach)) = owner_reach.as_ref()
+            && related_without_a_call(*reason)
+            && !view.assertions.is_empty()
+            && reach.test_cannot_run_owner(owner, test)
+        {
+            let calls: Vec<bool> = view
+                .assertions
+                .iter()
+                .map(|oracle| {
+                    reach.text_calls_indexed_function(
+                        &super::classifier::assertion_text_with_local_initializers(
+                            context.index,
+                            test,
+                            &oracle.text,
+                            owner,
+                        ),
+                    )
+                })
+                .collect();
+            if calls.contains(&false) {
+                unrun_withheld = true;
+                let mut position = 0;
+                view.to_mut().assertions.retain(|_| {
+                    position += 1;
+                    calls[position - 1]
+                });
+            }
+        }
     }
-    views
+    CreditedViews {
+        views,
+        unrun_withheld,
+    }
+}
+
+/// [`credited_related_tests`] for `related`, with the claims pin those tests
+/// establish.
+fn credit_views<'a>(
+    seam: &RepoSeam,
+    context: &CompactGripContext<'_>,
+    owner_fn: Option<&FunctionSummary>,
+    related: &[(&'a TestSummary, RelationReason)],
+    refuse_other_function_oracle: bool,
+) -> CreditedViews<'a> {
+    let claims_pin = claims_payload_pin::ClaimsPayloadPin::establish(
+        seam,
+        owner_fn,
+        context.index,
+        related.iter().map(|(test, _)| *test),
+    );
+    credited_related_tests(
+        context,
+        owner_fn,
+        related,
+        refuse_other_function_oracle,
+        seam.kind(),
+        seam.expression(),
+        claims_pin.as_ref(),
+    )
+}
+
+/// [`credited_related_tests`]' answer: the views the stages read, and whether
+/// the no-call-path rule (#12256) removed an oracle from any of them.
+struct CreditedViews<'a> {
+    views: Vec<std::borrow::Cow<'a, TestSummary>>,
+    unrun_withheld: bool,
+}
+
+/// A relation that ties a test to the seam without any call to its owner.
+fn related_without_a_call(reason: RelationReason) -> bool {
+    reason.is_proximity_only() || reason == RelationReason::AssertionTargetAffinity
+}
+
+fn any_related_without_a_call<'r>(
+    mut related: impl Iterator<Item = &'r (&'r TestSummary, RelationReason)>,
+) -> bool {
+    related.any(|(_, reason)| related_without_a_call(*reason))
+}
+
+/// #12256: what the stages say once the no-call-path rule left no oracle. With reach `no` they read as they do for a
+/// seam with no related test. Otherwise, with no related test seen running
+/// the owner, `observe` and `discriminate` are not established rather than
+/// absent: `no` would rank the seam `reachable_unrevealed`, a gap claim
+/// about tests nothing shows running it.
+fn stages_without_a_call_path(
+    reasons: &[(&TestSummary, RelationReason)],
+    credited: &[&TestSummary],
+    unrun_withheld: bool,
+    reach: &StageEvidence,
+    [propagate, observe, discriminate]: [&mut StageEvidence; 3],
+) {
+    if !unrun_withheld
+        || reasons
+            .iter()
+            .any(|(_, reason)| !related_without_a_call(*reason))
+        || credited.iter().any(|test| !test.assertions.is_empty())
+    {
+        return;
+    }
+    let unrun = reach.state == StageState::No;
+    let stage = |state: StageState| {
+        StageEvidence::new(
+            state,
+            Confidence::Medium,
+            "No related test is shown to run the owner, so none lends an oracle",
+        )
+    };
+    let state = if unrun {
+        StageState::No
+    } else {
+        StageState::Unknown
+    };
+    if unrun {
+        *propagate = stage(StageState::No);
+    }
+    *observe = stage(state.clone());
+    *discriminate = stage(state);
 }
 
 /// Cheap lock-free cost estimate for LPT scheduling before `par_iter()` (#5363).
@@ -1702,16 +1826,23 @@ fn evidence_for_seam_with_context<'a>(
         seam.expression(),
         claims_pin.as_ref(),
     );
-    let credited: Vec<&TestSummary> = credited_views.iter().map(AsRef::as_ref).collect();
-    let propagate = propagate_evidence(seam, &credited, owner_fn, context.index, pin_syntax);
-    let observe = observe_evidence(&credited);
-    let discriminate = discriminate_evidence(
+    let credited: Vec<&TestSummary> = credited_views.views.iter().map(AsRef::as_ref).collect();
+    let mut propagate = propagate_evidence(seam, &credited, owner_fn, context.index, pin_syntax);
+    let mut observe = observe_evidence(&credited);
+    let mut discriminate = discriminate_evidence(
         seam,
         &credited,
         owner_fn,
         context.index,
         pin_syntax,
         before_arm.pairing_guard_input(&activate, &missing_discriminators),
+    );
+    stages_without_a_call_path(
+        &related_reasons,
+        &credited,
+        credited_views.unrun_withheld,
+        &reach,
+        [&mut propagate, &mut observe, &mut discriminate],
     );
 
     // One admission per test file for this seam: the verdict depends only on
@@ -3552,7 +3683,7 @@ pub(crate) fn compact_evidence_for_seam(
     context: &CompactGripContext<'_>,
 ) -> TestGripEvidence {
     super::work_counts::record_compact_evidence_seam_evaluated();
-    let ranked = find_related_tests_ranked(seam, context);
+    let (ranked, best_oracles) = find_related_tests_ranked_with_oracles(seam, context);
     let related_reasons: Vec<(&TestSummary, RelationReason)> = ranked
         .iter()
         .map(|(indexed, reason)| (indexed.test, *reason))
@@ -3622,31 +3753,45 @@ pub(crate) fn compact_evidence_for_seam(
         owner_fn,
         context.index,
     );
-    let claims_pin = claims_payload_pin::ClaimsPayloadPin::establish(
-        seam,
-        owner_fn,
-        context.index,
-        limited_reasons.iter().map(|(test, _)| *test),
-    );
-    let credited_views = credited_related_tests(
-        context,
-        owner_fn,
-        &limited_reasons,
-        refuse,
-        seam.kind(),
-        seam.expression(),
-        claims_pin.as_ref(),
-    );
-    let credited: Vec<&TestSummary> = credited_views.iter().map(AsRef::as_ref).collect();
-    let propagate = propagate_evidence(seam, &credited, owner_fn, context.index, pin_syntax);
-    let observe = observe_evidence(&credited);
-    let discriminate = discriminate_evidence(
+    let mut credited_views = credit_views(seam, context, owner_fn, &limited_reasons, refuse);
+    // #12256: when the no-call-path rule withheld an oracle, a relation beyond
+    // the cap may retain a stronger one than the slice does, or the only one,
+    // and the full view reads it. Only those cases pay for crediting every
+    // relation; ranking already graded each credited oracle.
+    let strongest = |oracles: &[related_tests::BestOracle]| {
+        oracles.iter().map(|(_, strength, _)| strength.rank()).max()
+    };
+    let (slice_oracles, beyond_cap) = best_oracles.split_at(limited_reasons.len());
+    if credited_views.unrun_withheld
+        && !beyond_cap.is_empty()
+        && (strongest(beyond_cap) > strongest(slice_oracles)
+            || credited_views
+                .views
+                .iter()
+                .all(|test| test.assertions.is_empty()))
+    {
+        let every = credit_views(seam, context, owner_fn, &related_reasons, refuse);
+        if every.views.iter().any(|test| !test.assertions.is_empty()) {
+            credited_views = every;
+        }
+    }
+    let credited: Vec<&TestSummary> = credited_views.views.iter().map(AsRef::as_ref).collect();
+    let mut propagate = propagate_evidence(seam, &credited, owner_fn, context.index, pin_syntax);
+    let mut observe = observe_evidence(&credited);
+    let mut discriminate = discriminate_evidence(
         seam,
         &credited,
         owner_fn,
         context.index,
         pin_syntax,
         before_arm.pairing_guard_input(&activate, &missing_discriminators),
+    );
+    stages_without_a_call_path(
+        &limited_reasons,
+        &credited,
+        credited_views.unrun_withheld,
+        &reach,
+        [&mut propagate, &mut observe, &mut discriminate],
     );
     let statically_contradicted_related_tests = related
         .iter()
