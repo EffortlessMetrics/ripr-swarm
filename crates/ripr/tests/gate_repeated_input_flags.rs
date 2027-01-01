@@ -709,9 +709,9 @@ const NOT_ONCE_FLAGS: &[(&str, &[&str])] = &[
 /// Commands this table does not cover, so the catalog check below skips
 /// them: the `agent` family refuses every repeat, `check` (#17579), `gate`,
 /// `review-comments` and `baseline` (#21621, #21654) have their own tests,
-/// and the rest take `--root` plus a selector that keeps last-wins
-/// (`doctor --profile`, `init --ci`, `capabilities --language`). A new value
-/// flag on one of these is not caught here.
+/// and the rest refuse repeats by a rule of their own or, for
+/// `doctor --profile`, keep the last value. A new value flag on one of these
+/// is not caught here.
 const DECIDED_ELSEWHERE: &[&str] = &[
     "agent brief",
     "agent card",

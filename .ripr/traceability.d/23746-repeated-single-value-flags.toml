@@ -1,6 +1,5 @@
 # Every other command refuses a conflicting repeat of a single-value flag (#23746).
-[[extend]  "crates/ripr/tests/gate_repeated_input_flags.rs::a_help_request_still_prints_help_after_a_conflicting_repeat",
-]
+[[extend]]
 id = "RIPR-SPEC-0014"
 tests = [
   "crates/ripr/tests/gate_repeated_input_flags.rs::every_other_command_refuses_a_conflicting_repeat_of_each_single_value_flag",

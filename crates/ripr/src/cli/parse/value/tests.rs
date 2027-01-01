@@ -159,7 +159,7 @@ fn a_trailing_flag_without_a_value_is_left_to_the_parser() {
 }
 
 #[test]
-fn a_help_request_or_a_blank_value_is_left_to_the_parser() {
+fn a_help_request_is_left_to_the_parser_and_a_blank_value_is_a_value() {
     for help in ["--help", "-h"] {
         let args = argv(&["--out", "a", "--out", "b", help]);
         assert_eq!(
@@ -173,9 +173,10 @@ fn a_help_request_or_a_blank_value_is_left_to_the_parser() {
         refuse_conflicting_repeats(&args, "explain", &["--out"], &["--note"]),
         Err("explain takes --out once (got 'a' and 'b'); pass one of them".to_string())
     );
-    let args = argv(&["--out", "", "--out", "b"]);
+    // A blank value is still a value: an unset `$VAR` must not replace `a`.
+    let args = argv(&["--base", "a", "--base", ""]);
     assert_eq!(
-        refuse_conflicting_repeats(&args, "outcome", &["--out"], &[]),
-        Ok(())
+        refuse_conflicting_repeats(&args, "pilot", &["--base"], &[]),
+        Err("pilot takes --base once (got 'a' and ''); pass one of them".to_string())
     );
 }

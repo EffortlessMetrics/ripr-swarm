@@ -112,8 +112,10 @@ pub(crate) fn reconcile_value(
 /// flags that keep last-wins, flags that accumulate, and flags the parser
 /// already reconciles itself). Their values are skipped, so a value that
 /// happens to spell a flag is never read as one. A flag with nothing after
-/// it or with a blank value is left for the parser's own refusal, and a
-/// `--help` or `-h` anywhere leaves the whole line to the parser.
+/// it is left for the parser's own missing-value refusal, and a `--help` or
+/// `-h` anywhere leaves the whole line to the parser. A blank value counts as
+/// a value: several parsers accept one, so `--base HEAD~1 --base ""` (an
+/// unset shell variable) must not quietly drop the first.
 pub(crate) fn refuse_conflicting_repeats(
     args: &[String],
     command: &str,
@@ -152,8 +154,7 @@ pub(crate) fn refuse_conflicting_repeats_aliased(
             let Some(value) = args.get(index + 1) else {
                 break;
             };
-            // A blank value is the parser's own empty-value refusal.
-            if !value.trim().is_empty() && conflict.is_none() {
+            if conflict.is_none() {
                 match seen.iter().find(|(earlier, _)| *earlier == flag) {
                     Some((_, previous)) => {
                         conflict = reconcile_value(Some(previous), flag, value, command).err();
