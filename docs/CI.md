@@ -201,14 +201,14 @@ fails any other way, returns several frames or answers with another ref or a
 non-commit leaves that run alone, a refused
 cancel is skipped, and nothing is cancelled unless the run's own live ref first
 reads back exactly. Each case still succeeds. A queue edit rebuilds every later
-composition under new refs, so this stops the old compositions' four hosted
+composition under new refs, so this stops the old compositions' five hosted
 jobs within about a minute instead of at their next guard boundary (3 to 20
 minutes later). The main-health observer accepts the job as optional
 housekeeping outside the required checks.
 
 #### Queue API bounds for merge groups
 
-Use the row for the PR evidence layout in `rust-gates.yml`. The totals
+Use the row for the job layout in `rust-gates.yml`. The totals
 include both admission checks, goldens and Perl. They bound aggregate
 runner time waiting for the API. Local validation takes extra time.
 
@@ -216,6 +216,7 @@ runner time waiting for the API. Local validation takes extra time.
 | --- | ---: | ---: |
 | PR evidence in the gates job | 28 reads in 168 s | 32 reads in 288 s |
 | PR evidence in a separate job with its own setup guard | 30 reads in 180 s | 36 reads in 324 s |
+| Perl library tests also in a separate job with its own setup guard | 32 reads in 192 s | 40 reads in 360 s |
 
 **Product subtotal excluding admission, goldens and Perl**
 
@@ -229,9 +230,9 @@ twenty-two reads and 132 raw runner-seconds of API wait; local validation is
 additional. Logs and step summaries report the decision, reason, call count
 and measured API seconds.
 
-Four other ref checks run on this route. Two run in admission, one before
-goldens and one in the PR evidence job before Perl. These add at
-most eight reads and 48 runner-seconds. A depth-one checkout has no parent
+Five other ref checks run on this route. Two run in admission, one before
+goldens and two in the Perl library test job, before its setup and before the
+tests. These add at most ten reads and 60 runner-seconds. A depth-one checkout has no parent
 to inspect, so its first admission check only reads the queue namespace.
 The docs route uses the two admission checks and a check before precommit.
 Measure actual savings on the native queue.
@@ -251,9 +252,10 @@ For the predecessor subtotal below, count each product stage once by name.
 Each shard runs both its build and its test check. Admission has its own
 predecessor check after history resolution.
 
-Six of those checkpoints also read the groups ahead (#17438): repository
+Seven of those checkpoints also read the groups ahead (#17438): repository
 policy, goldens and Clippy in the gates job, the producers in the PR evidence
-job, and the build and the tests in each shard. Under the ALLGREEN queue a group that contains a failed entry cannot
+job, the tests in the Perl library test job, and the build and the tests in
+each shard. Under the ALLGREEN queue a group that contains a failed entry cannot
 land, yet it used to run for 20 to 40 more minutes: on December 10, 2026, 17
 runs behind an entry refused at admission at 17:46Z ran until 18:06Z to 18:15Z.
 The second step of `queue-group-current`, enabled with `predecessors: 'true'`,
@@ -279,7 +281,7 @@ head, a failed or partial read and malformed metadata report
 `unknown` and retain the existing proof. The step adds at most two GETs per
 enabled checkpoint and up to two more when a candidate exists, each limited to
 eight seconds plus one second of termination grace, so a two-shard
-qualification adds up to 32 reads; the first group of a window adds one per
+qualification adds up to 36 reads; the first group of a window adds one per
 checkpoint and a run whose ref check already failed adds none. It reads only, and like the ref check it
 can fail its own job without cancelling other work.
 
@@ -1682,22 +1684,24 @@ admitted-subject check and build, validates the `pr-evidence` and
 them as `<artifact-name>-pr-evidence`. It restores the gates job's cache domain
 and never saves it. It does not use the self-hosted scratch trees, whose names
 and lease belong to one job per run attempt. `routed-rust.yml` reads one
-`rust-github` result for both jobs, so either failing fails `Ripr Rust Small
-Result`. That result exists only when both have ended: a gate failure stops the
-merge group no earlier than the evidence job finishes. The guard directly before
+`rust-github` result for the whole workflow, so any job failing fails `Ripr Rust Small
+Result`. That result exists only when all jobs have ended: a gate failure stops the
+merge group no earlier than the evidence and Perl jobs finish. The guard directly before
 the producers also reads the groups ahead (#17438), so evidence does not start
 behind an entry whose required result has already failed. Evidence that has
 started runs to its end: an entry ahead that fails later, or a gate failure in
 its own group, does not interrupt it.
 
-The same job then runs the Perl adapter library tests, `cargo test -p ripr --lib
---locked --features lang-perl -- perl` (#17207), behind a queue check of its own.
-The feature needs a separate library test build in whatever job runs it. As the
-last step of shard 1 it took 9 to 15 minutes, and shard 1 was often the longest
-job of the run, while the evidence job ended about half an hour earlier (#20418).
-It runs on every event. A queue run skips it after failed evidence; PR and
-manual runs still execute it. A gate failure can wait for it as it waits for the
-evidence.
+The Perl adapter library tests, `cargo test -p ripr --lib --locked --features
+lang-perl -- perl` (#17207), run in a third job, `Perl library tests`, beside
+the other two (#20606). The feature needs a separate library test build in
+whatever job runs it. As the last step of shard 1 it took 9 to 15 minutes, and
+shard 1 was often the longest job of the run (#20418). At the end of the
+evidence job it took 10 to 18 minutes and made that job the longest in 13 of 60
+green merge-queue runs on December 31, 2026. It runs on every event and uploads
+nothing. Its guard directly before the tests reads the groups ahead (#17438). A
+queue run no longer waits for the evidence before these tests, so failed
+evidence does not skip them. The separate job costs one more hosted job per run.
 
 `<artifact-name>` keeps its `target/` root (`ripr/reports/`, `ripr/receipts/`).
 The files of `target/ripr/pr/`, `target/ripr/review/`,
@@ -2355,7 +2359,9 @@ an H admission Result cannot open or heal the monitor.
 current attempt, complete jobs, the authenticated Actions Result and local
 workflow sources at M. Result owns applicability; hosted two-shard and docs-only
 layouts are supported. A hosted run needs its green `PR evidence` job, or, from
-before #20606, the green `PR evidence` step in its gates job. Ambiguous, missing, stale, unreadable, incomplete or
+before #20606, the green `PR evidence` step in its gates job. It also needs its
+green `Perl library tests` job, or, from before that job, the green Perl step in
+the evidence job or in test shard 1. Ambiguous, missing, stale, unreadable, incomplete or
 unsupported evidence is **unknown**, fails the monitor and cannot open or heal
 the tracker. G≠M is unknown. A failed unlanded G does not diagnose current main.
 
