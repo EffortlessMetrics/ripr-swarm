@@ -7809,7 +7809,7 @@ fn contains_bytes_agrees_with_a_search_at_every_offset() {
             last = last
                 .iter()
                 .flat_map(|text: &Vec<u8>| {
-                    [b'a', b'b'].map(|byte| {
+                    (*b"ab").map(|byte| {
                         let mut longer = text.clone();
                         longer.push(byte);
                         longer
