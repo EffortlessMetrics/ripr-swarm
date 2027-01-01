@@ -1,0 +1,13 @@
+# A result read through an always-called closure or nested fn credits the arm (#6649).
+[[extend]]
+id = "RIPR-SPEC-0229"
+tests = [
+  "crates/ripr/tests/macro_generated_tests.rs::an_always_called_closure_or_nested_fn_credits_its_assertion",
+  "crates/ripr/tests/macro_generated_tests.rs::a_closure_not_provably_run_on_the_owner_result_stays_uncredited",
+  "crates/ripr/tests/macro_generated_tests.rs::a_slice_arm_is_selected_only_by_a_fitting_array_literal",
+  "crates/ripr/tests/macro_generated_tests.rs::a_macro_call_beside_the_owner_keeps_the_binding_unread",
+]
+code = [
+  "crates/ripr/src/analysis/classify/arm_selection/called_closure.rs::with_called_closures",
+  "crates/ripr/src/analysis/classify/arm_selection/slice_pattern.rs::judge_slice",
+]

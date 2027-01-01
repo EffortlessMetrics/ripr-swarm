@@ -225,6 +225,49 @@ it fails on any other value (`crates/ripr/src/analysis/syntax/pattern_pin.rs`):
 Anything else leaves the assertion to the token rule. Any invocation
 delimiter takes the same rule, so it opens no other credit path.
 
+### A result read through an always-called closure or nested `fn` (#6649)
+
+A test may hand the owner's result to a local closure or nested `fn` and
+assert on the parameter:
+
+```text
+let check = |status: Status| {
+    assert_eq!(status, Status::Complete(5));
+};
+check(header(&[1, 3, 0, 0, 0]));
+```
+
+The assertion credits the arm when the call's argument is exactly a direct
+owner call whose input selects it. A `macro_rules!` test generator that
+expands to this shape is read the same way. Every condition must hold:
+
+- the closure (`let name = |p| ..`) or nested `fn name(p: T)` is a statement
+  of the test's own top-level block, with one plain, immutable parameter;
+- the assertion is the only one of its text in the test, is an unqualified
+  `assert_eq!` comparing the bare parameter with an expression that names
+  neither the owner nor the parameter, and only assertions run before it
+  inside the closure;
+- the name appears only in its definition and in top-level `name(argument);`
+  calls, so it is never passed away, rebound or called under a condition or
+  loop;
+- before each call stand only `let`s, items, assertions and other such calls,
+  none holding `return`, `?`, `break` or `continue`;
+- the body holds no attribute, `use` or `macro_rules!`, and the test is not
+  `should_panic`.
+
+The direct path's identity gates apply as in decision 7. An owner result bound
+with `let` and asserted later is not read by this rule.
+
+A slice pattern (`[1, len, ..]`) is judged against an array-literal input
+(`&[1, 3, 0]`) by length and literal elements. Its elements are literals,
+`_` or plain bindings, with at most one `..`; any other element, a
+non-literal input element or a repeat array (`[0; 4]`) reads as unknown.
+
+A lowercase binding in a pattern is unreadable when an item macro may declare
+a constant of that name. A macro call or `macro_rules!` inside an inline
+`#[cfg(test)]` module that holds no function of the owner's name cannot, unless
+the module is `#[macro_use]` or exports a macro.
+
 ### Selection outranks tokens
 
 When every related call is resolved and none selects the changed arm, a
@@ -923,6 +966,11 @@ the diff changes `None => 1` to `None => 0`.
   `spec0229-range-widened-inside-input` and
   `spec0229-range-widened-moved-input` (example 8).
 - Planned: a fixture for example 3 once `let` arguments are implemented.
+
+- `crates/ripr/tests/macro_generated_tests.rs` (#6649): the always-called
+  closure and nested `fn` credit, its refusals, the slice-pattern selection
+  and the owner-scope macro control. Verdict corpus case
+  `mined-macro-closure-header-length`.
 
 ## Implementation Mapping
 

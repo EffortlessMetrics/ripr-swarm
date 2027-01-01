@@ -1159,3 +1159,170 @@ fn an_impl_method_or_method_call_named_like_a_callee_does_not_refuse_a_generator
     }
     Ok(())
 }
+
+const HEADER: &str = "#[derive(Debug, PartialEq)]
+pub enum Status {
+    Complete(usize),
+    Partial,
+}
+
+pub fn header(bytes: &[u8]) -> Status {
+    match bytes {
+        [1, len, ..] => Status::Complete(2 + *len as usize),
+        _ => Status::Partial,
+    }
+}
+
+pub fn other(_bytes: &[u8]) -> Status {
+    Status::Complete(5)
+}
+";
+
+const HEADER_DIFF: &str = "diff --git a/src/lib.rs b/src/lib.rs
+index 1111111..2222222 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -7,4 +7,4 @@ pub enum Status {
+ pub fn header(bytes: &[u8]) -> Status {
+     match bytes {
+-        [1, len, ..] => Status::Complete(*len as usize + 2),
++        [1, len, ..] => Status::Complete(2 + *len as usize),
+         _ => Status::Partial,
+     }
+";
+
+/// The class of the changed `[1, len, ..]` arm under one test module.
+fn header_arm(tests: &str) -> Result<ExposureClass, String> {
+    header_arm_beside("", tests)
+}
+
+/// [`header_arm`] with `items` written beside the owner.
+fn header_arm_beside(items: &str, tests: &str) -> Result<ExposureClass, String> {
+    let repo = TempRepo::create("")?;
+    std::fs::write(
+        repo.root.join("src/lib.rs"),
+        format!("{HEADER}{items}\n#[cfg(test)]\nmod tests {{\n    use super::*;\n\n{tests}}}\n"),
+    )
+    .map_err(|error| format!("write source failed: {error}"))?;
+    std::fs::write(repo.root.join("diff.patch"), HEADER_DIFF)
+        .map_err(|error| format!("write diff failed: {error}"))?;
+    let output = check_workspace(CheckInput {
+        root: repo.root.clone(),
+        diff_file: Some(repo.root.join("diff.patch")),
+        base: None,
+        mode: Mode::Ready,
+        format: OutputFormat::Json,
+        include_unchanged_tests: true,
+        ..CheckInput::default()
+    })?;
+    match output.findings.as_slice() {
+        [finding]
+            if finding.probe.family == ProbeFamily::MatchArm
+                && finding
+                    .related_tests
+                    .iter()
+                    .any(|test| test.name.starts_with("counts")) =>
+        {
+            Ok(finding.class.clone())
+        }
+        other => Err(format!(
+            "premise: one match_arm finding related to the test, got {other:?}"
+        )),
+    }
+}
+
+const ASSERT_FIVE: &str = "assert_eq!(status, Status::Complete(5));";
+
+/// A generator whose test body is `body`, invoked once with an input that
+/// selects the changed arm.
+fn generated(body: &str) -> String {
+    format!(
+        "    macro_rules! header_case {{
+        ($name:ident, $input:expr, |$status:ident| $body:block) => {{
+            #[test]
+            fn $name() {{
+                {body}
+            }}
+        }};
+    }}
+
+    header_case!(counts_its_length, &[1, 3, 0], |status| {{
+        {ASSERT_FIVE}
+    }});
+"
+    )
+}
+
+#[test]
+fn an_always_called_closure_or_nested_fn_credits_its_assertion() -> Result<(), String> {
+    let closure = "let check = |$status: Status| $body;\n                check(header($input));";
+    let nested = "fn check($status: Status) $body\n                check(header($input));";
+    let written = format!(
+        "    #[test]\n    fn counts_its_length() {{\n        let check = |status: Status| {ASSERT_FIVE};\n        check(header(&[1, 3, 0]));\n    }}\n"
+    );
+    for tests in [generated(closure), generated(nested), written] {
+        let class = header_arm(&tests)?;
+        if class != ExposureClass::Exposed {
+            return Err(format!("expected exposed, got {class:?} for:\n{tests}"));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_closure_not_provably_run_on_the_owner_result_stays_uncredited() -> Result<(), String> {
+    let define = "let check = |$status: Status| $body;";
+    let bodies = [
+        // Never called; the owner is still called.
+        format!("{define}\n let _ = header($input);"),
+        // Called under a condition, or in a loop that may not run.
+        format!("{define}\n if $input.len() > 9 {{ check(header($input)); }}"),
+        format!("{define}\n for _ in 0..$input.len() {{ check(header($input)); }}"),
+        // Passed to another function, or its name rebound before the call.
+        format!("{define}\n fn apply(_f: impl Fn(Status), _s: Status) {{}}\n apply(check, header($input));"),
+        format!("{define}\n let check = |_s: Status| {{}};\n check(header($input));"),
+        // Another closure is the one called.
+        format!("{define}\n let skip = |_s: Status| {{}};\n skip(header($input));"),
+        // The test may leave before the call.
+        format!("{define}\n if true {{ return; }}\n check(header($input));"),
+        format!("{define}\n while $input.is_empty() {{}}\n check(header($input));"),
+        // The call passes another function's result, or not the result.
+        format!("{define}\n let _ = header($input);\n check(other($input));"),
+        // The closure overwrites what it was given.
+        "let check = |$status: Status| { let $status = Status::Complete(5); $body };\n check(header($input));".to_string(),
+        "let check = |mut $status: Status| { $status = Status::Complete(5); $body };\n check(header($input));".to_string(),
+    ];
+    for body in bodies {
+        let class = header_arm(&generated(&body))?;
+        if class == ExposureClass::Exposed {
+            return Err(format!("expected no credit for body:\n{body}"));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_slice_arm_is_selected_only_by_a_fitting_array_literal() -> Result<(), String> {
+    let case = |input: &str| {
+        format!(
+            "    #[test]\n    fn counts() {{\n        let check = |status: Status| {ASSERT_FIVE};\n        check(header({input}));\n    }}\n"
+        )
+    };
+    for input in ["&[1]", "&[2, 3]", "&[]", "&[ONE, 3]", "&[1; 4]"] {
+        if header_arm(&case(input))? == ExposureClass::Exposed {
+            return Err(format!("{input} does not show the arm ran"));
+        }
+    }
+    Ok(())
+}
+
+/// A macro call beside the owner may declare a constant the pattern's `len`
+/// names; the test module's own generator cannot.
+#[test]
+fn a_macro_call_beside_the_owner_keeps_the_binding_unread() -> Result<(), String> {
+    let tests = generated("let check = |$status: Status| $body;\n check(header($input));");
+    if header_arm_beside("make_constants!();\n", &tests)? == ExposureClass::Exposed {
+        return Err("an owner-scope macro call must keep the arm unconfirmed".to_string());
+    }
+    Ok(())
+}

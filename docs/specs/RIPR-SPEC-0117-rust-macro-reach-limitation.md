@@ -160,6 +160,9 @@ kind and stop reason, and adds no related test and no credit. Bounded
 same-file expansion that credits these tests is #6720's work; this fallback
 names the limit for single-arm shapes that expansion refuses (closure
 arguments, literal-token matchers).
+A generator that expansion accepts yields an ordinary related test, and its
+assertions are credited by the ordinary rules, including an assertion inside
+a closure or nested `fn` the generated body always calls (RIPR-SPEC-0229).
 
 ### Proximity-only weak reach (#7071)
 

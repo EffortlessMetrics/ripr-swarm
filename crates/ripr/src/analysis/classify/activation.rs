@@ -7486,7 +7486,8 @@ pub(in crate::analysis) fn repo_seam_arm_selected(
     // arm the way a literal input does (#5328), as in `check`.
     let selector = selector
         .in_workspace(index, related_tests.iter().map(|test| test.file.as_path()))
-        .with_table_rows(related_tests.iter().copied());
+        .with_table_rows(related_tests.iter().copied())
+        .with_called_closures(related_tests.iter().copied());
     // #18029: a method owner also reads the UFCS call and a constructor-call
     // receiver; `arm_reading_test_names_owner` below ties each one to the
     // owner's own impl type before any call counts.
