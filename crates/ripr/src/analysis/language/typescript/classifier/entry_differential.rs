@@ -151,6 +151,13 @@ pub(crate) fn entry_differential_witness(
     {
         return None;
     }
+    // A test under a condition may never be registered.
+    if candidates
+        .iter()
+        .any(|candidate| candidate.test.conditional_registration.is_some())
+    {
+        return None;
+    }
     let alterations = alterations(&owner.file, &source, line, &edit, family)?;
     let old = runs.old_source(&source);
 
@@ -484,22 +491,34 @@ fn identifier_tokens(masked: &str) -> impl Iterator<Item = (&str, &str)> {
 /// the statements the evaluator runs, or reach the runner: an export a test
 /// calls must not patch what another test asserts with.
 #[rustfmt::skip]
-const REFLECTIVE: [&str; 20] = [
+const REFLECTIVE: [&str; 21] = [
     "globalThis", "global", "window", "self", "eval", "Function", "prototype", "__proto__",
     "constructor", "defineProperty", "Reflect", "with", "var", "require", "process", "expect",
-    "assert", "vi", "jest", "chai",
+    "assert", "vi", "vitest", "jest", "chai",
 ];
 
-/// `Math` and `Number` appear only as the object of a property read, and no
-/// reflective name or `import(` / `import.meta` appears at all.
+/// Built-ins a patch of which would change what a value or a matcher does.
+/// `Reflect` is refused outright.
+#[rustfmt::skip]
+const BUILT_INS: [&str; 9] = [
+    "Math", "Number", "Object", "JSON", "String", "Array", "Symbol", "Boolean", "Date",
+];
+
+/// A built-in appears only as the object of a property read or, past `Math`
+/// and `Number`, called or applied to type arguments. No reflective name,
+/// `import(` / `import.meta` or escaped identifier appears at all.
 fn module_text_is_closed(source: &str) -> bool {
     let masked = ts_mask_literals_and_comments(source);
-    identifier_tokens(&masked).all(|(token, after)| {
-        let after = after.trim_start();
-        !REFLECTIVE.contains(&token)
-            && (!matches!(token, "Math" | "Number") || after.starts_with('.'))
-            && !(token == "import" && after.starts_with(['(', '.']))
-    })
+    // `\u004dath` names `Math` and no token says so.
+    !masked.contains("\\u")
+        && identifier_tokens(&masked).all(|(token, after)| {
+            let after = after.trim_start();
+            !REFLECTIVE.contains(&token)
+                && (!BUILT_INS.contains(&token)
+                    || after.starts_with('.')
+                    || (!matches!(token, "Math" | "Number") && after.starts_with(['(', '<'])))
+                && !(token == "import" && after.starts_with(['(', '.']))
+        })
 }
 
 /// Whether no assignment writes a top-level name or a member of a built-in.
@@ -512,8 +531,8 @@ fn rebinds_nothing(program: &oxc_ast::ast::Program<'_>) -> bool {
     }
     impl Writes {
         fn built_in_member(&mut self, object: &Expression<'_>) {
-            if let Expression::Identifier(id) = object
-                && matches!(id.name.as_str(), "Math" | "Number")
+            if let Expression::Identifier(id) = object.get_inner_expression()
+                && BUILT_INS.contains(&id.name.as_str())
             {
                 self.unsupported = true;
             }
@@ -521,42 +540,34 @@ fn rebinds_nothing(program: &oxc_ast::ast::Program<'_>) -> bool {
     }
     impl<'a> Visit<'a> for Writes {
         fn visit_assignment_target(&mut self, target: &AssignmentTarget<'a>) {
-            match target {
-                AssignmentTarget::AssignmentTargetIdentifier(id) => {
-                    self.names.push(id.name.to_string());
-                }
+            if matches!(
+                target,
                 AssignmentTarget::ArrayAssignmentTarget(_)
-                | AssignmentTarget::ObjectAssignmentTarget(_) => self.unsupported = true,
-                AssignmentTarget::StaticMemberExpression(member) => {
-                    self.built_in_member(&member.object);
-                }
-                AssignmentTarget::ComputedMemberExpression(member) => {
-                    self.built_in_member(&member.object);
-                }
-                _ => {}
+                    | AssignmentTarget::ObjectAssignmentTarget(_)
+            ) {
+                self.unsupported = true;
             }
             walk::walk_assignment_target(self, target);
         }
 
         fn visit_unary_expression(&mut self, unary: &oxc_ast::ast::UnaryExpression<'a>) {
             if unary.operator == oxc_ast::ast::UnaryOperator::Delete
-                && let Some(member) = unary.argument.as_member_expression()
+                && let Some(member) = unary.argument.get_inner_expression().as_member_expression()
             {
                 self.built_in_member(member.object());
             }
             walk::walk_unary_expression(self, unary);
         }
 
+        // `x!`, `x as any`, `<any>x` and `x satisfies T` are not read as
+        // targets, so they refuse.
         fn visit_simple_assignment_target(&mut self, target: &SimpleAssignmentTarget<'a>) {
-            if let Some(Expression::Identifier(id)) = target
-                .as_member_expression()
-                .map(oxc_ast::ast::MemberExpression::object)
-                && matches!(id.name.as_str(), "Math" | "Number")
-            {
-                self.unsupported = true;
-            }
             if let SimpleAssignmentTarget::AssignmentTargetIdentifier(id) = target {
                 self.names.push(id.name.to_string());
+            } else if let Some(member) = target.as_member_expression() {
+                self.built_in_member(member.object());
+            } else {
+                self.unsupported = true;
             }
             walk::walk_simple_assignment_target(self, target);
         }
@@ -766,36 +777,59 @@ fn test_imports(
 }
 
 /// Runner settings under which a test may not run, may not run this module,
-/// or may run it beside code this reading does not see.
+/// or may run it beside code this reading does not see. Found anywhere in a
+/// name.
 #[rustfmt::skip]
 const RUNNER_SETTINGS: [&str; 10] = [
     "setupFiles", "setupFilesAfterEnv", "setupTestFrameworkScriptFile", "globalSetup",
     "automock", "exclude", "testPathIgnorePatterns", "nvironment", "extends", "isolate",
 ];
 
+/// More of the same, short enough to be matched as whole words only. A plain
+/// `testMatch` is the adapter's to read, as `include` is.
+#[rustfmt::skip]
+const RUNNER_KEYS: [&str; 13] = [
+    "define", "alias", "runner", "poolOptions", "env", "testNamePattern", "dir", "root",
+    "projects", "testRegex", "roots", "modulePathIgnorePatterns", "moduleNameMapper",
+];
+
+/// Whether the code of a config, comments aside, names no runner setting and
+/// loads nothing at run time.
+fn names_no_runner_setting(code: &str) -> bool {
+    !RUNNER_SETTINGS.iter().any(|key| code.contains(key))
+        && !identifier_tokens(code).any(|(token, _)| RUNNER_KEYS.contains(&token))
+        && !code.contains("require(")
+        && !code.contains("import(")
+}
+
 /// The modules a read runner config may import values from.
 const CONFIG_MODULES: [&str; 4] = ["vitest/config", "vitest", "vite", "jest"];
 
-/// Whether a config names none of `RUNNER_SETTINGS`, replaces no name with
-/// `define` and imports no other file, whose settings are not followed here.
+/// Whether a config names no runner setting and imports no other file, whose
+/// settings are not followed here.
 fn config_is_plain(file: &Path, text: &str) -> bool {
-    if RUNNER_SETTINGS.iter().any(|key| text.contains(key))
-        || identifier_tokens(text).any(|(token, _)| token == "define")
-        || text.contains("require(")
-        || text.contains("import(")
-    {
-        return false;
-    }
     if file
         .extension()
         .is_some_and(|extension| extension == "json")
     {
-        return true;
+        return names_no_runner_setting(text);
     }
     let text = text.to_string();
     parse_on_worker(file, "", move |file, _, allocator| {
         let parsed = Parser::new(allocator, &text, source_type_for(file)).parse();
+        let mut code = String::new();
+        let mut at = 0;
+        for comment in &parsed.program.comments {
+            code.push_str(
+                text.get(at..comment.span.start as usize)
+                    .unwrap_or_default(),
+            );
+            code.push(' ');
+            at = comment.span.end as usize;
+        }
+        code.push_str(text.get(at..).unwrap_or_default());
         parsed.errors.is_empty()
+            && names_no_runner_setting(&code)
             && parsed.program.body.iter().all(|statement| match statement {
                 Statement::ImportDeclaration(import) => {
                     import.import_kind.is_type()
@@ -850,7 +884,12 @@ fn test_file_cases(
     let Some(source) = read_source(root, file) else {
         return Vec::new();
     };
-    if !runner_config_is_plain(root, file) {
+    // A docblock gives the file another environment, which can patch anything.
+    if ["@jest-environment", "@vitest-environment"]
+        .iter()
+        .any(|docblock| source.contains(docblock))
+        || !runner_config_is_plain(root, file)
+    {
         return Vec::new();
     }
     let (root, path, owner_file) = (
@@ -942,7 +981,9 @@ fn suite_callback<'p, 'a>(
         Argument::FunctionExpression(function)
             if function.params.items.is_empty()
                 && function.params.rest.is_none()
-                && !function.generator =>
+                && !function.generator
+                // A name would shadow an import inside the body.
+                && function.id.is_none() =>
         {
             Some((function.body.as_deref()?, function.r#async))
         }

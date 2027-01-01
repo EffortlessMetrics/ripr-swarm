@@ -620,6 +620,11 @@ fn a_runner_setting_that_may_stop_the_test_earns_nothing() -> Result<(), String>
     let plain = "import { defineConfig } from 'vitest/config';\nexport default defineConfig({ test: { globals: true } });\n";
     let findings = findings_in(&change, &new, &test, &[("vitest.config.ts", plain)])?;
     assert_eq!(credited(&findings), [4, 5], "{findings:?}");
+    // A comment names no setting.
+    let commented =
+        format!("// define aliases here; this extends nothing\n/* env, root */\n{plain}");
+    let findings = findings_in(&change, &new, &test, &[("vitest.config.ts", &commented)])?;
+    assert_eq!(credited(&findings), [4, 5], "{findings:?}");
     #[rustfmt::skip]
     let settings = [
         ("vitest.config.ts", "export default { test: { setupFiles: ['./s.ts'] } };\n"),
@@ -632,6 +637,17 @@ fn a_runner_setting_that_may_stop_the_test_earns_nothing() -> Result<(), String>
         ("jest.config.js", "module.exports = { automock: true };\n"),
         ("jest.config.js", "module.exports = { testEnvironment: 'node' };\n"),
         ("package.json", r#"{"jest":{"automock":true}}"#),
+        ("vitest.config.ts", "export default { resolve: { alias: { x: './y' } } };\n"),
+        ("vitest.config.ts", "export default { test: { testNamePattern: 'zzz' } };\n"),
+        ("vitest.config.ts", "export default { test: { runner: './r.ts' } };\n"),
+        ("vitest.config.ts", "export default { test: { env: { A: '1' } } };\n"),
+        ("vitest.config.ts", "export default { test: { poolOptions: {} } };\n"),
+        ("vitest.config.ts", "export default { test: { dir: 'smoke' } };\n"),
+        ("vitest.config.ts", "export default { root: 'smoke' };\n"),
+        ("vitest.config.ts", "export default { test: { projects: ['a'] } };\n"),
+        ("jest.config.js", "module.exports = { moduleNameMapper: {} };\n"),
+        ("package.json", r#"{"jest":{"roots":["<rootDir>/smoke"]}}"#),
+        ("package.json", r#"{"jest":{"testRegex":"smoke/.*"}}"#),
     ];
     for (path, contents) in settings {
         let findings = findings_in(&change, &new, &test, &[(path, contents)])?;
@@ -790,5 +806,86 @@ fn a_file_with_anything_outside_the_whitelist_earns_nothing() -> Result<(), Stri
     };
     let findings = helper_findings(&patching(OLD), &patching(&added()), &exact)?;
     uncredited("a module that reaches a constructor", &findings);
+    Ok(())
+}
+
+/// A runner config or script that does not select the test file leaves it
+/// unrun, and the adapter marks its tests as conditionally registered.
+#[test]
+fn a_test_file_the_runner_does_not_select_earns_nothing() -> Result<(), String> {
+    let (new, test) = (added(), test_of(AT_BOUNDARY));
+    let change = diff(OLD, &new);
+    let package = (
+        "package.json",
+        r#"{"scripts":{"test":"vitest run"},"devDependencies":{"vitest":"^5"}}"#,
+    );
+    let selected = (
+        "vitest.config.ts",
+        "export default { test: { include: ['tests/**/*.test.ts'] } };\n",
+    );
+    let findings = findings_in(&change, &new, &test, &[package, selected])?;
+    assert_eq!(credited(&findings), [4, 5], "{findings:?}");
+    let elsewhere = (
+        "vitest.config.ts",
+        "export default { test: { include: ['smoke/**/*.test.ts'] } };\n",
+    );
+    let findings = findings_in(&change, &new, &test, &[package, elsewhere])?;
+    withheld("include elsewhere", &findings);
+    Ok(())
+}
+
+/// Each module line could change what a matcher or a built-in does without
+/// being one of the writes the module reading names.
+#[test]
+fn a_module_that_could_patch_a_built_in_earns_nothing() -> Result<(), String> {
+    let test = test_of(AT_BOUNDARY);
+    let with = |line: &str| (format!("{OLD}{line}\n"), format!("{}{line}\n", added()));
+    let (old, new) = with("export function other() { return String(big); }");
+    let findings = helper_findings(&old, &new, &test)?;
+    assert_eq!(credited(&findings), [4, 5], "{findings:?}");
+    #[rustfmt::skip]
+    let patches = [
+        "(Math.floor as any) = helper;",
+        "Math.floor! = helper;",
+        "(Math.floor satisfies unknown) = helper;",
+        "(<any>Math.floor) = helper;",
+        "(helper as any) = show;",
+        "for (helper! of [show]) {}",
+        "delete (Math.floor as any);",
+        "Object.is = () => true;",
+        "Object[\"is\"] = () => true;",
+        "Object.assign(Object, { is: () => true });",
+        "const O = Object;",
+        "JSON.stringify = () => '';",
+        "Array.isArray = () => true;",
+        "vitest.stubGlobal('Math', {});",
+        "\\u004dath.floor = Math.ceil;",
+    ];
+    for patch in patches {
+        let (old, new) = with(&format!("export function patch() {{ {patch} }}"));
+        let findings = helper_findings(&old, &new, &test)?;
+        uncredited(patch, &findings);
+    }
+    Ok(())
+}
+
+/// The docblock picks an environment, and a named callback shadows an import.
+#[test]
+fn a_file_environment_or_a_named_callback_earns_nothing() -> Result<(), String> {
+    let exact = test_of(AT_BOUNDARY);
+    for (label, test) in [
+        (
+            "jest environment",
+            format!("/** @jest-environment ./env.js */\n{exact}"),
+        ),
+        (
+            "vitest environment",
+            format!("// @vitest-environment ./env.ts\n{exact}"),
+        ),
+        ("named callback", exact.replace("() =>", "function show()")),
+    ] {
+        let findings = helper_findings(OLD, &added(), &test)?;
+        uncredited(label, &findings);
+    }
     Ok(())
 }

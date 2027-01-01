@@ -3388,8 +3388,8 @@ the module evaluates and no assertion tells the versions apart.
     level could patch what the test uses. `import type` is allowed.
   - The top level and every `describe` body hold only imports (top level),
     type and interface declarations, `const`/`let` declarations of values and
-    `describe`, `it` or `test` calls with a written title, a parameterless
-    function (synchronous for `describe`) and at most a numeric timeout.
+    `describe`, `it` or `test` calls with a written title, a parameterless,
+    unnamed function (synchronous for `describe`) and at most a numeric timeout.
   - Every `it`/`test` body, not only an asserting one, holds only `const`/`let`
     declarations of values, `const` declarations of an owner export's call,
     and `expect(<value>)[.not].<matcher>(<value>, ..)` statements with a
@@ -3404,25 +3404,38 @@ the module evaluates and no assertion tells the versions apart.
   callback parameter or function of the test file.
 - **The assertion runs.** Every earlier statement of its test is a literal
   declaration or an assertion of the exact form that the written module
-  satisfies. A related test with a module or setup-file mock refuses.
+  satisfies. A related test under a conditional-registration marker refuses,
+  which includes a test file the runner config or script does not select. A
+  related test with a module or setup-file mock refuses. A test file with a
+  `@jest-environment` or `@vitest-environment` docblock earns nothing.
 - **Runner settings.** A `vitest.config`, `vite.config`, `vitest.workspace` or
   `jest.config` file, or a `package.json` `jest` section, in the test file's
   directory or above refuses when it names `setupFiles`, `setupFilesAfterEnv`,
   `setupTestFrameworkScriptFile`, `globalSetup`, `automock`, `exclude`,
   `testPathIgnorePatterns`, `environment` or `testEnvironment`, `define`,
-  `extends` or `isolate`, or loads a value from anything but `vitest`,
-  `vitest/config`, `vite` or `jest`.
+  `extends`, `isolate`, `alias`, `runner`, `poolOptions`, `env`,
+  `testNamePattern`, `dir`, `root`, `projects`, `testRegex`, `roots`, `modulePathIgnorePatterns` or `moduleNameMapper` outside a comment,
+  or loads a value from anything but `vitest`, `vitest/config`, `vite` or
+  `jest`.
   Known limits: command-line flags, presets and transforms, a config under
-  another name, and another test file that shares a process with this one
-  are not read.
+  another name, a runner setting not named here, and another test file that
+  shares a process with this one are not read. `include` or `testMatch` may not
+  be applied to a package whose test script does not name the runner. An
+  assertion that tells the versions apart is credited although a later
+  assertion of the same test fails on the new code too.
 - **The module is closed.** Its top level holds only function declarations,
   `const` declarations whose values the evaluator computes or inert literals,
   type declarations, type-only imports and export lists. No value import, `let`,
   `var`, class, enum or load-time statement; nothing reassigns a top-level
-  name; `Math` and `Number` appear only as property reads. No export
+  name; `Math` and `Number` appear only as property reads, and `Object`,
+  `JSON`, `String`, `Array`, `Symbol`, `Boolean` and `Date` only as property
+  reads, calls or generic types, with none of their members written; no
+  assignment targets a TypeScript wrapper (`as`, `!`, `satisfies`, `<T>`) and
+  no identifier is written with a unicode escape. No export
   reaches the runner or a constructor by name (`expect`, `assert`, `vi`,
-  `jest`, `chai`, `constructor`, `require`, `process`, `import(`, a reflective
-  global); a computed string key that reaches one is not seen (a known limit). Declarations are
+  `vitest`, `jest`, `chai`, `constructor`, `require`, `process`, `import(`, a reflective
+  global); a computed string key that reaches one is not seen, and neither is
+  a name the text mask reads as part of a string or regex (known limits). Declarations are
   taken in source order: an initializer that reads or calls a later `const`
   refuses, as Node throws while loading it.
 - **Evaluation.** Number, string, boolean, `null`, `undefined` and literal
