@@ -401,7 +401,7 @@ fn an_integer_local_meets_only_an_integer_counterpart_cell() {
             parameter: "bytes".to_string(),
             value: value.to_string(),
             line: 1,
-            text: String::new(),
+            text: "".into(),
             file: None,
         }]
     };
@@ -3177,6 +3177,85 @@ fn missing_boundary_handles_missing_left_and_nonliteral_target() {
         reason.contains("boundary operands `threshold` and `limit`"),
         "got {reason:?}"
     );
+}
+
+/// #20749: keep every input row, but share its line and materialize each
+/// repeated argument list only once per source location in the fact set.
+#[test]
+fn repeated_owner_calls_share_lines_and_keep_each_input_row() {
+    use crate::analysis::rust_index::summarize_file;
+
+    let source = summarize_file(
+        PathBuf::from("src/lib.rs"),
+        "pub fn discount(a: u32, t: u32) -> u32 { if a > t { a - 10 } else { a } }".into(),
+    );
+    assert!(!source.used_lexical_fallback);
+    let owner = &source.functions[0];
+    assert!(is_free(owner));
+    let miss = "assert_eq!(p::discount(1, 2), 1);";
+    let hit = "assert_eq!(p::discount /* boundary */ (12, 12), 12);";
+    for repeats in [2, 32] {
+        let prefix = format!("{miss} ").repeat(repeats);
+        let line = format!("{prefix}{hit} {miss}");
+        let file = summarize_file(
+            PathBuf::from("tests/t.rs"),
+            format!("#[test]\nfn z() {{\n{line}\n{miss}\n}}\n"),
+        );
+        assert!(!file.used_lexical_fallback);
+        assert_eq!(file.tests.len(), 1);
+        let test = &file.tests[0];
+        let calls = test
+            .body_calls()
+            .filter(|call| call.name == "discount")
+            .collect::<Vec<_>>();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0].text.as_str(), line);
+        assert_eq!(calls[1].text.as_str(), miss);
+
+        let rows =
+            owner_call_parameter_values(&[test], "discount", true, &["a".into(), "t".into()]);
+        assert_eq!(rows.len(), repeats + 3);
+        let mut lines = std::collections::HashSet::new();
+        for (i, row) in rows.iter().enumerate() {
+            let call = calls[usize::from(i == repeats + 2)];
+            let expected = if i == repeats {
+                ["12", "12"]
+            } else {
+                ["1", "2"]
+            };
+            assert_eq!(row.len(), 2);
+            for (cell, (name, value)) in row.iter().zip([("a", expected[0]), ("t", expected[1])]) {
+                assert_eq!(
+                    (cell.parameter.as_str(), cell.value.as_str()),
+                    (name, value)
+                );
+                assert_eq!(cell.file.as_ref(), Some(&test.file));
+                assert_eq!(cell.line, call.line);
+                assert_eq!(cell.text.as_str(), call.text.as_str());
+                lines.insert(cell.text.as_ptr());
+            }
+        }
+
+        let facts = value_facts_for_test(test, Some(owner), Default::default(), None);
+        let arguments = facts
+            .iter()
+            .filter(|fact| fact.context == ValueContext::FunctionArgument)
+            .map(|fact| (fact.line, fact.value.as_str()))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            arguments,
+            [
+                (3, "a = 1"),
+                (3, "a = 12"),
+                (3, "t = 12"),
+                (3, "t = 2"),
+                (4, "a = 1"),
+                (4, "t = 2")
+            ]
+        );
+        assert_eq!((lines.len(), CALL_ARGUMENT_FACTS.get()), (2, 6));
+        assert!(calls.iter().all(|call| lines.contains(&call.text.as_ptr())));
+    }
 }
 
 #[test]
