@@ -99,6 +99,7 @@ impl<'s> NameAnswers<'s> {
 
 #[cfg(test)]
 thread_local! {
+    static CONSTRUCTOR_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// Whole-source name questions this thread has computed (not served from
     /// a scan's [`NameAnswers`]).
     pub(crate) static WHOLE_SOURCE_NAME_READS: std::cell::Cell<usize> =
@@ -612,15 +613,21 @@ fn prototype_assigned(source: &str, aliases: &[String]) -> bool {
             return true;
         }
     }
-    aliases.iter().any(|alias| {
-        let key = format!("{alias}.constructor");
-        source.match_indices(&key).any(|(idx, _)| {
-            !source[..idx]
-                .chars()
-                .next_back()
-                .is_some_and(|ch| is_javascript_identifier_char(ch) || ch == '.')
-                && assignment_follows(&source[idx + key.len()..])
-        })
+    if aliases.is_empty() {
+        return false;
+    }
+    // Search once for the shared suffix, then check the complete bare receiver.
+    // Neither otherp.constructor nor box.p.constructor writes through alias p.
+    #[cfg(test)]
+    CONSTRUCTOR_SCANS.set(CONSTRUCTOR_SCANS.get() + 1);
+    source.match_indices(".constructor").any(|(idx, suffix)| {
+        if !assignment_follows(&source[idx + suffix.len()..]) {
+            return false;
+        }
+        let before = &source[..idx];
+        let head = before.trim_end_matches(is_javascript_identifier_char);
+        let name = &before[head.len()..];
+        !head.ends_with('.') && aliases.iter().any(|alias| alias == name)
     })
 }
 
