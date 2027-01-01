@@ -7480,8 +7480,7 @@ pub(super) fn owner_module_names_owner_once_beside_properties(
 /// Read the analyzed snapshot (HEAD under a committed-history diff), the
 /// same text `owner.source_text` came from.
 pub(super) fn owner_module_source(owner: &TypeScriptOwner, root: &Path) -> Option<String> {
-    let bytes = crate::analysis::committed_source::read_source_bytes(root, &owner.file).ok()??;
-    super::decode_source_bytes(bytes).map(super::bounded_read::normalize_crlf)
+    super::read_judged_source(root, &owner.file).map(super::bounded_read::normalize_crlf)
 }
 
 /// Count of word-bounded occurrences of `name` in `text`.
@@ -9010,6 +9009,15 @@ pub(super) fn single_local_initializer(
     test: &TypeScriptTest,
     ident: &str,
 ) -> Option<SingleLocalInitializer> {
+    single_initializer(test, ident, false)
+}
+
+/// `reads_types` also takes a declaration with a type (`const xs: T[] = []`).
+fn single_initializer(
+    test: &TypeScriptTest,
+    ident: &str,
+    reads_types: bool,
+) -> Option<SingleLocalInitializer> {
     let body = test.body_text.as_str();
     let body_bytes = body.as_bytes();
     let mut declarations: Vec<SingleLocalInitializer> = Vec::new();
@@ -9047,6 +9055,9 @@ pub(super) fn single_local_initializer(
         while cursor < body.len() && body_bytes[cursor].is_ascii_whitespace() {
             cursor += 1;
         }
+        if reads_types && body_bytes.get(cursor) == Some(&b':') {
+            cursor += type_length(&body[cursor..]);
+        }
         // A single `=`: reject `==` / `=>` and compound assignments.
         if cursor >= body.len()
             || body_bytes[cursor] != b'='
@@ -9070,10 +9081,29 @@ pub(super) fn single_local_initializer(
     declarations.into_iter().next()
 }
 
-/// The text of [`single_local_initializer`]. The caller judges whether the
-/// local is written or handed on afterwards.
+/// The text of [`single_local_initializer`], and also of a declaration with a
+/// type. The caller judges whether the local is written or handed on
+/// afterwards.
 pub(super) fn ts_single_initializer(test: &TypeScriptTest, ident: &str) -> Option<String> {
-    single_local_initializer(test, ident).map(|declaration| declaration.initializer)
+    single_initializer(test, ident, true).map(|declaration| declaration.initializer)
+}
+
+/// The length of `: Type ` in front of the `=` of a declaration.
+fn type_length(text: &str) -> usize {
+    let mut depth = 0usize;
+    let mut previous = ' ';
+    for (at, ch) in text.char_indices() {
+        match ch {
+            '(' | '[' | '{' | '<' => depth += 1,
+            '>' if previous == '=' => {}
+            ')' | ']' | '}' | '>' => depth = depth.saturating_sub(1),
+            '=' if depth == 0 && !text[at..].starts_with("=>") => return at,
+            ';' if depth == 0 => return at,
+            _ => {}
+        }
+        previous = ch;
+    }
+    text.len()
 }
 
 /// Crude comment guard for declaration scans: `true` when the byte offset's
@@ -9804,7 +9834,8 @@ pub(crate) fn owner_namespace_receivers(
     // RIPR-SPEC-0243 rule 5: a default import of a module whose `export
     // default { owner }` object holds the owner is the receiver of
     // `local.owner(...)`, exactly as a namespace import is.
-    if owner.default_object_keys.contains(&owner.name) {
+    // So is `import { api }` of `export const api = { owner }` (#22827).
+    if owner.object_keys().any(|(_, key)| key == owner.name) {
         receivers.extend(
             test.imports_in_file
                 .iter()
@@ -11244,7 +11275,12 @@ fn expected_side_is_live_at_source(
     if matching.next().is_some() {
         return None;
     }
-    // A one-line or nested changed `if` has no branch pair this scan can read.
+    // #23388: `if (c) { return 1; }` is read as the same text over three lines.
+    let lines = match super::one_line_if_body::laid_out(lines[start]) {
+        Some(laid_out) => [&lines[..start], &laid_out, &lines[start + 1..]].concat(),
+        None => lines,
+    };
+    // A nested changed `if` has no branch pair this scan can read.
     // The witness above already credited the pin, and a pair that cannot be
     // read cannot show the pin is live, so withhold rather than let a dead pin
     // stand (#10776). Only a plain `if` statement that opens a brace is held to
@@ -13519,6 +13555,22 @@ fn classify_resolved_owner_once(
         text: line_text,
         old_text: old_line_text,
     };
+    // #23299: a field the changed line sets on an argument, read after the call.
+    let argument_field_pins = if context.single_line_replacement
+        && matches!(
+            probe_shape.family,
+            ProbeFamily::FieldConstruction | ProbeFamily::Predicate
+        ) {
+        unseen_change::ts_argument_field_pins(
+            &replaced_line,
+            owner,
+            related_candidates,
+            alias_map,
+            workspace_root,
+        )
+    } else {
+        PinFacts::default()
+    };
     let calls_run = std::cell::RefCell::new(std::collections::BTreeMap::new());
     let returns_expected = |arguments: &[String], expected: &str| {
         let call = (arguments.to_vec(), expected.to_string());
@@ -13577,6 +13629,7 @@ fn classify_resolved_owner_once(
         || field_update_witnessed
         || message_witnessed
         || separating_observer.is_some()
+        || (probe_shape.family == ProbeFamily::Predicate && !argument_field_pins.is_empty())
     {
         TypeScriptProbeShape::new(ProbeFamily::ReturnValue, DeltaKind::Value)
     } else {
@@ -14028,10 +14081,7 @@ fn classify_resolved_owner_once(
         });
     let error_facts = if matches_rejected_object {
         error_facts.with_moved_error_keys(&owner.file, line, old_line_text, line_text, || {
-            crate::analysis::committed_source::read_source_bytes(workspace_root?, &owner.file)
-                .ok()
-                .flatten()
-                .and_then(super::decode_source_bytes)
+            super::read_judged_source(workspace_root?, &owner.file)
         })
     } else {
         error_facts
@@ -14081,11 +14131,8 @@ fn classify_resolved_owner_once(
     // (committed history reads HEAD), so the file checks see the same text
     // as the test bodies.
     if let (true, Some(root)) = (reads_mock_payload, workspace_root) {
-        let module_source = crate::analysis::committed_source::read_source_bytes(root, &owner.file)
-            .ok()
-            .flatten()
-            .and_then(super::decode_source_bytes)
-            .map(super::bounded_read::normalize_crlf);
+        let module_source =
+            super::read_judged_source(root, &owner.file).map(super::bounded_read::normalize_crlf);
         mock_facts.read_module_object_calls(
             line_text,
             owner_body,
@@ -14175,10 +14222,7 @@ fn classify_resolved_owner_once(
         workspace_root,
     ));
     if probe_shape.family == ProbeFamily::ReturnValue
-        && owner
-            .default_object_keys
-            .iter()
-            .any(|key| key != &owner.name)
+        && owner.object_keys().any(|(_, key)| key != owner.name)
     {
         pin_facts.extend(ts_changed_return_separating_pins(
             &probe_shape.family,
@@ -14206,6 +14250,7 @@ fn classify_resolved_owner_once(
         alias_map,
         workspace_root,
     ));
+    pin_facts.extend(argument_field_pins);
     // #17571: a Testing Library screen query for rendered text the edit
     // adds or removes pins that text exactly.
     pin_facts.extend(super::rtl_screen_query::ts_rtl_screen_query_facts(
@@ -17682,6 +17727,14 @@ fn classify_resolved_owner_once(
             .and_then(TsChangedConstant::subject)
     {
         evidence.push(format!("typescript_boundary_unconfirmed: {subject}"));
+    }
+    if probe_shape.family == ProbeFamily::Predicate
+        && context.single_line_replacement
+        && !missing_discriminators.is_empty()
+        && let Some(argument) =
+            old_line_text.and_then(|old| ts_boundary_throw_argument(owner, line_text, (line, old)))
+    {
+        evidence.push(format!("typescript_boundary_throws: toThrow({argument})"));
     }
     if probe_shape.family == ProbeFamily::Predicate
         && context.single_line_replacement

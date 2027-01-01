@@ -48,6 +48,7 @@ use crate::analysis::classify::{paired_panic_guard, panic_guard_summary};
 /// a function tests call (#12900).
 const PROXIMITY_REACH_OF_TESTED_CALLER_NOTE: &str = "Related tests share only a file or name token with this function, and a production caller that tests call leads to it; their missing assertion does not show the change goes unnoticed";
 
+mod noticing_row;
 mod reach_only_chain;
 mod side_flip;
 mod tuple_match;
@@ -1055,8 +1056,9 @@ impl ClassifiedProbeEvidence {
             })
             .and_then(|owner| {
                 let file = context.index.files().get(&owner.file)?;
-                crate::analysis::test_grip_evidence::ReceiverConstructors::beside_owner(
+                crate::analysis::test_grip_evidence::ReceiverConstructors::across_change(
                     &file.source,
+                    context.owner_file_diff,
                     owner,
                 )
             });
@@ -1275,6 +1277,7 @@ impl ClassifiedProbeEvidence {
                     &test_summaries,
                     owner_has_other_callers,
                     context.index,
+                    context.owner_file_diff,
                 )
                 .unwrap_or(infect)
             }
@@ -2087,6 +2090,19 @@ impl ClassifiedProbeEvidence {
         // (#6778). Keep this owner walk local to the probe; unused proximity
         // gates still do not build the graph.
         let owner_reach = std::cell::OnceCell::new();
+        // #23280: the old value that a changed `fetch_add(n)` hands back does
+        // not show the change either; the walk answers that with #17875.
+        if let Some(owner) = context.owner_fn
+            && let Some(returned) =
+                crate::analysis::classify::OldValueReturned::of(context.probe, owner, context.index)
+        {
+            owner_reach.get_or_init(|| {
+                proximity_reach
+                    .owner_reach(&owner.name)
+                    .handing_back_the_old_value(returned)
+            });
+        }
+
         // #17875: an assertion whose every owner-named call runs another
         // type's own method. #21039: it also cannot pair a boundary input
         // with the oracle. Both ask about the same assertions, and one answer
@@ -3694,6 +3710,29 @@ impl ClassifiedProbeEvidence {
             reveal.related,
             reveal.related_total,
         );
+        let observe_attribution = reveal.observe_attribution;
+        let mut discriminate_attribution = Vec::new();
+        let credited_discriminate = discriminate.clone();
+        if discriminate.state == StageState::Yes
+            && let Some((owner, old_line)) =
+                context.owner_fn.zip(context.owner_sole_change.as_deref())
+            && let Some(old_body) =
+                noticing_row::old_body(owner, context.probe.location.line, old_line)
+        {
+            discriminate_attribution.extend(noticing_row::noticing_row(
+                owner,
+                &old_body,
+                &test_summaries,
+                context.index,
+                &reveal.discriminate_candidates,
+                |test, assertion| {
+                    standard_equality(test, assertion)
+                        && sibling_exclusion_admitted(test, assertion)
+                        && !import_defeats(test, &owner.name)
+                        && !cross_package_defeats(test, &owner.name)
+                },
+            ));
+        }
         // #9766: only the fixture-specific owner gate reads the nonempty
         // literal tuples and their numeric projection through the returned
         // sum. Reveal's credited bit retains all assertion/relation/name
@@ -4542,6 +4581,38 @@ impl ClassifiedProbeEvidence {
             discriminate
         };
 
+        let (mut reach, mut observe, mut discriminate) = (reach, observe, discriminate);
+        if matches!(reach.state, StageState::Yes | StageState::Weak) {
+            reach.attributed_tests = related_tests
+                .iter()
+                .filter(|row| row.is_contributing())
+                .filter(|row| {
+                    row.relation_reason
+                        .is_some_and(|reason| reason.establishes_reach(context.owner_fn.is_some()))
+                })
+                .filter(|row| row.miss != Some(RelatedTestMiss::NoCallPath))
+                .map(|row| StageAttributedTestRef {
+                    identity: RelatedTestRowIdentity::from_related_test(row),
+                    role: StageTestAttributionRole::Establishing,
+                })
+                .collect();
+        }
+        observe.attributed_tests = observe_attribution;
+        discriminate.attributed_tests = attribution_after_overrides(
+            &credited_discriminate,
+            &discriminate,
+            discriminate_attribution,
+        );
+        reconcile_stage_test_attributions(&mut reach, &related_tests, |state| {
+            matches!(state, StageState::Yes | StageState::Weak)
+        });
+        reconcile_stage_test_attributions(&mut observe, &related_tests, |state| {
+            matches!(state, StageState::Yes | StageState::Weak)
+        });
+        reconcile_stage_test_attributions(&mut discriminate, &related_tests, |state| {
+            state == StageState::Yes
+        });
+
         // #21403: for a comparison in parentheses the same refusal takes back
         // credit only, so it is asked last and of an `exposed` finding alone.
         let propagate = if classify(
@@ -5237,6 +5308,47 @@ impl PropagationWitnessDiagnostic {
 /// same text the producer writes (#14820).
 pub(in crate::analysis) use crate::domain::UNREFERENCED_IN_WORKSPACE;
 
+/// The tests named for the reading reveal credited, or none when a later step
+/// replaced that reading (#13453): the names belong to the reading they were
+/// recorded for.
+fn attribution_after_overrides(
+    credited: &StageEvidence,
+    last: &StageEvidence,
+    attribution: Vec<StageAttributedTestRef>,
+) -> Vec<StageAttributedTestRef> {
+    if credited.state == last.state
+        && credited.confidence == last.confidence
+        && credited.summary == last.summary
+        && credited.static_limit_kind == last.static_limit_kind
+    {
+        attribution
+    } else {
+        Vec::new()
+    }
+}
+
+/// Keep or drop producer-backed stage rows to match the final credited reading (#13453).
+fn reconcile_stage_test_attributions(
+    stage: &mut StageEvidence,
+    related_tests: &[RelatedTest],
+    credits: impl FnOnce(StageState) -> bool,
+) {
+    if !credits(stage.state.clone()) {
+        stage.clear_attributed_tests();
+        return;
+    }
+    stage.attributed_tests.retain(|entry| {
+        let Some(row) = related_tests
+            .iter()
+            .find(|row| entry.identity.matches_related_test(row))
+        else {
+            return true;
+        };
+        entry.role != StageTestAttributionRole::Establishing
+            || row.miss != Some(RelatedTestMiss::NoCallPath)
+    });
+}
+
 fn unreached_stage(stage: &str) -> StageEvidence {
     StageEvidence::new(
         StageState::No,
@@ -5758,6 +5870,7 @@ fn forwarding_wrapper_invisibility(
         before,
         after,
         fold_helpers,
+        index,
     );
     let mut stand_in = owner.clone();
     let mut before = before.to_string();
@@ -5767,6 +5880,9 @@ fn forwarding_wrapper_invisibility(
         computed |= inlined_owner(&stand_in, link.wrapper, &link.arguments).is_some();
         (stand_in, before, after) =
             seen_from_wrapper(&stand_in, link.wrapper, &link.arguments, &before, &after)?;
+        if composition_outgrew_reader(owner, &stand_in) {
+            return Some(composition_too_long_to_read(outermost.wrapper));
+        }
     }
     if outermost.fixed {
         return (owner_separates
@@ -5776,6 +5892,7 @@ fn forwarding_wrapper_invisibility(
                 &after,
                 &outermost.arguments,
                 fold_helpers,
+                index,
             ))
         .then(|| {
             StageEvidence::new(
@@ -5810,12 +5927,15 @@ fn forwarding_wrapper_invisibility(
         &before,
         &after,
     )?;
+    if composition_outgrew_reader(owner, &stand_in) {
+        return Some(composition_too_long_to_read(outermost.wrapper));
+    }
     match crate::analysis::test_grip_evidence::change_is_invisible_through_wrapper(
         &stand_in,
         &before,
         &after,
         test_summaries,
-        owner_separates,
+        (owner, owner_separates),
         fold_helpers,
         Some(index),
     )? {
@@ -5847,6 +5967,30 @@ fn forwarding_wrapper_invisibility(
             ))
         }
     }
+}
+
+/// How many bytes the wrappers may add to the owner's body before the
+/// composition is left unread.
+const COMPOSITION_GROWTH_LIMIT: usize = 16 * 1024;
+
+/// #22021: whether the wrappers' arguments made the composed body too long to
+/// read. A wrapper that passes one parameter twice (`h1(n + n)`) doubles the
+/// text, so a chain of them grows it exponentially.
+fn composition_outgrew_reader(owner: &FunctionSummary, composed: &FunctionSummary) -> bool {
+    composed.body.len() > owner.body.len() + COMPOSITION_GROWTH_LIMIT
+}
+
+/// The reading for such a chain. The tests' inputs are not evaluated, so
+/// neither "the versions agree there" nor "they differ" is known.
+fn composition_too_long_to_read(outermost: &FunctionSummary) -> StageEvidence {
+    StageEvidence::new(
+        StageState::Unknown,
+        Confidence::Low,
+        format!(
+            "Every related test reaches the owner through `{}` and a chain of wrappers whose arguments are too long to evaluate; whether a test input reaches a difference is unknown",
+            outermost.name
+        ),
+    )
 }
 
 /// `callee`, its change and its baseline seen from the signature of

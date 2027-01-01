@@ -51,6 +51,7 @@ pub(in crate::analysis) use both_diff_versions::{BaselineOwner, test_fails_on_bo
 use local_operand_alias::boundary_local_operand_parameter_index;
 pub(crate) use moved_threshold::ChangedLineReading;
 pub(crate) use value_contradiction::CONTRADICTION_DISCLOSURE;
+pub(in crate::analysis) use value_contradiction::exact_separating_assertion;
 use value_contradiction::{
     ExactValueVerdict, boolean_assertion_verdict_for_test, contradiction_summary,
     exact_value_assertion_verdict_for_test,
@@ -63,14 +64,17 @@ pub(in crate::analysis) use value_contradiction::{
     change_is_invisible_with_module_constants, every_call_zeroes_a_factor_of_the_product,
     every_owner_call_separates, fold_owner_body_at, owner_change_visibility,
     owner_change_visibility_at_receiver, range_change_visibility, reached_tail_pin_operands,
-    return_seam_tail_reached_by_call, returned_tuple_tail_reached_by_call, skipped_branch_change,
-    tuple_branch_reached, versions_agree_at_arguments, versions_differ_somewhere,
+    return_seam_tail_reached_by_call, returned_tuple_tail_reached_by_call, sign_test_notices,
+    skipped_branch_change, tuple_branch_reached, versions_agree_at_arguments,
+    versions_differ_somewhere,
 };
 
 pub(in crate::analysis) use value_contradiction::compared_owner_call_arguments;
 
 pub(in crate::analysis) use value_contradiction::FoldHelpers;
-pub(in crate::analysis) use value_contradiction::std_call_change_is_invisible;
+pub(in crate::analysis) use value_contradiction::{
+    flagged_change_is_invisible, std_call_change_is_invisible,
+};
 use whole_value_field_pin::WholeValueFieldPin;
 
 pub(in crate::analysis) use value_contradiction::NeutralStateOperand;
@@ -410,6 +414,9 @@ std::thread_local! {
     /// Seams handed to an evidence pass on this thread (tests only): what a
     /// scoped repair start proves it did not evaluate.
     pub(crate) static EVIDENCE_SEAMS_EVALUATED: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(0) };
+    /// Seams whose evidence this thread computed itself (tests only).
+    static SEAMS_EVALUATED_ON_THREAD: std::cell::Cell<usize> =
         const { std::cell::Cell::new(0) };
 }
 
@@ -1206,51 +1213,74 @@ impl<'index> EvidencePass<'index> {
         // pure per-source product (the shadow check's item-syntax scan of a
         // test body) is computed once per distinct source on that worker, not
         // once per (seam, test, oracle) ask (#13577).
-        let mut out: Vec<TestGripEvidence> = ordered_seams
-            .par_iter()
-            .map_init(crate::analysis::syntax::run_memo::enter, |_scope, &seam| {
-                crate::analysis::seam_cache::with_cache_base_answer_scope(
-                    &cache_base_answers,
-                    || {
-                        cancellation::with_optional_token(token.as_ref(), || {
-                            crate::analysis::committed_source::with_overlay(overlay.clone(), || {
-                                cancellation::checkpoint().ok()?;
-                                let seam_started = cost_trace.as_ref().map(|_| Instant::now());
-                                let related = find_related_tests_with_context(seam, context);
-                                cancellation::checkpoint().ok()?;
-                                let evidence =
-                                    evidence_for_seam_with_context(seam, context, related);
-                                cancellation::checkpoint().ok()?;
-                                if let (Some(trace), Some(started)) = (&cost_trace, seam_started) {
-                                    trace.record(
-                                        seam.id().as_str(),
-                                        started.elapsed(),
-                                        rayon::current_thread_index(),
-                                    );
-                                }
-                                let processed = processed.fetch_add(1, Ordering::Relaxed) + 1;
-                                if processed.is_multiple_of(EVIDENCE_PROGRESS_CHUNK)
-                                    || processed == seams.len()
-                                {
-                                    trace_latency_phase(
-                                        "evidence_for_seams_progress",
-                                        &format!("processed_{processed}_of_{}", seams.len()),
-                                        evidence_started.elapsed(),
-                                    );
-                                    if let Some(listener) = units_listener.as_ref() {
-                                        let completed =
-                                            u64::try_from(processed).unwrap_or(u64::MAX);
-                                        listener(completed, total_units);
-                                    }
-                                }
-                                Some(evidence)
-                            })
-                        })
-                    },
-                )
+        let evaluate = |seam: &RepoSeam| -> Option<TestGripEvidence> {
+            #[cfg(test)]
+            SEAMS_EVALUATED_ON_THREAD.with(|count| count.set(count.get() + 1));
+            crate::analysis::seam_cache::with_cache_base_answer_scope(&cache_base_answers, || {
+                cancellation::with_optional_token(token.as_ref(), || {
+                    crate::analysis::committed_source::with_overlay(overlay.clone(), || {
+                        cancellation::checkpoint().ok()?;
+                        let seam_started = cost_trace.as_ref().map(|_| Instant::now());
+                        let related = find_related_tests_with_context(seam, context);
+                        cancellation::checkpoint().ok()?;
+                        let evidence = evidence_for_seam_with_context(seam, context, related);
+                        cancellation::checkpoint().ok()?;
+                        if let (Some(trace), Some(started)) = (&cost_trace, seam_started) {
+                            trace.record(
+                                seam.id().as_str(),
+                                started.elapsed(),
+                                rayon::current_thread_index(),
+                            );
+                        }
+                        let processed = processed.fetch_add(1, Ordering::Relaxed) + 1;
+                        if processed.is_multiple_of(EVIDENCE_PROGRESS_CHUNK)
+                            || processed == seams.len()
+                        {
+                            trace_latency_phase(
+                                "evidence_for_seams_progress",
+                                &format!("processed_{processed}_of_{}", seams.len()),
+                                evidence_started.elapsed(),
+                            );
+                            if let Some(listener) = units_listener.as_ref() {
+                                let completed = u64::try_from(processed).unwrap_or(u64::MAX);
+                                listener(completed, total_units);
+                            }
+                        }
+                        Some(evidence)
+                    })
+                })
             })
-            .flatten()
-            .collect();
+        };
+        // A small stage skipped the warm above, and its seams are usually
+        // alternatives inside one function (the choices of a stub route), so
+        // each worker would run the same whole-index scans in line beside the
+        // others. The heaviest seam goes first on this thread, where those
+        // scans may use the pool, and the rest read its answers (#8629). With
+        // one worker there is nothing to share out, and parses are kept per
+        // thread, so a second thread would only parse the same files again.
+        let mut out: Vec<TestGripEvidence> = Vec::with_capacity(seams.len());
+        let mut queued = ordered_seams.as_slice();
+        if seams.len() < WARM_MIN_SEAMS
+            && rayon::current_num_threads() > 1
+            && crate::analysis::classify::nested_parallelism_allowed()
+            && let Some((first, rest)) = ordered_seams.split_first()
+            && !rest.is_empty()
+            && rest
+                .iter()
+                .all(|seam| seam.owner() == first.owner() && seam.file() == first.file())
+        {
+            let _scope = crate::analysis::syntax::run_memo::enter();
+            out.extend(evaluate(first));
+            queued = rest;
+        }
+        out.par_extend(
+            queued
+                .par_iter()
+                .map_init(crate::analysis::syntax::run_memo::enter, |_scope, seam| {
+                    evaluate(seam)
+                })
+                .flatten(),
+        );
         out.sort_by(|a, b| a.seam_id.as_str().cmp(b.seam_id.as_str()));
         if out.is_empty()
             && cancellation::current_token()
@@ -1473,7 +1503,7 @@ fn credited_related_tests<'a>(
     // wrapped over several lines exempts them the same way.
     .then(|| owner_fn.map(super::classifier::owner_parameter_names))
     .flatten();
-    related
+    let mut views: Vec<std::borrow::Cow<'a, TestSummary>> = related
         .iter()
         .map(|(test, reason)| {
             let mut view = std::borrow::Cow::Borrowed(*test);
@@ -1568,15 +1598,21 @@ fn credited_related_tests<'a>(
                     view.to_mut().assertions = assertions;
                 }
             }
-            // #19208: a pin beside a statement that always fails.
-            if let Some(assertions) =
-                always_failing_pin::demoted_view(&view, context.index, context.pin_syntax())
-            {
-                view.to_mut().assertions = assertions;
-            }
             view
         })
-        .collect()
+        .collect();
+    // #19208: a pin beside a statement that always fails. The check reads the
+    // test's own file, and an owner may have tests in hundreds of them, so the
+    // files are read together before the views are asked one by one (#8629).
+    always_failing_pin::prime(&views, context.index, context.pin_syntax());
+    for view in &mut views {
+        if let Some(assertions) =
+            always_failing_pin::demoted_view(view, context.index, context.pin_syntax())
+        {
+            view.to_mut().assertions = assertions;
+        }
+    }
+    views
 }
 
 /// Cheap lock-free cost estimate for LPT scheduling before `par_iter()` (#5363).

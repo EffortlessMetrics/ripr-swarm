@@ -1749,6 +1749,15 @@ impl Backend {
         health.pending_attempt_id = None;
         health.pending_reason = None;
         health.pending_scope = None;
+        drop(health);
+        // The refresh loop is dropped before the terminal outcome path that
+        // marks lenses stale (#21478, RIPR-SPEC-0100).
+        // Noting the stale view makes the next current one count as a change.
+        if let Some(stale) = self.record_retained_lens_stale_marker()
+            && self.note_lens_view_for_refresh(stale)
+        {
+            self.spawn_code_lens_refresh_if_armed();
+        }
     }
 
     pub(super) fn record_health_outcome(
@@ -8767,6 +8776,10 @@ fn workspace_status_rejection_repair(
         GapArtifactRejection::UnverifiableSubject(_) => (
             "regenerate_gap_artifacts",
             super::diagnostics::SOURCE_SUBJECT_RECOVERY,
+        ),
+        GapArtifactRejection::TrackedByGit => (
+            "regenerate_gap_artifacts",
+            super::uri::TRACKED_REPORT_RECOVERY,
         ),
         GapArtifactRejection::WrongRoot(_) => (
             "verify_workspace_root",

@@ -44,6 +44,20 @@ pub(super) fn is_credited(oracle: &OracleFact) -> bool {
     )
 }
 
+/// Reads the files of the `views` that [`demoted_view`] will read, on the pool
+/// where the caller may use it, so that it then answers from the memo.
+pub(super) fn prime(
+    views: &[std::borrow::Cow<'_, TestSummary>],
+    index: &RustIndex,
+    pin_syntax: &OwnerPinSyntax,
+) {
+    let asking = views
+        .iter()
+        .map(AsRef::as_ref)
+        .filter(|view: &&TestSummary| view.assertions.iter().any(is_credited));
+    pin_syntax.prime_file_admissions(asking, index);
+}
+
 /// `view`'s assertions without the credited ones the shared gate refuses
 /// for a reason that settles the test's outcome, or because the manifests
 /// rebind the test's async harness (#5040); `None` when nothing changes.

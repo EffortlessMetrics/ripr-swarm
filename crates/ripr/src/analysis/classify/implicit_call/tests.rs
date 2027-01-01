@@ -338,5 +338,45 @@ fn only_files_that_spell_the_trait_are_read_for_its_declarations() -> Result<(),
     assert_eq!(shadowed("pub fn quiet() {}\n")?, (false, 1));
     assert_eq!(shadowed("// a trait Area is elsewhere\n")?, (false, 2));
     assert_eq!(shadowed("pub trait Area {}\n")?, (true, 2));
+    // Naming the trait beside another declaration declares nothing.
+    assert_eq!(
+        shadowed("use crate::Area;\npub trait Wide: Area {}\n")?,
+        (false, 1)
+    );
     Ok(())
+}
+
+#[test]
+fn a_file_that_may_declare_a_trait_is_never_ruled_out() {
+    for source in [
+        "trait Area {}",
+        "pub unsafe trait\n    Area<T> {}",
+        "trait /* wide */ Area {}",
+        "trait // wide\nArea {}",
+        "m!(trait \"x\" Area)",
+        "m!(trait r#\"x\"# Area)",
+        "m!(trait b'x' Area)",
+        "m!($trait: Area)",
+        "trait Wide {}\ntrait Area {}",
+    ] {
+        assert!(may_declare_trait(source, "Area"), "{source}");
+    }
+    for source in [
+        "trait Areas {}\nimpl Area for Tile {}",
+        "trait Wide: Area {}",
+        "subtrait Area",
+        "traits Area",
+        "Area trait",
+    ] {
+        assert!(!may_declare_trait(source, "Area"), "{source}");
+    }
+    // A combining mark and a vowel sign belong to the name, as in the scan
+    // behind this check.
+    for name in [
+        "Za\u{308}hler",
+        "\u{938}\u{902}\u{916}\u{94D}\u{92F}\u{93E}",
+    ] {
+        assert!(may_declare_trait(&format!("trait {name} {{}}"), name));
+        assert!(!may_declare_trait(&format!("trait {name}s {{}}"), name));
+    }
 }

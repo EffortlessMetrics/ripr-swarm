@@ -15951,6 +15951,129 @@ fn node_direct_file_script_resolves_framework_hint_and_verify_command() -> Resul
     Ok(())
 }
 
+/// #22346: Vitest in `devDependencies` must not steal the verify command from
+/// an explicitly scripted `node:test` file that `scripts.test` already selects.
+#[test]
+fn vitest_dependency_does_not_override_explicit_node_test_script_verify() -> Result<(), String> {
+    let root = ts_unique_tempdir("vitest-node-script-verify")?;
+    ts_write_file(
+        &root.join("package.json"),
+        r#"{"name":"integration","private":true,"scripts":{"test":"node --test test/s.test.js"},"devDependencies":{"vitest":"4.1.11"}}"#,
+    )?;
+    ts_write_file(
+        &root.join("lib/s.js"),
+        "'use strict'\nfunction pick (code) {\n  if (code >= 400 && code <= 599) return code\n  return 500\n}\nmodule.exports = { pick }\n",
+    )?;
+    ts_write_file(
+        &root.join("test/s.test.js"),
+        "'use strict'\nconst { test } = require('node:test')\nconst assert = require('node:assert')\nconst { pick } = require('../lib/s')\ntest('keeps 599', () => { assert.strictEqual(pick(599), 599) })\n",
+    )?;
+
+    let changed = ChangedFile {
+        path: PathBuf::from("lib/s.js"),
+        added_lines: vec![crate::analysis::diff::ChangedLine {
+            line: 3,
+            new_side_line: 3,
+            text: "  if (code >= 400 && code < 599) return code".to_string(),
+        }],
+        removed_lines: vec![crate::analysis::diff::ChangedLine {
+            line: 3,
+            new_side_line: 3,
+            text: "  if (code >= 400 && code <= 599) return code".to_string(),
+        }],
+    };
+    let result = TypeScriptAdapter.analyze_diff(
+        &ts_analysis_options(root.clone()),
+        &OraclePolicy::default(),
+        &[changed],
+    )?;
+    let _ = std::fs::remove_dir_all(&root);
+
+    let finding = result
+        .findings
+        .first()
+        .ok_or_else(|| format!("expected a finding; changed_files={}", result.changed_files))?;
+    let verify = finding
+        .evidence
+        .iter()
+        .find_map(|line| line.strip_prefix("typescript_verify_command: "));
+    assert_eq!(
+        verify,
+        Some("node --test test/s.test.js"),
+        "evidence={:?}",
+        finding.evidence
+    );
+    assert!(
+        finding
+            .evidence
+            .iter()
+            .any(|line| line == "typescript_framework_hint: vitest"),
+        "framework hint stays dependency-backed: {:?}",
+        finding.evidence
+    );
+
+    Ok(())
+}
+
+/// #22346 sibling integration package: working directory stays the package
+/// that owns the scripted `node:test` route.
+#[test]
+fn vitest_dep_sibling_integration_package_keeps_node_verify_cwd() -> Result<(), String> {
+    let root = ts_unique_tempdir("vitest-node-sibling")?;
+    ts_write_file(
+        &root.join("package.json"),
+        r#"{"name":"workspace","private":true,"workspaces":["packages/*"]}"#,
+    )?;
+    ts_write_file(&root.join("package-lock.json"), "{}")?;
+    ts_write_file(
+        &root.join("packages/integration/package.json"),
+        r#"{"name":"integration","scripts":{"test":"node --test test/s.test.js"},"devDependencies":{"vitest":"4.1.11"}}"#,
+    )?;
+    ts_write_file(
+        &root.join("packages/integration/lib/s.js"),
+        "'use strict'\nfunction pick (code) {\n  if (code >= 400 && code <= 599) return code\n  return 500\n}\nmodule.exports = { pick }\n",
+    )?;
+    ts_write_file(
+        &root.join("packages/integration/test/s.test.js"),
+        "const { test } = require('node:test');\nconst assert = require('node:assert');\nconst { pick } = require('../lib/s');\ntest('keeps 599', () => { assert.strictEqual(pick(599), 599); });\n",
+    )?;
+
+    let result = TypeScriptAdapter.analyze_diff(
+        &ts_analysis_options(root.clone()),
+        &OraclePolicy::default(),
+        &[ChangedFile {
+            path: PathBuf::from("packages/integration/lib/s.js"),
+            added_lines: vec![crate::analysis::diff::ChangedLine {
+                line: 3,
+                new_side_line: 3,
+                text: "  if (code >= 400 && code < 599) return code".to_string(),
+            }],
+            removed_lines: vec![crate::analysis::diff::ChangedLine {
+                line: 3,
+                new_side_line: 3,
+                text: "  if (code >= 400 && code <= 599) return code".to_string(),
+            }],
+        }],
+    )?;
+    let _ = std::fs::remove_dir_all(&root);
+    let finding = result.findings.first().ok_or("expected finding")?;
+    let verify = finding
+        .evidence
+        .iter()
+        .find_map(|line| line.strip_prefix("typescript_verify_command: "));
+    assert_eq!(verify, Some("node --test test/s.test.js"));
+    assert!(
+        finding
+            .evidence
+            .iter()
+            .any(|line| line == "typescript_package_root: packages/integration"),
+        "evidence={:?}",
+        finding.evidence
+    );
+
+    Ok(())
+}
+
 #[test]
 fn verify_command_keeps_package_route_for_node_imports_in_test_files() -> Result<(), String> {
     let root = ts_unique_tempdir("node-test-import-verify")?;
@@ -17164,6 +17287,21 @@ fn spec_0027_ambiguous_fallback_is_never_exposed_and_punctuation_is_ignored() ->
             should_ignore_typescript_changed_line(ignored),
             "`{ignored}` carries no behavior"
         );
+    }
+    // #22886: a comment in front of code hides none of it.
+    for (line, code) in [
+        ("  /* a */ if (x) {", "if (x) {"),
+        ("\u{feff}/* a *//* b */\u{feff} return 1; ", "return 1;"),
+        ("  end of note */ x = 1;", "end of note */ x = 1;"),
+        ("  */ x = 1;", "x = 1;"),
+        ("  /* a */ // b", "// b"),
+        ("  /* a */ }", "}"),
+        ("  /* runs on", ""),
+        ("  /* a */", ""),
+    ] {
+        assert_eq!(code_after_leading_comments(line), code, "{line}");
+        let empty = matches!(code, "" | "}" | "// b");
+        assert_eq!(should_ignore_typescript_changed_line(line), empty, "{line}");
     }
     for kept in [
         "  if (x) {",
@@ -19050,11 +19188,10 @@ fn branch_return_expressions_keeps_plain_nesting_and_blanked_literals() {
 }
 
 /// #7433 / #10776 through the liveness decision: at the boundary input the
-/// real pair is 1/2, so pinning `3` is dead. The scan cannot read a one-line
-/// changed `if`, and the witness has already credited the pin, so the check
-/// withholds (`Some(false)`) rather than leave a dead pin standing.
+/// real pair is 1/2, so pinning `3` is dead and either of the two is live. A
+/// one-line changed `if` reads as the same guard over three lines (#23388).
 #[test]
-fn expected_side_is_live_withholds_a_one_line_changed_if() {
+fn expected_side_is_live_reads_a_one_line_changed_if() {
     let owner = TypeScriptOwner {
         source_text: Some(
             concat!(
@@ -19071,7 +19208,7 @@ fn expected_side_is_live_withholds_a_one_line_changed_if() {
         params: vec!["s".to_string(), "admin".to_string()],
         ..boundary_witness_owner()
     };
-    for expected in ["3", "2", "1"] {
+    for (expected, live) in [("3", false), ("2", true), ("1", true)] {
         assert_eq!(
             expected_side_is_live(
                 &owner,
@@ -19081,8 +19218,8 @@ fn expected_side_is_live_withholds_a_one_line_changed_if() {
                 &["404".to_string()],
                 expected,
             ),
-            Some(false),
-            "pin {expected}: an unreadable branch pair cannot show the pin is live"
+            Some(live),
+            "pin {expected}"
         );
     }
 }
@@ -23122,6 +23259,7 @@ mod module_load_reach_tests;
 mod module_value_export_reader_tests;
 mod module_value_import_reader_tests;
 mod module_value_read_tests;
+mod named_object_member_tests;
 mod namespace_reexport_tests;
 mod nest_testing_module_tests;
 mod nested_callback_tests;

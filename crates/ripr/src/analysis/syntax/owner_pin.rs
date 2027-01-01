@@ -8,6 +8,7 @@
 
 mod always_failing;
 mod fallible_check;
+mod imported_test;
 mod literal_json;
 mod literal_range;
 mod panic_guard;
@@ -1940,6 +1941,30 @@ fn macro_binding_sites_in_tree(
     // answered once per scan from the collected modules instead of a walk of
     // the whole tree per glob.
     let out_of_line_modules_resolved = std::cell::OnceCell::new();
+    // Whether every out-of-line module of this file resolves to an indexed
+    // file. `modules` holds every module of this file's tree in the same
+    // preorder.
+    let modules_resolved = || {
+        *out_of_line_modules_resolved.get_or_init(|| {
+            binding_free
+                .modules
+                .iter()
+                .cloned()
+                .filter_map(ast::Module::cast)
+                .filter(|module| module.item_list().is_none())
+                .all(|module| {
+                    module
+                        .mod_token()
+                        .zip(module.name())
+                        .is_some_and(|(token, name)| {
+                            let line = lines
+                                .get_or_init(|| LineIndex::new(source))
+                                .line(token.text_range().start());
+                            module_resolved(line, &format!("mod {};", name.text()))
+                        })
+                })
+        })
+    };
     let queries_logging = trusted
         .iter()
         .any(|name| LEVELED_LOGGING_MACROS.contains(name));
@@ -2143,11 +2168,18 @@ fn macro_binding_sites_in_tree(
                 .iter()
                 .any(|token| token.text().trim_start_matches("r#") == "no_implicit_prelude")
             {
-                ambiguous.extend(all(
-                    line_of(node),
-                    MacroBindingKind::NoImplicitPrelude,
-                    true,
-                ));
+                // It holds for the module that carries it and the modules
+                // below, all of them this file's own or its descendants
+                // (#23308).
+                let confined = modules_resolved();
+                ambiguous.extend(
+                    all(line_of(node), MacroBindingKind::NoImplicitPrelude, true)
+                        .into_iter()
+                        .map(|(name, mut site)| {
+                            site.module_local = confined;
+                            (name, site)
+                        }),
+                );
                 continue;
             }
             if words
@@ -2597,30 +2629,7 @@ fn macro_binding_sites_in_tree(
                         // every out-of-line declaration must resolve to an
                         // indexed file; one that does not may lead to a test
                         // the module edges cannot place beneath this file.
-                        let confined = private
-                            && *out_of_line_modules_resolved.get_or_init(|| {
-                                // `modules` holds every module of this
-                                // file's tree in the same preorder.
-                                binding_free
-                                    .modules
-                                    .iter()
-                                    .cloned()
-                                    .filter_map(ast::Module::cast)
-                                    .filter(|module| module.item_list().is_none())
-                                    .all(|module| {
-                                        module.mod_token().zip(module.name()).is_some_and(
-                                            |(token, name)| {
-                                                let line = lines
-                                                    .get_or_init(|| LineIndex::new(source))
-                                                    .line(token.text_range().start());
-                                                module_resolved(
-                                                    line,
-                                                    &format!("mod {};", name.text()),
-                                                )
-                                            },
-                                        )
-                                    })
-                            });
+                        let confined = private && modules_resolved();
                         ambiguous.extend(
                             all(line, MacroBindingKind::ForeignGlob(path), private)
                                 .into_iter()
@@ -9534,9 +9543,14 @@ mod module_gate_memo_tests;
 /// the test (`is_inert_attribute_path`) are admitted.
 fn runs_body_unchanged(attr: &ast::Attr, test: &SyntaxNode) -> bool {
     if attr.simple_name().as_deref() == Some("test") {
-        return test
-            .parent()
-            .is_some_and(|module| builtin_test_attribute_holds(&module));
+        let Some(module) = test.parent() else {
+            return false;
+        };
+        return builtin_test_attribute_holds(&module)
+            || imported_test::imported_test_path(&module).is_some()
+                && (tokio_test_runs_body(attr, test)
+                    || argument_free_async_test_runs_body(attr, test)
+                    || test_log_test_runs_body(attr, test));
     }
     if attr.excl_token().is_some() {
         return false;
@@ -9747,15 +9761,12 @@ fn tokio_test_runs_body(attr: &ast::Attr, test: &SyntaxNode) -> bool {
     if ast::Fn::cast(test.clone()).is_none_or(|function| function.async_token().is_none()) {
         return false;
     }
-    let Some(path) = attr.path() else {
-        return false;
-    };
-    if !is_tokio_test_path(&path.syntax().text().to_string().replace(' ', "")) {
-        return false;
-    }
     let Some(module) = test.parent() else {
         return false;
     };
+    if !imported_test::attribute_path(attr, &module).is_some_and(|path| is_tokio_test_path(&path)) {
+        return false;
+    }
     extern_crate_path_holds(&module, "tokio") && tokio_test_arguments_pick_runtime(attr)
 }
 
@@ -9834,15 +9845,12 @@ fn argument_free_async_test_runs_body(attr: &ast::Attr, test: &SyntaxNode) -> bo
     if ast::Fn::cast(test.clone()).is_none_or(|function| function.async_token().is_none()) {
         return false;
     }
-    let Some(path) = attr.path() else {
-        return false;
-    };
-    let Some(krate) =
-        argument_free_async_test_crate(&path.syntax().text().to_string().replace(' ', ""))
-    else {
-        return false;
-    };
     let Some(module) = test.parent() else {
+        return false;
+    };
+    let Some(krate) = imported_test::attribute_path(attr, &module)
+        .and_then(|path| argument_free_async_test_crate(&path))
+    else {
         return false;
     };
     extern_crate_path_holds(&module, krate) && async_test_has_no_arguments(attr)
@@ -9943,15 +9951,14 @@ fn test_log_test_runs_body(attr: &ast::Attr, test: &SyntaxNode) -> bool {
     let Some(function) = ast::Fn::cast(test.clone()) else {
         return false;
     };
-    let Some(path) = attr.path() else {
-        return false;
-    };
-    if !is_test_log_test_path(&path.syntax().text().to_string().replace(' ', "")) {
-        return false;
-    }
     let Some(module) = test.parent() else {
         return false;
     };
+    if !imported_test::attribute_path(attr, &module)
+        .is_some_and(|path| is_test_log_test_path(&path))
+    {
+        return false;
+    }
     if !extern_crate_path_holds(&module, "test_log") {
         return false;
     }
@@ -10606,10 +10613,9 @@ fn crate_attribute_appears(module: &SyntaxNode, krate: &str) -> bool {
         .filter_map(ast::Item::cast)
         .flat_map(|item| item.attrs().collect::<Vec<_>>())
         .any(|attr| {
-            let Some(path) = attr.path() else {
+            let Some(path) = imported_test::attribute_path(&attr, module) else {
                 return false;
             };
-            let path = path.syntax().text().to_string().replace(' ', "");
             let unrooted = path.strip_prefix("::").unwrap_or(&path);
             unrooted.starts_with(&format!("{krate}::"))
                 || (krate == "serial_test"
@@ -10680,8 +10686,12 @@ fn extern_crate_holds_trusting(module: &SyntaxNode, krate: &str, trusted: &[&str
                     return false;
                 }
                 // `derive`, the std derives and `test` are prelude macros an
-                // import can rebind, which voids the allowlist below.
-                if PRELUDE_MACROS.contains(&unraw(binding)) {
+                // import can rebind, which voids the allowlist below. A
+                // `test` ripr reads emits the function alone, like the
+                // built-in one (#23339).
+                let read_test =
+                    unraw(binding) == "test" && imported_test::imported_test_path(module).is_some();
+                if PRELUDE_MACROS.contains(&unraw(binding)) && !read_test {
                     return false;
                 }
             }
@@ -10734,11 +10744,10 @@ fn attribute_emits_no_items(attr: &ast::Attr, module: &SyntaxNode, trusted: &[&s
         "macro_use",
         "macro_export",
     ];
-    let Some(path) = attr.path() else {
+    let Some(path) = imported_test::attribute_path(attr, module) else {
         // `cfg(..)` parses as its own meta kind with no path.
         return attr.simple_name().as_deref() == Some("cfg");
     };
-    let path = path.syntax().text().to_string().replace(' ', "");
     let unrooted = path.strip_prefix("::").unwrap_or(&path);
     // A crate's own attribute is trusted only while that crate is under
     // check too; in any other module check it could emit the item.

@@ -747,6 +747,16 @@ impl ModuleBindingFacts {
             && !self.counts.contains_key(name)
     }
 
+    /// Whether the module binds `name` at its own scope, or may rebind it by
+    /// a walrus, a `global` declaration, a star import or an attribute write.
+    pub(super) fn binds_or_rebinds(&self, name: &str) -> bool {
+        self.star_import
+            || self.rebound.contains(name)
+            || self.attributes.contains(name)
+            || self.attributes.contains("*")
+            || self.counts.contains_key(name)
+    }
+
     /// Whether a builtin name stays the builtin even in a module that may write
     /// its namespace: such a write has to spell the name as data. `source` is
     /// the text these facts were read from.

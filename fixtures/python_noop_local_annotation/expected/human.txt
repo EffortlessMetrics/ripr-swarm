@@ -1,0 +1,15 @@
+ripr static RIPR exposure analysis
+mode: fast
+root: fixtures/python_noop_local_annotation/input
+config: <cwd>/fixtures/python_noop_local_annotation/input/ripr.toml
+
+Summary: 0 changed behaviors checked
+
+Changed file(s) by language: python = 1
+
+Analysis outcome: no changed line is behavior ripr checks (analysis complete)
+  Counts: 1 changed file, 2 changed lines, 0 candidate lines
+
+No findings: ripr checked no changed behavior.
+
+Note: 1 Python file analyzed under preview support — preview evidence is advisory and may be incomplete. An empty result here is not an all-clear.

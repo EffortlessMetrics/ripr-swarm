@@ -14,18 +14,28 @@ mod damaged_git_head_22108;
 mod dead_context_assertion_admission;
 #[path = "debug_assertion_limit.rs"]
 mod debug_assertion_limit;
+#[path = "declaration_only_lines.rs"]
+mod declaration_only_lines;
 #[path = "declared_target_owner_pin.rs"]
 mod declared_target_owner_pin;
 #[path = "declared_test_target_crate_name.rs"]
 mod declared_test_target_crate_name;
 #[path = "declared_test_target_repair_start.rs"]
 mod declared_test_target_repair_start;
+#[path = "deep_use_tree_test_file.rs"]
+mod deep_use_tree_test_file;
 #[path = "default_base_advice.rs"]
 mod default_base_advice;
+#[path = "default_feature_owner_gate.rs"]
+mod default_feature_owner_gate;
 #[path = "default_feature_test_gate.rs"]
 mod default_feature_test_gate;
+#[path = "default_output_link_containment.rs"]
+mod default_output_link_containment;
 #[path = "default_suppression_disclosure.rs"]
 mod default_suppression_disclosure;
+#[path = "deleted_arm_shared_variant.rs"]
+mod deleted_arm_shared_variant;
 #[path = "diagnostic_witness_envelope.rs"]
 mod diagnostic_witness_envelope;
 #[path = "diff_json_schema.rs"]
@@ -38,10 +48,18 @@ mod direct_collection_binding;
 mod direct_collection_discarded_receiver_18524;
 #[path = "disabled_target_discovery.rs"]
 mod disabled_target_discovery;
+#[path = "display_built_text.rs"]
+mod display_built_text;
+#[path = "display_error_text.rs"]
+mod display_error_text;
+#[path = "display_error_text_producers.rs"]
+mod display_error_text_producers;
 #[path = "display_placeholder_edit.rs"]
 mod display_placeholder_edit;
 #[path = "diverging_call_error_side.rs"]
 mod diverging_call_error_side;
+#[path = "doc_mention_reach.rs"]
+mod doc_mention_reach;
 #[path = "doctest_owner_pins.rs"]
 mod doctest_owner_pins;
 #[path = "doctest_owner_rows.rs"]
@@ -60,6 +78,8 @@ mod doctor_json_schema;
 mod doctor_mcp_config_fifos;
 #[path = "doctor_operation_in_progress.rs"]
 mod doctor_operation_in_progress;
+#[path = "doctor_single_branch_base.rs"]
+mod doctor_single_branch_base;
 #[path = "doctor_unanalyzed_only_root.rs"]
 mod doctor_unanalyzed_only_root;
 #[path = "doctor_venv_census.rs"]
@@ -88,6 +108,8 @@ mod early_return_tail_crate_qualified_22622;
 mod early_return_tolerance_macro;
 #[path = "effect_carrier_std_name_shadowing.rs"]
 mod effect_carrier_std_name_shadowing;
+#[path = "empty_enabled_languages_advisory.rs"]
+mod empty_enabled_languages_advisory;
 #[path = "empty_fn_body_field_probe.rs"]
 mod empty_fn_body_field_probe;
 #[path = "empty_guard_table_infection.rs"]
@@ -122,6 +144,8 @@ mod expect_test_owner_pins;
 mod explain_assertions_not_observing;
 #[path = "explain_location_miss_cause.rs"]
 mod explain_location_miss_cause;
+#[path = "extern_crate_own_library.rs"]
+mod extern_crate_own_library;
 #[path = "extracted_helper_header_17366.rs"]
 mod extracted_helper_header_17366;
 #[path = "factory_receiver_method_pin.rs"]
@@ -140,8 +164,12 @@ mod field_write_seam;
 mod finding_identity_contract;
 #[path = "first_pr_nested_preview_project.rs"]
 mod first_pr_nested_preview_project;
+#[path = "first_pr_other_language_files.rs"]
+mod first_pr_other_language_files;
 #[path = "first_pr_run_chain.rs"]
 mod first_pr_run_chain;
+#[path = "first_test_preview_languages.rs"]
+mod first_test_preview_languages;
 #[path = "fixture_git_helper.rs"]
 mod fixture_git_helper;
 #[path = "flat_bin_module_identity.rs"]

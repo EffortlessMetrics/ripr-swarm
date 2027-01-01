@@ -146,6 +146,13 @@ const AUDITED_MACRO_USE_VERSIONS: &[(&str, &str, &[&str])] = &[
             "1.0.100", "1.0.101", "1.0.102", "1.0.103", "1.0.104", "1.0.105",
         ],
     ),
+    // One macro each, `bitflags!` with two hidden helpers.
+    ("bitflags", "bitflags", &["1.3.2"]),
+    (
+        "cfg_if",
+        "cfg-if",
+        &["0.1.10", "1.0.0", "1.0.1", "1.0.3", "1.0.4", "1.0.5"],
+    ),
     (
         "doc_comment",
         "doc-comment",
@@ -164,6 +171,30 @@ const AUDITED_MACRO_USE_VERSIONS: &[(&str, &str, &[&str])] = &[
         "serde",
         &["1.0.225", "1.0.226", "1.0.227", "1.0.228", "1.0.230"],
     ),
+    // Its two derives, and no other macro.
+    (
+        "serde_derive",
+        "serde_derive",
+        &[
+            "1.0.222", "1.0.223", "1.0.224", "1.0.225", "1.0.226", "1.0.227", "1.0.228", "1.0.230",
+        ],
+    ),
+    // Its crate root re-exports the derive `Error`, and no other macro.
+    (
+        "thiserror",
+        "thiserror",
+        &[
+            "1.0.69", "2.0.15", "2.0.16", "2.0.17", "2.0.18", "2.0.19", "2.0.20", "2.0.21",
+            "2.0.22", "2.0.23", "2.0.24", "2.0.25", "2.0.26", "2.0.27", "2.0.28",
+        ],
+    ),
+    // Level, span, event and callsite macros and `instrument`. The `core`
+    // macros it re-exports sit in `__macro_support`.
+    (
+        "tracing",
+        "tracing",
+        &["0.1.40", "0.1.41", "0.1.43", "0.1.44", "0.1.45"],
+    ),
 ];
 
 /// The key a binding scan passes to its verification callback for a
@@ -180,23 +211,20 @@ pub(crate) fn macro_use_exports_key(krate: &str) -> Option<String> {
 
 const MACRO_USE_EXPORTS_SUFFIX: &str = "::<macro_use exports>";
 
-/// Whether a locked version of `krate` from `table` is present and satisfies
-/// every manifest requirement. A crate with no row in `table` is unaudited.
-fn version_locked_in(
-    table: &[(&str, &str, &[&str])],
-    directory: &Path,
-    krate: &str,
-    requirements: &[String],
-) -> bool {
-    table
+/// Whether every locked version of `krate` is in [`AUDITED_MACRO_USE_VERSIONS`]
+/// and one of them satisfies every manifest requirement. Two majors locked
+/// side by side (`thiserror` 1 and 2) are both audited or neither counts.
+fn macro_use_versions_locked(directory: &Path, krate: &str, requirements: &[String]) -> bool {
+    AUDITED_MACRO_USE_VERSIONS
         .iter()
         .find(|(name, _, _)| *name == krate)
         .is_some_and(|(_, lock_name, versions)| {
-            crate::analysis::workspace::locked_audited_version(directory, lock_name, versions)
-                .is_some_and(|locked| {
+            crate::analysis::workspace::locked_audited_versions(directory, lock_name, versions)
+                .iter()
+                .any(|locked| {
                     requirements
                         .iter()
-                        .all(|requirement| requirement::satisfies(requirement, &locked))
+                        .all(|requirement| requirement::satisfies(requirement, locked))
                 })
         })
 }
@@ -427,9 +455,8 @@ impl DropInManifests {
         {
             return verdict;
         }
-        let verdict = verify(root, directory, krate).is_some_and(|requirements| {
-            version_locked_in(AUDITED_MACRO_USE_VERSIONS, directory, krate, &requirements)
-        });
+        let verdict = verify(root, directory, krate)
+            .is_some_and(|requirements| macro_use_versions_locked(directory, krate, &requirements));
         if let Ok(mut verdicts) = self.verdicts.lock() {
             verdicts.insert(key, verdict);
         }

@@ -58,6 +58,8 @@ mod converting_exit;
 pub(in crate::analysis::classify) mod deref_receiver;
 pub(super) mod dyn_box;
 pub(in crate::analysis::classify) mod entered_exit;
+mod named_expected;
+pub(in crate::analysis::classify) use named_expected::ReplacedConstants;
 mod exit_record_types;
 mod expected_binding;
 pub(super) mod factory_receiver;
@@ -69,6 +71,8 @@ mod followed_diff;
 pub(in crate::analysis) use followed_diff::EditedFiles;
 mod free_module_path;
 mod helper_arguments;
+mod member_type_import;
+pub(super) use member_type_import::library_names as member_library_names;
 mod parent_declared_type;
 pub(in crate::analysis::classify) mod path_value;
 mod persisted_macro_scan;
@@ -237,6 +241,9 @@ pub(in crate::analysis) struct OwnerReturnPin {
     /// `Err(\n    E::V(..),\n)` construction, so the gate was read against
     /// that enclosing construction and the line's own text holds no `Err(`.
     err_payload_line: bool,
+    /// #23398: the constants the diff replaces, for a pin that names the value
+    /// it expects. `None` until the diff was read.
+    replaced_constants: Option<std::sync::Arc<ReplacedConstants>>,
 }
 
 /// The tuple-struct owner's text, changed line and old text, and whether
@@ -3150,7 +3157,17 @@ impl OwnerPinSyntax {
                 "rust_module_context_unavailable".into(),
             ));
         }
-        None
+        let own_harness = context
+            .as_ref()
+            .as_ref()
+            .map(|context| &context.roots)
+            .filter(|roots| {
+                roots
+                    .iter()
+                    .all(|root| index.member_crates.brings_own_harness(root))
+            })
+            .and_then(|roots| roots.first());
+        own_harness.map(|root| AssertionRefusal::OwnHarness { root: root.clone() })
     }
 
     /// A module-parent file's declaration admissions, read once per run with
@@ -3517,6 +3534,33 @@ impl OwnerPinSyntax {
                 &settled_crates::settled_crates(index, self, &view),
             )
         })
+    }
+
+    /// Builds the per-file readings that [`Self::function_may_withhold_repo_grip`]
+    /// needs for `tests`, one per file not read yet, through [`map_scans`]. The
+    /// memo builds outside its lock and holds what the first asker would have
+    /// computed, so no answer changes (#8629). A single file, or a pool of one
+    /// worker, is left to the first asker, whose thread may hold its parse.
+    pub(in crate::analysis) fn prime_file_admissions<'a>(
+        &self,
+        tests: impl Iterator<Item = &'a TestSummary>,
+        index: &RustIndex,
+    ) {
+        let mut seen = BTreeSet::new();
+        let unread: Vec<&TestSummary> = tests
+            .filter(|test| {
+                index.proptest_source(test).is_none()
+                    && index.doctest_source(test).is_none()
+                    && !self.by_file.borrow().contains_key(&test.file)
+                    && seen.insert(test.file.as_path())
+            })
+            .collect();
+        if unread.len() < 2 || rayon::current_num_threads() < 2 {
+            return;
+        }
+        map_scans(&unread, |test| {
+            self.function_may_withhold_repo_grip(test, index)
+        });
     }
 
     /// Whether the per-file reading refuses `test` as a whole for a reason
@@ -4009,7 +4053,8 @@ struct WorkspaceMacroSiteIndex {
 }
 
 /// What one file's private file-level foreign globs bind (a `use` without
-/// visibility is visible in its module and the modules declared beneath it).
+/// visibility is visible in its module and the modules declared beneath it),
+/// or its `no_implicit_prelude` takes away.
 #[derive(Clone, Debug, Default)]
 struct ModuleLocalBinding {
     /// The crate roots the file routes to as a crate-local site, or `None`
@@ -4020,6 +4065,9 @@ struct ModuleLocalBinding {
     names: BTreeSet<String>,
     /// The earliest sites per trusted name, for refusal disclosure.
     sites: BTreeMap<String, MacroSiteRank>,
+    /// Whether the file carries `no_implicit_prelude`, which holds in every
+    /// module beneath it, with or without a glob on the way (#23308).
+    whole_subtree: bool,
 }
 
 /// Whether a module-local binding in `file` reaches a test. With the test's
@@ -4057,7 +4105,10 @@ fn module_binding_reaches(
     jumps: &dyn Fn(&Path) -> bool,
 ) -> bool {
     match ancestry {
-        Some(ancestry) => glob_reaches_through_modules(file, ancestry, carries, jumps),
+        Some(ancestry) => {
+            (binding.whole_subtree && ancestry.files.contains(file))
+                || glob_reaches_through_modules(file, ancestry, carries, jumps)
+        }
         None => match (test_roots, binding.roots.as_ref()) {
             (Some(test), Some(site)) => !test.is_disjoint(site),
             _ => true,
@@ -5373,6 +5424,9 @@ pub(in crate::analysis) enum AssertionRefusal {
     LexicalFallback,
     /// Module composition could not place the test file; the reason code.
     UnresolvedModule(String),
+    /// Every crate that compiles the test sets `harness = false`, so a plain
+    /// `#[test]` never runs unless the crate brings a runner (#23344).
+    OwnHarness { root: PathBuf },
     /// The test file is composed through `include!`, so its declaration
     /// context is not exact.
     IncludedFile { parent: PathBuf, line: usize },
@@ -5467,7 +5521,10 @@ impl AssertionRefusal {
     /// RIPR-SPEC-0240 withhold a gap.
     pub(in crate::analysis) fn is_analyzer_limit(&self) -> bool {
         match self {
-            Self::LexicalFallback | Self::UnresolvedModule(_) | Self::IncludedFile { .. } => true,
+            Self::LexicalFallback
+            | Self::UnresolvedModule(_)
+            | Self::OwnHarness { .. }
+            | Self::IncludedFile { .. } => true,
             // trap-tally-reached-assert-control: the guard spares the
             // expected value, so the assertion's reach is value-dependent.
             Self::ValueGuard { .. } | Self::ExpectedPanicUnresolved => true,
@@ -5641,6 +5698,10 @@ impl AssertionRefusal {
             Self::UnresolvedModule(reason) => {
                 format!("ripr could not place its file in the crate's module tree ({reason})")
             }
+            Self::OwnHarness { root } => format!(
+                "the `Cargo.toml` of {} sets `harness = false`, so `cargo test` runs a plain `#[test]` only if the crate brings its own test runner",
+                at(root, 0)
+            ),
             Self::IncludedFile { parent, line } => {
                 format!(
                     "its file is pulled in by `include!` at {}",
@@ -6577,6 +6638,7 @@ fn retain_macro_sites(
         if module_confined(site, path, roots, index) {
             let binding = retained.by_module.entry(path.clone()).or_default();
             binding.roots = roots.roots(path, index);
+            binding.whole_subtree |= matches!(site.kind, MacroBindingKind::NoImplicitPrelude);
             binding
                 .sites
                 .entry(name.clone())
@@ -6726,6 +6788,7 @@ fn absorb_macro_sites(
         if module_confined(site, path, roots, index) {
             let binding = retained.by_module.entry(path.clone()).or_default();
             binding.roots = roots.roots(path, index);
+            binding.whole_subtree |= matches!(site.kind, MacroBindingKind::NoImplicitPrelude);
             binding.names.insert(name.clone());
             continue;
         }
@@ -8179,6 +8242,7 @@ impl OwnerReturnPin {
         index: &RustIndex,
         changed_files: Option<&ChangedRustFiles>,
     ) -> Option<Self> {
+        self.replaced_constants = changed_files.map(|changed| changed.replaced_constants().clone());
         // #21380: the two versions run in full, so the diff must change the
         // owner on this line alone and leave the names it uses their meaning.
         if let ReturnPathGate::EnteredExit(change) = &mut self.path {
@@ -8374,6 +8438,7 @@ impl OwnerReturnPin {
             float_tail: None,
             skip_current_literal_check: Cell::new(false),
             err_payload_line: false,
+            replaced_constants: None,
         })
     }
 
@@ -8844,6 +8909,7 @@ impl OwnerReturnPin {
             float_tail,
             skip_current_literal_check: Cell::new(false),
             err_payload_line: enclosing_err.is_some(),
+            replaced_constants: None,
         })
     }
 
@@ -8963,6 +9029,7 @@ impl OwnerReturnPin {
             float_tail: None,
             skip_current_literal_check: Cell::new(false),
             err_payload_line: false,
+            replaced_constants: None,
             awaited: declares_async(owner, index),
             poll_helpers: if declares_async(owner, index) {
                 super::poll_helper::verified_polling_helpers(index).clone()
@@ -9136,6 +9203,7 @@ impl OwnerReturnPin {
             float_tail: None,
             skip_current_literal_check: Cell::new(false),
             err_payload_line: false,
+            replaced_constants: None,
             awaited: declares_async(owner, index),
             poll_helpers: if declares_async(owner, index) {
                 super::poll_helper::verified_polling_helpers(index).clone()
@@ -9264,6 +9332,7 @@ impl OwnerReturnPin {
             float_tail: None,
             skip_current_literal_check: Cell::new(false),
             err_payload_line: false,
+            replaced_constants: None,
             awaited: declares_async(owner, index),
             poll_helpers: if declares_async(owner, index) {
                 super::poll_helper::verified_polling_helpers(index).clone()
@@ -11206,6 +11275,23 @@ impl OwnerReturnPin {
         {
             return false;
         }
+        // #23398: such a pin has to state what one version returns, and a test
+        // often names that value.
+        let named_value = matches!(
+            self.path,
+            ReturnPathGate::ClosedGuardReturn { .. } | ReturnPathGate::EnteredExit(_)
+        )
+        .then(|| {
+            named_expected::named_expected_value(
+                index,
+                test,
+                expected,
+                (&self.name, &self.owner_file),
+                self.replaced_constants.as_deref(),
+            )
+        })
+        .flatten();
+        let versions_pin = named_value.as_deref().unwrap_or(expected);
         // #14387: a guard-return pin holds only where the two versions
         // provably return different values for this call's literal arguments
         // and the pin names one of them.
@@ -11223,7 +11309,7 @@ impl OwnerReturnPin {
                         Some(reading) => closed
                             .guard_float_returns(&self.name, &call)
                             .is_some_and(|(before, after)| reading.separates(before, after)),
-                        None => closed.pin_discriminates(&self.name, &call, expected),
+                        None => closed.pin_discriminates(&self.name, &call, versions_pin),
                     }))
         {
             return false;
@@ -11241,7 +11327,7 @@ impl OwnerReturnPin {
                 && call_text
                     .map(str::to_string)
                     .or_else(|| owner_call_in(&assertion.text, &self.name, false))
-                    .is_some_and(|call| change.pin_discriminates(&self.name, &call, expected)))
+                    .is_some_and(|call| change.pin_discriminates(&self.name, &call, versions_pin)))
         {
             return false;
         }
@@ -22103,26 +22189,7 @@ pub(in crate::analysis) fn expected_operand_value(
     operand: &str,
     owner: &FunctionSummary,
 ) -> Option<String> {
-    let in_scope = constant_scope(index, test, &owner.file);
-    let mut seen = BTreeSet::new();
-    let mut current = mask_comments_and_strings(operand).trim().to_string();
-    let mut value = None;
-    while is_plain_identifier(&current) && current != owner.name && seen.insert(current.clone()) {
-        let next = match receiver_let_bindings(test, &current) {
-            Some(bindings) => match bindings.as_slice() {
-                [binding] => immutable_let_value(index, test, binding),
-                [] => single_constant_value(index, &current, &in_scope),
-                _ => None,
-            },
-            None => None,
-        };
-        let Some(next) = next else {
-            break;
-        };
-        current = next.trim().to_string();
-        value = Some(current.clone());
-    }
-    value
+    named_expected::follow_name(index, test, operand, (&owner.name, &owner.file), &|_| true)
 }
 
 /// The value of the test's one `let` binding `binding` (its text after the
@@ -25536,12 +25603,7 @@ pub(in crate::analysis) fn test_receiver_named_type(
         .map(|facts| facts.data().source.as_ref());
     let imports_foreign = |_: &Path, name: &str| {
         test_source.is_none_or(|source| {
-            super::reveal::indexed_file_imports_foreign_callee_name(
-                &test.file,
-                source,
-                name,
-                &index.package_names,
-            )
+            member_type_import::is_foreign(&test.file, source, name, owner, index)
         })
     };
     let syntax = OwnerPinSyntax::default();
@@ -25622,12 +25684,7 @@ pub(in crate::analysis) fn helper_receiver_named_type(
         .map(|facts| facts.data().source.as_ref());
     let imports_foreign = |_: &Path, name: &str| {
         source.is_none_or(|source| {
-            super::reveal::indexed_file_imports_foreign_callee_name(
-                &helper.file,
-                source,
-                name,
-                &index.package_names,
-            )
+            member_type_import::is_foreign(&helper.file, source, name, owner, index)
         })
     };
     match named_or_slice(bare, helper, source, index, &imports_foreign, owner)? {

@@ -1,0 +1,15 @@
+# A store beside the attribute or key the result reads (#23264), RIPR-SPEC-0238.
+[[extend]]
+id = "RIPR-SPEC-0238"
+tests = [
+  "crates/ripr/src/analysis/language/python/result_unread_store/sibling_slot/tests.rs::a_read_of_another_slot_is_told_apart",
+  "crates/ripr/src/analysis/language/python/result_unread_store/sibling_slot/tests.rs::attributes_that_lead_back_to_their_object_are_named",
+]
+fixtures = [
+  "fixtures/python_store_beside_returned_attribute",
+  "fixtures/python_store_behind_returned_property_control",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = ["fixtures/python_store_beside_returned_attribute"]

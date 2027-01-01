@@ -2779,7 +2779,10 @@ a call whose text holds a comment marker, or `Object.assign` read without a
 call may
 replace any method, so no instance or static method of the file keeps its
 tier-1 relation. `Object.assign({}, ...)` builds a fresh object and replaces
-nothing.
+nothing, and so does a target that is an arrow function, `vi.fn()`,
+`jest.fn()` or `new X()` of a built-in class (`Error`, `Map`, `EventEmitter`
+of `node:events`, ...) whose name the file does not declare, import or assign
+itself (#23421).
 
 Replaced object-literal method (#17990): an owner whose initializer is an
 object literal (`export const api = { rate(region) { ... } }`) is related on
@@ -2981,6 +2984,24 @@ resolves to the changed module, this is a possible test path for `subscribe`
 supply a related row with an unknown oracle. An unindexed template title
 supplies the file and line of its source. The check establishes neither
 runtime registration nor whether a callback assertion observes the edit.
+
+Amended 2026-12-30 (#22827): a direct call `api.run(..)` through a named import
+of such an object relates to `run` like a call through the default object
+(decision 15 below), under the same conditions on the module's functions, the
+siblings and the test file. The object is one literal in a `const` that the
+module exports under one name (`export const api = { run }`, or
+`export { api as tools }`) and uses nowhere else. Beside its functions it may
+hold plain constants, and functions written in the object: those count as
+siblings that could replace a member. A namespace import, a `require()` or a
+dynamic load of the module in the same test file withholds the relation, since
+each reaches the object under another name. An object that comes through a
+re-export, one that is the default export too, one wrapped in a call such as
+`Object.freeze(..)`, and a key that differs from the function's name
+(`{ go: run }`) keep the reading above.
+A file that the test file loads, directly or through others, may replace the
+member (rule 29). For a named object and for a default object the relation is
+withheld when such a file writes, deletes or spies on the member, or uses the
+imported object for anything but `api.member`.
 
 Amended 2026-10-19 (decision 15): a default import is also the receiver of
 `local.name(...)` when the owner module's one `export default { ... }`

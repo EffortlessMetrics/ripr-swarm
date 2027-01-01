@@ -19,7 +19,9 @@
 
 use super::diagnostics::is_actionable_gap_class;
 use super::state::AnalysisSnapshot;
-use crate::domain::{DiagnosticWitness, ExposureClass, Finding, RelatedTest};
+use crate::domain::{
+    DiagnosticWitness, ExposureClass, Finding, OracleKind, OracleStrength, RelatedTest,
+};
 use serde_json::Value;
 
 /// Upper bound on listed rows; the count stays exact.
@@ -98,8 +100,9 @@ pub(super) fn resolved_since(
 /// therefore not named; the row still reports the line.
 ///
 /// A new test counts when it has a row the fix-site picker could choose
-/// (not proximity-only) that carries an oracle and records no miss. A name
-/// is given only when:
+/// (not proximity-only), carries an oracle, records no miss, and the row
+/// alone could read `exposed` (strong or medium oracle strength, not weak,
+/// smoke, or unknown). A name is given only when:
 /// - neither snapshot's row list is bounded below its matched total (a
 ///   hidden row could make an old test look new); and
 /// - there is exactly one such new test; or
@@ -123,9 +126,9 @@ fn closing_test_name(before: &Finding, after: &Finding) -> Option<String> {
     let mut added: Vec<&RelatedTest> = Vec::new();
     for test in after.oracle_related_tests().filter(|test| {
         DiagnosticWitness::may_be_fix_site(test)
-            && test.oracle.is_some()
             && test.miss.is_none()
             && is_new(test)
+            && new_test_row_alone_would_read_exposed(test)
     }) {
         if !added.iter().any(|known| same_test(known, test)) {
             added.push(test);
@@ -139,6 +142,24 @@ fn closing_test_name(before: &Finding, after: &Finding) -> Option<String> {
         .iter()
         .any(|test| same_test(test, selected))
         .then(|| selected.name.clone())
+}
+
+/// Whether this related-test row alone could credit `exposed` (#22081): the
+/// new-test note must not name a weak oracle that cannot notice the change.
+fn new_test_row_alone_would_read_exposed(test: &RelatedTest) -> bool {
+    if test.oracle.is_none() {
+        return false;
+    }
+    if matches!(
+        test.oracle_kind,
+        OracleKind::SmokeOnly | OracleKind::Unknown
+    ) {
+        return false;
+    }
+    matches!(
+        test.oracle_strength,
+        OracleStrength::Strong | OracleStrength::Medium
+    )
 }
 
 /// A test name without the trailing ` (line N)` a doctest name carries
@@ -203,3 +224,7 @@ pub(super) fn resolved_findings_status(rows: &[ResolvedFinding]) -> Value {
         "evidence": "static",
     })
 }
+
+#[cfg(test)]
+#[path = "resolved_findings_tests.rs"]
+mod resolved_findings_tests;
