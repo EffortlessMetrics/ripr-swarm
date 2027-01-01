@@ -156,3 +156,28 @@ fn the_alias_scan_runs_once_per_root_and_index() -> Result<(), Box<dyn std::erro
     assert_eq!(scans() - start, 2);
     Ok(())
 }
+
+/// A kept `false` must not outlive the index it read: a file added to the
+/// index with the rename is seen by the next question, and removing it is
+/// seen too. A kept `false` after the rename arrives would trust the root.
+#[test]
+fn a_file_change_in_the_index_asks_the_alias_scan_again() -> Result<(), Box<dyn std::error::Error>>
+{
+    use std::path::PathBuf;
+
+    let mut index = indexed("changed", "mod other;\npub fn lib() {}\n")?;
+    assert!(!extern_crate_alias_anywhere(&index, "anyhow"));
+
+    let added = PathBuf::from("src/added.rs");
+    let facts = crate::analysis::facts::FileFacts {
+        path: added.clone(),
+        source: "extern crate self as anyhow;\n".into(),
+        ..Default::default()
+    };
+    index.insert_file(added.clone(), facts, false);
+    assert!(extern_crate_alias_anywhere(&index, "anyhow"));
+
+    assert!(index.remove_file(&added));
+    assert!(!extern_crate_alias_anywhere(&index, "anyhow"));
+    Ok(())
+}

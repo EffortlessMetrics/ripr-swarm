@@ -133,7 +133,7 @@ fn scan_for_extern_crate_alias(index: &RustIndex, root: &str) -> bool {
 #[cfg(test)]
 thread_local! {
     /// Whole-index alias scans run on this thread.
-    pub(super) static ALIAS_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static ALIAS_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// Whether `root::` in `file` may name something other than the extern
