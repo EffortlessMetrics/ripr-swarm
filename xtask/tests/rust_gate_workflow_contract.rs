@@ -3314,6 +3314,39 @@ fn one_preview_language_clippy_violations(workflow: &str) -> Vec<String> {
                 "the `{name}` step must be its name, an id, a timeout and `run: {command}` only, found extra {unpinned:?}"
             ));
         }
+        // The step's own lines can be intact while its job never fails or
+        // never runs. It must sit in the gates job, whose header carries no
+        // condition and no tolerance for failure.
+        let before = workflow.split(command).next().unwrap_or_default();
+        let job = before
+            .rsplit("\njobs:\n")
+            .next()
+            .unwrap_or_default()
+            .lines()
+            .rfind(|line| {
+                line.starts_with("  ")
+                    && !line.starts_with("   ")
+                    && !line.starts_with("  #")
+                    && line.ends_with(':')
+            })
+            .unwrap_or_default();
+        let header: Vec<&str> = before
+            .rsplit(&format!("\n{job}\n"))
+            .next()
+            .unwrap_or_default()
+            .lines()
+            .take_while(|line| *line != "    steps:")
+            .filter(|line| {
+                line.starts_with("    if:") || line.starts_with("    continue-on-error:")
+            })
+            .map(str::trim)
+            .collect();
+        if job != "  rust-gates:" || !header.is_empty() {
+            findings.push(format!(
+                "the `{name}` step must run in the unconditional, failing `rust-gates` job, found job `{}` with {header:?}",
+                job.trim()
+            ));
+        }
     }
     findings
 }
@@ -3330,7 +3363,35 @@ fn one_preview_language_library_lints_reject_removal_weakening_and_conditions() 
     let python_id = "        id: rust_python_clippy\n";
     let typescript_id = "        id: rust_typescript_clippy\n";
     let python_run = format!("        run: {python}\n");
-    let cases: [(&str, String, String); 8] = [
+    let gates_header = "  rust-gates:\n    name: Rust gates\n";
+    let wrong_job = |job: &str, header: &str| {
+        format!(
+            "the `{python_name}` step must run in the unconditional, failing `rust-gates` job, found job `{job}` with {header}"
+        )
+    };
+    let cases: [(&str, String, String); 11] = [
+        (
+            "gates job tolerates failure",
+            WORKFLOW.replacen(
+                gates_header,
+                &format!("{gates_header}    continue-on-error: true\n"),
+                1,
+            ),
+            wrong_job("rust-gates:", "[\"continue-on-error: true\"]"),
+        ),
+        (
+            "gates job skipped",
+            WORKFLOW.replacen(gates_header, &format!("{gates_header}    if: false\n"), 1),
+            wrong_job("rust-gates:", "[\"if: false\"]"),
+        ),
+        (
+            "moved to a job outside the gates result",
+            WORKFLOW.replace(
+                &format!("      - name: {python_name}\n"),
+                &format!("  advisory:\n    steps:\n      - name: {python_name}\n"),
+            ),
+            wrong_job("advisory:", "[]"),
+        ),
         (
             "timeout removed",
             WORKFLOW.replace(
