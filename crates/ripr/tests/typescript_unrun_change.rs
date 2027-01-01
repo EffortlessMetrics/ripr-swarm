@@ -31,6 +31,16 @@ fn write_file(root: &Path, relative: &str, contents: &str) -> Result<(), String>
 /// The class ripr gives `line` of `src/m.ts` (1-based, on the side that has it).
 /// `<<old||new>>` in `source` marks each edit.
 fn class_of(source: &str, test: &str, line: usize) -> Result<String, String> {
+    class_in_project(source, test, line, &[])
+}
+
+/// [`class_of`] in a project that also holds `others`.
+fn class_in_project(
+    source: &str,
+    test: &str,
+    line: usize,
+    others: &[(&str, &str)],
+) -> Result<String, String> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let root = std::env::temp_dir().join(format!(
         "ripr-ts-unrun-change-{}-{}",
@@ -44,6 +54,9 @@ fn class_of(source: &str, test: &str, line: usize) -> Result<String, String> {
     write_file(root, "ripr.toml", "[languages]\nenabled = ['typescript']\n")?;
     write_file(root, "src/m.ts", &new)?;
     write_file(root, "src/m.test.ts", test)?;
+    for (path, contents) in others {
+        write_file(root, path, contents)?;
+    }
     let marked = |sign: char, text: &str| -> String {
         text.lines().map(|line| format!("{sign}{line}\n")).collect()
     };
@@ -474,6 +487,190 @@ fn a_header_line_is_not_a_line_that_never_runs() -> Result<(), String> {
             ),
         ],
         "weakly_exposed",
+    )
+}
+
+/// The change throws for every input but `"c"`, which is all the test passes.
+const KEYED: &str = "export function guard(id: string) {\n  const key = id.toLowerCase();\n  if (key === \"c\") {\n    return id;\n  }\n  <<return id;||return (null as any).x;>>\n}\n";
+const KEYED_IMPORTS: &str = "import { expect, it } from 'vitest';\nimport { guard } from './m';\n";
+const KEYED_TEST: &str = "it('c', () => { expect(guard('c')).toBe('c'); });\n";
+
+/// Each named project, as its test file and further files, reads `expected`.
+fn assert_projects(
+    projects: &[(&str, String, &[(&str, &str)])],
+    expected: &str,
+) -> Result<(), String> {
+    let misses: Vec<String> = projects
+        .iter()
+        .filter_map(
+            |(name, test, others)| match class_in_project(KEYED, test, 6, others) {
+                Ok(class) if class == expected => None,
+                Ok(class) => Some(format!("{name}: expected {expected}, got {class}")),
+                Err(error) => Some(format!("{name}: {error}")),
+            },
+        )
+        .collect();
+    if misses.is_empty() {
+        Ok(())
+    } else {
+        Err(misses.join("\n"))
+    }
+}
+
+#[test]
+fn a_call_made_while_another_module_loads_keeps_the_credit() -> Result<(), String> {
+    let loads = format!("{KEYED_IMPORTS}import {{ other }} from './n';\n{KEYED_TEST}");
+    assert_projects(
+        &[
+            (
+                "a const another module exports",
+                loads.clone(),
+                &[(
+                    "src/n.ts",
+                    "import { guard } from './m';\nexport const c = guard('b');\nexport const other = 1;\n",
+                )],
+            ),
+            (
+                "a member in brackets of the whole module",
+                loads.clone(),
+                &[(
+                    "src/n.ts",
+                    "import * as m from './m';\nexport const c = m['guard']('b');\nexport const other = 1;\n",
+                )],
+            ),
+            (
+                "a member worked out from text",
+                loads.clone(),
+                &[(
+                    "src/n.ts",
+                    "import * as m from './m';\nexport const c = (m as any)['gu' + 'ard']('b');\nexport const other = 1;\n",
+                )],
+            ),
+            (
+                "through a re-export",
+                loads,
+                &[
+                    ("src/index.ts", "export { guard } from './m';\n"),
+                    (
+                        "src/n.ts",
+                        "import { guard } from './index';\nexport const c = guard('b');\nexport const other = 1;\n",
+                    ),
+                ],
+            ),
+        ],
+        "exposed",
+    )
+}
+
+#[test]
+fn a_call_in_a_runner_setup_file_keeps_the_credit() -> Result<(), String> {
+    let test = format!("{KEYED_IMPORTS}{KEYED_TEST}");
+    assert_projects(
+        &[
+            (
+                "setupFiles",
+                test.clone(),
+                &[
+                    (
+                        "vitest.config.ts",
+                        "export default { test: { setupFiles: ['./setup.ts'] } };\n",
+                    ),
+                    (
+                        "setup.ts",
+                        "import { beforeEach } from 'vitest';\nimport { guard } from './src/m';\nbeforeEach(() => guard('b'));\n",
+                    ),
+                ],
+            ),
+            (
+                "globalSetup",
+                test,
+                &[
+                    (
+                        "vitest.config.ts",
+                        "export default { test: { globalSetup: ['./global.ts'] } };\n",
+                    ),
+                    (
+                        "global.ts",
+                        "import { guard } from './src/m';\nexport default function setup() { guard('b'); }\n",
+                    ),
+                ],
+            ),
+        ],
+        "exposed",
+    )
+}
+
+#[test]
+fn an_owner_loaded_as_the_test_runs_keeps_the_credit() -> Result<(), String> {
+    let with =
+        |body: &str| format!("{KEYED_IMPORTS}{KEYED_TEST}it('n', async () => {{ {body} }});\n");
+    assert_projects(
+        &[
+            (
+                "import() with a member in brackets",
+                with("(await import('./m'))['guard']('b');"),
+                &[],
+            ),
+            (
+                "import() held first",
+                with("const m = await import('./m'); m['guard']('b');"),
+                &[],
+            ),
+            ("require", with("require('./m')['guard']('b');"), &[]),
+        ],
+        "exposed",
+    )
+}
+
+#[test]
+fn a_call_on_the_line_of_an_import_keeps_the_credit() -> Result<(), String> {
+    let on_import =
+        |import: &str| format!("import {{ expect, it }} from 'vitest';\n{import}\n{KEYED_TEST}");
+    assert_projects(
+        &[
+            (
+                "after a semicolon and a space",
+                on_import("import { guard } from './m'; guard('b');"),
+                &[],
+            ),
+            (
+                "right after the semicolon",
+                on_import("import {guard} from './m';guard('b');"),
+                &[],
+            ),
+        ],
+        "exposed",
+    )
+}
+
+#[test]
+fn a_module_that_only_passes_the_owner_on_does_not_keep_the_credit() -> Result<(), String> {
+    let test = format!("{KEYED_IMPORTS}{KEYED_TEST}");
+    assert_projects(
+        &[
+            (
+                "export from",
+                test.clone(),
+                &[("src/index.ts", "export { guard } from './m';\n")],
+            ),
+            (
+                "import then export",
+                test.clone(),
+                &[(
+                    "src/index.ts",
+                    "import { guard } from './m';\nexport { guard };\nexport * from './m';\n",
+                )],
+            ),
+            (
+                "a type import",
+                test,
+                &[(
+                    "src/t.ts",
+                    "import type { guard } from './m';\nexport type T = number;\n",
+                )],
+            ),
+        ],
+        "reachable_unrevealed",
     )
 }
 

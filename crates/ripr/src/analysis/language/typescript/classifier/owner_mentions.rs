@@ -10,6 +10,9 @@ use std::cell::OnceCell;
 use std::collections::{BTreeSet, HashMap};
 use std::ops::Range;
 
+use oxc_ast::ast::{ImportDeclarationSpecifier, Statement};
+use oxc_parser::Parser;
+
 use super::{
     Path, PathBuf, TsAliasMap, TypeScriptOwner, is_ident_byte, normalized_path,
     ts_mask_keeping_byte_offsets,
@@ -274,10 +277,12 @@ pub(super) fn another_test_may_run_owner(
     })
 }
 
-/// `true` when a test file names the owner, or its module as a whole, outside
-/// its imports and the exact text of `reads`. Stricter than
-/// [`another_test_may_run_owner`], which passes over a call whose value
-/// nothing reads: that call still runs, and can throw.
+/// `true` when a file other than the owner's names the owner, or its module as
+/// a whole, outside imports, export lists and the exact text of `reads`, or
+/// loads it as it runs. Stricter than [`another_test_may_run_owner`], which
+/// passes over a call whose value nothing reads, and over a module that only
+/// hands on what its own call returned: either one still runs the owner, and
+/// can throw where a test loads or runs it.
 pub(super) fn owner_named_outside_reads(
     owner: &TypeScriptOwner,
     judged: &[(&Path, Vec<Read<'_>>, &[String])],
@@ -288,7 +293,11 @@ pub(super) fn owner_named_outside_reads(
         return true;
     };
     sources.iter().any(|(path, text)| {
-        if !super::super::discovery::is_test_file(path) || *path == owner.file {
+        let named = path.to_string_lossy();
+        let is_types_only = [".d.ts", ".d.mts", ".d.cts", ".spec-d.", ".test-d."]
+            .iter()
+            .any(|kind| named.contains(kind));
+        if is_types_only || *path == owner.file {
             return false;
         }
         let callers::Given::Names(mut names) = handed.given_to(path, text) else {
@@ -302,12 +311,33 @@ pub(super) fn owner_named_outside_reads(
             names.insert(owner.name.clone());
             names.extend(receivers.iter().cloned());
         }
-        let text = without_skipped_tests(text);
+        let text = if super::super::discovery::is_test_file(path) {
+            without_skipped_tests(text)
+        } else {
+            Cow::Borrowed(text.as_str())
+        };
         let code = code_with_ascii_spaces(&text);
         if code.len() != text.len() {
             return true;
         }
-        let imports = import_spans(&code);
+        let mut loads = loaded_as_it_runs(&text, &code);
+        if names.is_empty() {
+            let leads_here = |target: Option<&str>| {
+                target.is_some_and(|target| callers::leads_to(path, target, &owner.file))
+            };
+            if loads.any(leads_here) {
+                return true;
+            }
+            // Only its module taken whole, under a name of its own, is left.
+            if !text.contains('*') {
+                return false;
+            }
+        } else if loads.next().is_some() {
+            return true;
+        }
+        let Some(statements) = ModuleStatements::read(path, &text) else {
+            return true;
+        };
         let spans: Vec<Range<usize>> = read
             .iter()
             .flat_map(|(_, reads, _)| reads)
@@ -316,16 +346,116 @@ pub(super) fn owner_named_outside_reads(
                 let written = text.get(start..)?.starts_with(read.text);
                 written.then(|| start..start + read.text.len())
             })
+            .chain(statements.exempt)
             .collect();
+        let outside = |at: usize| !spans.iter().any(|span| span.contains(&at));
         names.iter().any(|name| {
-            identifier_offsets(&code, name).into_iter().any(|at| {
-                !imports
-                    .iter()
-                    .any(|(start, end)| (*start..*end).contains(&at))
-                    && !spans.iter().any(|span| span.contains(&at))
-            })
+            identifier_offsets(&code, name).into_iter().any(outside)
+                || computed_mentions(&text, name).any(outside)
+        }) || statements.namespaces.iter().any(|(local, source)| {
+            // `m["g" + "o"]`, `Object.values(m)`, `run(m)`.
+            callers::leads_to(path, source, &owner.file)
+                && identifier_offsets(&code, local).into_iter().any(|at| {
+                    let after = code.get(at + local.len()..).unwrap_or_default();
+                    outside(at) && !after.trim_start().starts_with('.')
+                })
         })
     })
+}
+
+/// The targets of `import(..)` and `require(..)` in `code`, `None` for one
+/// that is worked out.
+fn loaded_as_it_runs<'a>(
+    text: &'a str,
+    code: &'a str,
+) -> impl Iterator<Item = Option<&'a str>> + 'a {
+    ["import", "require"].into_iter().flat_map(move |word| {
+        identifier_offsets(code, word)
+            .into_iter()
+            .filter_map(move |at| {
+                let rest = code.get(at + word.len()..)?.trim_start();
+                let open = code.len() - rest.len();
+                rest.starts_with('(').then(|| {
+                    let argument = text.get(open + 1..)?.trim_start();
+                    let quote = argument.chars().next()?;
+                    let written = argument.get(1..)?.split_once(quote)?.0;
+                    matches!(quote, '"' | '\'').then_some(written)
+                })
+            })
+    })
+}
+
+/// Where `text` names `name` as a member written in brackets: `m["f"]`.
+fn computed_mentions<'a>(text: &'a str, name: &'a str) -> impl Iterator<Item = usize> + 'a {
+    ['"', '\'', '`'].into_iter().flat_map(move |quote| {
+        let written = format!("{quote}{name}{quote}");
+        let found: Vec<usize> = text
+            .match_indices(&written)
+            .map(|(at, _)| at)
+            .filter(|&at| {
+                text.get(..at)
+                    .is_some_and(|before| before.trim_end().ends_with('['))
+            })
+            .collect();
+        found
+    })
+}
+
+/// The statements of a module that only bind or pass on what they name.
+struct ModuleStatements {
+    /// Imports and export lists.
+    exempt: Vec<Range<usize>>,
+    /// Each `import * as m from "./m"`, with its path.
+    namespaces: Vec<(String, String)>,
+}
+
+impl ModuleStatements {
+    /// `None` when the file does not parse.
+    fn read(path: &Path, text: &str) -> Option<Self> {
+        crate::analysis::language::typescript::parse_on_worker(
+            path,
+            text,
+            |path, text, allocator| {
+                let source_type = crate::analysis::language::typescript::source_type_for(path);
+                let parsed = Parser::new(allocator, text, source_type).parse();
+                if parsed.panicked || !parsed.errors.is_empty() {
+                    return None;
+                }
+                let mut found = Self {
+                    exempt: Vec::new(),
+                    namespaces: Vec::new(),
+                };
+                for statement in &parsed.program.body {
+                    let span = match statement {
+                        Statement::ImportDeclaration(import) => {
+                            for specifier in import.specifiers.iter().flatten() {
+                                if let ImportDeclarationSpecifier::ImportNamespaceSpecifier(whole) =
+                                    specifier
+                                {
+                                    found.namespaces.push((
+                                        whole.local.name.to_string(),
+                                        import.source.value.to_string(),
+                                    ));
+                                }
+                            }
+                            import.span
+                        }
+                        Statement::ExportAllDeclaration(export) => export.span,
+                        Statement::ExportNamedDeclaration(export)
+                            if export.declaration.is_none() =>
+                        {
+                            export.span
+                        }
+                        _ => continue,
+                    };
+                    found.exempt.push(span.start as usize..span.end as usize);
+                }
+                Some(found)
+            },
+        )
+        .ok()
+        .flatten()
+    }
 }
 
 /// Whether the test `body`, from its `it(` on, calls nothing but `owner` and

@@ -5387,8 +5387,15 @@ hold:
   clause inside the owner, not a `var`, function, class or type declaration,
   so a header line or the body of a brace-less `if` or loop never counts;
 - each test file names the owner only inside the assertions that were run and
-  its imports, and the owner's file only inside its body and export lists, so
-  a hook, a bare call or an unread `const` keeps the verdict;
+  its import statements, and the owner's file only inside its body and export
+  lists, so a hook, a bare call or an unread `const` keeps the verdict;
+- no other file of the project names the owner outside an import or an export
+  list, by its own name, by a name a file hands it on as, or as a member in
+  brackets, and none that names it loads a module with `import()` or
+  `require()`: a call made while a module loads, or in a runner setup file,
+  keeps the verdict, and a module that only passes the owner on does not;
+- no test file loads the owner's module as it runs, and no file that takes the
+  module whole uses it other than for a named member;
 - the limits on test files in the rule above hold.
 
 A `throw` ends the call that comes to it, so of two guards with the same
