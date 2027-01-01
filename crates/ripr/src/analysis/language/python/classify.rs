@@ -294,6 +294,7 @@ pub(super) struct PythonNoBehaviorContext<'a> {
 impl PythonNoBehaviorContext<'_> {
     fn added_code(&self, line: usize) -> super::boundary::AddedCode<'_> {
         super::boundary::AddedCode {
+            line: Some(line),
             previous_length: self.previous_length,
             arm: self.inserted_guard.then_some(line),
             wrapped: self.wrapped_guard.then_some(line),
@@ -1483,6 +1484,19 @@ fn classify_change_for_owner_inner<'a>(
     let line_facts = ChangedLineFacts {
         equality_blind,
         guard_entered,
+        order_only: owner_source.and_then(|source| {
+            super::coarse_projection::OrderOnly::of(source, old_line_text, line_text).filter(
+                |edit| {
+                    edit.is_unseen_by(&related_candidates, owner)
+                        && super::constant_arithmetic::owner_calls_all_read(
+                            owner,
+                            owner_source,
+                            &related_candidates,
+                            (owners, all_tests),
+                        )
+                },
+            )
+        }),
         result_unread_effect,
         changed_local_unread,
         chosen_lists,
@@ -2888,6 +2902,43 @@ fn classify_change_for_owner_inner<'a>(
         }
         (gap, _) => gap,
     };
+    // #20271: an earlier arm of the chain can take every input first.
+    let guarded_arm_gap = guarded_arm_gap.or_else(|| {
+        let source = owner_source.filter(|_| {
+            static_limit.is_none()
+                && boundary_gap.is_none()
+                && inactive_term.is_none()
+                && !no_behavior.multi_line_def_header_line
+                && matches!(
+                    family,
+                    ProbeFamily::ReturnValue
+                        | ProbeFamily::FieldConstruction
+                        | ProbeFamily::SideEffect
+                        | ProbeFamily::ErrorPath
+                )
+        })?;
+        let read = |candidates: &[PythonRelatedCandidate<'_>]| {
+            super::boundary::condition_reach::earlier_arm_gap(
+                owner, source, line, candidates, &focus, all_tests,
+            )
+        };
+        let gap = read(&related_candidates)?;
+        // A strong test that calls a pure forwarder of the owner hands it an
+        // input no row holds (#19203), so the reading is taken again with
+        // those calls as owner rows.
+        let forwarded = super::caller_rows::forwarded_caller_candidates(
+            owner, owners, all_tests, source, &focus,
+        );
+        if forwarded.is_empty() {
+            return Some(gap);
+        }
+        let with_forwarded: Vec<PythonRelatedCandidate<'_>> = related_candidates
+            .iter()
+            .copied()
+            .chain(forwarded)
+            .collect();
+        read(&with_forwarded)
+    });
     // #19169: a test of an enclosing function can miss the nested call or
     // discard its result. Keep the ordinary guard and observation reporting.
     let nested_gap = (static_limit.is_none()
@@ -3915,6 +3966,11 @@ fn classify_change_for_owner_inner<'a>(
         let message = if gap.passage_not_established() {
             format!(
                 "A strong Python oracle reaches `{}`, but {}; whether any observed input runs the changed line is not established (observation_unverified).",
+                owner.name, gap.reason,
+            )
+        } else if gap.way_in_not_named() {
+            format!(
+                "A strong Python oracle reaches `{}`, but {} (observation_unverified). ripr cannot name an input that runs it; check by hand whether one exists, and add a test with it if so.",
                 owner.name, gap.reason,
             )
         } else if gap.chained_receiver {

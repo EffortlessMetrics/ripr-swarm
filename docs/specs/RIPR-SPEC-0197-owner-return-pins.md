@@ -107,9 +107,26 @@ The refusal names the import and export location. It retains the existing
 analyzer-limit classification because the imported macro's behavior is not
 expanded. It supplies no functional or protection evidence.
 
+The same import is no ambiguity for a name that the selected local library
+cannot hand over (#23184). ripr reads every `.rs` file in the library's
+directory for that, whether or not the run indexes it. The import keeps its
+refusal when one of them exports a macro of that name, when the crate root
+imports it, in private too, or when a module whose items a glob carries to the
+root imports it with a visibility. It also keeps it for such an import by glob whose path does
+not lead, step by step from the importing module, to modules or enums that the
+package declares without a `cfg` (`std`, `core` and `alloc` excepted); for a
+macro called where an item stands, unless ripr reads its body in the package
+or it is a macro of the standard library or one of the registry macros
+`bitflags!`, `cfg_if!`, `lazy_static!` and `pin_project!` (`pin-project-lite`);
+and for a package that exports a procedural macro, holds a `#[path]` or an
+unread `include!`, or does not parse. What a foreign derive, attribute or
+macro called inside a function writes is not read
+(`macros_of_a_workspace_crate_leave_the_assertion_alone`,
+`a_crate_that_may_hand_over_the_assertion_keeps_the_doubt`).
+
 This witness enters the existing retained field-blocking rank and per-test
 query, so an earlier foreign glob cannot mask it. Withheld or incomplete scans
-remain blocking; a missing export witness never clears another ambiguity.
+remain blocking; a missing export witness clears no ambiguity by itself.
 The unchanged standard-alias, non-assertion proc-macro and glob-only field
 contracts remain. This bounded refusal does not establish that other external
 macro imports are safe: registry/git sources, conditional/generated exports,
@@ -4166,6 +4183,46 @@ render cap; preserve the original rows and count the new row. Otherwise retain
 unknown. Runtime mutation results are evidence for the fixture truth and are
 not themselves a static propagation proof.
 
+### Returned variants and closed values on a reached line (#21796)
+
+rustfmt puts the arms of an `if`/`else` on lines of their own once the whole
+outgrows one line. A changed condition there reaches the return when it
+selects an `Enum::Variant` in returned position, every later arm is one plain
+value, and none of them may be the same variant: another spelling of its name
+(`crate::Tier::Gold`), a constant or a binding leaves the finding
+`propagation_unknown`. A changed line that is one `Enum::Variant` in returned
+position (the tail, or the tail of an `if` branch there) reaches the return
+too. A name in capitals (`Tier::DEFAULT`) is a constant, not a variant.
+
+That sink stays unknown when `==` on the enum may take two variants for one
+value: the enum has a hand-written `PartialEq`, a workspace declaration of its
+name does not derive `PartialEq` itself, or no workspace file declares it. `Ordering::Less`, `Equal` and `Greater` are read as std's when the
+workspace declares no `Ordering`.
+
+A pin of a changed arm, tail or guard `return` is credited when all of these
+hold:
+
+- the diff replaces one line of the owner, and the line is one closed value
+  (a plain string or `char` literal, a float, or a variant) of the declared
+  return type in both versions, with two different values. `0.0` and `-0.0`
+  are one value, and a literal with an escape is not read;
+- an enum there is declared once in the workspace, named by the owner's file
+  as itself, and compares through a derived `PartialEq`;
+- the assertion is `assert_eq!` or `assert!(.. == ..)` over one bare or
+  own-crate qualified owner call, admitted as for the reached-tail pin;
+- the call's literal arguments statically run the owner onto that line, by
+  the reached-tail rules (earlier guards and conditions fold);
+- the expected operand is the value one of the two versions returns there.
+
+When the call provably returns off that line, a name the assertion shares with
+the line (`Tier` in `assert_eq!(f(2), Tier::Silver)` beside a changed
+`return Tier::Bronze;`) confirms nothing.
+
+Limits kept: a changed `bool` arm and a constant or field arm are still
+`propagation_unknown`, a match arm keeps its own reading, and
+`assert!(f(x) == Enum::Variant)` stays `weakly_exposed` when the changed line
+computes the variant (`a.cmp(&b)`, #20467).
+
 ### Guard returns the closed subset separates (#14387)
 
 A changed early `return <value>;` inside a guard is credited to an exact
@@ -5411,8 +5468,13 @@ file has the same limit. This is a recorded limit. The rows are in
   `a_wrapped_extern_crate_leaves_other_members_credited`).
 - An opaque macro argument that spells a core-prelude assertion, or an unread
   `include!`, refuses only a test that may be compiled inside that expansion
-  (#16197): rustc rejects the bare call anywhere else as ambiguous (E0659). A
-  test in another file is outside it when ordinary module declarations compile
+  (#16197): rustc rejects the bare call anywhere else as ambiguous (E0659).
+  A `#[macro_use]` in the arguments (`cfg_trace! { #[macro_use] mod trace; }`)
+  is read the same way: rustc gives the same E0659 for what the expanded module
+  or crate brings (#23181). `no_implicit_prelude` in the arguments lifts that
+  rule and still reaches every test
+  (`a_macro_use_in_macro_arguments_reaches_its_own_file_alone`).
+  A test in another file is outside it when ordinary module declarations compile
   the file from a library root whose unit tests `cargo test` runs, or from a
   `tests/<name>.rs` or `tests/<name>/main.rs` root Cargo discovers and runs
   (#22563). A target the manifest switches off or does not discover, and a test
@@ -6757,6 +6819,34 @@ unmet condition keeps today's reading:
    is ASCII with no raw identifier. Any other const argument leaves the fold
    unread (#20188). The literal is the const's value in the analyzed tree, also
    when the diff retunes the const.
+   A plain name of any case also resolves to a `const` that an item brings
+   into scope (#21740): a `const` of an enclosing block or of the module
+   holding the test `fn`, or an explicit `use` (`as` included) there, or one
+   glob of an enclosing block, whose path runs through inline `mod`s of the
+   same file (`self::`, `super::`, or a `mod` of the block, the test's module,
+   or the file through its one `use super::*;`). Edition 2015, the default
+   when a manifest names none, starts a path such as `use k::x;` at the crate
+   root, so a path that starts with a plain name is read only when every
+   manifest at or above the file that declares a package is positively on
+   edition 2018 or later, with no target of an older edition and no legacy
+   `[project]` table, because the nearest manifest need not be the one that
+   compiles the file. A name an `extern crate` binds in a block or
+   module on the way is not read as a module. The innermost block that
+   binds the name wins, an explicit item or import over a glob. The `const`
+   must be an unattributed decimal literal that fits its type, every read of
+   the name in the test `fn` must come to the same literal, and the `fn`
+   invokes only standard assertion and formatting macros. A pattern binding of
+   the name, a `static`, a computed or attributed `const`, a re-export, two
+   globs in one block, a `crate::` path, an out-of-line `mod`, a path read or
+   a macro input with a block or closure leaves the fold unread. Which item a
+   name means can depend on the build configuration, so the lookup chooses
+   nothing past a condition: a `cfg` other than `cfg(test)`, a `cfg_attr` or
+   another unread attribute, inner ones other than documentation included, on
+   the `fn`, on anything in it, on the test's module, or on a `mod`, `use` or
+   `const` on the way leaves the fold unread, as does a path segment that both
+   a `mod` and an import could name. A glob takes only a bare `pub` const, or
+   one without a visibility from an enclosing module. A test `fn` with more
+   than 256 reads of the name, or more than 256 names asked, is not read.
 4. At every such call the owner folds to the same value under the current and
    the baseline body, while a grid of integer arguments (each parameter over
    `0, 1, 2, 3, 5, 6, 7, 10`, for two or three parameters; four take `0`, `1`
@@ -7507,6 +7597,31 @@ module in its place, the test may run another function and propagation stays
 unknown.
 
 The tests are `crates/ripr/tests/constant_side_check.rs`.
+
+### A test that a check function succeeds (#22844)
+
+`Ok(())` and `Some(())` hold no value beside the success. Where the changed
+line returns one of them and every other exit of the owner is an error (or
+`None`), these unconditional checks of the owner's own call read as
+`assert_eq!(check("abc"), Ok(()))` and take each of its gates:
+
+- `assert!(check("abc").is_ok())`, `assert!(!check("abc").is_err())`;
+- `assert!(matches!(check("abc"), Ok(())))`, also with `Ok(_)`;
+- `check("abc").unwrap();` and `check("abc").expect("..");` as a statement;
+- the same on `let got = check("abc");` when only assertions use `got`;
+- `is_some`, `is_none` and `Some(_)` for an `Option<()>`.
+
+There are only two outcomes, so an old version often succeeded at the test's
+input too (`save(x)` to `save(x)?; Ok(())`). The reading needs an owner that the
+diff adds, or a diff whose one change in the owner replaces `Err(..)` (or
+`None`) with the success. In any other diff `assert_eq!(check("abc"), Ok(()))`
+is not credited either, unless the diff edits that test. With a second success
+in the owner, or a check inside a closure, branch or `catch_unwind`, nothing is
+credited.
+
+A statement that ends in `?` gives no credit, as before.
+
+The tests are `crates/ripr/tests/unit_success_check.rs`.
 
 ### A deleted early return that gives the remaining tail's value (#14936)
 

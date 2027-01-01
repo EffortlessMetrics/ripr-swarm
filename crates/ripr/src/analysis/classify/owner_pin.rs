@@ -47,6 +47,7 @@ mod block_tail;
 mod call_term_fold;
 mod display_field;
 mod loop_range_bound;
+mod macro_use_crate;
 mod named_use;
 mod namesake_field_getter;
 mod offset_core;
@@ -84,6 +85,7 @@ mod single_exit_unwrap;
 mod tuple_receiver;
 pub(super) mod type_binding;
 mod type_name_counts;
+pub(super) mod unit_success;
 mod unseen_glob_twin;
 mod unseen_member;
 mod unseen_rebinding;
@@ -5788,6 +5790,10 @@ impl AssertionRefusal {
                         MacroBindingKind::BodyBindsAny {
                             macro_name,
                             binding,
+                        }
+                        | MacroBindingKind::BodyGlob {
+                            macro_name,
+                            binding,
                         } => format!(
                             "the body of `{macro_name}!` at {place} carries `{binding}`, which its expansion may apply, bringing in a different `{name}!`"
                         ),
@@ -5933,6 +5939,7 @@ fn field_site_blocks(site: &MacroBindingSite) -> bool {
                 | MacroBindingKind::MacroArgument(_)
                 | MacroBindingKind::MacroBody(_)
                 | MacroBindingKind::BodyBindsAny { .. }
+                | MacroBindingKind::BodyGlob { .. }
                 | MacroBindingKind::WrapperRedefinition(_)
                 | MacroBindingKind::ArgumentAttribute { .. }
         )
@@ -6089,10 +6096,11 @@ fn macro_binding_sites(
 /// Both the retained scan and per-test query use this one decision.
 fn bind_literal_macro_use_exports(
     path: &Path,
-    sites: &mut [(String, MacroBindingSite)],
+    sites: &mut Vec<(String, MacroBindingSite)>,
     index: &RustIndex,
     roots: &TargetRoots,
 ) {
+    sites.retain(|(name, site)| !macro_use_leaves_name(path, name, site, index, roots));
     for (name, site) in sites {
         let MacroBindingKind::ExternMacroUse { item, krate } = &site.kind else {
             continue;
@@ -6123,6 +6131,35 @@ fn bind_literal_macro_use_exports(
             };
         }
     }
+}
+
+/// Whether `site` is a `#[macro_use] extern crate` of a package in this
+/// repository that has no macro `name` to hand over (#23184).
+fn macro_use_leaves_name(
+    path: &Path,
+    name: &str,
+    site: &MacroBindingSite,
+    index: &RustIndex,
+    roots: &TargetRoots,
+) -> bool {
+    let MacroBindingKind::ExternMacroUse { krate, .. } = &site.kind else {
+        return false;
+    };
+    assertion_context_macros().contains(&name)
+        && roots
+            .binding_roots(path, site, index)
+            .is_some_and(|consumers| {
+                !consumers.is_empty()
+                    && consumers.iter().all(|consumer| {
+                        index
+                            .member_crates
+                            .imported_library_root(consumer, krate)
+                            .and_then(|(file, relative)| {
+                                macro_use_crate::names_from(index, &file, &relative)
+                            })
+                            .is_some_and(|names| !names.contains(name))
+                    })
+            })
 }
 
 /// A closed placement set is required to certify a trusted import. The
@@ -6485,7 +6522,8 @@ fn package_src_dirs(index: &RustIndex) -> BTreeSet<PathBuf> {
 /// #16197: whether `site` binds the core-prelude macro `name` only through
 /// a macro expansion ripr does not read: an unread item-position `include!`
 /// (the spliced text is an expansion of `include!`) or a macro whose
-/// arguments mention the name. Such a site is routed by
+/// arguments mention the name or carry an attribute that may bring it in. Such
+/// a site is routed by
 /// [`OwnerPinSyntax::expansion_reaches`] instead of reaching every test.
 fn expansion_prelude_site(name: &str, site: &MacroBindingSite) -> bool {
     binds_through_expansion(site) && crate::analysis::syntax::CORE_PRELUDE_MACROS.contains(&name)
@@ -6494,10 +6532,14 @@ fn expansion_prelude_site(name: &str, site: &MacroBindingSite) -> bool {
 /// Whether `site` binds its name only through a macro expansion ripr does
 /// not read ([`expansion_prelude_site`]).
 pub(super) fn binds_through_expansion(site: &MacroBindingSite) -> bool {
-    matches!(
-        site.kind,
-        MacroBindingKind::Included | MacroBindingKind::MacroArgument(_)
-    )
+    match &site.kind {
+        MacroBindingKind::Included | MacroBindingKind::MacroArgument(_) => true,
+        // `cfg_trace! { #[macro_use] mod trace; }`: rustc gives E0659 for what
+        // such a module or crate brings too (#23181). `no_implicit_prelude`
+        // lifts that rule, so it keeps reaching every test.
+        MacroBindingKind::ArgumentAttribute { attribute, .. } => attribute == "macro_use",
+        _ => false,
+    }
 }
 
 /// Whether an [`expansion_prelude_site`] may rebind its name for a test in
@@ -7862,6 +7904,51 @@ impl OwnerReturnPin {
         self
     }
 
+    /// #22844: reads whether the old owner cannot have returned the changed
+    /// line's success: the diff adds the owner, or `sole_change` is the failure
+    /// this line returned.
+    pub(in crate::analysis) fn of_unit_success(
+        mut self,
+        added: bool,
+        sole_change: Option<&str>,
+    ) -> Self {
+        if let Some(change) = self.guard_operands.as_mut() {
+            change.old_failed_there = change.unit_success.map(|success| {
+                added || sole_change.is_some_and(|old| success.replaces_the_failure(old))
+            });
+        }
+        self
+    }
+
+    /// #22844: whether `assertion` checks that the owner succeeded, where that
+    /// says as much as comparing with `Ok(())`.
+    pub(in crate::analysis) fn admits_unit_success(
+        &self,
+        test: &TestSummary,
+        assertion: &OracleFact,
+        index: &RustIndex,
+        imports_foreign: ForeignImport<'_>,
+        syntax: &OwnerPinSyntax,
+    ) -> bool {
+        self.unit_success_operand(&assertion.text).is_some()
+            && self.admits(test, assertion, index, imports_foreign, syntax)
+    }
+
+    fn unit_success_has_std_constructors(&self, index: &RustIndex) -> bool {
+        self.guard_operands
+            .as_ref()
+            .and_then(|change| change.unit_success)
+            .is_some_and(|success| success.has_std_constructors(&self.owner_file, index))
+    }
+
+    fn unit_success_operand(&self, assertion: &str) -> Option<(String, &'static str)> {
+        let change = self.guard_operands.as_ref()?;
+        let success = change
+            .unit_success
+            .filter(|_| change.old_failed_there == Some(true))?;
+        Some((success.operand(assertion)?, success.expected()))
+    }
+
     /// Whether this pin is the RIPR-SPEC-0225 whole-value field authority (#7894).
     pub(in crate::analysis) fn credits_whole_value_field(&self) -> bool {
         matches!(self.path, ReturnPathGate::WholeValueField(_))
@@ -8724,6 +8811,8 @@ impl OwnerReturnPin {
                     owner_file_changed_lines,
                 ),
                 edited_tests: BTreeSet::new(),
+                unit_success: unit_success::UnitSuccess::read(probe),
+                old_failed_there: None,
                 // #20727: `idx * 64` and `idx / 64` agree at zero, and a local read
                 // from the receiver's state may be zero at a pinned call.
                 neutral_operand: probe
@@ -10884,6 +10973,35 @@ impl OwnerReturnPin {
             // #21084: `assert!(owner(..).is_some())` fails for every input when
             // the whole new body is `None`.
             (call, "true", Some(side_operand.as_str()))
+        } else if !is_guard
+            && spelling == "assert_eq"
+            && let Some((operand, expected)) = self.unit_success_operand(&assertion.text)
+        {
+            side_operand = operand;
+            if !self.unit_success_has_std_constructors(index) {
+                return false;
+            }
+            if let Some(call) = self.awaited_call_shape(poll_context, &side_operand, &self.name) {
+                (call, expected, Some(side_operand.as_str()))
+            } else if (test.start_line..=test.end_line).contains(&assertion.line)
+                && owner_named_outside(test, &assertion.text, &self.name)
+                && let Some(text) = let_bound_owner_call(
+                    test,
+                    assertion,
+                    &side_operand,
+                    "",
+                    &self.name,
+                    // An immutable `Result<(), E>` keeps its variant as a
+                    // scalar keeps its value.
+                    true,
+                    true,
+                )
+                && let Some(call) = self.awaited_call_shape(poll_context, text, &self.name)
+            {
+                (call, expected, Some(text))
+            } else {
+                return false;
+            }
         } else {
             return false;
         };
@@ -10897,22 +11015,35 @@ impl OwnerReturnPin {
                 .edited_tests
                 .contains(&(test.file.clone(), test.start_line))
         });
-        if self.constant_body().is_some_and(|body| {
-            // `let expected = ""; assert_eq!(expected, owner(..))`.
-            let bound = receiver_let_bindings(test, expected).and_then(|bindings| {
-                match bindings.as_slice() {
+        // `let expected = ""; assert_eq!(expected, owner(..))`.
+        let written = || {
+            receiver_let_bindings(test, expected)
+                .and_then(|bindings| match bindings.as_slice() {
                     [binding] => binding.trim().strip_prefix('='),
                     _ => None,
-                }
-            });
+                })
+                .unwrap_or(expected)
+        };
+        if self.constant_body().is_some_and(|body| {
             !edited
                 && body.hides_change(
                     call_text,
                     unwrapped,
-                    bound.unwrap_or(expected),
+                    written(),
                     self.pointer_return_change.as_ref(),
                 )
         }) {
+            return false;
+        }
+        // #22844: `save(x)` to `save(x)?; Ok(())` succeeds on both versions.
+        if !edited
+            && self.guard_operands.as_ref().is_some_and(|change| {
+                change.old_failed_there == Some(false)
+                    && change.unit_success.is_some_and(|success| {
+                        [success.expected(), "()"].contains(&written().trim())
+                    })
+            })
+        {
             return false;
         }
         let neutral_operand = self
@@ -16955,10 +17086,27 @@ fn error_enum_admits_variant_pin(
         && derived_fields_compare_by_value(qualifier, index)
 }
 
+/// #20467: whether `before` and `after` are two declared variants of the enum
+/// `name`, which the owner's file names as itself, and its `==` is a derived
+/// one that tells them apart.
+pub(in crate::analysis) fn declared_variants_compare_by_value(
+    name: &str,
+    before: &str,
+    after: &str,
+    owner: &FunctionSummary,
+    index: &RustIndex,
+) -> bool {
+    error_enum_admits_variant_pin(name, before, &[after.to_string()], owner, index)
+}
+
 /// #7063: whether the owner's file names the one workspace declaration of
 /// `qualifier` (no import or alias rebinds it) and brings none of its
 /// variants in by `use`.
-fn owner_file_names_enum(qualifier: &str, owner: &FunctionSummary, index: &RustIndex) -> bool {
+pub(super) fn owner_file_names_enum(
+    qualifier: &str,
+    owner: &FunctionSummary,
+    index: &RustIndex,
+) -> bool {
     index.files().get(&owner.file).is_some_and(|facts| {
         !declaring_file_rebinds(&facts.source, qualifier, true, index)
             && !file_use_statements(&facts.source).iter().any(|statement| {

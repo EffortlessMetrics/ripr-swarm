@@ -18,8 +18,11 @@ fn python_project_markers_reload_configuration_and_stay_root_scoped() -> Result<
         assert!(workspace_input_path_is_relevant(&root, &root_marker));
         assert_eq!(
             workspace_input_kind(&root, &root.join("nested").join(marker)),
-            None,
-            "nested marker {marker} is not consumed by root detection"
+            // #22083: the package markers turn Python on from below the root.
+            crate::config::NESTED_PYTHON_PACKAGE_MARKERS
+                .contains(marker)
+                .then_some(WorkspaceInputKind::PythonPackagePresence),
+            "nested marker {marker} is an input only when it marks a package"
         );
         assert_eq!(
             workspace_input_kind(&root, &outside.join(marker)),
@@ -295,6 +298,9 @@ fn unclassified_events_that_can_change_detection_ask_for_the_reload() {
         "library/tests/deep",
         "src",
         "src/deep",
+        // #22083: a Python package up to three folders down.
+        "tools/a/b",
+        "website/lib/deep",
     ] {
         assert!(asks(folder, FileChangeType::DELETED), "{folder}");
         assert!(!asks(folder, FileChangeType::CREATED), "{folder}");
@@ -303,10 +309,10 @@ fn unclassified_events_that_can_change_detection_ask_for_the_reload() {
     for elsewhere in [
         "packages/app/docs",
         "library/docs/deep",
-        "website/lib/deep",
+        "website/lib/deep/er",
         "node_modules/pkg",
         ".cache/pkg",
-        "tools/a/b",
+        "tools/a/b/c",
     ] {
         assert!(!asks(elsewhere, FileChangeType::DELETED), "{elsewhere}");
     }
