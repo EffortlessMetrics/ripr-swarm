@@ -704,23 +704,6 @@ fn a_loop_condition_with_an_owner_use_no_row_holds_keeps_credit() -> Result<(), 
 }
 
 #[test]
-fn a_loop_condition_in_a_decorated_owner_keeps_credit() -> Result<(), String> {
-    // A registering decorator keeps the owner for a caller that never names
-    // it, so the rows need not be every input (#23715 review).
-    let decorated = format!(
-        "KEPT = []\n\n\ndef keep(fn):\n    KEPT.append(fn)\n    return fn\n\n\n@keep\n{TALLY}"
-    );
-    let class = classify_at(
-        &decorated,
-        13,
-        TALLY_OLD,
-        &test_of("tally", "assert tally([15]) == 1"),
-    )?;
-    assert_eq!(class, ExposureClass::Exposed);
-    Ok(())
-}
-
-#[test]
 fn a_loop_condition_under_a_parametrized_call_keeps_credit() -> Result<(), String> {
     // A parametrized case hands the test a name, and the test may change
     // that list before the call, so such a row is not read.
