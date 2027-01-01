@@ -1173,10 +1173,18 @@ fn given_a_method_run_through_a_lookup_by_name_then_cannot_tell() -> Result<(), 
         &format!("    def process(self, text):\n        {lookup}\n"),
         &format!("    def process(self, text):\n        return self.missing\n\n    def __getattr__(self, text):\n        {lookup}\n"),
     );
+    let empty_slot =
+        LOOKUP_STEPS.replace("\"_on_\" + type(text).__name__", "\"_on_str\" + text[:0]");
+    let two_slots = LOOKUP_STEPS.replace(
+        "\"_on_\" + type(text).__name__",
+        "\"_%s_%s\" % (\"on\", type(text).__name__)",
+    );
     let cases: &[(&str, &str, bool)] = &[
         ("the name is worked out at run time", LOOKUP_STEPS, true),
         ("the method is kept under a name first", &kept, true),
         ("the lookup is on `cls`", &on_class, true),
+        ("nothing stands in the slot", &empty_slot, true),
+        ("the name has two slots", &two_slots, true),
         ("the lookup is in a method Python calls", &in_dunder, true),
     ];
     for (name, steps, said) in cases {

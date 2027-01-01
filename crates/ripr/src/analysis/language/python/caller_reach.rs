@@ -161,13 +161,31 @@ fn own_lookup(call: &ast::ExprCall) -> Option<&Expr> {
 /// of the name that are.
 fn by_text_lookup(call: &ast::ExprCall) -> Option<(String, String)> {
     let name = own_lookup(call).filter(|name| string_literal(name).is_none())?;
-    Some(super::same_class_callees::one_slot_name(name).unwrap_or_default())
+    let (start, end) = super::same_class_callees::one_slot_name(name).unwrap_or_default();
+    // A part that still holds a slot of its own (`"on_%s_%s"`) is not
+    // written text.
+    let written = |part: String| {
+        if part.contains(['%', '{', '}']) {
+            String::new()
+        } else {
+            part
+        }
+    };
+    Some((written(start), written(end)))
 }
 
-/// Whether a name with that start and end may be `member`.
+/// Whether a name with that start and end may be `member`. What stands
+/// between them may be empty (`"render" + suffix`). Python keeps a `__name`
+/// method under `_Class__name`, so only a start that cannot open such a name
+/// rules one out.
 fn may_name(lookups: &BTreeSet<(String, String)>, member: &str) -> bool {
     lookups.iter().any(|(start, end)| {
-        member.len() > start.len() + end.len() && member.starts_with(start) && member.ends_with(end)
+        if member.starts_with("__") {
+            return start.is_empty() || start.starts_with('_');
+        }
+        member.len() >= start.len() + end.len()
+            && member.starts_with(start)
+            && member.ends_with(end)
     })
 }
 
