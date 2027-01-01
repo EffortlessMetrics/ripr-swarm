@@ -208,7 +208,7 @@ the single call instead (it needs the swap file below).
 `ripr` lint to the hosted `Focused checks (format, Clippy, goldens)` job
 instead (RIPR-SPEC-0280 Rule 13, #14201). In a per-package plan `precommit`
 then runs no `ripr` package Clippy and no Rust-only `ripr` library Clippy; it
-still lints `xtask` and every other impacted package, whose dependency
+still lints every other impacted package, because `xtask`'s dependency
 features differ in the workspace build. A workspace plan is left to the hosted
 job whole, `xtask` included: nothing is linted locally. When a step was left
 out the run exits 0 but its report status is `hosted_lint_pending`, not

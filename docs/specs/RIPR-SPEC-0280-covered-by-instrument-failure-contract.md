@@ -627,12 +627,15 @@ A step that is left out is not a step that passed:
   file the report says so (`uncommitted_changes`) and the closing text adds
   `This run included uncommitted changes; the hosted job lints only what is
   pushed.`;
-- one line before the lint stage says which steps are left out. It is
+- one line before the lint stage says that the workspace, `ripr` and
+  Rust-only `ripr` library Clippy steps of the plan are left out. It is
   printed only when the plan has such a step;
 - when the plan selects none of the three steps the status stays `pass` and
   the report names no hosted job;
-- a run that fails keeps its failure status. It names no hosted job: a step
-  the opt-in left out is listed as `was not run`, like any other unrun step.
+- a run that fails keeps its failure status. Its report names no hosted job:
+  a step the opt-in left out is listed as `was not run`, like any other
+  unrun step. The line printed before the lint stage may already have named
+  the job on standard error.
 
 Claim boundary: `hosted_lint_pending` is pre-queue evidence the person must
 still obtain. Nothing in the local run observes the hosted job, so the report
