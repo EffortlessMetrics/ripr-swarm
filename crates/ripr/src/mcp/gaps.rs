@@ -7,6 +7,8 @@
 //! the complete bounded evidence document is served lazily by
 //! `ripr_get_gap` / `ripr://gap/{canonical_id}`.
 
+pub(crate) mod full_record;
+
 use super::repair_admission::{SeamAdmission, SeamVerdict};
 use super::workspace::{AttemptFailure, CODE_INVALID_ARGUMENT};
 use crate::domain::Finding;
@@ -552,6 +554,9 @@ pub(crate) struct GapItem {
     /// binding and links, which are injected at serve time). The repair
     /// projection reads `changed_behavior` and the discriminator from it.
     pub(crate) evidence_core: Value,
+    /// `evidence_core` with no display caps, kept only when a cap cut
+    /// something; `ripr_get_gap` serves it by digest (#1899).
+    uncut_core: Option<Value>,
     pub(crate) evidence_bytes: usize,
     /// Producer candidate-actionability captured at projection time; the
     /// shared budget maps it to eligibility so MCP never invents its own.
@@ -703,7 +708,32 @@ impl GapItem {
         } else {
             (stub_route, None, None)
         };
-        let evidence_core = gap_evidence_core(finding, &canonical_id, root, &repair_readiness)?;
+        let mut evidence_core = capped_evidence_core(
+            finding,
+            &canonical_id,
+            root,
+            &repair_readiness,
+            DisplayCaps::BOUNDED,
+        )?;
+        let cut = finding.activation.observed_values.len() > MAX_OBSERVED_VALUES
+            || finding.related_tests.len() > MAX_RELATED_TESTS;
+        let uncut_core = cut
+            .then(|| {
+                capped_evidence_core(
+                    finding,
+                    &canonical_id,
+                    root,
+                    &repair_readiness,
+                    DisplayCaps::NONE,
+                )
+            })
+            .transpose()?;
+        if let (Some(core), Some(object)) = (&uncut_core, evidence_core.as_object_mut()) {
+            object.insert(
+                "full_record".to_string(),
+                full_record::commit_marker(&core.to_string()),
+            );
+        }
         let (evidence_bytes, evidence_sha256) = serialized_evidence_identity(&evidence_core)?;
         Ok(Self {
             canonical_id,
@@ -719,6 +749,7 @@ impl GapItem {
             stub_requested_line,
             stub_route_was,
             evidence_core,
+            uncut_core,
             evidence_bytes,
             candidate_actionable: finding.is_candidate_actionable(),
             evidence_sha256,
@@ -928,6 +959,17 @@ impl GapItem {
         self.list_summary_bytes
     }
 
+    /// The complete record of a cut item: compact JSON of the item with no
+    /// display caps, without the per-request `links`. `source_currentness` is
+    /// the value this read serves, which may be weaker than the committed one.
+    pub(crate) fn full_record(&self, source_currentness: Option<&Value>) -> Option<String> {
+        let mut core = self.uncut_core.clone()?;
+        if let (Some(value), Some(object)) = (source_currentness, core.as_object_mut()) {
+            object.insert("source_currentness".to_string(), value.clone());
+        }
+        Some(core.to_string())
+    }
+
     /// The complete item document for one committed snapshot. The caller
     /// binds the snapshot identity and the resource links; a missing repair
     /// link stays an explicit `null`, never prose invention.
@@ -967,6 +1009,14 @@ pub(crate) const MAX_OBSERVED_VALUES: usize = 12;
 /// many lines after the test's start line.
 const RELATED_TEST_VALUE_WINDOW: usize = 40;
 
+#[cfg(test)]
+fn bounded_activation(
+    activation: &crate::domain::ActivationEvidence,
+    related_tests: &[crate::domain::RelatedTest],
+) -> Result<Value, String> {
+    capped_activation(activation, related_tests, MAX_OBSERVED_VALUES)
+}
+
 /// The activation block with `observed_values` bounded. The producer lists
 /// every literal it saw across the test surface, which for a heavily tested
 /// file is ~10 KB of values from unrelated tests (agent-experience MCP audit
@@ -974,9 +1024,10 @@ const RELATED_TEST_VALUE_WINDOW: usize = 40;
 /// the rest follow in producer order, the list is capped, and the omission is
 /// disclosed with a total and an omitted count; no entry is rewritten and
 /// `missing_discriminators` is untouched.
-fn bounded_activation(
+fn capped_activation(
     activation: &crate::domain::ActivationEvidence,
     related_tests: &[crate::domain::RelatedTest],
+    cap: usize,
 ) -> Result<Value, String> {
     let mut value = serde_json::to_value(activation)
         .map_err(|error| format!("serialize activation evidence: {error}"))?;
@@ -997,7 +1048,7 @@ fn bounded_activation(
             .iter()
             .filter(|fact| !near_related(fact.line)),
     );
-    ranked.truncate(MAX_OBSERVED_VALUES);
+    ranked.truncate(cap);
     let kept = ranked.len();
     if let Some(object) = value.as_object_mut() {
         object.insert(
@@ -1066,17 +1117,50 @@ fn runnable_evidence(finding: &Finding, evidence: Vec<String>) -> Vec<String> {
         .collect()
 }
 
-/// Producer-owned evidence fields, projected once per finding. Fields the
-/// producer does not populate stay typed `null`/`absent` states in the
-/// serialized finding values rather than being back-filled here.
+#[cfg(test)]
 fn gap_evidence_core(
     finding: &Finding,
     canonical_id: &str,
     root: &Path,
     readiness: &RepairReadiness,
 ) -> Result<Value, String> {
-    let activation = bounded_activation(&finding.activation, &finding.related_tests)?;
-    let retained_tests = finding.related_tests.len().min(MAX_RELATED_TESTS);
+    capped_evidence_core(finding, canonical_id, root, readiness, DisplayCaps::BOUNDED)
+}
+
+/// The display caps one evidence projection applies.
+#[derive(Clone, Copy)]
+struct DisplayCaps {
+    observed_values: usize,
+    related_tests: usize,
+}
+
+impl DisplayCaps {
+    const BOUNDED: Self = Self {
+        observed_values: MAX_OBSERVED_VALUES,
+        related_tests: MAX_RELATED_TESTS,
+    };
+    const NONE: Self = Self {
+        observed_values: usize::MAX,
+        related_tests: usize::MAX,
+    };
+}
+
+/// Producer-owned evidence fields, projected once per finding and cap set. Fields the
+/// producer does not populate stay typed `null`/`absent` states in the
+/// serialized finding values rather than being back-filled here.
+fn capped_evidence_core(
+    finding: &Finding,
+    canonical_id: &str,
+    root: &Path,
+    readiness: &RepairReadiness,
+    caps: DisplayCaps,
+) -> Result<Value, String> {
+    let activation = capped_activation(
+        &finding.activation,
+        &finding.related_tests,
+        caps.observed_values,
+    )?;
+    let retained_tests = finding.related_tests.len().min(caps.related_tests);
     let (evidence, evidence_omitted) =
         bounded_evidence(&finding.evidence, &finding.related_tests, retained_tests);
     let evidence = runnable_evidence(finding, evidence);

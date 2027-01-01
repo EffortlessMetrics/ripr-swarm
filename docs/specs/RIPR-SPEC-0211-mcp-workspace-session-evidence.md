@@ -687,6 +687,27 @@ official SDK transport:
   from prose. `ripr://snapshot/{snapshot_id}` returns bounded snapshot
   evidence: identity, typed outcome, the full item index, and the stored
   selection summary.
+- A cut gap record is retrievable by digest (#1698, #1899). When the
+  observed-value cap or the related-test row cap removes anything, the item
+  carries `full_record: {sha256, bytes, next: {tool, arguments}}`: the
+  SHA-256 and byte length of the compact JSON of the same item with neither
+  cap (no `links`, no `full_record`), and the `ripr_get_gap` arguments that
+  read it. A call with `cursor` returns `item` as `{canonical_id,
+  related_tests_total, record_chunk}`, where `record_chunk` is
+  `{sha256, bytes, offset, text, next_cursor}`: at most 16 KiB of the record
+  text, cut on a character boundary, with `next_cursor` null on the last
+  chunk. The `text` values in order are byte for byte the record `sha256`
+  names. The server keeps no paging state: the cursor names the snapshot,
+  the record and the offset. A cursor of another snapshot is
+  `stale_snapshot` with the current identity and is never served from the
+  current analysis; a cursor that was not issued for this item's record, or
+  any cursor for an item that is not cut, is `invalid_argument`. The cut
+  document's digest is bound into the evidence digest, so a change only in
+  omitted evidence moves the snapshot identity. An item that is not cut has
+  no `full_record` and keeps its bytes. The record holds what the snapshot
+  retains: related-test rows the Rust producer already dropped before the
+  finding (`related_tests_total` above the rows in the record) are not in
+  it.
 - `related_tests_total` is a required nonnegative integer in the gap item's
   advertised output schema. Legacy omitted/null metadata falls back to the
   retained row count, which is also the minimum for explicit metadata. The

@@ -135,7 +135,8 @@ member's `finding_id`.
 The first refresh of a session and a failed refresh omit it. `ripr_get_gap` bounds
 `discriminator_availability.observed_values` to 12 entries (those at or just
 after a related test's line first) and reports `observed_values_total` and
-`observed_values_omitted`.
+`observed_values_omitted`. A cut item also names the digest of its complete
+record; see [Reading a cut record](#reading-a-cut-gap-record).
 
 An agent edits the worktree, so `ripr_refresh` with no `source` makes the
 same choice as `ripr check` (#13096): it analyzes saved staged and unstaged
@@ -392,7 +393,7 @@ runs no tests or verification and grants no execution or edit authority.
 | Tool (no arguments) | `ripr_workspace_status` |
 | Tool (`base?`, `source?`) | `ripr_refresh` |
 | Tool (`snapshot_id?`, `offset?`, `omitted_offset?`, `independent_pages?`, `limit?`, `file?`, `class?`, `language?`, `repair_ready?`) | `ripr_list_gaps` |
-| Tool (`canonical_id`, `snapshot_id?`) | `ripr_get_gap` |
+| Tool (`canonical_id`, `snapshot_id?`, `cursor?`) | `ripr_get_gap` |
 | Tool (`canonical_id`, `snapshot_id?`) | `ripr_get_top_limitation` |
 | Tool (`canonical_id`, `snapshot_id?`) | `ripr_prepare_repair` |
 | Tool (`attempt_id`) | `ripr_get_repair_attempt` |
@@ -992,6 +993,34 @@ evidence never authorizes an edit by itself — and the repair boundary is
 then the repair-attempt link names that transaction instead of staying an
 explicit `null`. A missing field stays a typed state; MCP never fills it
 from prose.
+
+#### Reading a cut gap record
+
+When the observed-value cap or the related-test row cap removed something,
+`item.full_record` names the complete record and how to read it:
+
+```json
+"full_record": {
+  "sha256": "<64 hex>",
+  "bytes": 61234,
+  "next": {
+    "tool": "ripr_get_gap",
+    "arguments": { "canonical_id": "<id>", "cursor": "record:<snapshot hex>:<record hex>:0" }
+  }
+}
+```
+
+Call `next.arguments`. Each answer has `item.record_chunk` with `offset`,
+`text` (at most 16 KiB of the record) and `next_cursor`. Call again with the
+same `canonical_id` and `cursor: next_cursor` until it is `null`. The joined
+`text` is the compact JSON of the item with neither cap, `bytes` long with the
+named `sha256`. After a refresh that changed the evidence, an old cursor is
+refused with `stale_snapshot`; read the item again without a cursor. A cursor
+the server did not issue for this item is `invalid_argument`. The
+`ripr://gap/{canonical_id}` resource shows the same `full_record`; the chunks
+are read through the tool. Related-test rows the Rust producer dropped before
+the finding (`related_tests_total` greater than the record's rows) are in no
+surface of this record.
 
 `ripr_prepare_repair` (`canonical_id`, optional `snapshot_id`) evaluates those
 readiness facts for one canonical item and, only when every gate is

@@ -8021,6 +8021,40 @@ fn gap_details_disclose_pre_cap_related_test_totals_across_refreshes() -> Result
             gap,
             structured_tool_success(&repeated, "repeated count gap")?
         );
+        // #1899: the observed values of many tests are cut; the named digest
+        // reads the whole record over the real wire.
+        if total > 1 {
+            let mut arguments = gap
+                .pointer("/item/full_record/next/arguments")
+                .cloned()
+                .ok_or("a cut gap must name its full record")?;
+            let mut record = String::new();
+            loop {
+                let reply =
+                    session.call_tool("record", "ripr_get_gap", arguments.clone(), timeout)?;
+                let chunk = structured_tool_success(&reply, "record chunk")?;
+                record.push_str(
+                    chunk
+                        .pointer("/item/record_chunk/text")
+                        .and_then(Value::as_str)
+                        .ok_or("chunk omitted its text")?,
+                );
+                match chunk.pointer("/item/record_chunk/next_cursor") {
+                    Some(next) if next.is_string() => arguments["cursor"] = next.clone(),
+                    _ => break,
+                }
+                assert!(record.len() < 1024 * 1024, "the continuation must end");
+            }
+            assert_eq!(
+                gap.pointer("/item/full_record/bytes"),
+                Some(&json!(record.len()))
+            );
+            let full: Value = serde_json::from_str(&record).map_err(|error| error.to_string())?;
+            assert_eq!(
+                full.pointer("/discriminator_availability/observed_values_omitted"),
+                Some(&json!(0))
+            );
+        }
         let snapshot = gap["snapshot_id"]
             .as_str()
             .ok_or("gap omitted snapshot identity")?;

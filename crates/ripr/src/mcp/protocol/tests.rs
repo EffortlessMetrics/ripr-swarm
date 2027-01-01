@@ -1018,7 +1018,7 @@ fn check_description_byte_budgets(
         ("tool ripr_workspace_status", 555),
         ("tool ripr_refresh", 1185),
         ("tool ripr_list_gaps", 530),
-        ("tool ripr_get_gap", 490),
+        ("tool ripr_get_gap", 600),
         ("tool ripr_get_top_limitation", 440),
         ("tool ripr_prepare_repair", 625),
         ("tool ripr_get_repair_attempt", 630),
@@ -1120,7 +1120,8 @@ fn description_length_budgets_keep_session_context_lean() -> Result<(), String> 
     // (+53): the change may be the bug.
     // #21275: the instructions say which read fits a ready item and what to
     // do when none is ready (+222 with the three tool descriptions).
-    assert_eq!(total, 11002);
+    // #1899: `ripr_get_gap` says how to read a cut item's full record (+104).
+    assert_eq!(total, 11106);
     Ok(())
 }
 
@@ -1164,12 +1165,13 @@ fn argument_description_bytes(tools: &Value) -> Result<usize, String> {
 fn argument_description_bytes_keep_session_context_lean() -> Result<(), String> {
     // Reconciled on main 332729ac after #14475 shortened five argument
     // descriptions (ripr_list_gaps 721, ripr_refresh 484, the rest 410).
+    // #1899 adds the 22-byte `ripr_get_gap` `cursor` description.
     // Slim only drops outputSchema, so both modes serve the same input
     // schemas; pin both so a mode-specific change cannot slip past.
     for mode in [ToolsListMode::Slim, ToolsListMode::Full] {
         let total = argument_description_bytes(&tools_list_result_for(mode))?;
         assert_eq!(
-            total, 1615,
+            total, 1637,
             "tool argument descriptions total for {mode:?} moved; reconcile the pin"
         );
     }
@@ -1189,9 +1191,9 @@ fn argument_description_budget_rejects_one_lengthened_argument() -> Result<(), S
     let total = argument_description_bytes(&tools)?;
     // " More words." is 12 bytes: the total moves by exactly that, so a
     // walker that skipped or double-counted the argument would fail here.
-    if total != 1615 + 12 {
+    if total != 1637 + 12 {
         return Err(format!(
-            "a lengthened argument description moved the total to {total}, not 1627"
+            "a lengthened argument description moved the total to {total}, not 1649"
         ));
     }
     // Growth past the ceiling is refused with the named total.
@@ -1430,6 +1432,7 @@ fn tool_descriptions_state_positive_contracts_and_bounds() -> Result<(), String>
                 "result_too_large",
                 "follow the failure's CLI recovery",
                 "retrying ripr_get_gap cannot shrink the item",
+                "item.full_record: call its next.arguments, then each next_cursor",
             ],
         ),
         (
@@ -1702,7 +1705,7 @@ fn every_tool_argument_is_described_with_wire_failure_codes_only() -> Result<(),
     // Argument descriptions ride every session start inside the slim
     // `tools/list` budget below. An intentional change reconciles this
     // exact count, the same way the tool descriptions reconcile theirs.
-    assert_eq!(total, 1615);
+    assert_eq!(total, 1637);
     Ok(())
 }
 
@@ -1833,10 +1836,15 @@ fn tools_list_byte_budget_pins_the_session_context_sink() -> Result<(), String> 
     // `languages_not_analyzed` rows, so a validating host can type the
     // setting that left a changed language out. Measured full 46,168 over stdio (slim
     // unchanged), so only the opt-in full budget moves, from 45,900 to 46,300.
+    // #1899 budget decision (ADR 0022, "Cut gap records are read by
+    // digest"): `ripr_get_gap` gains the `cursor` argument and one
+    // description sentence, paid in both listings (+170 bytes). Measured
+    // over stdio: slim 12,148, inside its unchanged ceiling; full 46,361, so
+    // only the opt-in full budget moves, from 46,300 to 46,500.
     // AGENT_QUICKSTART.md rounds the complete stdio reply, not this result
     // payload. The default_tools_list_is_slim_and_full_is_the_opt_in test
     // checks the guide when a descriptor change moves that rounded cost.
-    for (mode, budget) in [(ToolsListMode::Slim, 12_300), (ToolsListMode::Full, 46_300)] {
+    for (mode, budget) in [(ToolsListMode::Slim, 12_300), (ToolsListMode::Full, 46_500)] {
         let payload = tools_list_result_for(mode);
         let bytes = serde_json::to_vec(&payload)
             .map_err(|error| format!("measure tools/list payload: {error}"))?

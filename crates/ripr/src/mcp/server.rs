@@ -415,22 +415,27 @@ impl McpServer {
         arguments: Option<serde_json::Map<String, Value>>,
         max_envelope_bytes: usize,
     ) -> Result<CallToolResponse, ErrorData> {
-        reject_unknown_arguments(&arguments, &["canonical_id", "snapshot_id"])?;
+        reject_unknown_arguments(&arguments, &["canonical_id", "snapshot_id", "cursor"])?;
         let canonical_id = required_string_argument(&arguments, "canonical_id")?;
         let requested = optional_snapshot_id_argument(&arguments)?;
+        let cursor = optional_string_argument(&arguments, "cursor")?;
         let session = self.session.lock().await;
         let root = self.analysis_root.as_deref();
-        match session
-            .get_gap_with_recovery(&canonical_id, requested.as_deref())
-            .and_then(|read| {
-                session.require_item_sources_unchanged(
-                    root,
-                    &canonical_id,
-                    requested.as_deref(),
-                    "gap evidence",
-                )?;
-                Ok(read)
-            }) {
+        let read = match cursor.as_deref() {
+            Some(cursor) => {
+                session.get_gap_record_chunk(&canonical_id, requested.as_deref(), cursor)
+            }
+            None => session.get_gap_with_recovery(&canonical_id, requested.as_deref()),
+        };
+        match read.and_then(|read| {
+            session.require_item_sources_unchanged(
+                root,
+                &canonical_id,
+                requested.as_deref(),
+                "gap evidence",
+            )?;
+            Ok(read)
+        }) {
             Ok((document, recovery)) => self.bounded_tool_result(
                 document,
                 gaps::GAP_SCHEMA_VERSION,
@@ -2326,3 +2331,7 @@ mod owner_opt_out_tests;
 #[cfg(test)]
 #[path = "stale_marker_tests.rs"]
 mod stale_marker_tests;
+
+#[cfg(test)]
+#[path = "gap_record_tests.rs"]
+mod gap_record_tests;

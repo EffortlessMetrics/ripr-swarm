@@ -2288,6 +2288,15 @@ impl WorkspaceSession {
         {
             *currentness = Value::from(SOURCE_CURRENTNESS_NOT_CHECKED);
         }
+        // #1899: a cut item names the digest of its complete record and the
+        // arguments that read it.
+        let currentness = document.pointer("/item/source_currentness");
+        if let Some(record) = item.full_record(currentness)
+            && let Some(marker) = document.pointer_mut("/item/full_record")
+        {
+            *marker =
+                gaps::full_record::served_marker(&record, &snapshot.snapshot_id, item.address());
+        }
         mark_stale_after_failure(&mut document, self);
         // #20431: a read by a shared canonical id serves the first member and
         // names the group, so the others are not silently dropped.
@@ -2327,6 +2336,50 @@ impl WorkspaceSession {
         let document = self.get_gap(canonical_id, requested)?;
         let snapshot = self.active_snapshot(requested)?;
         Ok((document, snapshot.gap_item_recovery.clone()))
+    }
+
+    /// One chunk of a cut item's complete record (#1899). The cursor names
+    /// its snapshot, so a cursor from another snapshot is `stale_snapshot`
+    /// and is never served from the current analysis.
+    pub(crate) fn get_gap_record_chunk(
+        &self,
+        canonical_id: &str,
+        requested: Option<&str>,
+        cursor: &str,
+    ) -> Result<(Value, String), AttemptFailure> {
+        const RESTART: &str = "call ripr_get_gap for this item without a cursor, then follow item.full_record.next.arguments";
+        let refused = |detail: &str| AttemptFailure::new(CODE_INVALID_ARGUMENT, detail, RESTART);
+        self.active_snapshot(requested)?;
+        let cursor = gaps::full_record::RecordCursor::parse(cursor)
+            .ok_or_else(|| refused("cursor is not one ripr_get_gap issued"))?;
+        let snapshot = self
+            .active_snapshot(Some(&cursor.snapshot_id))
+            .map_err(|mut failure| {
+                if failure.code == CODE_STALE_SNAPSHOT {
+                    failure.recovery = RESTART.to_string();
+                }
+                failure
+            })?;
+        let (mut document, recovery) = self.get_gap_with_recovery(canonical_id, requested)?;
+        let item = snapshot.require_item(canonical_id)?;
+        let record = item
+            .full_record(document.pointer("/item/source_currentness"))
+            .ok_or_else(|| refused("this item is not cut, so it has no full record to continue"))?;
+        if gaps::full_record::record_sha256(&record) != cursor.sha256 {
+            return Err(refused("cursor names the record of another item"));
+        }
+        let chunk = gaps::full_record::chunk_at(&record, &snapshot.snapshot_id, cursor.offset)
+            .ok_or_else(|| refused("cursor offset is not one this record issues"))?;
+        let chunk_item = json!({
+            "canonical_id": document["item"]["canonical_id"],
+            "related_tests_total": document["item"]["related_tests_total"],
+            "record_chunk": chunk,
+        });
+        if let Some(object) = document.as_object_mut() {
+            object.remove("shared_id");
+            object.insert("item".to_string(), chunk_item);
+        }
+        Ok((document, recovery))
     }
 
     /// Refuse an evidence read whose item source changed on disk after the

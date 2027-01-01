@@ -33,6 +33,7 @@ pub(super) const GET_RECEIPT_STATUS_TOOL_NAME: &str = "ripr_get_receipt_status";
 /// refusal names that form, so the budgeted description does not repeat it.
 const SNAPSHOT_ID_ARGUMENT: &str = "Omit for the current snapshot.";
 const CANONICAL_ID_ARGUMENT: &str = "From ripr_list_gaps.";
+const RECORD_CURSOR_ARGUMENT: &str = "From item.full_record.";
 pub(super) const STATUS_RESOURCE_URI: &str = "ripr://workspace/status";
 pub(super) const SNAPSHOT_RESOURCE_TEMPLATE: &str = "ripr://snapshot/{snapshot_id}";
 pub(super) const GAP_RESOURCE_TEMPLATE: &str = "ripr://gap/{canonical_id}";
@@ -82,7 +83,7 @@ const REFRESH_TOOL_DESCRIPTION: &str = "Analyze the diff against the default bra
 
 const LIST_GAPS_TOOL_DESCRIPTION: &str = "After ripr_refresh, return the deterministic bounded working set: counts, omitted identities with reasons, one summary per item. Same selection as the CLI and editor; never truncates silently, infers no business risk. Without class, already-gripped exposed items are omitted and counted in exposed_omitted. Filters narrow before paging; follow page.next_offset. Failures: no_snapshot, stale_snapshot, workspace_unavailable, invalid_argument, result_too_large. Detail: ripr_get_gap, or ripr_get_repair_card if repair_packet_ready.";
 
-const GET_GAP_TOOL_DESCRIPTION: &str = "Return one item's complete bounded analysis evidence from the snapshot. Prefer ripr_get_repair_card when the intent is to repair a ready item; evidence never authorizes an edit. result_too_large means the item exceeds the response bound: follow the failure's CLI recovery (a bounded summary, not snapshot replay), because retrying ripr_get_gap cannot shrink the item. Failures: item_not_found, stale_snapshot, no_snapshot, workspace_unavailable. Same document: ripr://gap/{canonical_id}.";
+const GET_GAP_TOOL_DESCRIPTION: &str = "Return one item's complete bounded analysis evidence from the snapshot. Prefer ripr_get_repair_card when the intent is to repair a ready item; evidence never authorizes an edit. result_too_large means the item exceeds the response bound: follow the failure's CLI recovery (a bounded summary, not snapshot replay), because retrying ripr_get_gap cannot shrink the item. A cut item carries item.full_record: call its next.arguments, then each next_cursor, and join the text. Failures: item_not_found, stale_snapshot, no_snapshot, workspace_unavailable. Same document: ripr://gap/{canonical_id}.";
 
 const GET_TOP_LIMITATION_TOOL_DESCRIPTION: &str = "Return the earliest committed producer limitation blocking a safe repair route for one item: kind, stage, reason, recovery, retryable and the stronger claim that stays prohibited. An item with none returns kind no_limitation_established, never null. Reads stored facts, with no analysis rerun. Failures: item_not_found, stale_snapshot, no_snapshot, workspace_unavailable. Same document: ripr://gap/{canonical_id}/limitation.";
 
@@ -645,6 +646,22 @@ fn gap_brief_text(document: &Value, item: &Value) -> String {
         Some(Value::String(text)) => clip_summary_string(text),
         Some(other) => clip_summary_string(&other.to_string()),
     };
+    // #1899: a record chunk is not an item; say what it is and what is next.
+    if let Some(chunk) = item.get("record_chunk") {
+        return format!(
+            "ripr gap record chunk at byte {} of {}; canonical_id: {}. The text is in `structuredContent` (item.record_chunk.text).\nnext cursor: {}",
+            number(chunk.get("offset")),
+            number(chunk.get("bytes")),
+            identity(item.get("canonical_id")),
+            chunk
+                .get("next_cursor")
+                .and_then(Value::as_str)
+                .map_or_else(
+                    || "none, the record is complete".to_string(),
+                    escape_summary
+                ),
+        );
+    }
     let mut lines = vec![format!(
         "ripr gap: {} {}:{} owner={}. This text is a brief, not a copy: the complete result is `structuredContent`; start the server with {TEXT_CONTENT_ENV}=full for the full JSON here.",
         text(item.get("class")),
@@ -683,6 +700,12 @@ fn gap_brief_text(document: &Value, item: &Value) -> String {
             "shared canonical_id: {} items, this is {}; read one by finding id: {listed}",
             number(document.pointer("/shared_id/canonical_gap_group_size")),
             identity(document.pointer("/shared_id/served_finding_id")),
+        ));
+    }
+    if let Some(cursor) = item.pointer("/full_record/next/arguments/cursor") {
+        lines.push(format!(
+            "cut record; read all of it with ripr_get_gap cursor: {}",
+            identity(Some(cursor))
         ));
     }
     let changed = item.get("changed_behavior");
@@ -1276,7 +1299,8 @@ fn get_gap_tool_descriptor() -> Value {
             "type": "object",
             "properties": {
                 "canonical_id": { "type": "string", "minLength": 1, "description": CANONICAL_ID_ARGUMENT },
-                "snapshot_id": { "type": "string", "description": SNAPSHOT_ID_ARGUMENT }
+                "snapshot_id": { "type": "string", "description": SNAPSHOT_ID_ARGUMENT },
+                "cursor": { "type": "string", "description": RECORD_CURSOR_ARGUMENT }
             },
             "required": ["canonical_id"],
             "additionalProperties": false

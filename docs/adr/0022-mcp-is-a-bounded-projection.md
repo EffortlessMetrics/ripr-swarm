@@ -325,3 +325,24 @@ silently analyzing a different language profile than the CLI. The repair-card
 producers consume the same resolved configuration as the snapshot's findings
 (#6825 review), so one committed snapshot cannot disagree with itself across
 the two producers, and the card discloses the config identity posture.
+
+## Cut gap records are read by digest (#1698, #1899)
+
+`ripr_get_gap` caps observed values and related-test rows. A cut item now
+names the SHA-256 of its uncapped record and `ripr_get_gap` serves that record
+in 16 KiB chunks through an optional `cursor` argument bound to the snapshot,
+record digest and offset. The read stays a projection of the committed
+snapshot: no paging state, no rerun, no new authority.
+
+- A new tool was not chosen: it adds a whole descriptor and output schema to
+  every session for one continuation of an existing read.
+- An `offset` into the omitted lists was not chosen: the three cuts would need
+  three positions and a client could not check what it reassembled.
+- A resource template alone was not chosen: a host that only calls tools could
+  not follow it.
+
+The byte cost is the `cursor` argument and one description sentence in both
+`tools/list` modes. The marker and chunk live inside `item`, which the output
+schema leaves open, so no `outputSchema` changes. The opt-in full listing
+budget moves from 46,300 to 46,500 bytes; the slim budget is unchanged.
+
