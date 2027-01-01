@@ -44,8 +44,6 @@ mod cfg_disabled_module_mount;
 mod cfg_exclusive_alternative_links;
 #[path = "chain_entry_line_reach.rs"]
 mod chain_entry_line_reach;
-#[path = "shared_name_exit_reach.rs"]
-mod shared_name_exit_reach;
 #[path = "changed_constant_reader.rs"]
 mod changed_constant_reader;
 #[path = "changed_line_branch_16524.rs"]
@@ -188,3 +186,5 @@ mod cross_file_assertion_macro_limit;
 mod cross_package_wrapper_reach;
 #[path = "custom_lib_path_module_identity.rs"]
 mod custom_lib_path_module_identity;
+#[path = "shared_name_exit_reach.rs"]
+mod shared_name_exit_reach;
