@@ -162,7 +162,13 @@ fn a_tied_value_check_owns_the_packet_under_every_file_name() -> Result<(), Stri
 fn one_strong_test_and_two_agreeing_tests_keep_their_reading() -> Result<(), String> {
     let single = read(&[("aaa", EXACT)])?;
     assert_eq!(single.class, "exposed");
-    assert_eq!(read_under_every_name(EXACT, EXACT)?, single);
+    assert_eq!(single.oracle_kind, "exact_value");
+    // With several rows and no one observer to name, an `exposed` finding has
+    // no headline test, so only the class and its reasons are compared.
+    let pair = read_under_every_name(EXACT, EXACT)?;
+    assert_eq!(pair.class, single.class);
+    assert_eq!(pair.stop_reasons, single.stop_reasons);
+    assert!(!pair.repair_packet_ready);
     let weak = read(&[("aaa", CONTAINS)])?;
     assert_eq!(weak.class, "weakly_exposed");
     assert_eq!(read_under_every_name(CONTAINS, CONTAINS)?, weak);
