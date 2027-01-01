@@ -20,6 +20,7 @@ const ADDED: &str =
 const CALLER: &str = "    pub fn label(&self) -> &'static str {\n        if self.is_prerelease() { \"pre\" } else { \"rel\" }\n    }\n\n";
 const TESTS: &str = "\n#[cfg(test)]\nmod tests {\n    use super::*;\n\n    #[test]\n    fn makes() {\n        assert_eq!(V::new().pre.len(), 0);\n    }\n}\n";
 const TESTS_MACRO: &str = "\n#[cfg(test)]\nmod tests {\n    use super::*;\n\n    macro_rules! mystery {\n        ($e:expr) => {\n            $e\n        };\n    }\n\n    #[test]\n    fn makes() {\n        assert_eq!(mystery!(V::new().pre.len()), 0);\n    }\n}\n";
+const TESTS_OPAQUE_MACRO: &str = "\n#[cfg(test)]\nmod tests {\n    use super::*;\n\n    #[test]\n    fn makes() {\n        assert_eq!(other_crate::mystery!(V::new().pre.len()), 0);\n    }\n}\n";
 const NO_START: &str = "no repair start offered";
 
 struct Repo(PathBuf);
@@ -212,10 +213,20 @@ fn called_function_keeps_the_refusal() -> Result<(), String> {
 
 #[test]
 fn neighbouring_opaque_macro_keeps_the_refusal() -> Result<(), String> {
-    let repo = Repo::create(ADDED, TESTS_MACRO)?;
+    let repo = Repo::create(ADDED, TESTS_OPAQUE_MACRO)?;
     let check = repo.check()?;
     assert!(check.contains(NO_START), "{check}");
     assert!(!offers_repair_start(&check), "{check}");
+    Ok(())
+}
+
+/// #17339: a macro defined in full beside the test, which never names the new
+/// function, hides nothing, so the start is offered and works.
+#[test]
+fn macro_defined_beside_the_test_keeps_the_start() -> Result<(), String> {
+    let repo = Repo::create(ADDED, TESTS_MACRO)?;
+    let repair = repo.run_printed_repair(&repo.check()?)?;
+    assert!(repair.contains("Repair prepared for seam"), "{repair}");
     Ok(())
 }
 

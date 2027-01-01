@@ -14,8 +14,11 @@ pub const RELATED_TEST_CHANGED_IN_DIFF_PREFIX: &str = "related_test_changed_in_d
 pub fn python_headline_related_test(finding: &Finding) -> Option<&RelatedTest> {
     let observers = finding.headline_observers();
     let has_observer_evidence = finding.has_headline_observer_evidence();
+    // A finding can carry several evidence lines per test. Select the
+    // uncertainty lines once, preserving their order for every row.
+    let uncertain: Vec<_> = finding.uncertain_relations().collect();
     let eligible = |row: &RelatedTest| {
-        finding.headline_candidate(row)
+        finding.headline_candidate_in(row, uncertain.iter().copied())
             && (!has_observer_evidence
                 || observers
                     .iter()

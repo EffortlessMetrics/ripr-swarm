@@ -1797,7 +1797,14 @@ fn render_all_no_path_disclosure(out: &mut String, output: &CheckOutput) {
                 == Some(crate::domain::BUILD_SCRIPT_NO_STATIC_PATH_NEXT_STEP)
         })
         .count();
-    let repair = if build_script_count == output.findings.len() && build_script_count > 0 {
+    // #23112: a test runs a program, it does not call its `main`.
+    let program_entry_only = !output.findings.is_empty()
+        && output.findings.iter().all(|finding| {
+            finding.recommended_next_step.as_deref() == Some(crate::domain::PROGRAM_ENTRY_NEXT_STEP)
+        });
+    let repair = if program_entry_only {
+        "add a test under `tests/` that runs the program, or move the changed code into a function that a test can call"
+    } else if build_script_count == output.findings.len() && build_script_count > 0 {
         "build the package and inspect the build script's output or effect, or move the logic into a library function that a test can call"
     } else if cross_language_count == output.findings.len() {
         "add or check tests in the bindings' other language that observe the changed behavior"
@@ -1845,6 +1852,14 @@ fn render_all_no_path_disclosure(out: &mut String, output: &CheckOutput) {
     };
     let mut note = if let Some(first) = no_path_note::shared_first_test(&output.findings) {
         format!("Note: {lead} {scope_summary} {}.", first.no_tests)
+    } else if output
+        .findings
+        .iter()
+        .any(crate::output::next_step::partial_reach_search)
+    {
+        format!(
+            "Note: {lead} {scope_summary} Some files were outside the search. Follow each finding's next step and rerun with a wider index before deciding whether a test is missing."
+        )
     } else {
         format!(
             "Note: {lead} {scope_summary} This is not a coverage assessment. A test may already exercise these changes through macros, helper-call chains, or integration tests that ripr's static model does not yet trace; {tail}."
@@ -2098,7 +2113,7 @@ fn enable_snippet_block(output: &CheckOutput, config: &RiprConfig) -> String {
             "\nTo enable, append {items} to the existing `languages.enabled` array in {target}.\n"
         );
     }
-    let enabled_line = preview_enablement_toml(output);
+    let enabled_line = preview_enablement_toml(output, config);
     match crate::config::missing_language_list_edit(config) {
         MissingLanguageListEdit::AppendTable => {
             format!("\nTo enable, add to {target}:\n\n[languages]\n{enabled_line}\n")
@@ -2119,7 +2134,7 @@ fn enable_snippet_block(output: &CheckOutput, config: &RiprConfig) -> String {
 /// below it (#7648): a root with `backend/Cargo.toml` has its Rust files
 /// analyzed, and a list without `rust` would switch that off.
 ///
-fn preview_enablement_toml(output: &CheckOutput) -> String {
+fn preview_enablement_toml(output: &CheckOutput, config: &RiprConfig) -> String {
     let keep_rust = crate::domain::enablement_tip_keeps_rust(&output.root);
     // Keep the preview languages this diff shows are already on (their
     // advisories say so), then add every language still off, so one edit
@@ -2142,6 +2157,14 @@ fn preview_enablement_toml(output: &CheckOutput) -> String {
             && !enabled.contains(&id)
         {
             enabled.push(id);
+        }
+    }
+    // An explicit list replaces detection, so a language detection turned on
+    // for this root must be in the list too, also when this diff changes none
+    // of its files (#22768).
+    for id in config.languages().enabled() {
+        if *id != crate::domain::LanguageId::Rust && !enabled.contains(id) {
+            enabled.push(*id);
         }
     }
     let mut to_add = Vec::new();

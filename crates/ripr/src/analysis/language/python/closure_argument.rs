@@ -29,11 +29,11 @@ use super::related_tests::PythonRelatedCandidate;
 use super::sink_alignment::target_binds_name;
 use super::term_activation::{PythonTermEvidence, offset_of_line_code};
 use super::test_local_literal::arguments_name;
+use crate::analysis::language::python::rustpython_substrate::{Mode, Tok, lexer::lex};
 use crate::domain::{OwnerKind, ValueContext};
 use crate::value_origins::LocatedValueFact as ValueFact;
 use rustpython_parser::ast::{self, Expr, Mod, Ranged, Stmt};
 use rustpython_parser::text_size::TextSize;
-use rustpython_parser::{Mode, Tok, lexer::lex};
 
 type Token = (Tok, String, usize);
 

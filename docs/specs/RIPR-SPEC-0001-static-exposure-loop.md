@@ -169,7 +169,9 @@ an expression).
 
 An equal-sized replacement with no retained long identifier token does not
 seed a second historical finding when an emitted candidate probe of the same
-family already represents that exact old line (#7807). Pairing uses the Git
+family already represents that exact old line (#7807). A number is not an
+identifier token however many digits it has, so `n >= 100` moved to `n >= 200`
+is one finding (#23132). Pairing uses the Git
 block's old/new coordinates and requires faithful `before`/`after` evidence:
 the candidate covers the whole added line, or a byte-aligned cut of the old
 line equals its `before`. A whole old line attached to a smaller constructor
@@ -716,6 +718,25 @@ sibling field, bound to one operand of the changed initializer, at the same
 value, the finding is at most `weakly_exposed` and names
 `field_pinned_equal_to_operand` (#7077, RIPR-SPEC-0197 rule 7).
 
+Each part is read as an integer when its operand stands for one (#21394): a
+field of a record argument (`&Point { a: 1, n: 50 }`), the variant of an enum
+argument compared with `Kind::Paid`, a `bool`, the `len()` or `is_empty()` of a
+string or list, and the `is_some()` or `is_none()` of an `Option`. An argument
+that does not spell the value, another method, arithmetic beside a field, and an
+enum whose `PartialEq` the workspace writes by hand are not read. When the whole
+owner is read too and returns the same value on both versions, the call does not
+separate them, whichever branch it takes. When the owner is not read, the
+branches of the changed `if` are: a call whose old branch returns the value that
+its check expects separates the versions only when the new branch is known to
+return another one, as `2` for `1` or `Err("no")` for `Ok(3)`. The check is an
+`assert_eq!`, an `assert!(a == b)` or a guard `if a != b { return Err(..) }` in
+the test itself, on the bare call or on the local that holds it. A branch that
+computes an integer from the parameters (`n - 50`) is evaluated for the call. This
+reading gives no answer, and the finding keeps the one it had, when the value of
+the old branch is not read (`fee(n)`), when no such check is on the result
+(`f(k, 50).min(1)`), or when the owner is a method and the workspace defines
+another function of its name.
+
 An unguarded whole wildcard pattern (`assert!(matches!(value, _))` or
 `assert_matches!(value, _)`) accepts every value. Its oracle is
 `relational_check` / `weak`, so it cannot establish exact discrimination or
@@ -927,8 +948,12 @@ call facts is a location, not a limit of one input. A nested call's input is
 separate from its result: reading the inner literal does not evaluate the outer
 call argument. Same-named methods, sibling owners, shadowed names, strings and
 comments cannot supply the changed free owner's input; unresolved identity keeps
-the existing conservative reading.
-On a multi-call free-owner line, boundary pairing selects the call occurrence
+the existing conservative reading. A changed method reads the further calls of a
+line only on the receiver of the first one (`(l.over(50), l.over(10))`, #22962).
+A receiver that is no plain variable or field, or that the line binds again,
+leaves the first call as the only input. So does a further call whose result is
+only stored (`let _b = l.over(10);`): nothing shows that a test looks at it.
+On a multi-call owner line, boundary pairing selects the call occurrence
 whose return is actually observed. It does not borrow an inner call from a call
 argument, arithmetic, a message or an unsupported wrapper/operator. A readable
 inner input remains evidence; a missing observer association is not a missing
@@ -1618,6 +1643,11 @@ appended item's identical closer as context. All of the following must hold:
 Any other function-end closer keeps its probe. That includes an indented
 method closer followed by its `impl`'s closer, and a closer whose run has a gap.
 
+`ripr pilot` and `ripr agent brief` read the changed lines of a Rust file the
+same way as the next paragraph says for `check` (#16230), from the file in the
+tree, and keep the diff as Git wrote it when that file is not the diff's new
+side.
+
 Before probes are seeded, `check` also re-pairs the unchanged end of an edited
 function (#21997). When code is appended after the function, Git may match the
 function's old last lines (`}`, or `Ok(())` and `}`) with the same text at the
@@ -1655,6 +1685,11 @@ A value deleted at the end of one function therefore keeps its probe when the
 next function uses the same name (`self`), and so does a statement moved into a
 helper right below the function. A tail expression replaced by a call to a new
 helper that holds it keeps its own rule (#17432).
+
+Whether a removed line was test code is read from the old file, rebuilt from the
+diff (#22044). Git can place a deleted production line between the lines of a
+test added in the same change; it keeps its probe, and no added test line is
+paired with it. Without a readable old file the place in the new file decides.
 
 An added line that only opens a container whose contents carry their own probes
 gets no finding for its opening text (#22053, #22051). There are two:

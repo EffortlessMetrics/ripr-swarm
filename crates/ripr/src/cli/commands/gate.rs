@@ -17,6 +17,10 @@ use std::path::{Path, PathBuf};
 
 use super::{non_empty_path_arg, non_empty_string_arg, write_text_file};
 use crate::output::gate::{GATE_STATUS_BLOCKED, GATE_STATUS_CONFIG_ERROR, GuidanceOrigin};
+use previous_decision::PreviousDecision;
+
+#[path = "gate/previous_decision.rs"]
+mod previous_decision;
 
 /// Map a failing gate-evaluate status onto the process exit contract.
 /// The producer tokens live on `output::gate`; `blocked` is a completed
@@ -54,30 +58,46 @@ pub(in crate::cli) fn gate(args: &[String]) -> Result<(), CommandError> {
     } else {
         "gate"
     };
-    match subcommand {
-        "evaluate" => gate_evaluate(rest, evaluate_label),
-        "check" => gate_check(rest),
-        _ => Err(CommandError::from(unknown_value(
-            "gate subcommand",
-            subcommand,
-            GATE_SUBCOMMANDS,
-        ))),
+    // #21223: only a run that ends early, on a usage error or before the
+    // evaluation, can leave an older decision in place.
+    let previous = PreviousDecision::read(rest);
+    let mut written = Vec::new();
+    let result = match subcommand {
+        "evaluate" => gate_evaluate(rest, evaluate_label, &mut written),
+        "check" => gate_check(rest, &mut written),
+        _ => {
+            return Err(CommandError::from(unknown_value(
+                "gate subcommand",
+                subcommand,
+                GATE_SUBCOMMANDS,
+            )));
+        }
+    };
+    if result.is_err() {
+        previous.withdraw(&written);
     }
+    result
 }
 
 const GATE_SUBCOMMANDS: &[&str] = &["evaluate", "check"];
 
-fn gate_evaluate(args: &[String], command: &str) -> Result<(), CommandError> {
+fn gate_evaluate(
+    args: &[String],
+    command: &str,
+    written: &mut Vec<PathBuf>,
+) -> Result<(), CommandError> {
     let options = parse_gate_options_for(args, command)?;
-    evaluate_and_write(&options, &GuidanceOrigin::EarlierCommand)
+    evaluate_and_write(&options, &GuidanceOrigin::EarlierCommand, written)
 }
 
 /// Evaluate a parsed gate request, write both reports, and map the decision
 /// onto the exit contract. Shared by `gate evaluate` and `gate check` so the
-/// two commands cannot drift into separate decision or exit paths.
+/// two commands cannot drift into separate decision or exit paths. Each report
+/// this run wrote is added to `written`.
 fn evaluate_and_write(
     options: &GateOptions,
     guidance_origin: &GuidanceOrigin,
+    written: &mut Vec<PathBuf>,
 ) -> Result<(), CommandError> {
     crate::atomic_file::ensure_report_output_contained(&options.input.root)?;
     // Surface the missing-input requirement directly instead of burying it
@@ -124,10 +144,15 @@ fn evaluate_and_write(
     if let Some(warning) = output::gate::gate_decision_other_commit_warning(&report) {
         eprintln!("ripr gate: {warning}");
     }
+    if let Some(detail) = output::gate::gate_decision_baseline_change(&report) {
+        eprintln!("ripr gate: {detail}");
+    }
     let rendered_json = output::gate::render_gate_decision_json(&report)?;
     let rendered_md = output::gate::render_gate_decision_markdown(&report);
     write_text_file(&options.out, &rendered_json)?;
+    written.push(options.out.clone());
     write_text_file(&options.out_md, &rendered_md)?;
+    written.push(options.out_md.clone());
     println!("Wrote {}", output::path::human_path(&options.out));
     println!("Wrote {}", output::path::human_path(&options.out_md));
     // #21204: seams the review cap left out got no decision. Say so here as
@@ -154,6 +179,10 @@ fn evaluate_and_write(
     }
     if let Some(notice) = cap_notice {
         eprintln!("ripr gate: {notice}");
+    }
+    // #21220: exit 0 otherwise reads as "every changed file was judged".
+    for warning in output::gate::gate_decision_unjudged_files(&report) {
+        eprintln!("ripr gate: this result does not cover every changed file: {warning}");
     }
     Ok(())
 }
@@ -371,14 +400,15 @@ struct GateCheckPlan {
 /// and the gate's `config_error` path (exit 2) decides, naming that failure. A producer
 /// that writes an incomplete or refused document is likewise a
 /// `config_error`. No decision is derived here; `evaluate_and_write` owns it.
-fn gate_check(args: &[String]) -> Result<(), CommandError> {
-    gate_check_with_producer(args, super::review_comments)
+fn gate_check(args: &[String], written: &mut Vec<PathBuf>) -> Result<(), CommandError> {
+    gate_check_with_producer(args, written, super::review_comments)
 }
 
 /// `gate check` over an injectable producer, so tests can prove the
 /// fail-closed contract for a producer that writes guidance and then fails.
 fn gate_check_with_producer(
     args: &[String],
+    written: &mut Vec<PathBuf>,
     produce: impl FnOnce(&[String]) -> Result<(), String>,
 ) -> Result<(), CommandError> {
     let plan = parse_gate_check_plan(args)?;
@@ -402,7 +432,7 @@ fn gate_check_with_producer(
         // The evaluator writes the same failure into its config_error report
         // (#20358). stderr already printed it above, so the exit message points
         // there instead of repeating it (#15257).
-        return evaluate_and_write(&plan.gate, &GuidanceOrigin::ThisRunFailed(error)).map_err(|failure| match failure {
+        return evaluate_and_write(&plan.gate, &GuidanceOrigin::ThisRunFailed(error), written).map_err(|failure| match failure {
             CommandError::Failure(message)
                 if message.starts_with("ripr gate decision is config_error") =>
             {
@@ -414,7 +444,7 @@ fn gate_check_with_producer(
             other => other,
         });
     }
-    evaluate_and_write(&plan.gate, &GuidanceOrigin::ThisRun)
+    evaluate_and_write(&plan.gate, &GuidanceOrigin::ThisRun, written)
 }
 
 /// Refuse destinations that would overwrite each other. review-comments

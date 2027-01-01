@@ -1,0 +1,11 @@
+# Keeps trybuild pass files that spell `test` in a diff check (#23047).
+[[extend]]
+id = "RIPR-SPEC-0153"
+tests = [
+  "crates/ripr/tests/trybuild_pass_credit.rs::the_word_test_in_a_selected_pass_file_keeps_its_credit",
+  "crates/ripr/tests/trybuild_pass_credit.rs::a_file_trybuild_does_not_run_gets_no_credit_for_the_word_test",
+]
+code = [
+  "crates/ripr/src/analysis/facts/trybuild_pass.rs::runner_selected_pass_files",
+  "crates/ripr/src/analysis/language/rust/mod.rs::spells_test_registration",
+]

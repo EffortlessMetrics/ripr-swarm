@@ -362,6 +362,33 @@ fn a_call_in_another_test_or_row_keeps_the_credit() -> Result<(), String> {
     Ok(())
 }
 
+/// #22134: a changed line can be a part of a longer statement. The tokenizer
+/// never ends inside an open bracket, and neither did the check.
+#[test]
+fn a_line_that_ends_in_an_open_bracket_is_read_to_its_end() -> Result<(), String> {
+    for (source, old, new) in [
+        (
+            "def f(n):\n    return EDIT\n    )\n",
+            "max(n + 1, 0",
+            "max(n + 2, 0",
+        ),
+        (
+            "def f(n):\n    return max(\n        EDIT\n",
+            "n + 1, 0)",
+            "n + 2, 0)",
+        ),
+    ] {
+        let finding = finding(source, old, new, &test_of("assert f(-5) == 0"))?;
+        let missing = finding.missing.join("\n");
+        assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{new}");
+        assert!(
+            missing.contains("`f(1)` returns `2` with the old line and `3` with the new one"),
+            "{new}: {missing}"
+        );
+    }
+    Ok(())
+}
+
 #[test]
 fn the_message_names_a_call_and_an_input_that_notices() -> Result<(), String> {
     let rows = [

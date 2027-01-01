@@ -159,7 +159,7 @@ pub(in crate::analysis::language::python) fn same_outcome_evidence(
     if old_condition == new_condition && old_line.trim() == new_line.trim() {
         return None;
     }
-    if whole_condition_gap(edit, owner, candidates).is_some() {
+    if whole_condition_gap(edit, owner, candidates, Some(source)).is_some() {
         return None;
     }
     let constants = unrebound_constants(owner, candidates);

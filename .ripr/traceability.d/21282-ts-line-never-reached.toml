@@ -4,6 +4,7 @@ id = "RIPR-SPEC-0243"
 tests = [
   "crates/ripr/tests/typescript_line_never_reached.rs::a_line_no_exact_test_reaches_earns_no_exact_credit",
   "crates/ripr/tests/typescript_line_never_reached.rs::a_line_an_exact_test_may_reach_keeps_its_credit",
+  "crates/ripr/tests/typescript_line_never_reached.rs::a_guard_that_no_new_expression_enters_earns_no_exact_credit",
 ]
 code = ["crates/ripr/src/analysis/language/typescript/classifier/never_reached.rs"]
 fixtures = [

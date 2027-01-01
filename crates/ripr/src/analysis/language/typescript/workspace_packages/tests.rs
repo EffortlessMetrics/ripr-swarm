@@ -161,7 +161,7 @@ fn build_output_targets_mirror_into_src_or_fail_closed() -> Result<(), String> {
             ),
             (
                 "packages/bundle",
-                r#"{"name":"bundle","main":"./dist/bundle.js"}"#,
+                r#"{"name":"bundle","main":"./dist/all.js"}"#,
             ),
         ],
         &["packages/core/src/index.ts", "packages/bundle/src/index.ts"],
@@ -172,6 +172,67 @@ fn build_output_targets_mirror_into_src_or_fail_closed() -> Result<(), String> {
     );
     // The mirrored file does not exist: no guess at another source.
     assert_eq!(packages.resolve("bundle"), None);
+    Ok(())
+}
+
+/// #22911: Preconstruct and Rollup name the root bundle after the package.
+#[test]
+fn a_bundle_named_after_the_package_leads_to_its_index() -> Result<(), String> {
+    let index = "packages/react/src/index.ts";
+    let read = |manifest: &str, sources: &[&str]| -> Result<Option<PathBuf>, String> {
+        let packages = packages(&[("packages/react", manifest)], sources)?;
+        Ok(packages.resolve("@floating-ui/react"))
+    };
+    for manifest in [
+        r#"{"name":"@floating-ui/react","exports":{".":{"import":{"types":"./dist/floating-ui.react.d.mts","default":"./dist/floating-ui.react.mjs"},"types":"./dist/floating-ui.react.d.ts","module":"./dist/floating-ui.react.esm.js","default":"./dist/floating-ui.react.umd.js"}}}"#,
+        r#"{"name":"@floating-ui/react","main":"dist/floating-ui-react.cjs.js","module":"dist/floating-ui-react.esm.js"}"#,
+        r#"{"name":"@floating-ui/react","main":"dist/react.production.min.js"}"#,
+        r#"{"name":"@floating-ui/react","main":"dist/src/index.js"}"#,
+    ] {
+        assert_eq!(
+            read(manifest, &[index, "packages/react/src/other.ts"])?,
+            Some(PathBuf::from(index)),
+            "{manifest}"
+        );
+    }
+    for manifest in [
+        // The name says nothing about the source.
+        r#"{"name":"@floating-ui/react","main":"dist/bundle.js"}"#,
+        r#"{"name":"@floating-ui/react","main":"dist/react-native.js"}"#,
+        // One entry of several is something else.
+        r#"{"name":"@floating-ui/react","module":"dist/react.esm.js","main":"dist/server.js"}"#,
+        // Not a build folder.
+        r#"{"name":"@floating-ui/react","main":"vendor/react.js"}"#,
+        r#"{"name":"@floating-ui/react","types":"dist/react.d.ts"}"#,
+    ] {
+        assert_eq!(read(manifest, &[index])?, None, "{manifest}");
+    }
+    let named = r#"{"name":"@floating-ui/react","main":"dist/react.js"}"#;
+    // A source of the bundle's own name comes first.
+    assert_eq!(
+        read(named, &[index, "packages/react/src/react.ts"])?,
+        Some(PathBuf::from("packages/react/src/react.ts"))
+    );
+    // Two index files: which one the build takes is not known.
+    assert_eq!(read(named, &[index, "packages/react/src/index.tsx"])?, None);
+    // A subpath's bundle is named after it too, and is not the index.
+    let packages = packages(
+        &[(
+            "packages/react",
+            r#"{"name":"@floating-ui/react","exports":{"./utils":"./dist/floating-ui.react.utils.mjs","./dom":"./dist/floating-ui.react.dom.mjs","./core":"./dist/floating-ui.react.mjs"}}"#,
+        )],
+        &[
+            index,
+            "packages/react/src/utils.ts",
+            "packages/react/src/core.ts",
+        ],
+    )?;
+    assert_eq!(
+        packages.resolve("@floating-ui/react/utils"),
+        Some(PathBuf::from("packages/react/src/utils.ts"))
+    );
+    assert_eq!(packages.resolve("@floating-ui/react/dom"), None);
+    assert_eq!(packages.resolve("@floating-ui/react/core"), None);
     Ok(())
 }
 
@@ -269,5 +330,83 @@ fn duplicate_names_and_divergent_targets_fail_closed() -> Result<(), String> {
         &["packages/d/src/index.ts", "packages/a/src/index.ts"],
     )?;
     assert_eq!(escaping.resolve("d"), None);
+    Ok(())
+}
+
+/// #22910: a same-named export of an unrelated package is no route.
+#[test]
+fn an_import_may_load_its_package_and_what_that_depends_on() -> Result<(), String> {
+    let manifests = [
+        ("packages/vue", r#"{"name":"@ui/vue"}"#),
+        (
+            "packages/react",
+            r#"{"name":"@ui/react","dependencies":{"@ui/dom":"workspace:^"}}"#,
+        ),
+        (
+            "packages/dom",
+            r#"{"name":"@ui/dom","peerDependencies":{"@ui/core":"*","@ui/react":"*"}}"#,
+        ),
+        ("packages/core", r#"{"name":"@ui/core"}"#),
+        (
+            "packages/kit",
+            r#"{"name":"@ui/kit","devDependencies":{"views":"workspace:@ui/vue@*"}}"#,
+        ),
+        (
+            "packages/both",
+            r#"{"name":"@ui/both","dependencies":{"@ui/twice":"*"}}"#,
+        ),
+        // Installed under another name: from a path, and by a registry alias.
+        (
+            "packages/linked",
+            r#"{"name":"@ui/linked","dependencies":{"views":"link:../vue"}}"#,
+        ),
+        (
+            "packages/alias",
+            r#"{"name":"@ui/alias","dependencies":{"views":"npm:@ui/vue@1.0.0","dom":"npm:@ui/dom"}}"#,
+        ),
+        (
+            "packages/packed",
+            r#"{"name":"@ui/packed","dependencies":{"views":"file:../vue.tgz"}}"#,
+        ),
+        ("packages/one", r#"{"name":"@ui/twice"}"#),
+        ("packages/two", r#"{"name":"@ui/twice"}"#),
+    ];
+    let sources: Vec<String> = manifests
+        .iter()
+        .map(|(dir, _)| format!("{dir}/src/index.ts"))
+        .collect();
+    let sources: Vec<&str> = sources.iter().map(String::as_str).collect();
+    let packages = packages(&manifests, &sources)?;
+    let root = super::super::tests::ts_unique_tempdir("workspace-packages-load")?;
+    for dir in ["vue", "react", "dom", "core"] {
+        super::super::tests::ts_write_file(
+            &root.join(format!("packages/{dir}/package.json")),
+            "{}",
+        )?;
+    }
+    let may_load = |specifier: &str, dir: &str| {
+        let file = PathBuf::from(format!("packages/{dir}/src/index.ts"));
+        packages.may_load(&root, specifier, &file)
+    };
+    assert!(may_load("@ui/react", "react"));
+    assert!(may_load("@ui/react/hooks", "dom"));
+    // Through another package, and around the cycle between them.
+    assert!(may_load("@ui/react", "core"));
+    assert!(!may_load("@ui/react", "vue"));
+    assert!(!may_load("@ui/core", "react"));
+    // Installed under another name.
+    assert!(may_load("@ui/kit", "vue"));
+    assert!(!may_load("@ui/kit", "core"));
+    assert!(may_load("@ui/linked", "vue"));
+    assert!(!may_load("@ui/linked", "core"));
+    assert!(may_load("@ui/alias", "vue"));
+    assert!(may_load("@ui/alias", "core"));
+    assert!(!may_load("@ui/linked", "react"));
+    // A path to no package that ripr read may hold any of them.
+    assert!(may_load("@ui/packed", "core"));
+    // Which package a shared name stands for is not known.
+    assert!(may_load("@ui/both", "vue"));
+    // No workspace package.
+    assert!(may_load("lodash", "vue"));
     Ok(())
 }

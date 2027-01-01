@@ -1474,14 +1474,27 @@ fn assertion_observes_boundary_owner_call(
     // belong to the call result the assertion actually observes (#13373).
     // Looking through a call argument or arithmetic can borrow an inner
     // boundary input even when the outer expression masks its result.
-    let lists = if owner.impl_context == crate::analysis::facts::FunctionImplContext::Free
+    let lists = if (owner.impl_context == crate::analysis::facts::FunctionImplContext::Free
         && (line_owner_call_count(test, assertion.line, owner) > 1
-            || free_owner_calls_in_text(&subject, owner) > 1)
+            || free_owner_calls_in_text(&subject, owner) > 1))
+        || repeats_method_call(test, assertion.line, &subject, owner)
     {
         observed_free_owner_call_sites(&subject, owner, index)
     } else {
         owner_call_sites(&subject, owner)
     };
+    let separated = lists
+        .iter()
+        .map(|arguments| call_separates_the_edit(probe, owner, test, arguments, scope))
+        .collect::<Vec<_>>();
+    if separated.contains(&Some(true)) {
+        return true;
+    }
+    // No call passes a value at which the versions differ, so the value at the
+    // boundary that the readings below look for shows nothing.
+    if !separated.is_empty() && separated.iter().all(|answer| *answer == Some(false)) {
+        return false;
+    }
     // #13037: a comparison guarded by `&& flag` pairs only with a call that
     // sits on the boundary and holds every guard. A guarded shape the rule
     // declines pairs with nothing: the readings below see the comparison
@@ -1646,7 +1659,24 @@ pub(in crate::analysis) fn observed_owner_call_rows_on_line(
         .collect()
 }
 
-/// Directly observed free-owner returns in a multi-occurrence assertion.
+/// Whether the assertion's subject or its line calls the changed method again
+/// on the same receiver (#22962), so each call is an input of its own.
+fn repeats_method_call(
+    test: &TestSummary,
+    line: usize,
+    subject: &str,
+    owner: &FunctionSummary,
+) -> bool {
+    let repeats =
+        |text: &str| !super::activation::further_method_call_rows(text, &owner.name).is_empty();
+    owner.impl_context != crate::analysis::facts::FunctionImplContext::Free
+        && (repeats(subject)
+            || test
+                .body_calls()
+                .any(|call| call.line == line && call.name == owner.name && repeats(&call.text)))
+}
+
+/// Directly observed owner returns in a multi-occurrence assertion.
 /// Parentheses, tuples and non-repeated arrays retain their values. A call's
 /// arguments, operators, projections and arbitrary wrappers
 /// do not establish observation of a nested call's return. Definition identity
@@ -1700,6 +1730,21 @@ fn observed_free_owner_call_sites(
                 if super::related_tests::is_free_function_call_at(&masked, at, &owner.name)
                     && let Some(arguments) = call.arg_list()
                 {
+                    calls.push(
+                        arguments
+                            .args()
+                            .map(|arg| arg.syntax().text().to_string())
+                            .collect(),
+                    );
+                }
+            }
+            ast::Expr::MethodCallExpr(call)
+                if owner.impl_context != crate::analysis::facts::FunctionImplContext::Free
+                    && call
+                        .name_ref()
+                        .is_some_and(|name| name.text() == owner.name.as_str()) =>
+            {
+                if let Some(arguments) = call.arg_list() {
                     calls.push(
                         arguments
                             .args()
@@ -2707,6 +2752,35 @@ pub(in crate::analysis) fn helper_argument_is_boundary_call(
     ))
 }
 
+/// Whether the old and the new condition of `probe` answer differently for
+/// `arguments`. A condition with several parts, or on a field or method of a
+/// parameter, is read this way whichever part the edit touched. The operands
+/// of its first comparison alone may belong to an unchanged part. `None` when
+/// it is not read this way or not read at all.
+fn call_separates_the_edit(
+    probe: &Probe,
+    owner: &FunctionSummary,
+    test: &TestSummary,
+    arguments: &[String],
+    scope: super::argument_fold::FoldScope<'_>,
+) -> Option<bool> {
+    let before = probe.before.as_deref()?;
+    ["&&", "||", "."]
+        .iter()
+        .any(|part| probe.expression.contains(part))
+        .then(|| {
+            crate::analysis::test_grip_evidence::condition_edit_separates_at(
+                owner,
+                (before.trim(), probe.expression.trim()),
+                test,
+                arguments,
+                scope.index,
+                &|name| scope.owner_constant(owner, name),
+            )
+        })
+        .flatten()
+}
+
 fn argument_list_activates_boundary(
     probe: &Probe,
     owner: &FunctionSummary,
@@ -2714,21 +2788,8 @@ fn argument_list_activates_boundary(
     arguments: &[String],
     scope: super::argument_fold::FoldScope<'_>,
 ) -> bool {
-    // One part of a condition with several changed: the operands below are
-    // read from the first comparison, whichever one the edit touched.
-    if let Some(before) = probe.before.as_deref()
-        && ["&&", "||"]
-            .iter()
-            .any(|connective| probe.expression.contains(connective))
-        && crate::analysis::test_grip_evidence::condition_edit_separates_at(
-            owner,
-            (before.trim(), probe.expression.trim()),
-            test,
-            arguments,
-            &|name| scope.owner_constant(owner, name),
-        )
-    {
-        return true;
+    if let Some(separated) = call_separates_the_edit(probe, owner, test, arguments, scope) {
+        return separated;
     }
     let arg_values: Vec<Vec<String>> = arguments
         .iter()
@@ -2848,9 +2909,8 @@ pub(in crate::analysis) fn every_owner_call_casts_an_argument(
         // but not comment-aware, so a quote inside a comment can make a real
         // cast look like string text. A test body holding any comment keeps
         // the raw reading. So does one holding a quote character literal
-        // (`'"'`, `b'"'`, `'\"'`): the splits read its quote as opening a
-        // string and can cut an argument mid-string, and the cut fragments'
-        // quotes can pair up around a real cast.
+        // (`'"'`, `b'"'`, `'\"'`). The splits now read those literals whole
+        // (#7990), so these two markers are only a conservative backstop.
         let commented = ["//", "/*", "'\"", "'\\\""]
             .iter()
             .any(|marker| test.body.contains(marker));

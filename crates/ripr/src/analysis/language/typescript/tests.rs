@@ -136,6 +136,7 @@ fn smoke_assertion() -> TypeScriptAssertion {
         mock_payload: None,
         error_payload: None,
         observed_start: None,
+        observed_file_len: None,
         observed_expression: None,
         expected_value_or_variant: None,
         has_dynamic_matcher_arg: false,
@@ -194,6 +195,7 @@ fn fixture_with_assertions(assertions: Vec<TypeScriptAssertion>) -> TypeScriptTe
         mock_factories_in_file: Default::default(),
         mock_spread_sources_in_file: Default::default(),
         conditional_registration: None,
+        file_body_text: None,
         factory_call_line: None,
         runner_setup_hook_bodies: Vec::new(),
         setup_hook_bodies: Vec::new(),
@@ -319,6 +321,7 @@ fn mock_interaction_test_for(owner_name: &str) -> TypeScriptTest {
             mock_payload: None,
             error_payload: None,
             observed_start: None,
+            observed_file_len: None,
             observed_expression: None,
             expected_value_or_variant: None,
             has_dynamic_matcher_arg: false,
@@ -365,6 +368,7 @@ pub(super) fn direct_test_with_assertion(
             mock_payload: None,
             error_payload: None,
             observed_start: None,
+            observed_file_len: None,
             observed_expression: None,
             expected_value_or_variant: None,
             has_dynamic_matcher_arg: false,
@@ -398,6 +402,7 @@ fn heuristic_name_test_for(owner_name: &str) -> TypeScriptTest {
             mock_payload: None,
             error_payload: None,
             observed_start: None,
+            observed_file_len: None,
             observed_expression: None,
             expected_value_or_variant: None,
             has_dynamic_matcher_arg: false,
@@ -4370,6 +4375,7 @@ fn error_payload_whose_callback_runs_another_function_names_the_mismatch() -> Re
                 mock_payload: None,
                 error_payload: None,
                 observed_start: None,
+                observed_file_len: None,
                 observed_expression: Some("parse('Text/HTML')".to_string()),
                 expected_value_or_variant: Some("'text/html'".to_string()),
                 has_dynamic_matcher_arg: false,
@@ -4396,6 +4402,7 @@ fn error_payload_whose_callback_runs_another_function_names_the_mismatch() -> Re
                     kind: TypeScriptErrorPayloadKind::ThrowsLiteral,
                 }),
                 observed_start: None,
+                observed_file_len: None,
                 observed_expression: Some("() => parseStrict('')".to_string()),
                 expected_value_or_variant: Some("{ message: 'invalid media type' }".to_string()),
                 has_dynamic_matcher_arg: false,
@@ -4489,6 +4496,7 @@ fn unresolved_multiline_payload_local_downgrades_without_callback_mismatch_advic
                 mock_payload: None,
                 error_payload: None,
                 observed_start: None,
+                observed_file_len: None,
                 observed_expression: Some("parse('Text/HTML')".to_string()),
                 expected_value_or_variant: Some("'text/html'".to_string()),
                 has_dynamic_matcher_arg: false,
@@ -4513,6 +4521,7 @@ fn unresolved_multiline_payload_local_downgrades_without_callback_mismatch_advic
                     kind: TypeScriptErrorPayloadKind::ThrowsLiteral,
                 }),
                 observed_start: None,
+                observed_file_len: None,
                 observed_expression: Some("bad".to_string()),
                 expected_value_or_variant: Some("{ message: 'invalid media type' }".to_string()),
                 has_dynamic_matcher_arg: false,
@@ -5719,6 +5728,7 @@ fn classify_change_returns_exposed_when_related_test_has_strong_oracle() -> Resu
             mock_payload: None,
             error_payload: None,
             observed_start: None,
+            observed_file_len: None,
             observed_expression: Some("applyDiscount(100, 100)".to_string()),
             expected_value_or_variant: None,
             has_dynamic_matcher_arg: false,
@@ -5808,6 +5818,7 @@ fn classify_change_exposed_t_assertion_uses_execution_context_label() -> Result<
             mock_payload: None,
             error_payload: None,
             observed_start: None,
+            observed_file_len: None,
             observed_expression: Some("applyDiscount(100, 100)".to_string()),
             expected_value_or_variant: Some("90".to_string()),
             has_dynamic_matcher_arg: false,
@@ -7251,6 +7262,27 @@ fn a_one_line_method_is_read_by_its_statement() {
         ),
         ("get #big() { return this.n > 1; }", "return this.n > 1;"),
         ("functional(a) { return a > 1; }", "return a > 1;"),
+        ("ok(n: number) { return n <= -1; }", "return n <= -1;"),
+        (
+            "ok(a: number, b: number) { return (a <= b); }",
+            "return (a <= b);",
+        ),
+        (
+            "ok(a: number, b: number) { return a <= b; };",
+            "return a <= b;",
+        ),
+        (
+            "ok(a: number): { ok: boolean } { return a <= b; }",
+            "return a <= b;",
+        ),
+        (
+            "ok<T = (x: number) => void>(a: number) { return a > 1; }",
+            "return a > 1;",
+        ),
+        (
+            "@audited ok(a: number) { return a <= b; }",
+            "return a <= b;",
+        ),
     ] {
         assert_eq!(first(line), statement, "{line}");
     }
@@ -8967,6 +8999,7 @@ fn named_limitation_mock_only_observer_emitted_for_mocked_module_static_limit() 
             mock_payload: None,
             error_payload: None,
             observed_start: None,
+            observed_file_len: None,
             observed_expression: None,
             expected_value_or_variant: None,
             has_dynamic_matcher_arg: false,
@@ -9069,6 +9102,7 @@ fn named_limitation_import_graph_unresolved_emitted_for_missing_import_graph() -
             mock_payload: None,
             error_payload: None,
             observed_start: None,
+            observed_file_len: None,
             observed_expression: None,
             expected_value_or_variant: None,
             has_dynamic_matcher_arg: false,
@@ -9325,6 +9359,7 @@ fn named_limitation_oracle_based_not_emitted_for_heuristic_only_relation() -> Re
             mock_payload: None,
             error_payload: None,
             observed_start: None,
+            observed_file_len: None,
             observed_expression: None,
             expected_value_or_variant: None,
             has_dynamic_matcher_arg: false,
@@ -9963,7 +9998,8 @@ fn named_limitation_dynamic_assertion_emitted_for_dynamic_matcher_arg() -> Resul
             oracle_strength: OracleStrength::Strong,
             mock_payload: None,
             error_payload: None,
-            observed_start: None,
+                observed_start: None,
+                observed_file_len: None,
             observed_expression: Some("clamp(-5, 0, 10)".to_string()),
             expected_value_or_variant: None,
             has_dynamic_matcher_arg: true,
@@ -10040,7 +10076,8 @@ fn named_limitation_dynamic_assertion_not_emitted_for_other_family_assertion() -
             oracle_strength: OracleStrength::Weak,
             mock_payload: None,
             error_payload: None,
-            observed_start: None,
+                observed_start: None,
+                observed_file_len: None,
             observed_expression: Some("clamp(-5, 0, 10)".to_string()),
             expected_value_or_variant: None,
             has_dynamic_matcher_arg: true,
@@ -10101,7 +10138,8 @@ fn named_limitation_dynamic_assertion_emitted_for_error_family_assertion_on_erro
             oracle_strength: OracleStrength::Strong,
             mock_payload: None,
             error_payload: None,
-            observed_start: None,
+                observed_start: None,
+                observed_file_len: None,
             observed_expression: Some("clamp(-5, 0, 10)".to_string()),
             expected_value_or_variant: None,
             has_dynamic_matcher_arg: true,
@@ -10159,7 +10197,8 @@ fn named_limitation_table_case_emitted_for_table_dynamic_matcher_arg() -> Result
             oracle_strength: OracleStrength::Strong,
             mock_payload: None,
             error_payload: None,
-            observed_start: None,
+                observed_start: None,
+                observed_file_len: None,
             observed_expression: Some("clamp(value, 0, 10)".to_string()),
             expected_value_or_variant: None,
             has_dynamic_matcher_arg: true,
@@ -10228,6 +10267,7 @@ fn named_limitation_dynamic_assertion_not_emitted_for_heuristic_only_relation() 
             mock_payload: None,
             error_payload: None,
             observed_start: None,
+            observed_file_len: None,
             observed_expression: Some("result".to_string()),
             expected_value_or_variant: None,
             has_dynamic_matcher_arg: true,
@@ -10811,6 +10851,7 @@ fn named_limitation_target_unresolved_emitted_for_cross_package_reference() -> R
             mock_payload: None,
             error_payload: None,
             observed_start: None,
+            observed_file_len: None,
             observed_expression: None,
             expected_value_or_variant: None,
             has_dynamic_matcher_arg: false,
@@ -11107,6 +11148,7 @@ fn ts_swallowed_console_log_exposed_downgrade() -> Result<(), String> {
                 error_payload: None,
                 // observed_expression is the return value call — NOT the audit expression
                 observed_start: None,
+                observed_file_len: None,
                 observed_expression: Some("applyDiscount(100, 10)".to_string()),
                 expected_value_or_variant: Some("90".to_string()),
                 has_dynamic_matcher_arg: false,
@@ -11128,6 +11170,7 @@ fn ts_swallowed_console_log_exposed_downgrade() -> Result<(), String> {
                 mock_payload: None,
                 error_payload: None,
                 observed_start: None,
+                observed_file_len: None,
                 observed_expression: Some("applyDiscount(50, 10)".to_string()),
                 expected_value_or_variant: Some("45".to_string()),
                 has_dynamic_matcher_arg: false,
@@ -11234,6 +11277,7 @@ fn ts_returnvalue_genuinely_observed_control() -> Result<(), String> {
             error_payload: None,
             // Owner name is IN the observed_expression — confirms ReturnValue.
             observed_start: None,
+            observed_file_len: None,
             observed_expression: Some("applyDiscount(100, 100)".to_string()),
             expected_value_or_variant: Some("90".to_string()),
             has_dynamic_matcher_arg: false,
@@ -11331,6 +11375,7 @@ fn ts_returnvalue_unrelated_strong_assertion_downgrades() -> Result<(), String> 
             error_payload: None,
             // Unrelated expression: no owner name, no changed token (`amount`).
             observed_start: None,
+            observed_file_len: None,
             observed_expression: Some("formatDate(now)".to_string()),
             expected_value_or_variant: Some("'2024-01-01'".to_string()),
             has_dynamic_matcher_arg: false,
@@ -11428,6 +11473,7 @@ fn ts_returnvalue_owner_call_observation_stays_exposed() -> Result<(), String> {
             error_payload: None,
             // Owner name is IN the observed_expression — confirms ReturnValue.
             observed_start: None,
+            observed_file_len: None,
             observed_expression: Some("applyDiscount(100, 10)".to_string()),
             expected_value_or_variant: Some("88".to_string()),
             has_dynamic_matcher_arg: false,
@@ -11523,6 +11569,7 @@ fn ts_returnvalue_owner_aliased_local_observation_stays_exposed() -> Result<(), 
             // Bare local — no owner name, no changed token in the expression
             // itself; only the initializer aliases the owner call.
             observed_start: None,
+            observed_file_len: None,
             observed_expression: Some("result".to_string()),
             expected_value_or_variant: Some("88".to_string()),
             has_dynamic_matcher_arg: false,
@@ -11616,7 +11663,8 @@ fn ts_returnvalue_unrelated_aliased_local_observation_downgrades() -> Result<(),
             error_payload: None,
             // Bare local, but the initializer names neither the owner nor a
             // changed token — the aliasing credit must not fire.
-            observed_start: None,
+                observed_start: None,
+                observed_file_len: None,
             observed_expression: Some("other".to_string()),
             expected_value_or_variant: Some("'2024-01-01'".to_string()),
             has_dynamic_matcher_arg: false,
@@ -11713,6 +11761,7 @@ fn ts_sibling_assertion_non_owner_prevents_downgrade() -> Result<(), String> {
                 error_payload: None,
                 // This assertion contains the owner name → owner-return-value pattern.
                 observed_start: None,
+                observed_file_len: None,
                 observed_expression: Some("applyDiscount(100, 10)".to_string()),
                 expected_value_or_variant: Some("90".to_string()),
                 has_dynamic_matcher_arg: false,
@@ -11735,6 +11784,7 @@ fn ts_sibling_assertion_non_owner_prevents_downgrade() -> Result<(), String> {
                 error_payload: None,
                 // This assertion does NOT contain the owner name → could be effect observer.
                 observed_start: None,
+                observed_file_len: None,
                 observed_expression: Some("sideEffectLog".to_string()),
                 expected_value_or_variant: Some("true".to_string()),
                 has_dynamic_matcher_arg: false,
@@ -11841,6 +11891,7 @@ fn ts_sideeffect_imported_callee_observation_stays_exposed() -> Result<(), Strin
             // Import-bound callee from another module: not owner, not alias,
             // but bound — never affirmative foreign evidence.
             observed_start: None,
+            observed_file_len: None,
             observed_expression: Some("discount()".to_string()),
             expected_value_or_variant: Some("900".to_string()),
             has_dynamic_matcher_arg: false,
@@ -11937,6 +11988,7 @@ fn ts_sideeffect_compound_foreign_and_channel_observation_stays_exposed() -> Res
             error_payload: None,
             // Compound: a foreign call AND the channel conjunct.
             observed_start: None,
+            observed_file_len: None,
             observed_expression: Some("formatDate(now) && sideEffectLog".to_string()),
             expected_value_or_variant: Some("true".to_string()),
             has_dynamic_matcher_arg: false,
@@ -12035,6 +12087,7 @@ fn ts_sideeffect_unrelated_strong_assertion_downgrades() -> Result<(), String> {
             error_payload: None,
             // Foreign call: no owner name, no changed token, unbound callee.
             observed_start: None,
+            observed_file_len: None,
             observed_expression: Some("formatDate(now)".to_string()),
             expected_value_or_variant: Some("'2024-01-01'".to_string()),
             has_dynamic_matcher_arg: false,
@@ -12133,6 +12186,7 @@ fn ts_field_construction_observed_control() -> Result<(), String> {
             error_payload: None,
             // Contains the owner name — confirms via owner-call observation for value families.
             observed_start: None,
+            observed_file_len: None,
             observed_expression: Some("buildConfig()".to_string()),
             expected_value_or_variant: Some("{ timeout: 5000 }".to_string()),
             has_dynamic_matcher_arg: false,
@@ -12229,6 +12283,7 @@ fn ts_fieldconstruction_unrelated_strong_assertion_downgrades() -> Result<(), St
             error_payload: None,
             // Unrelated expression: no owner name, no changed token (`timeout`).
             observed_start: None,
+            observed_file_len: None,
             observed_expression: Some("formatDate(now)".to_string()),
             expected_value_or_variant: Some("'2024-01-01'".to_string()),
             has_dynamic_matcher_arg: false,
@@ -13672,6 +13727,7 @@ fn ts_side_effect_observed_by_mock_expectation_stays_exposed() -> Result<(), Str
             mock_payload: None,
             error_payload: None,
             observed_start: None,
+            observed_file_len: None,
             observed_expression: None,
             expected_value_or_variant: None,
             has_dynamic_matcher_arg: false,
@@ -13769,6 +13825,7 @@ fn ts_side_effect_includes_template_word_does_not_confirm() -> Result<(), String
             mock_payload: None,
             error_payload: None,
             observed_start: None,
+            observed_file_len: None,
             observed_expression: Some("trackLogin(\"login\").includes(payload)".to_string()),
             expected_value_or_variant: Some("true".to_string()),
             has_dynamic_matcher_arg: false,
@@ -13828,6 +13885,7 @@ fn strong_be_assertion() -> TypeScriptAssertion {
         mock_payload: None,
         error_payload: None,
         observed_start: None,
+        observed_file_len: None,
         observed_expression: Some("applyDiscount(100, 10)".to_string()),
         expected_value_or_variant: Some("90".to_string()),
         has_dynamic_matcher_arg: false,
@@ -15098,6 +15156,7 @@ fn spec_0104_repro_cross_family_error_oracle_does_not_promote_return_value_seam(
             mock_payload: None,
             error_payload: None,
             observed_start: None,
+            observed_file_len: None,
             observed_expression: None,
             expected_value_or_variant: None,
             has_dynamic_matcher_arg: false,
@@ -15135,6 +15194,7 @@ fn spec_0104_repro_cross_family_error_oracle_does_not_promote_return_value_seam(
             mock_payload: None,
             error_payload: None,
             observed_start: None,
+            observed_file_len: None,
             observed_expression: Some("applyDiscount(100, 'gold')".to_string()),
             expected_value_or_variant: None,
             has_dynamic_matcher_arg: false,
@@ -15233,6 +15293,7 @@ fn spec_0104_no_over_correct_return_value_with_exact_value_stays_exposed() -> Re
             mock_payload: None,
             error_payload: None,
             observed_start: None,
+            observed_file_len: None,
             observed_expression: Some("applyDiscount(100, 'gold')".to_string()),
             expected_value_or_variant: Some("90".to_string()),
             has_dynamic_matcher_arg: false,
@@ -15326,6 +15387,7 @@ fn spec_0104_no_over_correct_error_path_with_exact_error_variant_stays_exposed()
                 kind: TypeScriptErrorPayloadKind::ThrowsLiteral,
             }),
             observed_start: None,
+            observed_file_len: None,
             // The live extractor carries the `expect(...)` argument; the
             // payload guard (#18869) reads it to see the owner is the call thrown.
             observed_expression: Some("() => applyDiscount(-1, 'gold')".to_string()),
@@ -15434,6 +15496,7 @@ fn spec_0104_single_test_both_assertions_retains_matching_family_assertion_stays
                 mock_payload: None,
                 error_payload: None,
                 observed_start: None,
+                observed_file_len: None,
                 observed_expression: None,
                 expected_value_or_variant: None,
                 has_dynamic_matcher_arg: false,
@@ -15456,6 +15519,7 @@ fn spec_0104_single_test_both_assertions_retains_matching_family_assertion_stays
                 mock_payload: None,
                 error_payload: None,
                 observed_start: None,
+                observed_file_len: None,
                 observed_expression: Some("applyDiscount(100, 'gold')".to_string()),
                 expected_value_or_variant: Some("90".to_string()),
                 has_dynamic_matcher_arg: false,
@@ -16510,6 +16574,7 @@ fn parse_limit_owner_and_exact_value_test() -> (TypeScriptOwner, TypeScriptTest)
             mock_payload: None,
             error_payload: None,
             observed_start: None,
+            observed_file_len: None,
             observed_expression: Some("parseLimit('10')".to_string()),
             expected_value_or_variant: Some("10".to_string()),
             has_dynamic_matcher_arg: false,
@@ -16614,6 +16679,7 @@ pub(super) fn exact_value_test(owner_name: &str, observed: &str, expected: &str)
             mock_payload: None,
             error_payload: None,
             observed_start: None,
+            observed_file_len: None,
             observed_expression: Some(observed.to_string()),
             expected_value_or_variant: Some(expected.to_string()),
             has_dynamic_matcher_arg: false,
@@ -21146,7 +21212,7 @@ fn owner_extraction_gap_discloses_arrow_function_class_field() -> Result<(), Str
     assert_owner_extraction_gap_disclosed(
         "owner-gap-arrow",
         "src/checkout.ts",
-        "export class Checkout {\n  applyDiscount = (amount: number): number => {\n    if (amount >= 100) {\n      return amount * 0.9;\n    }\n    return amount;\n  };\n}\n",
+        "export class Checkout {\n  static applyDiscount = (amount: number): number => {\n    if (amount >= 100) {\n      return amount * 0.9;\n    }\n    return amount;\n  };\n}\n",
         (3, "    if (amount >= 100) {"),
         "arrow-function class field",
     )
@@ -22958,8 +23024,10 @@ mod changed_field_tests;
 mod changed_return_field_tests;
 mod class_barrel_reexport_tests;
 mod class_entry_tests;
+mod class_helper_tests;
 mod class_receiver_overclaim_tests;
 mod close_to_pin_tests;
+mod closest_import_tests;
 mod closure_entry_tests;
 mod collapsed_ternary_tests;
 mod collection_member_hint_tests;
@@ -22980,6 +23048,7 @@ mod commonjs_rebound_export_tests;
 mod commonjs_unexported_sibling_tests;
 mod comparison_edit_tests;
 mod computed_module_load_tests;
+mod credited_constant_tests;
 mod cross_module_entry_tests;
 mod custom_matcher_tests;
 mod decorated_reach_tests;
@@ -23008,6 +23077,7 @@ mod gap_reach_config_tests;
 mod generator_yield_forward_issue20485_tests;
 mod getter_matcher_key_tests;
 mod guard_entry_tests;
+mod handed_object_writes_tests;
 mod hook_import_tests;
 mod hook_require_tests;
 mod implementation_table_tests;
@@ -23045,6 +23115,7 @@ mod mock_object_argument_tests;
 mod mock_spread_source_tests;
 mod mocked_callee_tests;
 mod module_const_tests;
+mod module_constant_witness_tests;
 mod module_entry_tests;
 mod module_load_reach_tests;
 mod module_value_export_reader_tests;
@@ -23061,6 +23132,7 @@ mod object_row_callback_comment_tests;
 mod object_row_tests;
 mod oracle_disclosure_tests;
 mod out_dir_specifier_tests;
+mod outside_guard_tests;
 mod overloaded_method_factory_tests;
 mod overwritten_field_tests;
 mod overwritten_method_tests;
@@ -23079,12 +23151,14 @@ mod rejected_then_handler_tests;
 mod renamed_default_runner_tests;
 mod replaced_method_tests;
 mod require_member_import_tests;
+mod response_body_guard_tests;
 mod result_reach_tests;
 mod rethrow_catch_tests;
 mod returned_closure_count_tests;
 mod returned_dataflow_tests;
 mod returned_expression_tests;
 mod returned_literal_pin_tests;
+mod returned_method_guard_tests;
 mod returned_value_witness_tests;
 mod rounding_mode_tests;
 mod runner_test_exclude_tests;
@@ -23092,6 +23166,7 @@ mod runner_test_include_tests;
 mod runtime_skip_tests;
 mod scope_receiver_tests;
 mod self_name_import_static_unknown_tests;
+mod simple_rejected_error_tests;
 mod size_field_tests;
 mod spec0243_owner_tests;
 mod spy_module_object_tests;
@@ -23102,6 +23177,7 @@ mod table_case_tests;
 mod table_each_conditional_tests;
 mod table_loop_tests;
 mod tape_assertion_options_tests;
+mod test_file_helper_tests;
 mod throws_payload_form_tests;
 mod tool_config_tests;
 mod type_check_files_tests;
@@ -23110,11 +23186,13 @@ mod ubq_runner_tests;
 mod unemitted_stage_unknown_tests;
 mod unexported_class_import_tests;
 mod unnamed_default_export_tests;
+mod unrun_callback_tests;
 mod unused_default_tests;
 mod uvu_callback_shadow_tests;
 mod value_hiding_tests;
 mod var_runner_binding_tests;
 mod vitest_for_tests;
+mod wrapped_generic_call_tests;
 
 /// #4769: an unresolved import of a workspace package by name is a package
 /// manifest question. The limitation names that manifest instead of telling
@@ -23696,6 +23774,57 @@ fn describe_run_if_untitled_callback_strict_directive_keeps_block_functions_bloc
     assert_eq!(tests[0].local_name, "x");
 }
 
+/// #22919: one test under a runtime condition, like a suite under one.
+#[test]
+fn a_test_registered_with_skip_if_or_run_if_is_indexed_under_its_condition() -> Result<(), String> {
+    let source = "it.skipIf(process.platform === 'win32')('a', () => { expect(f(1)).toBe(2); });\ntest.concurrent.runIf(ci)('b', async () => { expect(f(2)).toBe(3); });\n";
+    let tests = extract_tests(Path::new("tests/a.test.ts"), source);
+    let guards: Vec<Option<&str>> = tests
+        .iter()
+        .map(|test| test.conditional_registration.as_deref())
+        .collect();
+    assert_eq!(
+        guards,
+        [
+            Some("it.skipIf(process.platform === 'win32')"),
+            Some("test.concurrent.runIf(ci)")
+        ]
+    );
+    assert!(tests.iter().all(|test| test.assertions.is_empty()));
+    assert!(tests.iter().all(|test| test.body_text.contains("f(")));
+    for source in [
+        "it.skipIf(true)('a', () => { expect(f(1)).toBe(2); });\n",
+        "it.runIf(ci)('a', { skip: true }, () => { expect(f(1)).toBe(2); });\n",
+        "it.skip.runIf(ci)('a', () => { expect(f(1)).toBe(2); });\n",
+        "runner.runIf(ci)('a', () => { expect(f(1)).toBe(2); });\n",
+        "const test = { runIf: () => () => {} };\ntest.runIf(ci)('a', () => { expect(f(1)).toBe(2); });\n",
+    ] {
+        let tests = extract_tests(Path::new("tests/a.test.ts"), source);
+        assert!(tests.is_empty(), "{source}: {tests:?}");
+    }
+
+    let root = ts_unique_tempdir("conditional-test")?;
+    ts_write_file(
+        &root.join("src/math.ts"),
+        "export function add(a: number, b: number): number {\n  return a + b;\n}\n",
+    )?;
+    ts_write_file(
+        &root.join("tests/math.test.ts"),
+        "import { it, expect } from 'vitest';\nimport { add } from '../src/math';\nit.runIf(!process.env.CI)('adds', () => {\n  expect(add(1, 2)).toBe(3);\n});\n",
+    )?;
+    let result = TypeScriptAdapter.analyze_diff(
+        &ts_analysis_options(root),
+        &OraclePolicy::default(),
+        &[changed_with_lines("src/math.ts", &[(2, "  return a + b;")])],
+    )?;
+    assert!(!result.findings.is_empty());
+    for finding in &result.findings {
+        assert_eq!(finding.class, ExposureClass::StaticUnknown, "{finding:?}");
+        assert_eq!(finding.related_tests.len(), 1, "{finding:?}");
+    }
+    Ok(())
+}
+
 /// The untitled callback-only conditional suite
 /// (`describe.runIf(cond)(() => { ... })`) is indexed under its factory
 /// guard, so it must not fire the `typescript_test_extraction_partial`
@@ -24227,6 +24356,19 @@ fn names_are_read_after_a_wide_character() {
     assert!(!super::module_entries::hands_this_out(&format!(
         "const handler = this[type];{space}handler.call(this)"
     )));
+}
+
+/// #21281: a message outside ASCII does not hide a one-line guarded throw.
+#[test]
+fn a_guarded_throw_is_read_with_a_message_outside_ascii() {
+    use super::throw_boundary_guard::guarded_throw_operand;
+    for message in ["too big", "größer", "日本"] {
+        let line = format!("  if (n > 5) throw new RangeError(\"{message}\");");
+        assert_eq!(
+            guarded_throw_operand(&line),
+            Some(format!("new RangeError(\"{message}\")")),
+        );
+    }
 }
 
 /// #17514: a source line is cut to its length limit between two characters.

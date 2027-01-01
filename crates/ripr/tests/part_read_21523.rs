@@ -160,6 +160,7 @@ const NEXT_OPTION: (&str, &str, &str) = ("Option<i32>", "Some(6)", "Some(n)");
 /// one whose length or square is the same.
 #[test]
 fn a_value_both_branches_give_does_not_credit_the_change() -> Result<(), String> {
+    let mut wrong = Vec::new();
     for (owner, body) in [
         (ARRAY, "assert_eq!(F.len(), 2);"),
         (ARRAY, "assert!(!F.is_empty());"),
@@ -174,12 +175,19 @@ fn a_value_both_branches_give_does_not_credit_the_change() -> Result<(), String>
         (SAME_TEXT, "assert_eq!(F.len(), 1);"),
         (SAME_LIST, "assert_eq!(F, vec![5, 1]);"),
     ] {
-        assert_eq!(
-            class_of(owner, body)?,
-            ExposureClass::WeaklyExposed,
-            "{owner:?}: {body}"
-        );
+        // This pair names the limit itself, so it is a clamp, for which ripr
+        // asks for no input at the limit (#21839).
+        let expected = if owner == SAME_OPTION {
+            ExposureClass::InfectionUnknown
+        } else {
+            ExposureClass::WeaklyExposed
+        };
+        let class = class_of(owner, body)?;
+        if class != expected {
+            wrong.push(format!("{owner:?}: {body} is {class:?}"));
+        }
     }
+    assert_eq!(wrong, Vec::<String>::new());
     Ok(())
 }
 

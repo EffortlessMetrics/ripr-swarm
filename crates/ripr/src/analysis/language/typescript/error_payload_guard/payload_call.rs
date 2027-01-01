@@ -193,7 +193,7 @@ fn uses_only_imports_and_globals(
     masked: &str,
     is_import: &dyn Fn(&str) -> bool,
 ) -> bool {
-    let is_word = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
+    let is_word = |c: char| crate::analysis::is_name_letter(c) || c == '_' || c == '$';
     let mut rest_at = 0;
     while let Some(found) = masked[rest_at..].find(is_word) {
         let start = rest_at + found;
@@ -381,6 +381,17 @@ fn is_owner_call(masked: &str, owner_name: &str, owner_aliases: &[&str]) -> bool
     if name != owner_name && (member || !owner_aliases.contains(&name)) {
         return false;
     }
+    if member {
+        let receiver = before
+            .trim_end()
+            .strip_suffix('.')
+            .map(str::trim_end)
+            .map(|receiver| receiver.strip_suffix('?').unwrap_or(receiver))
+            .unwrap_or_default();
+        if receiver != owner_name && !owner_aliases.contains(&receiver) {
+            return false;
+        }
+    }
     // What stands before the call: nothing, or an arrow head with an
     // optional `{`, then `await` or `return`, then the receiver.
     let before =
@@ -465,7 +476,7 @@ fn has_top_level_comma(arguments: &str) -> bool {
 fn names_word(text: &str, word: &str) -> bool {
     !word.is_empty()
         && text
-            .split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$'))
+            .split(|c: char| !(crate::analysis::is_name_letter(c) || c == '_' || c == '$'))
             .any(|token| token == word)
 }
 
@@ -473,7 +484,7 @@ fn names_word(text: &str, word: &str) -> bool {
 /// name: no `.` (or `?.`) before it, ignoring whitespace. A spread
 /// (`...word`) is a bare reference.
 fn names_bare_word(text: &str, word: &str) -> bool {
-    let is_word = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
+    let is_word = |c: char| crate::analysis::is_name_letter(c) || c == '_' || c == '$';
     !word.is_empty()
         && text.match_indices(word).any(|(start, _)| {
             let end = start + word.len();
@@ -491,7 +502,7 @@ fn is_plain_identifier(text: &str) -> bool {
         .is_some_and(|c| c.is_alphabetic() || c == '_' || c == '$')
         && text
             .chars()
-            .all(|c| c.is_alphanumeric() || c == '_' || c == '$')
+            .all(|c| crate::analysis::is_name_letter(c) || c == '_' || c == '$')
 }
 
 struct LocalBinding<'a> {
@@ -584,10 +595,9 @@ fn names_bracket_key(observed: &str, word: &str) -> bool {
             observed.match_indices(&key).any(|(start, _)| {
                 // A member access follows a receiver (`lib[...]`, `f()[...]`),
                 // not an operator or `(`: `other(['parse'])` is data.
-                observed[..start]
-                    .chars()
-                    .next_back()
-                    .is_some_and(|c| c.is_alphanumeric() || matches!(c, '_' | '$' | ')' | ']'))
+                observed[..start].chars().next_back().is_some_and(|c| {
+                    crate::analysis::is_name_letter(c) || matches!(c, '_' | '$' | ')' | ']')
+                })
             })
         })
 }

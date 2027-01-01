@@ -1387,6 +1387,33 @@ suite('Extension Smoke', () => {
     }
   });
 
+  test('copyContext copies Python repair instructions without LSP fallback', async () => {
+    const relativePath = 'src/python_repair_instructions.py';
+    const uri = workspaceFileUri(relativePath);
+    const context = createControllerTestContext({});
+    try {
+      await writeWorkspaceFile(relativePath, 'REPAIR_TARGET = 1\n');
+      const document = await vscode.workspace.openTextDocument(uri);
+      await vscode.window.showTextDocument(document);
+      await context.controller.start();
+      await context.controller.copyContext({
+        label: 'python_repair_instructions',
+        finding_id: 'probe:pricing_core.py:python_preview:6fe72eca',
+        packet: '# ripr Python repair instructions (preview, advisory)\nVerify: python -m pytest tests/test_core.py'
+      });
+
+      // The finding id must not send this down the context-packet route.
+      assert.deepStrictEqual(context.client.requests, []);
+      assert.deepStrictEqual(context.clipboardWrites, [
+        '# ripr Python repair instructions (preview, advisory)\nVerify: python -m pytest tests/test_core.py'
+      ]);
+    } finally {
+      await context.dispose();
+      await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+      await removeWorkspacePath(relativePath);
+    }
+  });
+
   test('copyContext never copies an empty static-limit note and says so', async () => {
     // copyContext refuses with a repair-actions message unless an active
     // workspace file exists, so open one like the neighbouring copy tests do.
@@ -3282,7 +3309,7 @@ suite('Extension Smoke', () => {
         ),
         tooltip
       );
-      assert.ok(tooltip.includes('Next safe action: Retry ripr.refreshDiagnostics'), tooltip);
+      assert.ok(tooltip.includes('Next safe action: Retry ripr: Refresh Full Analysis'), tooltip);
     } finally {
       await context.dispose();
     }
@@ -4057,12 +4084,24 @@ suite('Extension Smoke', () => {
     // `ripr check` is admitted as the next step of a manual-review packet only.
     const reviewCommand = 'ripr check --root . --base origin/main --format human-full';
     const manualSelected = manualReviewPacket().selected as Record<string, unknown>;
-    const misplacedReviewCommands: Record<string, unknown>[] = [
-      {
+    // A blocked packet keeps its state, and the editor offers none of its commands (#22585).
+    const blockedWithReview = await readFirstPrPacketStatus(workspaceRoot, firstPrReadFile(workspaceRoot, {
+      'target/ripr/reports/start-here.json': firstPrPacket({
         status: 'blocked',
         selected: { state: 'blocked_artifact', next_command: reviewCommand },
         commands: { next: reviewCommand }
-      },
+      })
+    }));
+    assert.strictEqual(blockedWithReview.state, 'blocked');
+    for (const command of [
+      blockedWithReview.nextCommand,
+      blockedWithReview.verifyCommand,
+      blockedWithReview.receiptCommand
+    ]) {
+      assert.strictEqual(command, undefined, JSON.stringify(blockedWithReview));
+    }
+
+    const misplacedReviewCommands: Record<string, unknown>[] = [
       {
         ...manualReviewPacket(),
         selected: { ...manualSelected, verify_command: reviewCommand }
