@@ -4618,7 +4618,11 @@ call. Reaching the owner with a `true` and a `false` input says nothing about
 the operand: only an input on which the other operands leave the result open
 and the operand closes it tells the versions apart. Any call, member,
 `instanceof`, non-literal argument or other expression the evaluator cannot
-decide is no witness, so the rule fails closed. A literal operand (`&& true`)
+decide is no witness, so the rule fails closed. The missing-evidence line
+states what ripr could show, not what is tested (#23806): it says that ripr
+could not show a related test input on which the operand decides, that a test
+it does not evaluate may already pass one, and asks for a new case only if none
+does. A literal operand (`&& true`)
 is not judged, so a literal `x || d` fallback stays with the #15285 input-class
 rule alone; a fallback that names something also needs this witness, because
 a falsy `x` changes nothing when the fallback holds the same value.
