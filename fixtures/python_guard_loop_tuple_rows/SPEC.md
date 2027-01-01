@@ -14,6 +14,8 @@ Spec: RIPR-SPEC-0260
 
 The finding is `weakly_exposed`: the tuple target gives `word` the first column of the rows, `"cats"` and `"dogs"`, and neither enters `word == ""`.
 
+Why the cards: the one assertion names the owner directly and cannot tell the versions apart, so the finding carries one `Direct` repair card.
+
 The expected static class per finding (machine-checked against
 `expected/check.json` by `check-fixture-contracts`, #12928):
 
