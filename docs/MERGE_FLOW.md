@@ -58,7 +58,7 @@ The two phases use the same required context and native Actions job lifetime:
 
 | Subject | Phase | Required work |
 | --- | --- | --- |
-| Ordinary labelled H, with protected-base `native-h-admission-v1` | `admission` | Exact-head candidate/cut/scope admission, current source review, live PR/review/thread checks and same-run/attempt/succession checks, the indirect-owner check for affected previews, then formatting and product-independent workflow and agent-skill source policy plus the `ripr` test-file layout rules (`cargo policy preflight`) on the admitted PR preview. Full native policy and product proof remain pending on G. No product build, test, docs-gate or extension jobs. |
+| Ordinary labelled H, with protected-base `native-h-admission-v1` | `admission` | Exact-head candidate/cut/scope admission, current source review, live PR/review/thread checks and same-run/attempt/succession checks, the indirect-owner check for affected previews, then formatting, workflow and agent-skill policy, changelog validation and `ripr` test-file layout (`cargo policy preflight`) on the admitted PR preview. Full native policy and product proof remain pending on G. No product build, test, docs-gate or extension jobs. |
 | H based on a trusted bundle without the capability | `qualification` | Existing full selected PR qualification. This includes the enabling PR itself. |
 | Actual native G | `qualification` | Existing selected hosted gates and both test shards, or the docs gate, plus applicable extension proof and final constituent currentness checks. |
 | History-sync H or allowed manual main request | `qualification` | Existing full qualification and all route-specific authorization/composition checks. |
@@ -79,10 +79,20 @@ preflight for the admitted head` checks out only the preview and its parents
 (depth two). It verifies that the second parent of `github.sha` is the admitted
 head, then runs `cargo fmt --check` and
 `cargo run --locked -p repo-policy -- preflight`. These check formatting,
-workflow and agent-skill policy, and test-file layout. The job skips the product cache, fixture
+workflow and agent-skill policy, changelog entries and test-file layout.
+The job skips the product cache, fixture
 fetch, RIPR build and native test compilation. Result requires success on H
 and a skipped job on every qualification. G still needs its own applicable
 formatting proof.
+
+**Changelog on H (#22519).** The same preflight checks every fragment,
+the sections in `docs/CHANGELOG_POLICY.md` and the Unreleased entries in
+`CHANGELOG.md`. An issue or PR reference can appear on an indented continuation
+of its bullet. A duplicate can span two files. Search the job log for
+`check-changelog-fragments failed` and rerun `cargo policy preflight` locally
+after fixing the named entries. Only workflow and agent-skill checks enter
+the reusable receipt. Product-scoped G runs the changelog check again in
+`xtask ci-policy` on the combined tree.
 
 The earlier #17438 mitigation ran full `xtask ci-policy` here after repeated
 queue failures ([measurement](https://github.com/EffortlessMetrics/ripr-swarm/issues/17438#issuecomment-7532659307)).

@@ -901,7 +901,9 @@ the function, token for token:
   new, and `true` when the added condition guards code that ran before. Two
   guards added together leave it unknown, because the other one still answers;
 - for a changed constant, the consumer's comparison with the old literal,
-  when the consuming function did not change.
+  when the consuming function did not change. `ripr check` then prints the
+  `--kind predicate` stub, also where the comparison decides a returned value
+  (#22282).
 
 Every other constant the function reads must be unchanged as well, through the
 constants and `const fn`s it is made of, its imports and the diff's other files.
@@ -1060,10 +1062,19 @@ In order:
    (#21745): it carries only `test`, `allow`, `expect`, `warn`, `deny` or
    `doc` attributes (not `ignore`, which is collected but not run, and not a
    path attribute such as `#[tokio::test]`), the call sits under no `if`,
-   `match`, loop, `let .. else` block or `&&`/`||`, and before it in the
-   test comes no `return`, `?` or `break` (an earlier macro's tokens
-   included) and no macro other than a standard one, which may expand to a
-   `return` (an earlier `panic!()` or `process::exit` is not read); the
+   `match`, loop, `let .. else` block or `&&`/`||` and in no labeled block
+   with a `break` before it, and before it in the test comes no `return`
+   or `?` (an earlier macro's tokens included) and no macro that may
+   expand to one (#23318): every macro before the call, and every macro
+   called in its tokens, is an unqualified one from the input copy's
+   standard list (so `include_str!`, a qualified `std::println!` and
+   `assert!(skip_if_offline!(..))` refuse, while `assert_eq!(v, vec![1])`
+   does not), the file defines no macro named like one of those macros, no
+   `use` path or rename in it ends in the name of one of those macros or
+   of an attribute the test carries (so `use tokio::test;` refuses every
+   donor of the file), and it has no `#[macro_use]` when a macro comes
+   before the call. A glob import, another file's macros and a diverging
+   call before it (`panic!()`, `todo!()`, `process::exit`) are not read; the
    test function is an item of the test
    module itself (not of a module nested in it, and not declared inside
    another function, a `const` block or an impl), and
@@ -1509,6 +1520,16 @@ completeness, with the shared repair-packet validator as the only authority:
   already says that no repair starts (#20589). A closing clause that names
   another cause, or a sentence of its own, stays, and `human-full`, JSON and
   SARIF print the whole text.
+
+- A selected Rust finding in a changed file that does not parse asks for
+  `cargo check` before a test (#23085). The line under `State:` is then `Next
+  step: run ...: ripr's parser reports a syntax error in <file>. (...)`,
+  for `top_gap` and `static_limited` alike, and the digest's own step is not
+  printed. It says what to do when `cargo check` passes too, because valid
+  syntax of an older edition or a newer compiler is refused as well. `ripr
+  repair` refuses with the same step when the only changed Rust lines are in
+  such a file. A file declined for its nesting or because it is not UTF-8 keeps
+  its own text. The finding, its class, JSON and SARIF are unchanged.
 
 ### Exhaustive human output
 
@@ -2269,6 +2290,12 @@ drill-in targets the first printed record. The terminal stays `stop=`; `limit=`
 names what ripr could not establish, never a runtime outcome or a value to
 assert.
 
+An incomplete analysis prints the same records (#21275): one test title ripr
+cannot index makes a run incomplete, and the changed lines are still where to
+look. The terminal is then
+`stop=analysis incomplete; retained findings are advisory, not a complete result`,
+never `open=`, and no repair start is offered.
+
 ### Owner Lines On Every Agent Record
 
 Every `check --format agent` record (gap, `open=` limited, and `stop=` limited
@@ -2282,6 +2309,7 @@ owner and nothing else; it adds no verdict.
 
 ## Test Mapping
 
+- `crates/ripr/src/output/human/agent_tests.rs::agent_incomplete_run_lists_its_limited_rows` — #21275: an incomplete run lists its limited rows, bounded, under the incomplete terminal.
 - `crates/ripr/src/output/human/triage/removal_action/tests.rs::removed_lines_name_their_static_evidence` — #15335 positive: removed lines name their class counts.
 - `crates/ripr/src/output/human/triage/removal_action/tests.rs::a_moved_line_keeps_the_earlier_wording` — #15335 negative: a moved line keeps the generic base-side line.
 - `crates/ripr/src/output/human/triage/removal_action/tests.rs::unresolved_or_empty_sets_keep_the_earlier_wording` — #15335 negative: unresolved currentness and empty sets.

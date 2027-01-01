@@ -605,7 +605,7 @@ pub(crate) fn owner_value_masked_weak_oracle(entry: &ClassifiedSeam) -> bool {
 fn value_route_readiness(seam: &RepoSeam, evidence: &TestGripEvidence) -> RepairRouteReadiness {
     let discriminator_evidence =
         producer_discriminator_evidence(seam.required_discriminator().as_str());
-    let required = vec![
+    let mut required = vec![
         discriminator_evidence.clone(),
         SAFE_TEST_TARGET_EVIDENCE.to_string(),
     ];
@@ -618,7 +618,12 @@ fn value_route_readiness(seam: &RepoSeam, evidence: &TestGripEvidence) -> Repair
         &evidence.related_tests,
     );
     let has_safe_target = !matches!(target_selection, RepairTargetSelection::Missing);
-    let state = if has_discriminator && has_safe_target {
+    // Asked only of a route that is ready otherwise: one that already misses
+    // something keeps the reason it had.
+    let limit_open = has_discriminator
+        && has_safe_target
+        && returned_comparison_leaves_its_limit_open(seam, evidence);
+    let state = if has_discriminator && has_safe_target && !limit_open {
         RepairRouteState::Ready
     } else {
         RepairRouteState::StaticLimitation
@@ -645,6 +650,11 @@ fn value_route_readiness(seam: &RepoSeam, evidence: &TestGripEvidence) -> Repair
             missing_evidence.push(reason);
         }
     }
+    if limit_open {
+        let boundary = producer_discriminator_evidence("boundary_value");
+        required.push(boundary.clone());
+        missing_evidence.push(boundary);
+    }
     RepairRouteReadiness {
         state,
         seam_id: String::new(),
@@ -658,6 +668,18 @@ fn value_route_readiness(seam: &RepoSeam, evidence: &TestGripEvidence) -> Repair
         current_oracle: current_oracle(evidence, false, true),
         authority_boundary: REPAIR_ROUTE_AUTHORITY_BOUNDARY,
     }
+}
+
+/// #23030: a returned ordering comparison (`s.len() >= 8`) that a test already
+/// reaches. Any exact check of the result closes the return-value seam, also
+/// one far from the limit that passes before and after the change, so a repair
+/// started here can end as improved with the limit unchecked. The predicate
+/// seam on the same line owns the limit and its own start. With no test
+/// reaching the code, the first test of it stays a repair.
+fn returned_comparison_leaves_its_limit_open(seam: &RepoSeam, evidence: &TestGripEvidence) -> bool {
+    seam.kind() == SeamKind::ReturnValue
+        && evidence.reach.state != StageState::No
+        && crate::analysis::classify::returns_ordering_comparison(seam.expression())
 }
 
 fn effect_route_readiness(seam: &RepoSeam, evidence: &TestGripEvidence) -> RepairRouteReadiness {

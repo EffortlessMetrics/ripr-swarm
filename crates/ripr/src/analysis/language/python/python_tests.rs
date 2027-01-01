@@ -2045,6 +2045,86 @@ fn changed_line_owner_lookup_matches_divergent_spellings_of_the_same_file_only()
 }
 
 #[test]
+fn a_files_run_of_owners_gives_every_line_the_same_owner() -> Result<(), String> {
+    use super::workspace::{owner_for_changed_line, owners_around};
+
+    let source = "import os\n\n\nclass Box:\n    def get(self):\n        return 1\n\n\ndef free():\n    return 2\n";
+    let mut all = Vec::new();
+    // `src/svc.py` stands in two spellings with another file between them.
+    for file in [
+        "a/svc.py",
+        "./src/svc.py",
+        "src/mid.py",
+        "src/svc.py",
+        "z/svc.py",
+    ] {
+        all.extend(extract_owners(Path::new(file), source));
+    }
+    for file in [
+        "a/svc.py",
+        "src/svc.py",
+        "src\\svc.py",
+        "src/mid.py",
+        "z/svc.py",
+        "src/none.py",
+    ] {
+        let file = Path::new(file);
+        let run = owners_around(file, &all);
+        assert!(run.len() < all.len(), "{}", file.display());
+        for line in 1..=12 {
+            let read_whole = owner_for_changed_line(file, line, &all);
+            let read_run = owner_for_changed_line(file, line, run);
+            assert_eq!(read_whole.is_some(), read_run.is_some());
+            if let Some((whole, found)) = read_whole.zip(read_run) {
+                assert!(std::ptr::eq(whole, found), "{} {line}", file.display());
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn changed_lines_of_a_file_find_its_owners_once() -> Result<(), String> {
+    use super::classify::classify_change_with_value_origins;
+    use super::workspace::OWNER_RUN_SCANS;
+
+    let source = "def total(n):\n    low = n + 1\n    high = n + 2\n    return low + high\n";
+    let mut owners = extract_owners(Path::new("a.py"), source);
+    owners.extend(extract_owners(Path::new("b.py"), source));
+    let mut memo = super::related_tests::RelatedCandidateMemo::default();
+    let mut origins = crate::value_origins::ValueOrigins::default();
+    for (file, scans) in [("b.py", 1), ("a.py", 1), ("b.py", 1)] {
+        let before = OWNER_RUN_SCANS.with(std::cell::Cell::get);
+        for (line, new, old) in [
+            (2, "    low = n + 1", "    low = n + 5"),
+            (3, "    high = n + 2", "    high = n + 6"),
+            (4, "    return low + high", "    return low - high"),
+        ] {
+            let finding = classify_change_with_value_origins(
+                Path::new(file),
+                line,
+                new,
+                Some(old),
+                &owners,
+                &[],
+                PythonNoBehaviorContext::default(),
+                Some(source),
+                &mut origins,
+                Some(&mut memo),
+            )
+            .ok_or_else(|| format!("{file} line {line} should classify"))?;
+            assert_eq!(finding.probe.location.file, Path::new(file));
+        }
+        assert_eq!(
+            OWNER_RUN_SCANS.with(std::cell::Cell::get) - before,
+            scans,
+            "{file}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn decorator_argument_edit_raises_decorator_indirection() -> Result<(), String> {
     let owners = extract_owners(
         Path::new("src/svc.py"),

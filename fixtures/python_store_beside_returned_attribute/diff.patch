@@ -1,0 +1,10 @@
+diff --git a/app/svc.py b/app/svc.py
+--- a/app/svc.py
++++ b/app/svc.py
+@@ -8,5 +8,5 @@
+ 
+ 
+ def settle(order):
+-    order.tries = 1
++    order.tries = 2
+     return order.total * 2

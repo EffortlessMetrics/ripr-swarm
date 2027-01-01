@@ -32,6 +32,7 @@ mod python_declaration;
 mod removal_action;
 mod repeats;
 mod top_gap_action;
+mod unparsed_file;
 
 mod hidden_row;
 
@@ -715,7 +716,20 @@ pub(crate) fn render_human_triage(
     });
     // #20589: true once the `Removed code` block has named every finding.
     let mut removed_lines_listed = false;
+    // #23085: a file with a syntax error is fixed before any test is written.
+    let unparsed_step = triage
+        .selected
+        .and_then(|finding| unparsed_file::next_step(output, finding));
     match check_case {
+        NextActionCheckCase::TopGap | NextActionCheckCase::StaticLimited
+            if let Some(step) = unparsed_step =>
+        {
+            // The finding's own instruction would ask for a test too early.
+            let _ = digest
+                .as_mut()
+                .and_then(top_gap_action::take_next_step_line);
+            out.push_str(&step);
+        }
         NextActionCheckCase::TopGap
         | NextActionCheckCase::StaticLimited
         | NextActionCheckCase::PreviewAdvisory

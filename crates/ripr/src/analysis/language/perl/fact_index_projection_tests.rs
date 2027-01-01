@@ -62,15 +62,15 @@ fn historical_projection_debug(findings: &[crate::domain::Finding]) -> String {
 }
 
 /// Optional fields added after the pre-index recording, keyed by the struct
-/// that owns them. Each is `#[serde(default)]` and reads as `None` from older
-/// artifacts, and the Perl preview producer leaves every one unset: it has no
+/// that owns them. Each is `#[serde(default)]` and reads as `None` or empty from
+/// older artifacts, and the Perl preview producer leaves every one unset: it has no
 /// old-file line or old condition for a removal, no Python family override, and
 /// no typed stage limitation beyond its summaries. The rendering at `9473e16adc`
 /// (the last commit these digests passed under `lang-perl`) and at `0cb91422`
 /// differ only by these lines (#17207). A `Some` value, and a same-named line
 /// owned by another struct (for example `Finding.static_limit_kind`, which
 /// predates the recording), stay observable.
-const LATER_ABSENT_FIELDS: [(&str, &str); 5] = [
+const LATER_ABSENT_FIELDS: [(&str, &str); 6] = [
     // #14965 (#15702): a producer-owned category on each stage.
     ("StageEvidence", "static_limit_kind: None,"),
     // #15420 (#16015): the old condition of a whole old line.
@@ -81,6 +81,8 @@ const LATER_ABSENT_FIELDS: [(&str, &str); 5] = [
     ("Finding", "base_line: None,"),
     // #18014: the old path of a removal finding in a renamed file.
     ("Finding", "base_file: None,"),
+    // #13453: the tests a stage names; the Perl preview producer names none.
+    ("StageEvidence", "attributed_tests: [],"),
 ];
 
 // Ignore later default metadata while retaining the original projection bytes.

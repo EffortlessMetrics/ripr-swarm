@@ -1871,7 +1871,7 @@ fn collect_related_tests<'a>(
                     .contains(owner_name)
             }
         };
-        let calls_owner_by_name = !owner_name.is_empty()
+        let spells_owner_name = !owner_name.is_empty()
             && !property_only_owner_call
             && if receiver_calls_cannot_reach_owner {
                 // The body fallback must preserve the same free-call identity
@@ -1881,6 +1881,11 @@ fn collect_related_tests<'a>(
                 test.calls.iter().any(|call| call.name == owner_name)
                     || body_contains_owner_call(&test.body, owner_name)
             };
+        // #21526: inherent/free call identity is enforced in
+        // `owner_call_relation_reason` when the relation is chosen; keeping
+        // `calls_owner_by_name` syntax-only here preserves SCIP admission for
+        // cross-package field-receiver calls (`wrapper.widget.refresh()`).
+        let calls_owner_by_name = spells_owner_name;
         // A formatting macro or `to_string()` on a value typed as the owner's
         // self type runs a changed `Display`/`Debug` `fmt` without naming it.
         let dispatches_to_fmt = !owner_line_is_dead_fmt_code
@@ -2070,7 +2075,6 @@ fn collect_related_tests<'a>(
                 })
             })
         });
-
         if calls_owner
             && !equality_asserts_owner
             && !calls_helper_entry
@@ -2216,9 +2220,21 @@ fn collect_related_tests<'a>(
         // `config` can occur in unrelated test paths (for example
         // `reconfigure.rs`).
         let file_path_token_matches = test_path_names_probe_stem(&test.file, &file_name);
+        // The owner's name must start a word of the test name, so `upscaled` does
+        // not name `scale` (#21526) while `reminds_after_grace` still names
+        // `remind`. Single-character owners keep the broader `contains` rule so a
+        // nested `#[path]` helper chain is not dropped when the only test spelling
+        // shares the letter (`strong` / `g`, #20044).
         let owner_name_in_test = !owner_name_lc.is_empty()
-            && test_name.contains(&owner_name_lc)
-            && !owner_is_out_of_reach;
+            && !owner_is_out_of_reach
+            && if owner_name_lc.len() < 2 {
+                test_name.contains(&owner_name_lc)
+            } else if owner_name_lc.len() < 4 {
+                // `newest` does not name `new`.
+                test_name_has_word(&test_name, &owner_name_lc)
+            } else {
+                test_name_starts_word(&test_name, &owner_name_lc)
+            };
         let token_in_test_name = test_name_words
             .iter()
             .any(|word| test_name_has_word(&test_name, word));
@@ -2562,13 +2578,23 @@ fn collect_related_tests<'a>(
                 dispatches_to_fmt,
                 workspace_complete,
             );
-            // A name-only call (an unrelated same-named method) never hides
-            // the formatting reach of a helper-entry `fmt` (#8999).
             if by_name == RelationReason::WeakTokenSubstring
+                && owner_fn.is_some_and(requires_inherent_receiver_identity)
+                && owner_fn.is_some_and(|owner| {
+                    scip_reference_admits_owner_call(dependency_edges, owner, test, owner_name)
+                })
+                && !(dispatches_to_helper_fmt_entry
+                    || calls_helper_method_entry
+                    || reaches_owner_through_blanket_impl)
+            {
+                RelationReason::DirectOwnerCall
+            } else if by_name == RelationReason::WeakTokenSubstring
                 && (dispatches_to_helper_fmt_entry
                     || calls_helper_method_entry
                     || reaches_owner_through_blanket_impl)
             {
+                // A name-only call (an unrelated same-named method) never hides
+                // the formatting reach of a helper-entry `fmt` (#8999).
                 RelationReason::HelperOwnerCall
             } else {
                 by_name
@@ -5573,6 +5599,16 @@ fn test_name_has_word(test_name: &str, word: &str) -> bool {
     false
 }
 
+/// Whether some word of `test_name` starts with `word`: `snap_rounds_up` names
+/// `round` by an ordinary word ending, `upscaled` does not name `scale`.
+fn test_name_starts_word(test_name: &str, word: &str) -> bool {
+    test_name
+        .match_indices('_')
+        .map(|(at, _)| at + 1)
+        .chain([0])
+        .any(|start| test_name[start..].starts_with(word))
+}
+
 /// Tokens so widespread across a package's tests that sharing one ties no
 /// test to a probe: test-name words and assertion-observed tokens that more
 /// than `max(16, tests / 100)` of that package's tests use. Counted per
@@ -6218,17 +6254,22 @@ pub(in crate::analysis) fn ident_boundary(text: &str, start: usize, end: usize) 
     before_ok && after_ok
 }
 
+/// The name that ends at `end_exclusive`, past any blanks before it.
+///
+/// It stops at the first character no name can hold, `、` as much as `,`: a
+/// caller asks for every name of a file, so a walk through a long run of text
+/// outside ASCII would make the check quadratic (#22019).
 fn ident_ending_at(text: &str, end_exclusive: usize) -> Option<&str> {
-    let bytes = text.as_bytes();
-    let mut end = end_exclusive.min(bytes.len());
-    while end > 0 && bytes[end - 1].is_ascii_whitespace() {
-        end -= 1;
-    }
-    let mut start = end;
-    while start > 0 && is_ident_byte(bytes[start - 1]) {
-        start -= 1;
-    }
-    (start < end).then(|| &text[start..end])
+    let head = text
+        .get(..end_exclusive.min(text.len()))?
+        .trim_end_matches(|ch: char| ch.is_ascii_whitespace());
+    let name = head
+        .char_indices()
+        .rev()
+        .take_while(|(_, ch)| ident_continues(*ch))
+        .last()
+        .map(|(start, _)| &head[start..])?;
+    Some(name)
 }
 
 fn qualified_head_prefix(prefix: &str) -> bool {
@@ -6907,6 +6948,7 @@ fn initializer_type_head(expr: &str) -> Option<&str> {
         }
         ([last], Some(b'(') | Some(b'{')) => Some(last),
         ([ty, assoc], None) => is_variant_name(assoc).then_some(*ty),
+        ([ty], None) => is_variant_name(ty).then_some(*ty),
         _ => None,
     }
 }

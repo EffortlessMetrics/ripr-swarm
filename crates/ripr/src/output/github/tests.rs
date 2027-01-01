@@ -2312,6 +2312,7 @@ fn stage(state: StageState, reason: &str) -> StageEvidence {
         state,
         confidence: Confidence::Low,
         summary: reason.to_string(),
+        ..Default::default()
     }
 }
 

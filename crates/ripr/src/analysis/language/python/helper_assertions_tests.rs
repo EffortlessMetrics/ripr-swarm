@@ -166,6 +166,144 @@ fn given_a_mismatched_or_shadowed_call_when_resolving_then_it_stays_unresolved()
     );
 }
 
+/// The assertions of the only test in `files` after helper resolution.
+fn assertions_in(files: &[(&str, &str)]) -> Vec<String> {
+    let mut modules = BTreeMap::new();
+    let mut tests = Vec::new();
+    for (path, source) in files {
+        let facts = extract_source_facts(Path::new(path), source);
+        tests.extend(facts.tests);
+        modules.insert(PathBuf::from(path), facts.helper_module);
+    }
+    apply_helper_assertions(&mut tests, &modules);
+    assert_eq!(tests.len(), 1, "one test");
+    tests
+        .iter()
+        .flat_map(|test| &test.assertions)
+        .map(|assertion| assertion.gate_text.clone())
+        .collect()
+}
+
+#[test]
+fn a_helper_module_beside_the_test_resolves_by_its_plain_name() {
+    const RESOLVED: &[&str] = &["assert sq(3) == 9"];
+    let test = |module: &str| {
+        format!(
+            "from {module} import check_equal\nfrom sq import sq\n\n\ndef test_sq():\n    check_equal(sq(3), 9)\n"
+        )
+    };
+    let (common, types) = (test("common"), test("types"));
+    let weak = "def check_equal(actual, expected):\n    assert actual\n";
+    for (label, files, expected) in [
+        (
+            "beside",
+            vec![
+                ("test/test_sq.py", common.as_str()),
+                ("test/common.py", EQ_HELPER),
+            ],
+            RESOLVED,
+        ),
+        (
+            "package-beside",
+            vec![
+                ("test/test_sq.py", common.as_str()),
+                ("test/common/__init__.py", EQ_HELPER),
+            ],
+            RESOLVED,
+        ),
+        (
+            "package-member-of-the-same-name",
+            vec![
+                ("test/test_sq.py", common.as_str()),
+                ("test/common.py", EQ_HELPER),
+                ("app/__init__.py", ""),
+                ("app/common.py", weak),
+            ],
+            RESOLVED,
+        ),
+        (
+            "above-the-test-package",
+            vec![
+                ("test/unit/test_sq.py", common.as_str()),
+                ("test/unit/__init__.py", ""),
+                ("test/common.py", EQ_HELPER),
+            ],
+            RESOLVED,
+        ),
+        (
+            "workspace-root",
+            vec![
+                ("test/test_sq.py", common.as_str()),
+                ("common.py", EQ_HELPER),
+            ],
+            RESOLVED,
+        ),
+        (
+            "beside-a-conftest-above",
+            vec![
+                ("test/unit/test_sq.py", common.as_str()),
+                ("test/conftest.py", ""),
+                ("test/common.py", EQ_HELPER),
+            ],
+            RESOLVED,
+        ),
+        (
+            "above-without-a-conftest",
+            vec![
+                ("test/unit/test_sq.py", common.as_str()),
+                ("test/common.py", EQ_HELPER),
+            ],
+            &[],
+        ),
+        // `test` is a package, so pytest puts its parent on the path.
+        (
+            "test-package",
+            vec![
+                ("test/test_sq.py", common.as_str()),
+                ("test/__init__.py", ""),
+                ("test/common.py", EQ_HELPER),
+            ],
+            &[],
+        ),
+        (
+            "elsewhere",
+            vec![
+                ("test/test_sq.py", common.as_str()),
+                ("tools/common.py", EQ_HELPER),
+            ],
+            &[],
+        ),
+        (
+            "two-top-level-modules",
+            vec![
+                ("test/test_sq.py", common.as_str()),
+                ("test/common.py", EQ_HELPER),
+                ("other/common.py", weak),
+            ],
+            &[],
+        ),
+        (
+            "root-and-beside",
+            vec![
+                ("test/test_sq.py", common.as_str()),
+                ("test/common.py", weak),
+                ("common.py", EQ_HELPER),
+            ],
+            &[],
+        ),
+        (
+            "standard-library-name",
+            vec![
+                ("test/test_sq.py", types.as_str()),
+                ("test/types.py", EQ_HELPER),
+            ],
+            &[],
+        ),
+    ] {
+        assert_eq!(assertions_in(&files), expected, "{label}");
+    }
+}
+
 #[test]
 fn given_a_helper_in_the_test_module_when_called_then_it_resolves() -> Result<(), String> {
     let source = "from pkg.sq import sq\n\n\ndef check_equal(actual, expected):\n    assert actual == expected\n\n\ndef test_sq():\n    check_equal(sq(3), 9)\n";

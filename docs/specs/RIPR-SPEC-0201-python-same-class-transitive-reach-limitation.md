@@ -403,7 +403,23 @@ every method of its class that the name can spell. All of these hold:
 - `getattr` is the builtin: the module does not bind or assign the name and
   writes no namespace dynamically (`setattr`, `globals`, `patch` and the rest
   of the module-binding reading), and the method has no parameter or local of
-  that name;
+  that name. A write on a method's own object is set aside before that
+  reading (#21643): `setattr(self, ..)`, `delattr(self, ..)`,
+  `self.__dict__`, `vars(self)` and `locals()`, written in the own
+  statements of an undecorated method of a class, where `self` is its first
+  parameter and nothing in the method binds that name again (a `nonlocal`
+  declaration included). The module must not bind `setattr`, `delattr`,
+  `vars` or `locals` at any depth, replace a whole `__dict__`
+  (`x.__dict__ = ..`; a write into one, `self.__dict__[key] = value`, is
+  fine), spell `getattr` as data, or name `builtins`, `__builtins__`,
+  `__import__`, `import_module`, `modules` or `__self__`. Those names are
+  the plain ways to hold a module as a value, since a method can be handed
+  one in place of an instance; a module reached another way (through
+  another file's attribute, say) with a computed name is not seen.
+  Any other dynamic
+  write in the file (on another object, in a module function, a nested
+  function or a decorated method, `globals()`, `sys.modules`) keeps every
+  dispatch in the file unread;
 - no `__getattribute__` is defined in the owner's file.
 
 A method name fits when it starts with the prefix, ends with the suffix, is

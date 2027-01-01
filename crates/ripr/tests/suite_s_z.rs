@@ -28,6 +28,8 @@ mod selector_miss_editor_fixture;
 mod self_type_respelling;
 #[path = "setter_field_read_21911.rs"]
 mod setter_field_read_21911;
+#[path = "settled_test_crates.rs"]
+mod settled_test_crates;
 #[path = "shared_cfg_gate_owner_pin.rs"]
 mod shared_cfg_gate_owner_pin;
 #[path = "short_circuit_operand.rs"]
@@ -64,12 +66,16 @@ mod spec_b_binding_contracts;
 mod spelled_inherent_owner_path;
 #[path = "stage_metamorphic.rs"]
 mod stage_metamorphic;
+#[path = "stage_test_attribution_13453.rs"]
+mod stage_test_attribution_13453;
 #[path = "stale_temp_sweep.rs"]
 mod stale_temp_sweep;
 #[path = "standard_wrapper_disclosure.rs"]
 mod standard_wrapper_disclosure;
 #[path = "starter_examples.rs"]
 mod starter_examples;
+#[path = "std_call_change_20337.rs"]
+mod std_call_change_20337;
 #[path = "string_continuation_text_probe_family.rs"]
 mod string_continuation_text_probe_family;
 #[path = "subdirectory_root_repair_route.rs"]
@@ -112,6 +118,8 @@ mod try_operand_in_test_assertion;
 mod trybuild_fixture_disclosure;
 #[path = "trybuild_pass_credit.rs"]
 mod trybuild_pass_credit;
+#[path = "tuple_agreeing_operand_19602.rs"]
+mod tuple_agreeing_operand_19602;
 #[path = "tuple_destructured_receiver.rs"]
 mod tuple_destructured_receiver;
 #[path = "tuple_element_binding_return.rs"]
@@ -122,6 +130,8 @@ mod two_changed_bindings_one_predicate;
 mod typed_public_error_check_vertical;
 #[path = "unary_tail_return_pin.rs"]
 mod unary_tail_return_pin;
+#[path = "uncalled_function_repair_start.rs"]
+mod uncalled_function_repair_start;
 #[path = "uncertain_delivery_helper.rs"]
 mod uncertain_delivery_helper;
 #[path = "unchanged_closure_tail.rs"]
@@ -130,14 +140,20 @@ mod unchanged_closure_tail;
 mod unindexed_guidance;
 #[path = "unindexed_member_own_path.rs"]
 mod unindexed_member_own_path;
+#[path = "unit_error_variant_other_exit.rs"]
+mod unit_error_variant_other_exit;
 #[path = "unit_struct_super_import.rs"]
 mod unit_struct_super_import;
+#[path = "unit_success_check.rs"]
+mod unit_success_check;
 #[path = "unmoved_argument_20444.rs"]
 mod unmoved_argument_20444;
 #[path = "unobserved_change.rs"]
 mod unobserved_change;
 #[path = "unowned_literal_edit.rs"]
 mod unowned_literal_edit;
+#[path = "unparsed_file_own_crate.rs"]
+mod unparsed_file_own_crate;
 #[path = "unpolled_future_limit.rs"]
 mod unpolled_future_limit;
 #[path = "unread_assertion_macro_row.rs"]
@@ -174,6 +190,8 @@ mod value_guard_limit;
 mod variant_field_pattern;
 #[path = "vec_index_projection_input_separation.rs"]
 mod vec_index_projection_input_separation;
+#[path = "verdict_binding_controls.rs"]
+mod verdict_binding_controls;
 #[path = "verdict_invariants.rs"]
 mod verdict_invariants;
 #[path = "verification_erased_edits.rs"]
@@ -182,6 +200,8 @@ mod verification_erased_edits;
 mod verification_result;
 #[path = "weak_reach_hint.rs"]
 mod weak_reach_hint;
+#[path = "whole_tree_constant_boundary.rs"]
+mod whole_tree_constant_boundary;
 #[path = "whole_value_expected_binding.rs"]
 mod whole_value_expected_binding;
 #[path = "workflow_command_lines_17467.rs"]
@@ -190,6 +210,8 @@ mod workflow_command_lines_17467;
 mod workflow_publish_interruption;
 #[path = "workspace_feature_unification.rs"]
 mod workspace_feature_unification;
+#[path = "worktree_limitation_readers.rs"]
+mod worktree_limitation_readers;
 #[path = "wrapped_call_arguments_helper_chain.rs"]
 mod wrapped_call_arguments_helper_chain;
 #[path = "wrapper_fixed_argument.rs"]

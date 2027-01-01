@@ -241,7 +241,7 @@ Optional. Writes a repo-local `ripr.toml` at the selected workspace root that
 materializes the built-in defaults as repo policy so a team can review, commit,
 and tune them. `ripr.toml` is not required — missing config uses the same
 defaults. `[languages] enabled` lists the languages `ripr init` detects: `rust` first
-when the repository has Rust, then each Python or TypeScript project found. A
+when the repository has Rust source at any depth, then each Python or TypeScript project found. A
 repository with no Rust gets only what was detected (for example
 `["typescript"]`), and one where nothing is detected keeps `["rust"]`. Detection
 includes TypeScript source

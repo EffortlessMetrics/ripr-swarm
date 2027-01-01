@@ -1282,6 +1282,44 @@ fn nested_verify_cwd_roots_only_at_a_plain_relative_package_directory() -> Resul
     Ok(())
 }
 
+/// #22346: a Vitest dependency hint with a Node `typescript_verify_command`
+/// evidence line still renders that command on the card and in JSON.
+#[test]
+fn vitest_hint_with_node_verify_command_renders_on_card_and_json() -> Result<(), String> {
+    let mut finding = sample_finding(OracleKind::ExactValue, OracleStrength::Strong);
+    finding.evidence.extend([
+        "typescript_framework_hint: vitest".to_string(),
+        "typescript_verify_command: node --test test/s.test.js".to_string(),
+        "typescript_package_root: .".to_string(),
+    ]);
+    let card = typescript_preview_card(&finding).ok_or("expected preview card")?;
+    assert_eq!(
+        card.verify_command.as_deref(),
+        Some("node --test test/s.test.js")
+    );
+    let json = typescript_preview_card_json_value(&card);
+    assert_eq!(json["verify"]["command"], "node --test test/s.test.js");
+    Ok(())
+}
+
+/// #22346: sibling integration packages keep the nested verify `cwd` on card
+/// and JSON when the evidence names a package-relative Node command.
+#[test]
+fn node_verify_command_carries_sibling_package_cwd_on_card_and_json() -> Result<(), String> {
+    let mut finding = sample_finding(OracleKind::ExactValue, OracleStrength::Strong);
+    finding.evidence.extend([
+        "typescript_framework_hint: vitest".to_string(),
+        "typescript_package_root: packages/integration".to_string(),
+        "typescript_verify_command: node --test test/s.test.js".to_string(),
+    ]);
+    let card = typescript_preview_card(&finding).ok_or("expected preview card")?;
+    assert_eq!(card.verify_cwd.as_deref(), Some("packages/integration"));
+    let json = typescript_preview_card_json_value(&card);
+    assert_eq!(json["verify"]["command"], "node --test test/s.test.js");
+    assert_eq!(json["verify"]["cwd"], "packages/integration");
+    Ok(())
+}
+
 #[cfg(feature = "lang-typescript")]
 fn sample_bun_bridge_unknown_finding() -> Result<Finding, String> {
     use crate::analysis::language::{

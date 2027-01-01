@@ -1,4 +1,5 @@
-//! `cargo xtask check-changelog-fragments` (#6341, #7671, #7674): every
+//! Shared by `cargo policy preflight`, `cargo xtask check-changelog-fragments`
+//! and the changelog fold (#6341, #7671, #7674, #22519). Every
 //! `changelog.d/` fragment must fold into `CHANGELOG.md` without a reader
 //! having to guess, every `CHANGELOG.md` Unreleased bullet must already be
 //! traceable, and verdict-corpus / `Repo ops:` bookkeeping must not crowd
@@ -14,15 +15,15 @@ use std::path::Path;
 
 use crate::{FixKind, PolicyReportSpec, finish_policy_report};
 
-pub(super) const FRAGMENT_DIR: &str = "changelog.d";
-pub(super) const README: &str = "README.md";
+pub const FRAGMENT_DIR: &str = "changelog.d";
+pub const README: &str = "README.md";
 const POLICY_DOC: &str = "docs/CHANGELOG_POLICY.md";
-pub(super) const CHANGELOG: &str = "CHANGELOG.md";
+pub const CHANGELOG: &str = "CHANGELOG.md";
 
 /// The section headings `docs/CHANGELOG_POLICY.md` allows. The check also
 /// fails when the policy doc stops listing one of them, so the two cannot
 /// drift apart silently.
-pub(super) const ALLOWED_SECTIONS: &[&str] = &[
+pub const ALLOWED_SECTIONS: &[&str] = &[
     "Added",
     "Changed",
     "Deprecated",
@@ -37,11 +38,11 @@ const INTERNAL_CI_SECTION: &str = "Internal / CI";
 
 const USAGE: &str = "usage: cargo xtask check-changelog-fragments [--release-cut]";
 
-pub(crate) fn check_changelog_fragments() -> Result<(), String> {
+pub fn check_changelog_fragments() -> Result<(), String> {
     check_changelog_fragments_with_args(&[])
 }
 
-pub(crate) fn check_changelog_fragments_with_args(args: &[String]) -> Result<(), String> {
+pub fn check_changelog_fragments_with_args(args: &[String]) -> Result<(), String> {
     let release_cut = match args {
         [] => false,
         [flag] if flag == "--release-cut" => true,
@@ -75,7 +76,7 @@ pub(crate) fn check_changelog_fragments_with_args(args: &[String]) -> Result<(),
     )
 }
 
-pub(crate) fn changelog_fragment_violations(
+pub fn changelog_fragment_violations(
     root: &Path,
     release_cut: bool,
 ) -> Result<Vec<String>, String> {
@@ -88,7 +89,7 @@ pub(crate) fn changelog_fragment_violations(
     for section in ALLOWED_SECTIONS {
         if !documented.contains(section) {
             violations.push(format!(
-                "{POLICY_DOC} no longer lists section `{section}`; update ALLOWED_SECTIONS in xtask/src/policy/changelog_fragments.rs to match"
+                "{POLICY_DOC} no longer lists section `{section}`; update ALLOWED_SECTIONS in tools/repo-policy/src/changelog_fragments.rs to match"
             ));
         }
     }
@@ -97,7 +98,7 @@ pub(crate) fn changelog_fragment_violations(
         .filter(|section| !ALLOWED_SECTIONS.contains(section))
     {
         violations.push(format!(
-            "{POLICY_DOC} lists section `{section}` that fragments cannot use; add it to ALLOWED_SECTIONS in xtask/src/policy/changelog_fragments.rs"
+            "{POLICY_DOC} lists section `{section}` that fragments cannot use; add it to ALLOWED_SECTIONS in tools/repo-policy/src/changelog_fragments.rs"
         ));
     }
 
@@ -167,9 +168,7 @@ fn unreleased_entries(root: &Path) -> Result<Option<Vec<String>>, String> {
 /// everything but `README.md`. Release tooling (source promotion and
 /// back-sync, #6341) reads Git trees rather than the working tree, so it
 /// lists the paths itself and asks this owner which of them block a release.
-pub(crate) fn unfolded_fragment_paths<'a>(
-    tree_paths: impl IntoIterator<Item = &'a str>,
-) -> Vec<String> {
+pub fn unfolded_fragment_paths<'a>(tree_paths: impl IntoIterator<Item = &'a str>) -> Vec<String> {
     let readme = format!("{FRAGMENT_DIR}/{README}");
     let prefix = format!("{FRAGMENT_DIR}/");
     let mut paths: Vec<String> = tree_paths
@@ -182,7 +181,7 @@ pub(crate) fn unfolded_fragment_paths<'a>(
 }
 
 /// Violations for one fragment file, given its file name and contents.
-pub(super) fn fragment_violations(name: &str, text: &str) -> Vec<String> {
+pub fn fragment_violations(name: &str, text: &str) -> Vec<String> {
     let path = format!("{FRAGMENT_DIR}/{name}");
     let mut violations = Vec::new();
 
@@ -400,7 +399,7 @@ fn opens_with_maintainer_path(text: &str) -> bool {
 /// The entries of a bullet list, each as one whitespace-normalized string:
 /// a `- ` line at column 0 opens an entry and indented lines continue it.
 /// Headings, blank lines and comments are not entries.
-pub(super) fn bullet_entries<'a>(lines: impl Iterator<Item = &'a str>) -> Vec<String> {
+pub fn bullet_entries<'a>(lines: impl Iterator<Item = &'a str>) -> Vec<String> {
     let mut entries: Vec<Vec<&str>> = Vec::new();
     for line in lines {
         if line.trim().is_empty() || line.trim_start().starts_with("<!--") {
@@ -431,7 +430,7 @@ pub(super) fn bullet_entries<'a>(lines: impl Iterator<Item = &'a str>) -> Vec<St
 /// section line) and for the Unreleased block, in the order the fold applies
 /// them. Only normalized-equal entries fail; near duplicates and superseded
 /// claims remain a reviewer judgment, so a gate never fails on taste.
-pub(super) fn duplicate_entry_violations(sources: &[(String, Vec<String>)]) -> Vec<String> {
+pub fn duplicate_entry_violations(sources: &[(String, Vec<String>)]) -> Vec<String> {
     let mut first_seen: std::collections::HashMap<&str, &str> = std::collections::HashMap::new();
     let mut violations = Vec::new();
     for (location, entries) in sources {
@@ -498,7 +497,7 @@ fn unreleased_section_violations(text: &str) -> Vec<String> {
     violations
 }
 
-pub(super) fn section_of(line: &str) -> Option<&str> {
+pub fn section_of(line: &str) -> Option<&str> {
     line.trim()
         .strip_prefix("<!--")?
         .strip_suffix("-->")?

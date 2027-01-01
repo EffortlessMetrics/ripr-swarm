@@ -160,7 +160,10 @@ pub(super) fn uncredited_bool_assertion_at_boundary(
         owner_source,
         &candidates,
         focus,
-        added,
+        super::boundary::AddedCode {
+            line: None,
+            ..added
+        },
     )?;
     if evidence.activation != BoundaryActivation::Observed {
         return None;
