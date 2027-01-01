@@ -7439,9 +7439,14 @@ fn repo_seam_arm_probe(
     owner: &FunctionSummary,
     index: &crate::analysis::rust_index::RustIndex,
 ) -> Option<Probe> {
-    let seam_pattern = seam.expression().strip_suffix("=>")?;
     let file = seam.file();
     let line = seam.display_line();
+    // A `match` header seam is not an arm head: its line is read, which
+    // keeps the reading of a header that opens inside an arm
+    // (`0 => match y {`).
+    let Some(seam_pattern) = seam.expression().strip_suffix("=>") else {
+        return repo_line_arm_probe(file, line, owner);
+    };
     let relative = line.checked_sub(owner.start_line)?;
     let owner_line = owner.body.lines().nth(relative)?;
     let span = match seam.span() {
@@ -7485,8 +7490,8 @@ fn repo_seam_arm_probe(
     if !owner_line.strip_prefix(owner_prefix)?.starts_with(head) {
         return None;
     }
+    let column = owner_prefix.chars().count() + 1;
     if !owner_prefix.trim().is_empty() {
-        let column = owner_prefix.chars().count() + 1;
         return Some(line_arm_probe(file, line, column, owner, head.to_string()));
     }
     // A second arm after this one makes the whole line unreadable.
@@ -7495,7 +7500,13 @@ fn repo_seam_arm_probe(
         crate::analysis::classify::reveal::find_fat_arrow(&whole[at + 2..]).is_none()
     });
     let expression = if one_arm { whole } else { head };
-    Some(line_arm_probe(file, line, 1, owner, expression.to_string()))
+    Some(line_arm_probe(
+        file,
+        line,
+        column,
+        owner,
+        expression.to_string(),
+    ))
 }
 
 /// The owner's own source line `line` read as an arm, for the readings that
@@ -7511,7 +7522,8 @@ fn repo_line_arm_probe(
         .nth(line.checked_sub(owner.start_line)?)?
         .trim()
         .to_string();
-    Some(line_arm_probe(file, line, 1, owner, source_line))
+    // Column 0: this probe names its line, not a position on it.
+    Some(line_arm_probe(file, line, 0, owner, source_line))
 }
 
 fn line_arm_probe(

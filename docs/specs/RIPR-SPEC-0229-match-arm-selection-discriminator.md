@@ -769,13 +769,25 @@ implies but does not spell out:
 
 ### Same-line repo seams (#15629)
 
-The repo-seam inventory can identify the exact arm when several arms share a
-source line. Read the arm head at its recorded source position and apply
-first-match ordering across all earlier arms, including those on that line.
-A selecting input can establish activation. A distinct readable sibling can
-still be named as missing. When an earlier arm takes an input that could also
-fit the target arm, the target's activation remains unknown. Guards and
-unreadable patterns keep their conservative treatment.
+A repo seam records where its arm's pattern starts, so the arm selection
+reading can take an arm that shares its source line. It reads that arm at that
+position and applies first-match ordering across all earlier arms of the same
+`match`, including those on the line. A selecting input can establish
+activation. A distinct readable sibling can still be named as missing. For an
+arm with other syntax before it on the line, an earlier arm that takes an
+input the arm could also take leaves its activation unknown.
+
+Activation also stays unknown when:
+
+- the line holds arms of more than one `match`;
+- a statement before the `match`, including one on the signature line, may
+  rebind or change the scrutinee;
+- the arm's pattern starts on an earlier line than its `=>`;
+- a guard or an unreadable pattern stops the reading.
+
+The repair-start and enclosing-arm readings still read by line, so they do not
+read an arm that shares its line with another arm. Diff probes are read by
+line.
 
 ## Non-Goals
 

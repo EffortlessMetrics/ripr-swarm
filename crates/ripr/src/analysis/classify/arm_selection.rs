@@ -44,14 +44,23 @@ use crate::domain::{Probe, ProbeFamily};
 /// not a pattern position, so its arm is read by line as before.
 pub(in crate::analysis) const REPO_SEAM_ARM_PROBE_ID_PREFIX: &str = "repo-seam-arm:";
 
-/// The 1-based column, in the owner's line, of a repo seam probe's arm when
-/// other syntax precedes it there; `1` for every other probe.
-fn repo_seam_arm_column(probe: &Probe) -> usize {
-    if probe.id.0.starts_with(REPO_SEAM_ARM_PROBE_ID_PREFIX) {
-        probe.location.column
-    } else {
-        1
-    }
+/// The 1-based column, in the owner's line, where a repo seam probe's arm
+/// pattern starts; `None` for a probe that names only its line.
+fn repo_seam_arm_column(probe: &Probe) -> Option<usize> {
+    (probe.id.0.starts_with(REPO_SEAM_ARM_PROBE_ID_PREFIX) && probe.location.column > 0)
+        .then_some(probe.location.column)
+}
+
+/// Whether other syntax precedes a repo seam probe's arm on its line.
+fn repo_seam_arm_is_inline(probe: &Probe, owner: &FunctionSummary) -> bool {
+    repo_seam_arm_column(probe).is_some_and(|column| {
+        probe
+            .location
+            .line
+            .checked_sub(owner.start_line)
+            .and_then(|relative| owner.body.lines().nth(relative))
+            .is_some_and(|line| !line.chars().take(column - 1).all(char::is_whitespace))
+    })
 }
 
 /// Name an unsupported selector without extending `ArmSelector`'s proof rules.
@@ -182,7 +191,7 @@ pub(in crate::analysis) fn computed_arm_input(
     if top_level_alternatives(&pattern_text)?.is_empty() {
         return None;
     }
-    let raw = raw_enclosing_match(owner, probe.location.line, 1)?;
+    let raw = raw_enclosing_match(owner, probe.location.line, None)?;
     // The line must start an arm of that match, as the selector requires.
     earlier_arm_patterns(&raw.masked, &raw.source, raw.brace + 1, raw.arm_offset)?;
     (!is_readable_scrutinee_shape(&raw.scrutinee, true)
@@ -1774,7 +1783,7 @@ impl ArmSelector {
         Some(Self {
             alternatives,
             earlier,
-            inline_arm: repo_seam_arm_column(probe) > 1,
+            inline_arm: repo_seam_arm_is_inline(probe, owner),
             earlier_guarded,
             pattern_text,
             scrutinee,
@@ -5119,21 +5128,55 @@ fn owner_offset(owner: &FunctionSummary, arm_line: usize, column: usize) -> Opti
     Some(line_offset + column_offset)
 }
 
+/// Whether every `=>` on the line of the arm at `offset` of the owner's text
+/// belongs to the same `match` as that arm. A line holding arms of two
+/// matches does not say which one a line-based reading means, so it is not
+/// read (#15629).
+fn line_holds_one_match_arms(owner: &FunctionSummary, offset: usize) -> bool {
+    let masked = mask_comments_and_strings(&owner.body);
+    let start = masked
+        .get(..offset)
+        .and_then(|before| before.rfind('\n'))
+        .map_or(0, |at| at + 1);
+    let end = masked
+        .get(offset..)
+        .and_then(|after| after.find('\n'))
+        .map_or(masked.len(), |at| offset + at);
+    let mut open = Vec::new();
+    let mut braces_at_arrows = Vec::new();
+    let mut own = None;
+    for (at, byte) in masked.bytes().enumerate().take(end) {
+        if at == offset {
+            own = open.last().copied();
+        }
+        match byte {
+            b'{' | b'(' | b'[' => open.push(at),
+            b'}' | b')' | b']' => {
+                open.pop();
+            }
+            b'=' if at >= start && masked.as_bytes().get(at + 1) == Some(&b'>') => {
+                braces_at_arrows.push(open.last().copied());
+            }
+            _ => {}
+        }
+    }
+    own.is_some() && braces_at_arrows.iter().all(|brace| *brace == own)
+}
+
 /// The innermost enclosing `match` head of the arm that starts on `arm_line`
-/// with its raw scrutinee text, whatever that text is. An `arm_column` above
-/// 1 places an arm that shares its line; column 1 reads the line's arm.
+/// with its raw scrutinee text, whatever that text is. An `arm_column` places
+/// the arm by its pattern's exact start; without one the line names it.
 fn raw_enclosing_match(
     owner: &FunctionSummary,
     arm_line: usize,
-    arm_column: usize,
+    arm_column: Option<usize>,
 ) -> Option<RawMatch> {
-    let inline_offset = if arm_column > 1 {
-        Some(owner_offset(owner, arm_line, arm_column)?)
-    } else {
-        None
+    let exact = match arm_column {
+        Some(column) => Some(owner_offset(owner, arm_line, column)?),
+        None => None,
     };
     if let Some(layout) = match_layout::owner_match_layout(owner).as_ref().as_ref()
-        && let Some(arm) = layout.arms.iter().find(|arm| match inline_offset {
+        && let Some(arm) = layout.arms.iter().find(|arm| match exact {
             Some(offset) => arm.pattern_start == offset,
             None => arm.line == arm_line,
         })
@@ -5151,7 +5194,7 @@ fn raw_enclosing_match(
     let relative = arm_line.checked_sub(owner.start_line)?;
     let masked = mask_comments_and_strings(&owner.body);
     let source = without_comments(&owner.body)?;
-    let arm_offset = inline_offset.unwrap_or_else(|| {
+    let arm_offset = exact.unwrap_or_else(|| {
         masked
             .split_inclusive('\n')
             .take(relative)
@@ -5219,7 +5262,7 @@ fn enclosing_match(
     arm_line: usize,
     with_later_arms: bool,
 ) -> Option<EnclosingMatch> {
-    enclosing_match_reading(owner, arm_line, 1, with_later_arms, false)
+    enclosing_match_reading(owner, arm_line, None, with_later_arms, false)
 }
 
 /// `enclosing_match`; `reading_references` also admits a `*param` or
@@ -5227,17 +5270,21 @@ fn enclosing_match(
 fn enclosing_match_reading(
     owner: &FunctionSummary,
     arm_line: usize,
-    arm_column: usize,
+    arm_column: Option<usize>,
     with_later_arms: bool,
     reading_references: bool,
 ) -> Option<EnclosingMatch> {
-    let inline_offset = if arm_column > 1 {
-        Some(owner_offset(owner, arm_line, arm_column)?)
-    } else {
-        None
+    // The arm is the one whose pattern starts at the column, never another
+    // arm that starts on the same line.
+    let exact = match arm_column {
+        Some(column) => Some(owner_offset(owner, arm_line, column)?),
+        None => None,
     };
+    if exact.is_some_and(|offset| !line_holds_one_match_arms(owner, offset)) {
+        return None;
+    }
     if let Some(layout) = match_layout::owner_match_layout(owner).as_ref().as_ref()
-        && let Some(arm_index) = match inline_offset {
+        && let Some(arm_index) = match exact {
             Some(offset) => layout
                 .arms
                 .iter()
@@ -5774,12 +5821,15 @@ fn parameter_declaration(owner: &FunctionSummary, name: &str) -> Option<Paramete
     })
 }
 
-/// The owner's body after its signature line, masked.
+/// The owner's body after its signature, masked: from the body's `{` or the
+/// second line, whichever comes first, so a statement written on the
+/// signature line (`{ let x = x + 1; match x { .. } }`) is still read.
 fn owner_body_after_signature(owner: &FunctionSummary) -> String {
     let masked = mask_comments_and_strings(&owner.body);
-    masked
-        .split_once('\n')
-        .map_or(String::new(), |(_, rest)| rest.to_string())
+    let next_line = masked.find('\n').map(|at| at + 1);
+    let body_open = masked.find('{').map(|at| at + 1);
+    let start = next_line.into_iter().chain(body_open).min();
+    start.map_or(String::new(), |start| masked[start..].to_string())
 }
 
 /// Whether the parameter may hold something other than the caller's

@@ -310,6 +310,91 @@ fn a_readable_same_line_sibling_is_named_when_the_input_selects_another() -> Res
     Ok(())
 }
 
+const NUMBERS: &str = "pub fn price(x: u8) -> u32 { match x { 1 => 10, 2 => 20, _ => 0 } }\n";
+
+/// #15629 review: a statement on the signature line may rebind the scrutinee,
+/// so the test's argument is not the value the match reads.
+#[test]
+fn a_rebinding_on_the_signature_line_leaves_the_arm_activation_unknown() -> Result<(), String> {
+    let test = "    assert_eq!(price(2), 0);";
+    let multi_line = "pub fn price(x: u8) -> u32 { let x = x + 1; match x {\n        1 => 10,\n        \
+        2 => 20,\n        _ => 0,\n    } }\n";
+    for source in [
+        NUMBERS.replace("{ match", "{ let x = x + 1; match"),
+        NUMBERS.replace("{ match", "{ let x = 9; match"),
+        multi_line.to_string(),
+    ] {
+        let (full, compact, classes) = arm_evidence_in(&source, test, "2 =>")?;
+        assert_eq!(classes, [SeamGripClass::ActivationUnknown; 2], "{source}");
+        for evidence in [&full, &compact] {
+            assert_eq!(evidence.activate.state, StageState::Unknown, "{source}");
+        }
+    }
+    // Control: with nothing before the match, the argument selects the arm.
+    let (full, compact, _) = arm_evidence_in(NUMBERS, "    assert_eq!(price(2), 20);", "2 =>")?;
+    for evidence in [&full, &compact] {
+        assert_eq!(evidence.activate.state, StageState::Yes);
+    }
+    Ok(())
+}
+
+/// #15629 review: a line holding arms of an inner and an outer `match` is not
+/// read, so an inner arm never takes the outer arm's place on that line.
+#[test]
+fn a_line_shared_by_two_matches_leaves_its_arms_activation_unknown() -> Result<(), String> {
+    let source = "pub fn price(x: u8, y: u8) -> u32 {\n    match x {\n        0 => match y {\n            \
+        1 => 10, _ => 20 }, 7 => 30,\n        _ => 0,\n    }\n}\n";
+    for (test, arm) in [
+        ("    assert_eq!(price(1, 5), 0);", "1 =>"),
+        ("    assert_eq!(price(7, 5), 30);", "7 =>"),
+    ] {
+        let (full, compact, classes) = arm_evidence_in(source, test, arm)?;
+        assert_eq!(classes, [SeamGripClass::ActivationUnknown; 2], "{arm}");
+        for evidence in [&full, &compact] {
+            assert_eq!(evidence.activate.state, StageState::Unknown, "{arm}");
+        }
+    }
+    // The inner header opens inside arm `0 =>`, which `x = 1` does not run.
+    let (full, compact, classes) =
+        arm_evidence_in(source, "    assert_eq!(price(1, 5), 0);", "match y")?;
+    assert_eq!(classes, [SeamGripClass::WeaklyGripped; 2]);
+    for evidence in [&full, &compact] {
+        assert_eq!(evidence.activate.state, StageState::Weak);
+    }
+    Ok(())
+}
+
+#[test]
+fn the_first_of_two_arms_on_its_own_line_is_read_by_its_head() -> Result<(), String> {
+    let source = INLINE_PRICES.replace(" { match size { ", " {\n    match size {\n        ");
+    let (full, compact, _) = arm_evidence_in(
+        &source,
+        "    assert_eq!(price_cents(Size::Small), 300);",
+        "Size::Small",
+    )?;
+    for evidence in [&full, &compact] {
+        assert_eq!(evidence.activate.state, StageState::Yes);
+    }
+    Ok(())
+}
+
+#[test]
+fn a_pattern_split_over_lines_is_not_read_from_its_last_line() -> Result<(), String> {
+    let source = PRICES.replace(
+        "Size::Medium => 450,\n        Size::Large => 500,",
+        "Size::Medium |\n        Size::Large => 450,",
+    );
+    let (full, compact, _) = arm_evidence_in(
+        &source,
+        "    assert_eq!(price_cents(Size::Large), 450);",
+        "Size::Medium",
+    )?;
+    for evidence in [&full, &compact] {
+        assert_eq!(evidence.activate.state, StageState::Unknown);
+    }
+    Ok(())
+}
+
 #[test]
 fn an_input_the_reading_cannot_resolve_leaves_the_arm_unnamed_and_its_activation_unknown()
 -> Result<(), String> {
