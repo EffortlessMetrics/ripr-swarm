@@ -2103,6 +2103,14 @@ Built-in, non-configurable generated-file skips, unsupported languages, parse
 failures, budgets and refused files keep their incomplete kinds
 (`language_scope_unsupported` and the others), so they stay fail-closed.
 
+The same kind also carries the detail prefix `attribute_change_not_judged`
+(#21700): a changed Rust attribute outside the inert set (for example
+`serde`, `error`, `arg`, `cfg` or a `derive` list entry) can change behavior,
+and ripr does not expand attributes. There is one limitation per changed file,
+with recovery `verify_separately`; the detail names the file and each attribute
+with its line (`removed, old line` for a removed one), and `affected_items`
+counts the attributes.
+
 When an *unchanged* Rust test file is indexed by lexical fallback after the
 reference parser refuses it, and a classified owner consults that file for
 related-test evidence (a related test came from it, or the file source calls

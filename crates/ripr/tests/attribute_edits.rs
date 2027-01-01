@@ -118,6 +118,10 @@ fn diff(before: &str, after: &str) -> String {
 }
 
 fn render(after: &str, format: OutputFormat) -> Result<String, String> {
+    render_between(BASE, after, format)
+}
+
+fn render_between(before: &str, after: &str, format: OutputFormat) -> Result<String, String> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let fixture = Fixture(std::env::temp_dir().join(format!(
         "ripr-attribute-edits-{}-{}",
@@ -133,7 +137,7 @@ fn render(after: &str, format: OutputFormat) -> Result<String, String> {
     )
     .map_err(io)?;
     std::fs::write(root.join("src/lib.rs"), after).map_err(io)?;
-    std::fs::write(root.join("diff.patch"), diff(BASE, after)).map_err(io)?;
+    std::fs::write(root.join("diff.patch"), diff(before, after)).map_err(io)?;
     let output = check_workspace(CheckInput {
         root: root.clone(),
         diff_file: Some(root.join("diff.patch")),
@@ -263,6 +267,175 @@ fn inert_and_behavior_neutral_edits_stay_a_no_behavior_run() -> Result<(), Strin
         let details = limitation_details(&edited(from, to)?)?;
         assert!(details.is_empty(), "{from:?} -> {to:?}: {details:?}");
     }
+    Ok(())
+}
+
+/// `after` against `before`, both written out whole.
+fn details_between(before: &str, after: &str) -> Result<Vec<String>, String> {
+    let report: serde_json::Value =
+        serde_json::from_str(&render_between(before, after, OutputFormat::Json)?)
+            .map_err(|error| error.to_string())?;
+    Ok(report["analysis_outcome"]["outcome"]["limitations"]
+        .as_array()
+        .ok_or("limitations missing")?
+        .iter()
+        .filter_map(|limitation| limitation["bounded_detail"].as_str())
+        .filter(|detail| detail.starts_with(NOT_JUDGED))
+        .map(str::to_string)
+        .collect())
+}
+
+const TWINS: &str = r#"#[cfg(feature = "a")]
+pub fn f() -> u32 {
+    1
+}
+#[cfg(not(feature = "a"))]
+pub fn f() -> u32 {
+    2
+}
+"#;
+
+const STATEMENTS: &str = r#"pub fn run() {
+    #[cfg(feature = "a")]
+    first();
+    second();
+}
+fn first() {}
+fn second() {}
+"#;
+
+const ARMS: &str = r#"pub fn f(x: (u32, u32)) -> u32 {
+    match x {
+        #[cfg(feature = "a")]
+        (_, _) if x.0 > 1 => 2,
+        (_, _) if x.1 > 1 => 3,
+        _ => 4,
+    }
+}
+"#;
+
+const FIELDS: &str = r#"#[cfg(feature = "a")]
+pub struct S {
+    #[serde(rename = "x")]
+    pub a: u32,
+}
+#[cfg(not(feature = "a"))]
+pub struct S {
+    pub a: u32,
+}
+"#;
+
+#[test]
+fn an_attribute_moved_between_holders_with_one_path_is_not_judged() -> Result<(), String> {
+    let swapped = TWINS
+        .replace("(feature = \"a\")]", "(TMP)]")
+        .replace("not(feature = \"a\")", "feature = \"a\"")
+        .replace("(TMP)]", "(not(feature = \"a\"))]");
+    let cases = [
+        (
+            STATEMENTS,
+            STATEMENTS.replace(
+                "    #[cfg(feature = \"a\")]\n    first();\n    second();",
+                "    first();\n    #[cfg(feature = \"a\")]\n    second();",
+            ),
+            "`cfg` line 3",
+        ),
+        // The diff can keep the attribute and move the statement instead.
+        (
+            STATEMENTS,
+            STATEMENTS.replace(
+                "    #[cfg(feature = \"a\")]\n    first();\n    second();",
+                "    #[cfg(feature = \"a\")]\n    second();\n    first();",
+            ),
+            "`cfg` line 2",
+        ),
+        (TWINS, swapped, "`cfg` line 1, `cfg` line 5"),
+        (
+            ARMS,
+            ARMS.replace(
+                "        #[cfg(feature = \"a\")]\n        (_, _) if x.0 > 1 => 2,\n",
+                "        (_, _) if x.0 > 1 => 2,\n        #[cfg(feature = \"a\")]\n",
+            ),
+            "`cfg` line 4",
+        ),
+        (
+            FIELDS,
+            FIELDS
+                .replace("    #[serde(rename = \"x\")]\n", "")
+                .replace(
+                    "not(feature = \"a\"))]\npub struct S {\n",
+                    "not(feature = \"a\"))]\npub struct S {\n    #[serde(rename = \"x\")]\n",
+                ),
+            "`serde`",
+        ),
+    ];
+    for (before, after, expected) in cases {
+        assert_ne!(before, after);
+        let details = details_between(before, &after)?;
+        assert!(
+            details.len() == 1 && details[0].contains(expected),
+            "{after}: expected {expected}, got {details:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn editing_only_what_an_attribute_is_on_records_nothing() -> Result<(), String> {
+    let one_line = "#[cfg(feature = \"a\")]\npub fn f() -> u32 { 1 }\n\
+                    #[cfg(not(feature = \"a\"))]\npub fn f() -> u32 { 2 }\n";
+    let inline = "pub fn run() {\n    #[cfg(feature = \"a\")] g(1);\n}\nfn g(_: u32) {}\n";
+    let cases = [
+        (TWINS, TWINS.replace("    1\n", "    3\n")),
+        (TWINS, TWINS.replace("    2\n", "    3\n")),
+        (TWINS, TWINS.replacen("u32", "u64", 1)),
+        (one_line, one_line.replace("{ 1 }", "{ 3 }")),
+        (inline, inline.replace("g(1)", "g(2)")),
+        (
+            STATEMENTS,
+            STATEMENTS.replace("    first();", "    first( );"),
+        ),
+        (ARMS, ARMS.replace("=> 2,", "=> 5,")),
+        (FIELDS, FIELDS.replacen("pub a: u32", "pub a: u64", 1)),
+    ];
+    for (before, after) in cases {
+        assert_ne!(before, after);
+        let details = details_between(before, &after)?;
+        assert!(details.is_empty(), "{after}: {details:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn tool_attributes_and_rooted_std_paths_are_inert() -> Result<(), String> {
+    let before = "use ::std::clone::Clone;\npub struct S;\n";
+    for attribute in [
+        "#[rustfmt::skip]",
+        "#[clippy::msrv = \"1.70\"]",
+        "#[diagnostic::on_unimplemented(message = \"x\")]",
+        "#[cfg_attr(rustfmt, rustfmt::skip)]",
+        "#[cfg_attr(feature = \"a\", rustfmt::skip)]",
+        "#[derive(Clone)]",
+        "#[derive(::std::clone::Clone)]",
+    ] {
+        let after = before.replace("pub struct S;", &format!("{attribute}\npub struct S;"));
+        let details = details_between(before, &after)?;
+        assert!(details.is_empty(), "{attribute}: {details:?}");
+    }
+    // Neither a path under `cfg_attr` nor an import from elsewhere is assumed.
+    for (before, attribute) in [
+        (before, "#[cfg_attr(feature = \"a\", serde::rename)]"),
+        ("use ::other::Clone;\npub struct S;\n", "#[derive(Clone)]"),
+    ] {
+        let after = before.replace("pub struct S;", &format!("{attribute}\npub struct S;"));
+        assert_eq!(details_between(before, &after)?.len(), 1, "{attribute}");
+    }
+    let after = before.replace("pub struct S;", "#[unsafe(no_mangle)]\npub struct S;");
+    let details = details_between(before, &after)?;
+    assert!(
+        details.len() == 1 && details[0].contains("`no_mangle`"),
+        "{details:?}"
+    );
     Ok(())
 }
 

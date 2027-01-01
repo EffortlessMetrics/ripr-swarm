@@ -291,9 +291,12 @@ read as no behavior: `doc`, the lint levels, `must_use`, `deprecated`,
 `inline`, `cold`, `non_exhaustive`, `automatically_derived`, the `rustfmt`,
 `clippy`, `rustdoc`, `diagnostic` and `rust_analyzer` tool namespaces, the
 crate-level `no_std`, `no_main`, `feature` and `recursion_limit`, and a
-`cfg_attr` that introduces only these. Attributes are compared per item, so a
-reordered `derive` list, a reformatted attribute or an item moved within its
-file records nothing. An item the diff adds or removes whole, code that is
+`cfg_attr` that introduces only these, whatever its condition. Attributes are
+compared per holder: the item path, and for a statement, expression, match arm
+or items that share a path (`cfg` twins) also the holder's tokens, so a `cfg`
+moved between two such holders is recorded. A reordered `derive` list, a
+reformatted attribute, an item moved within its file or an edit of only what
+the attribute is on records nothing. An item the diff adds or removes whole, code that is
 test code on both sides, `macro_rules!` bodies and verification-only lines
 keep their existing handling. Adding or removing the std `Clone` or `Copy`
 derive records nothing, unless the file imports either name from outside
