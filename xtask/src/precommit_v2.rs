@@ -221,6 +221,7 @@ fn run_composition(
         std::env::var_os(HOSTED_LINT_VARIABLE).as_deref(),
         composition_name(ci_policy, native_gate.as_ref()),
         std::env::consts::OS,
+        std::env::consts::ARCH,
     );
     let staged = if stages_ripr_clippy(ci_policy, hosted_lint) {
         crate::staged_clippy::host_plan(&root)
@@ -656,7 +657,7 @@ const HOSTED_LINT_PENDING_STATUS: &str = "hosted_lint_pending";
 const HOSTED_LINT_JOB: &str = "Focused checks (format, Clippy, goldens)";
 const HOSTED_LINT_SKIPPED_REASON: &str = "left to the hosted Focused checks job";
 const HOSTED_LINT_START_NOTICE: &str = "precommit: RIPR_PRECOMMIT_HOSTED_LINT=1: this plan's workspace, ripr and Rust-only ripr library Clippy steps are not run here; they are left to the hosted Focused checks job and this run will not report pass";
-const HOSTED_LINT_IGNORED_NOTICE: &str = "precommit: RIPR_PRECOMMIT_HOSTED_LINT=1 is ignored on this host: the hosted Focused checks job runs on Linux and does not lint code built only for another system, so the full local lint runs";
+const HOSTED_LINT_IGNORED_NOTICE: &str = "precommit: RIPR_PRECOMMIT_HOSTED_LINT=1 is ignored on this host: the hosted Focused checks job runs on x86_64 Linux and does not lint code built only for another system or processor, so the full local lint runs";
 const WORKSPACE_CLIPPY_STEP: &str = "workspace Clippy";
 const RUST_ONLY_RIPR_CLIPPY_STEP: &str =
     "Rust-only ripr library Clippy (--no-default-features --features lang-rust)";
@@ -670,7 +671,8 @@ fn package_clippy_step(package: &str) -> String {
 enum HostedLintMode {
     Off,
     On,
-    /// Asked for on a host the hosted job does not stand in for.
+    /// Asked for on a host the hosted job does not stand in for: any host
+    /// that is not x86_64 Linux.
     IgnoredOffLinux,
 }
 
@@ -685,17 +687,20 @@ fn composition_name(ci_policy: bool, native_gate: Option<&CoverageEnumeration>) 
 }
 
 /// The opt-in is the variable set to exactly `1`, in the `local_precommit`
-/// composition. The hosted job runs on Linux only, so on another system it
-/// would not repeat the lint of code built only there: the variable is then
-/// ignored and the full local lint runs. `host_os` is `std::env::consts::OS`.
+/// composition. The hosted job runs on x86_64 Linux only, so on another
+/// system or processor it would not repeat the lint of code built only there
+/// (`cfg(target_arch = "aarch64")` blocks, for one): the variable is then
+/// ignored and the full local lint runs. `host_os` and `host_arch` are
+/// `std::env::consts::OS` and `ARCH`.
 fn hosted_lint_mode(
     value: Option<&std::ffi::OsStr>,
     composition: &str,
     host_os: &str,
+    host_arch: &str,
 ) -> HostedLintMode {
     if composition != "local_precommit" || !value.is_some_and(|value| value == "1") {
         HostedLintMode::Off
-    } else if host_os == "linux" {
+    } else if host_os == "linux" && host_arch == "x86_64" {
         HostedLintMode::On
     } else {
         HostedLintMode::IgnoredOffLinux
@@ -3921,17 +3926,25 @@ test = false
 
     /// RIPR-SPEC-0280 Rule 13: the decision `run_composition` takes from the
     /// environment. Only `RIPR_PRECOMMIT_HOSTED_LINT=1` in the local
-    /// composition on Linux turns the opt-in on; on another system it is
-    /// ignored, and no other composition reads it.
+    /// composition on x86_64 Linux turns the opt-in on; on another system or
+    /// processor it is ignored, and no other composition reads it.
     #[test]
     fn hosted_lint_mode_needs_the_exact_value_the_local_composition_and_linux() {
         use std::ffi::OsStr;
         assert_eq!(HOSTED_LINT_VARIABLE, "RIPR_PRECOMMIT_HOSTED_LINT");
         let one = Some(OsStr::new("1"));
         assert_eq!(
-            hosted_lint_mode(one, "local_precommit", "linux"),
+            hosted_lint_mode(one, "local_precommit", "linux", "x86_64"),
             HostedLintMode::On
         );
+        // An aarch64 Linux host builds code the x86_64 hosted job never sees.
+        for host_arch in ["aarch64", "riscv64", ""] {
+            assert_eq!(
+                hosted_lint_mode(one, "local_precommit", "linux", host_arch),
+                HostedLintMode::IgnoredOffLinux,
+                "linux on {host_arch}"
+            );
+        }
         for value in [
             None,
             Some(""),
@@ -3942,7 +3955,7 @@ test = false
         ] {
             for host_os in ["linux", "windows"] {
                 assert_eq!(
-                    hosted_lint_mode(value.map(OsStr::new), "local_precommit", host_os),
+                    hosted_lint_mode(value.map(OsStr::new), "local_precommit", host_os, "x86_64"),
                     HostedLintMode::Off,
                     "{value:?} on {host_os}"
                 );
@@ -3950,7 +3963,7 @@ test = false
         }
         for host_os in ["windows", "macos", "freebsd", ""] {
             assert_eq!(
-                hosted_lint_mode(one, "local_precommit", host_os),
+                hosted_lint_mode(one, "local_precommit", host_os, "x86_64"),
                 HostedLintMode::IgnoredOffLinux,
                 "{host_os}"
             );
@@ -3962,7 +3975,7 @@ test = false
         for composition in ["ci_policy", "ci_policy_native_gate", ""] {
             for host_os in ["linux", "windows"] {
                 assert_eq!(
-                    hosted_lint_mode(one, composition, host_os),
+                    hosted_lint_mode(one, composition, host_os, "x86_64"),
                     HostedLintMode::Off,
                     "{composition} on {host_os}"
                 );

@@ -593,9 +593,10 @@ on a dispatched branch.
 The opt-in is the environment variable `RIPR_PRECOMMIT_HOSTED_LINT` set to
 exactly `1`. Any other value, or none, leaves the run as Rules 1 to 12
 describe. It applies to the `local_precommit` composition only; `ci-policy`
-and the native gate ignore it. It applies on a Linux host only. The hosted
-job runs on `ubuntu-latest`, so it does not lint code built only for Windows
-or macOS. On any other system the variable is ignored: the full local lint
+and the native gate ignore it. It applies on an x86_64 Linux host only. The hosted
+job runs on `ubuntu-latest`, so it does not lint code built only for Windows,
+macOS or another processor such as aarch64. On any other host the variable is
+ignored: the full local lint
 runs, and one line says the variable was ignored and why. With it on, the
 lint stage:
 
@@ -647,7 +648,9 @@ plan is left to the hosted job whole, `xtask` included. Every unit of
 unit graph with the same features, for workspace members and for external
 dependencies, and the Rust-only command is the same text (unit graphs
 compared under #14201). The workspace command is the hosted command itself,
-so leaving a workspace plan to it drops nothing on Linux.
+so leaving a workspace plan to it drops nothing on x86_64 Linux. A build
+for another target chosen through Cargo configuration is not detected; the
+hosted job lints the x86_64 Linux build only.
 `-p xtask --all-targets` is not the same build: in
 the workspace graph `ripr-contract` also has the feature `test-fixtures`, and
 `libc`, `rmcp` and `tokio` have more features, so a finding of the package
@@ -708,15 +711,15 @@ build need not appear in the workspace build.
 Decision 11 is recorded with Rule 12's text after the acceptance examples.
 
 12. **Leave the `ripr` lint to the hosted job only on request, and say
-   pending.** Adopted: an explicit opt-in on Linux whose report status is
+   pending.** Adopted: an explicit opt-in on x86_64 Linux whose report status is
    `hosted_lint_pending` and whose left-out steps are `skipped` rows, limited
    to the commands the hosted job repeats unit for unit. Rejected: making it
    the default on a small host (the local run would stop linting `ripr`
    without anyone choosing that), reporting `pass` with a note (a reader of
    the status alone would take the lint as run), a non-zero exit (the
    remaining local checks did pass and scripts would read it as a failure),
-   honouring it on Windows or macOS (the Linux job does not lint code built
-   only there), and, in a per-package plan, leaving `xtask` to the hosted job
+   honouring it on Windows, macOS or another processor (the x86_64 Linux job
+   does not lint code built only there), and, in a per-package plan, leaving `xtask` to the hosted job
    too (its dependency features differ in the workspace graph; a workspace
    plan is left whole, `xtask` included, because the hosted command is the
    same one).
@@ -868,8 +871,8 @@ succeeds, the existing enumeration mode and packet acceptance checks apply.
    `source_or_policy_failure` and the row reads `Clippy for ripr was not
    run`; with a deferred instrument failure it is `infrastructure_failure`
    with the same row. `ci-policy` with the variable set runs as without it.
-   On Windows or macOS the variable is ignored and all three Clippy calls
-   are made.
+   On Windows, macOS or aarch64 Linux the variable is ignored and all three
+   Clippy calls are made.
 
 Source resolution precedes combined preparation: only the native remainder may
 reuse preparation, source-resolved rows remain explicitly not listed, and the
