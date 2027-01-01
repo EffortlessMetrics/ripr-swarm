@@ -4112,8 +4112,8 @@ function, and so do an attribute target (`self.x: int = n`), a line inside a
 bracket or string, a line continued with a backslash, a local under a
 `match` arm or `try`/`except*`, a line with a second statement after a `;`,
 and (at module scope too) an annotation with a walrus, a `yield`, an
-`await`, a call, a `lambda`, a comprehension, a comparison or a boolean
-operator. The parts read are names, dotted names, constants, subscripts,
+`await`, a call, a `lambda`, a comprehension, a comparison or an `and` or
+`or`. The parts read are names, dotted names, constants, subscripts,
 tuples, lists and `|`; in a function body any other binary or unary operator
 between such parts is read too, since nothing applies it
 (`env: dict | None = None` to `env: dict & None = None`, #21137, the

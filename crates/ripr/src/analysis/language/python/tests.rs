@@ -3857,6 +3857,19 @@ fn local_annotation_only_change_in_a_function_emits_no_probe() -> Result<(), Str
     if run(nested, 3, "        env: str = n", "        env: int = n").is_none() {
         return Err("a class body inside a function must still classify".to_string());
     }
+    // There the operator runs when the class body does.
+    let nested_op =
+        "def f(n):\n    class Row:\n        env: str & None = n\n\n    return Row.env\n";
+    if run(
+        nested_op,
+        3,
+        "        env: str & None = n",
+        "        env: str | None = n",
+    )
+    .is_none()
+    {
+        return Err("an operator in a class inside a function must still classify".to_string());
+    }
     let attribute = "def f(n):\n    f.env: str = n\n    return f.env\n";
     if run(attribute, 2, "    f.env: str = n", "    f.env: int = n").is_none() {
         return Err("an attribute target must still classify".to_string());
