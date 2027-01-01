@@ -556,6 +556,53 @@ literal reader does not decide (a string element against a numeric
 bound). Only a proof that no observed element satisfies the condition
 withholds credit; an element that satisfies it keeps `exposed`.
 
+## Changed loop conditions that decide every element alike (#23715)
+
+The same reader covers an edit to the loop's `if` header itself. When the
+changed line is the `if <element> <op> <literal>:` that opens the body of
+such a loop and its earlier text was also one comparison between that
+element and one literal (`if x > 10:` edited to `if x >= 10:`), a row
+whose every element gets the same answer from both comparisons takes the
+same path through the loop under either. When that holds for every row,
+no strong oracle can notice the edit and the finding reads
+`weakly_exposed`. The finding says that the loop takes the same path as
+before the change, lists the sequences the calls pass, and names the missing
+check as an element (`10 in xs`) when one of the two literals, or an integer
+beside one, is decided differently; otherwise it asks for an element the two
+conditions decide differently.
+
+Every limit of the section above applies. In addition the verdict is kept
+when the earlier text is any other shape (a boolean or call condition, a
+comparison against a name, a `while`), when its indentation differs, and
+when either comparison cannot be decided for some element. One element
+the two comparisons decide differently keeps `exposed`.
+
+The rows must also be every way the tests run the owner, because the
+element that tells the two conditions apart may arrive by another route.
+The verdict is kept when a test names the owner anywhere but in a read
+call (a weaker assertion, an alias, `partial`, `map`, `getattr`), when
+code outside the test functions of a test file names it (a helper, a
+fixture, `setUp`, a module-level value, a class attribute) or that code
+was not read, when the owner's own file names it outside its `def` line
+(an `__all__` entry counts), when the owner has a decorator (it may keep
+the owner for a caller that never names it), and when the owner calls
+itself. Only a call written with its display is read: a parametrized or
+looped case hands the test a name, and the test may change that list
+before the call (`xs.append(10)`), so a row from such a case keeps the
+verdict.
+
+Not seen, as under the caller limit of #19203 below: a use of the owner in
+a file that holds no collected tests. That covers a helper or a fixture in
+`conftest.py` or a plugin (the finding then names that route and asks to
+check it first when `another_route` reads it), a re-export under another
+name (`from mod import tally as count` in a package `__init__`), a test
+body inherited from a base class in a file with no test of its own, a
+`getattr(mod, "tally")` string lookup outside the test functions,
+reflection over the module (`inspect.getmembers`, `vars(mod)`, `dir(mod)`),
+a caller in another production module and a doctest in another module. A
+test that supplies the deciding element only that way leaves the finding
+`weakly_exposed` with advice it already satisfies.
+
 ## Callers outside the row set (#19203)
 
 Every reading above draws its rows from owner calls in related tests. A test
