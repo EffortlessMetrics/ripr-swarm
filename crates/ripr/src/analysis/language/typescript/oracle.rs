@@ -327,6 +327,7 @@ pub(crate) fn collect_test_arrow_expression_assertions(
         }),
         returned_to_runner: true,
         expression_body: true,
+        nested_callback: false,
         table_consts: &[],
     };
     let mut out = Vec::new();
@@ -370,6 +371,7 @@ pub(crate) fn collect_callback_assertions(
         }),
         returned_to_runner: false,
         expression_body,
+        nested_callback: false,
         table_consts: &table_consts,
     };
     let mut out = Vec::new();
@@ -542,6 +544,7 @@ pub(crate) fn statements_collect_assertion_probe_with(
         receiver_only_called: false,
         returned_to_runner: false,
         expression_body: false,
+        nested_callback: false,
         table_consts: &[],
     };
     let mut probe = Vec::new();
@@ -590,6 +593,9 @@ pub(crate) struct AssertionContext<'a> {
     /// expression-bodied arrow (`() => expect(p).resolves.toBe(x)`), whose
     /// value the runner awaits. Empty (`false`) inside a nested statement.
     expression_body: bool,
+    /// Whether this is inside a callback nested in the test body (`.then`,
+    /// `waitFor`), so `expression_body` does not describe the test's own arrow.
+    nested_callback: bool,
     /// The test body's top-level literal table `const`s a `for...of` loop may
     /// read (RIPR-SPEC-0243 rule 11). Empty inside a nested statement.
     table_consts: &'a [TableConst],
@@ -602,6 +608,7 @@ impl<'a> AssertionContext<'a> {
         AssertionContext {
             returned_to_runner: self.returns_to_runner,
             expression_body: false,
+            nested_callback: self.nested_callback,
             literal_consts: self.literal_consts,
             projection_scope: self.projection_scope,
             match_object_consts: self.match_object_consts,
@@ -624,6 +631,7 @@ impl<'a> AssertionContext<'a> {
             receiver_only_called: self.receiver_only_called,
             returned_to_runner: false,
             expression_body: false,
+            nested_callback: self.nested_callback,
             table_consts: &[],
         }
     }
@@ -1055,6 +1063,7 @@ fn collect_nested_callback_assertions(
         let body = AssertionContext {
             returns_to_runner: true,
             expression_body: polled.expression,
+            nested_callback: true,
             ..context.nested()
         };
         let mut polled_assertions = Vec::new();
@@ -1214,6 +1223,7 @@ fn collect_nested_callback_assertions(
                     // awaited chain, so it is not floating.
                     let body = AssertionContext {
                         expression_body: callback_is_expression_arrow(callback),
+                        nested_callback: true,
                         ..context.nested()
                     };
                     collect_expect_assertions_from_statement_vec(statements, source, &body, out);
@@ -1305,6 +1315,7 @@ fn collect_nested_callback_assertions(
                 receiver_only_called: false,
                 returned_to_runner: false,
                 expression_body: false,
+                nested_callback: false,
                 table_consts: &table_consts,
             };
             collect_expect_assertions_from_statement_vec(statements, source, &subtest, out);
@@ -1928,10 +1939,16 @@ pub(crate) fn expect_assertion_from_expression(
         // in that callback.
         let wait_prefix = if awaited {
             "await "
+        } else if context.expression_body && !context.nested_callback {
+            // The test's own arrow returns the whole expression.
+            ""
         } else if !context.expression_body && context.returned_to_runner {
             "return "
         } else {
-            ""
+            // A `.then` or `waitFor` callback's arrow says nothing about how
+            // the test body takes a pasted line; a bare matcher there would
+            // be one that nobody waits for.
+            "await "
         };
         Some(format!("{wait_prefix}expect(...).rejects.{matcher}()"))
     } else if negated && async_modifier.is_none() && matches!(matcher, "toBeTruthy" | "toBeFalsy") {

@@ -220,7 +220,10 @@ that ineligibility and remains the sole packet-readiness authority.
   runner-completion shape: `await expect(<call>).rejects.toThrow(<Class>)` in
   an awaited async callback, `return expect(<call>).rejects.toThrow(<Class>)`
   in a block-bodied returned callback, or the bare expression in an
-  expression-bodied arrow. A synchronous bare throw control keeps
+  expression-bodied test arrow. A matcher read from the expression arrow of a
+  callback nested in the test (`.then`, `waitFor`) keeps the `await` form, since
+  that arrow does not decide how a line in the test body is waited for. A
+  synchronous bare throw control keeps
   `expect(<thunk>).toThrow(<Class>)` (#20219). When it
   names the generic `Error` with a literal message (#13827), the target is
   `toThrow('<message>')`, but only when all of these hold:

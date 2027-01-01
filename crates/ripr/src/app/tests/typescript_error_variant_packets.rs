@@ -273,6 +273,20 @@ fn returned_rejects_tothrow_error_variant_keeps_a_paste_ready_packet() -> Result
             "expect(...).rejects.toThrow()",
             "expect(parse('abcdefghijklmnop')).rejects.toThrow(TooLongError)",
         ),
+        // A nested callback's expression arrow is not the test's own: a bare
+        // matcher pasted into the async test body would not be waited for.
+        (
+            "then-callback",
+            "import { parse } from '../src/index';\n\ntest('long input rejects', async () => {\n  await Promise.resolve().then(() => expect(parse('abcdefghijklmnop')).rejects.toThrow());\n});\n",
+            "await expect(...).rejects.toThrow()",
+            "await expect(parse('abcdefghijklmnop')).rejects.toThrow(TooLongError)",
+        ),
+        (
+            "wait-for-callback",
+            "import { test, expect, vi } from 'vitest';\nimport { parse } from '../src/index';\n\ntest('long input rejects', async () => {\n  await vi.waitFor(() => expect(parse('abcdefghijklmnop')).rejects.toThrow());\n});\n",
+            "await expect(...).rejects.toThrow()",
+            "await expect(parse('abcdefghijklmnop')).rejects.toThrow(TooLongError)",
+        ),
     ] {
         let check = check_typescript_with(label, ASYNC_PARSE_TS, ASYNC_PARSE_DIFF, test)?;
         if check.class() != Some("weakly_exposed")
