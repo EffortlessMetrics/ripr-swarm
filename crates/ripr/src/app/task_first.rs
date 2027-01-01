@@ -1104,17 +1104,25 @@ fn item_scope_cut_refusal(
 /// and the after phase refuses a cut snapshot even for a seam inside it. So
 /// the start is refused here, before anything is written, instead of after
 /// the caller's edit. `Ok(None)` when no limit applies, the repository is
-/// within it, or the seam cannot be located (the before phase then names it).
+/// within it, or the seam cannot be located. The locator's discovery is
+/// stricter than the before phase's (an unreadable path fails it), so a
+/// locator error other than a cancelled run is no refusal either: the before
+/// phase then answers as it did before this check existed.
 pub(crate) fn capped_attempt_refusal(root: &Path, seam_id: &str) -> Result<Option<String>, String> {
     let Some((limit, _)) = crate::analysis::repo_exposure_seam_limit()? else {
         return Ok(None);
     };
     let config = load_for_root(root)?;
-    let cut = crate::analysis::locate_seam_file_at_with_config(root, &config, seam_id)?
-        .is_some_and(|location| location.inventory_truncated);
+    let cut = match crate::analysis::locate_seam_file_at_with_config(root, &config, seam_id) {
+        Ok(location) => location.is_some_and(|location| location.inventory_truncated),
+        Err(error) if crate::analysis::cancellation::current_abort_kind().is_some() => {
+            return Err(error);
+        }
+        Err(_) => false,
+    };
     Ok(cut.then(|| {
         format!(
-            "repair start refused: a repair attempt reads the whole repository's seam inventory, which is truncated at the seam limit ({limit} seams), so the attempt for `{seam_id}` could not be verified; next step: {WIDEN_SEAM_BUDGET}"
+            "repair start refused: a repair attempt reads the whole repository's seam inventory, which is truncated at the seam limit ({limit} seams), so the attempt for `{seam_id}` could not be verified; next step: {WIDEN_SEAM_BUDGET}, and keep it set for the `ripr continue` that verifies the attempt"
         )
     }))
 }
@@ -1173,9 +1181,25 @@ fn item_scoped_inventory(
     let named = item.strip_prefix("gap:rust:");
     // An exact seam id names no file, so the uncapped locator finds its file
     // (cached file facts, no evidence), as `agent stub --seam-id` does.
+    // The scoped discovery is stricter than the whole-repository route's (an
+    // unreadable path fails it), so its failure takes that route, whose
+    // refusal text is unchanged, as a bare start's does. A cancelled or
+    // expired run stops here.
+    let whole_repository_on_failure = |error: String| {
+        if crate::analysis::cancellation::current_abort_kind().is_some() {
+            Err(error)
+        } else {
+            Ok(())
+        }
+    };
     let seam_file = if super::selector::is_seam_id_selector(item) {
-        crate::analysis::locate_seam_file_at_with_config(root, config, item)?
-            .map(|location| normalized_relative_path(&location.file))
+        match crate::analysis::locate_seam_file_at_with_config(root, config, item) {
+            Ok(location) => location.map(|location| normalized_relative_path(&location.file)),
+            Err(error) => {
+                whole_repository_on_failure(error)?;
+                return Ok(None);
+            }
+        }
     } else {
         None
     };
@@ -1194,7 +1218,14 @@ fn item_scoped_inventory(
             (None, None, Some(keep_files)) => keep_files.contains(&normalized_relative_path(file)),
             (None, None, None) => false,
         },
-    )?;
+    );
+    let scoped = match scoped {
+        Ok(scoped) => scoped,
+        Err(error) => {
+            whole_repository_on_failure(error)?;
+            return Ok(None);
+        }
+    };
     let scope_is_the_change = named.is_none() && seam_file.is_none();
     if scoped.limit_info.is_some() {
         return Err(item_scope_cut_refusal(
