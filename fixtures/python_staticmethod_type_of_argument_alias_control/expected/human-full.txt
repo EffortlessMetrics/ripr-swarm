@@ -3,7 +3,7 @@ mode: fast
 root: fixtures/python_staticmethod_type_of_argument_alias_control/input
 config: <cwd>/fixtures/python_staticmethod_type_of_argument_alias_control/input/ripr.toml
 
-Summary: 1 changed behavior(s) checked: 0 exposed, 0 weakly_exposed, 0 reachable_unrevealed, 1 no_static_path, 0 infection_unknown, 0 propagation_unknown, 0 static_unknown; 1 of 1 finding(s) unsuppressed
+Summary: 1 changed behavior(s) checked: 0 exposed, 0 weakly_exposed, 0 reachable_unrevealed, 0 no_static_path, 0 infection_unknown, 0 propagation_unknown, 1 static_unknown; 1 of 1 finding(s) unsuppressed
 Terms: exposed = tests appear to notice the change; weakly_exposed = linked to a test, but checked
   only loosely; reachable_unrevealed = linked to a test, but nothing appears to notice a change
   (both can rest on a test link ripr could not confirm; the reach stage says which); no_static_path
@@ -16,7 +16,7 @@ Changed file(s) by language: python = 1
 Analysis outcome: findings below (analysis complete; complete_with_findings)
   Counts: 1 changed file(s), 2 changed line(s), 1 candidate line(s), 1 changed behavior(s) checked, 1 finding(s)
 
-WARNING src/version.py:8
+NOTE src/version.py:8
   id: probe:src_version.py:python_preview:993826eb
 
 Changed
@@ -27,7 +27,6 @@ Change type
   family: return_value
   delta:  value (changes a computed value)
   owner:  python:src/version.py::Version._increment_prerelease
-  gap id (for scripts): gap:python:src/version.py:Version._increment_prerelease:return_value:return_value:token+.2
 
 Language
   language: python
@@ -35,28 +34,38 @@ Language
   owner kind: class_method
 
 Static exposure
-  no_static_path (warning, confidence 0.40)
-  Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; no related test reaches the changed owner. Preview score, not on the same scale as Rust confidence.
+  static_unknown (note, confidence 0.20)
+  Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; whether a test checks this behavior is not established. Preview score, not on the same scale as Rust confidence.
 
 Evidence
-  - reach no: 0 related Python test(s) found for owner `_increment_prerelease`
-  - infection yes: Changed Python return expression can alter the owner return value: `return token + ".2"`
-  - propagation yes: Changed Python return value is already at the owner output boundary
+  - reach unknown: ripr related no test to `_increment_prerelease` or to any caller it followed, but a caller it did not follow may lead a test here; test reach is not established
+  - infection unknown: Analysis limit (call chain from the tests not followed) prevents a safe Python infection claim
+  - propagation unknown: Analysis limit (call chain from the tests not followed) prevents a safe Python propagation claim
   - observation no: Strongest extracted Python oracle kind: `unknown` (rank 0)
-  - discriminator no: Python preview adapter found no strong discriminator; typed repair guidance is unavailable for this shape
-  - local flow reaches returned value: return token + ".2" (line 8)
+  - discriminator no: Analysis limit (call chain from the tests not followed) prevents a safe Python discriminator claim
+  - owner: Version._increment_prerelease
+  - owner_kind: class_method
+  - owner_decorators: staticmethod
+  - static_limit python_transitive_reach_unresolved: `tests/test_version.py` uses `Version`, whose code leads to class `Version`, and `Version.bump_prerelease` calls a method named `_increment_prerelease`
 
 Weakness
-  - ripr found no Python test that references `_increment_prerelease(`; a test may still run it through a caller, class or fixture ripr does not trace. Check the existing tests before adding a pytest or unittest test that calls the changed owner
+  - Analysis limit (call chain from the tests not followed): No test calls `Version._increment_prerelease` directly, but `tests/test_version.py` uses `Version`, whose code leads to class `Version`, and `Version.bump_prerelease` calls a method named `_increment_prerelease` on some object. ripr cannot tell whether that object is an instance of `Version`, or whether that test would notice this change
+
+Stop reasons:
+  - ripr could not establish whether a test reaches this change through internal calls (transitive_reach_unresolved)
+
+Static limitation
+  python_transitive_reach_unresolved — A Python test may reach this change through another method on the owner's class, a bound-method alias, a protocol entry point, a function that holds this owner as a value (dispatch table, partial or callback), or a chain of callers that ripr does not fully trace. This is a named limitation, not a coverage claim.
+  Next: Call the changed function, or the changed method on an instance of its class, directly in a test and assert on the result.
 Drill in:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/python_staticmethod_type_of_argument_alias_control/input --diff <cwd>/fixtures/python_staticmethod_type_of_argument_alias_control/diff.patch --mode fast probe:src_version.py:python_preview:993826eb
   ripr context --root <cwd>/fixtures/python_staticmethod_type_of_argument_alias_control/input --diff <cwd>/fixtures/python_staticmethod_type_of_argument_alias_control/diff.patch --mode fast --at probe:src_version.py:python_preview:993826eb
 
-Note: ripr found no static test path for any of the 1 changed expression(s) in this diff. Scope
-  analyzed: 1 changed expression(s) and 0 statically linked related test(s). This is not a coverage
-  assessment. A test may already exercise these changes through macros, helper-call chains, or
-  integration tests that ripr's static model does not yet trace; if none does, add co-located tests
-  that observe the changed behavior.
+Note: ripr could not classify any of the 1 changed expression(s) in this diff well enough to
+  establish a static test path. Scope analyzed: 1 changed expression(s) and 0 statically linked
+  related test(s). This is not a coverage assessment. A test may already exercise these changes
+  through macros, helper-call chains, or integration tests that ripr's static model does not yet
+  trace; if none does, add co-located tests that observe the changed behavior.
 
-Note: 1 Python file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.
+Note: 1 Python file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.

@@ -14,12 +14,16 @@ binds `other = type(token)`: the class of an argument, not of the receiver.
 
 ## Then
 
-The finding is a plain `no_static_path` with no static limit: only a local
-bound to the receiver's own class (`type(self)` or `self.__class__`) is a
-same-class route.
+The finding does not name the same-class limitation: only a local bound to
+the receiver's own class (`type(self)` or `self.__class__`) is a same-class
+route. Since #21884 it is `static_unknown` with the weaker caller-reach limit
+instead of a plain `no_static_path`: the test makes a `Version`, and
+`bump_prerelease` calls a method named `_increment_prerelease` on some object,
+so ripr says it cannot tell whether that object is an instance of `Version`.
+It relates no test.
 
 ```expected-classes
-probe:src_version.py:python_preview:993826eb -> no_static_path
+probe:src_version.py:python_preview:993826eb -> static_unknown
 ```
 
 ## Must Not

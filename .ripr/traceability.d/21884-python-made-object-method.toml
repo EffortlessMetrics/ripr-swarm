@@ -1,0 +1,7 @@
+# RIPR-SPEC-0201: a class named in one place, its method called in another (#21884).
+[[extend]]
+id = "RIPR-SPEC-0201"
+tests = [
+  "crates/ripr/tests/python_caller_reach.rs::given_a_class_named_in_one_place_and_its_method_called_in_another_then_cannot_tell",
+  "crates/ripr/tests/python_caller_reach.rs::given_a_class_or_its_method_name_that_no_tested_code_uses_then_no_test_path",
+]
