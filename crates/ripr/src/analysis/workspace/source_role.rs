@@ -165,19 +165,7 @@ impl SourceRoleContext {
         let _scope = crate::analysis::syntax::run_memo::enter();
         for file in files {
             let file = normalize(file);
-            let special = |name: &str| {
-                matches!(
-                    name,
-                    "fixtures"
-                        | "node_modules"
-                        | "examples"
-                        | "benches"
-                        | "gen"
-                        | "generated"
-                        | "out"
-                        | "target"
-                )
-            };
+            let special = super::module_graph::is_directory_layout_name;
             if !file
                 .components()
                 .any(|part| part.as_os_str().to_str().is_some_and(special))
@@ -204,10 +192,10 @@ impl SourceRoleContext {
                     continue;
                 }
                 let members = super::module_graph::directory_modules(workspace_root, &prefix);
-                if let Some(role) = members.get(&file)
-                    && !role.seeds_production_findings()
+                if let Some(member) = members.get(&file)
+                    && !member.role.seeds_production_findings()
                 {
-                    self.directory_evidence.insert(file.clone(), *role);
+                    self.directory_evidence.insert(file.clone(), member.role);
                 }
                 if name == "target" || members.contains_key(&file) {
                     changed = true;

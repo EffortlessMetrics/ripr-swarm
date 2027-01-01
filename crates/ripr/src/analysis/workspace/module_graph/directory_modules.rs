@@ -2,8 +2,9 @@
 //! exact files declared from a Cargo root may cross a directory exclusion.
 //! Neither a nearby module nor a co-located Cargo cache grants a subtree.
 use super::{
-    declared_modules, lexical, nearest_manifest_dir, normalize, production_roots, read_manifest,
-    running_test_roots,
+    declared_modules, declared_test_entry_points_at_file, declared_test_entry_runs,
+    integration_test_roots, lexical, nearest_manifest_dir, normalize, production_roots,
+    read_manifest,
 };
 use crate::analysis::syntax::{ModuleBuild, run_memo};
 use crate::analysis::workspace::{SourceRole, is_regular_source_below_root};
@@ -11,15 +12,51 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
-/// Whether the relative Rust file has an ordinary module route through a
-/// directory with one of these names. The path-only rules stay conservative.
-pub(crate) fn is_declared_directory_module(root: &Path, file: &Path, names: &[&str]) -> bool {
+/// Keep a production declaration separate from whether the test build
+/// compiles the file. A module behind cfg(not(test)) cannot host a witness.
+#[derive(Clone, Copy)]
+pub(in crate::analysis::workspace) struct Member {
+    pub(in crate::analysis::workspace) role: SourceRole,
+    in_test: bool,
+}
+
+/// Directory components that can mask a Rust source role. Ordinary Cargo
+/// targets and package roots keep their existing layout rules.
+pub(in crate::analysis::workspace) fn is_directory_layout_name(name: &str) -> bool {
+    matches!(
+        name,
+        "fixtures"
+            | "node_modules"
+            | "examples"
+            | "benches"
+            | "gen"
+            | "generated"
+            | "out"
+            | "target"
+    )
+}
+
+/// Do not turn a newly recovered production file into executable evidence or
+/// recommend putting a test there without a route in the test build.
+pub(crate) fn module_excluded_from_tests(root: &Path, file: &Path) -> bool {
     file.ancestors().skip(1).any(|dir| {
         dir.file_name()
             .and_then(|name| name.to_str())
-            .is_some_and(|name| names.contains(&name))
-            && directory_modules(root, dir).contains_key(file)
+            .is_some_and(|name| {
+                is_directory_layout_name(name)
+                    && (name != "target"
+                        || crate::analysis::workspace::walk_skips_build_dir(root, &root.join(dir)))
+            })
+            && directory_modules(root, dir)
+                .get(file)
+                .is_some_and(|member| !member.in_test)
     })
+}
+
+/// Whether the relative Rust file has an ordinary module route through this
+/// exact directory. A sibling dependency or nested package cannot opt it in.
+pub(crate) fn is_declared_directory_module(root: &Path, file: &Path, dir: &Path) -> bool {
+    directory_modules(root, dir).contains_key(file)
 }
 
 /// Workspace-relative members of a source directory, under the run's
@@ -28,7 +65,7 @@ pub(crate) fn is_declared_directory_module(root: &Path, file: &Path, names: &[&s
 pub(in crate::analysis::workspace) fn directory_modules(
     root: &Path,
     relative: &Path,
-) -> Arc<BTreeMap<PathBuf, SourceRole>> {
+) -> Arc<BTreeMap<PathBuf, Member>> {
     run_memo::memoize_with(
         run_memo::Product::DirectoryModules,
         0,
@@ -38,7 +75,100 @@ pub(in crate::analysis::workspace) fn directory_modules(
     )
 }
 
-fn collect(root: &Path, relative: &Path) -> BTreeMap<PathBuf, SourceRole> {
+fn hidden_target(directory: &Path, entry: &Path) -> bool {
+    entry
+        .strip_prefix(directory)
+        .ok()
+        .and_then(|path| path.components().next())
+        .is_some_and(|name| name.as_os_str().to_string_lossy().starts_with('.'))
+}
+
+fn running_test(manifest: &toml::Value, package: &Path, entry: &Path) -> bool {
+    let mut configured = manifest
+        .get("test")
+        .and_then(toml::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|test| declared_test_entry_points_at_file(test, package, entry))
+        .peekable();
+    if configured.peek().is_none() {
+        return !hidden_target(&package.join("tests"), entry);
+    }
+    configured.any(|test| declared_test_entry_runs(manifest, test))
+}
+
+/// The orphan check can over-collect candidate roots. A positive module
+/// exception needs a live root and a separate decision for its test build.
+#[derive(Clone, Copy)]
+enum Root {
+    ProductionOnly,
+    WithUnitTests,
+}
+
+fn active_root(
+    manifest: &toml::Value,
+    package: &Path,
+    entry: &Path,
+    explicit: bool,
+) -> Option<Root> {
+    let src = package.join("src");
+    let bin_dir = src.join("bin");
+    let bin_name = if entry == src.join("main.rs") {
+        manifest
+            .get("package")?
+            .get("name")
+            .and_then(toml::Value::as_str)
+    } else {
+        super::inferred_target_name(&bin_dir, entry)
+    };
+    if !explicit
+        && (hidden_target(&bin_dir, entry)
+            || bin_name.is_some_and(|name| {
+                super::target_path_overridden(manifest.get("bin"), package, entry, name)
+            }))
+    {
+        return None;
+    }
+    let declared_path = |row: &toml::Value| {
+        row.get("path")
+            .and_then(toml::Value::as_str)
+            .map(|path| lexical(&package.join(path.trim())))
+    };
+    let library = manifest
+        .get("lib")
+        .filter(|lib| declared_path(lib).unwrap_or_else(|| src.join("lib.rs")) == entry);
+    let bins = manifest
+        .get("bin")
+        .and_then(toml::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|bin| {
+            declared_path(bin).map_or_else(
+                || {
+                    bin_name.is_some_and(|name| {
+                        bin.get("name").and_then(toml::Value::as_str) == Some(name)
+                    })
+                },
+                |path| path == entry,
+            )
+        });
+    let mut targets = library.into_iter().chain(bins).peekable();
+    if targets.peek().is_none() {
+        return Some(Root::WithUnitTests);
+    }
+    let mut enabled = None;
+    for target in targets {
+        if super::required_features_met(manifest, target) {
+            if declared_test_entry_runs(manifest, target) {
+                return Some(Root::WithUnitTests);
+            }
+            enabled = Some(Root::ProductionOnly);
+        }
+    }
+    enabled
+}
+
+fn collect(root: &Path, relative: &Path) -> BTreeMap<PathBuf, Member> {
     let mut files = BTreeMap::new();
     if !relative
         .components()
@@ -80,22 +210,50 @@ fn collect(root: &Path, relative: &Path) -> BTreeMap<PathBuf, SourceRole> {
             let Ok(relative) = file.strip_prefix(&floor) else {
                 continue;
             };
+            let member = files.entry(relative.to_path_buf()).or_insert(Member {
+                role: SourceRole::TestEvidence,
+                in_test: false,
+            });
             if matches!(build, ModuleBuild::Production) {
-                files.insert(relative.to_path_buf(), SourceRole::ProductionSubject);
+                member.role = SourceRole::ProductionSubject;
             } else {
-                files
-                    .entry(relative.to_path_buf())
-                    .or_insert(SourceRole::TestEvidence);
+                member.in_test = true;
             }
         }
     };
+    let declared = super::declared_targets_from_manifest(&text, &package);
+    let explicit = declared
+        .production_roots
+        .iter()
+        .map(|path| lexical(path))
+        .collect::<BTreeSet<_>>();
     for entry in production_roots(root, &manifest, &package) {
+        let entry = lexical(&entry);
+        if !entry.parent().is_some_and(|base| dir.starts_with(base)) {
+            continue;
+        }
+        let Some(active) = active_root(&manifest, &package, &entry, explicit.contains(&entry))
+        else {
+            continue;
+        };
         // Never splice part of a test build into a production route.
         extend(&entry, ModuleBuild::Production);
-        extend(&entry, ModuleBuild::Test);
+        if matches!(active, Root::WithUnitTests) {
+            extend(&entry, ModuleBuild::Test);
+        }
     }
-    if dir.starts_with(package.join("tests")) {
-        for entry in running_test_roots(root, &manifest, &text, &package) {
+    // Custom integration roots can live outside tests/. Look at those
+    // paths directly unless this directory can belong to an inferred test.
+    let tests = if dir.starts_with(package.join("tests")) {
+        integration_test_roots(root, &manifest, &text, &package)
+    } else {
+        declared.tests
+    };
+    for entry in tests {
+        let entry = lexical(&entry);
+        if entry.parent().is_some_and(|base| dir.starts_with(base))
+            && running_test(&manifest, &package, &entry)
+        {
             extend(&entry, ModuleBuild::Test);
         }
     }
@@ -104,10 +262,10 @@ fn collect(root: &Path, relative: &Path) -> BTreeMap<PathBuf, SourceRole> {
     let mut examples = BTreeSet::new();
     super::collect_explicit_paths(manifest.get("example"), &package, &mut examples);
     for example in examples {
-        if let Ok(relative) = example.strip_prefix(&floor)
-            && let Some(role) = files.get_mut(relative)
+        if let Ok(relative) = lexical(&example).strip_prefix(&floor)
+            && let Some(member) = files.get_mut(relative)
         {
-            *role = SourceRole::ExampleEvidence;
+            member.role = SourceRole::ExampleEvidence;
         }
     }
     files

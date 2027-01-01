@@ -367,7 +367,12 @@ fn files_in_skipped_unit_test_targets(
     // roots stay exempt (#14962).
     let mut scanned_roots: BTreeSet<PathBuf> = BTreeSet::new();
     let mut mounts: Option<Option<WorkspaceMountScan>> = None;
+    let _scope = crate::analysis::syntax::run_memo::enter();
     for file in holders {
+        if crate::analysis::workspace::module_excluded_from_tests(workspace_root, file) {
+            skipped.insert(file.clone());
+            continue;
+        }
         // The cheap manifest premise first: a holder whose own package
         // switches no target off skips no ancestry walk.
         let holder_premise =

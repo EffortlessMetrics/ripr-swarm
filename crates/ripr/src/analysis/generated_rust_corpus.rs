@@ -89,6 +89,7 @@ pub(crate) fn analyzable_corpus_payload_size(
     config: &RiprConfig,
     owner_files: &[PathBuf],
 ) -> Result<CorpusPayloadSize, CorpusPayloadError> {
+    let _scope = super::syntax::run_memo::enter();
     let (discovered, unreadable) = workspace::discover_rust_files_tolerating_unreadable(root)?;
     if !unreadable.is_empty() {
         let owners = owner_files.iter().cloned().collect();
@@ -246,6 +247,7 @@ fn partition_with_generated_sources(
     generated_sources: GeneratedRustSources<'_>,
     canonical: Option<GeneratedRustSources<'_>>,
 ) -> (AnalyzableRustCorpus, bool) {
+    let _scope = super::syntax::run_memo::enter();
     let mut analyzable = Vec::new();
     let mut skipped_generated = Vec::new();
     let mut naming_only_skips = Vec::new();

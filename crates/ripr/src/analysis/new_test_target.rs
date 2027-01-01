@@ -518,11 +518,16 @@ fn try_admit_new_inline_unit_test(
     if rust_index::is_test_file(seam.file()) {
         return Err(NewTestProposalBlocker::InlineUnitOutOfScope);
     }
+    if !is_relative_without_parent(seam.file()) {
+        return Err(NewTestProposalBlocker::PathUnsafe);
+    }
     if path_is_generated_or_vendor(seam.file(), index) {
         return Err(NewTestProposalBlocker::GeneratedOrVendor);
     }
-    if !is_relative_without_parent(seam.file()) {
-        return Err(NewTestProposalBlocker::PathUnsafe);
+    if index.workspace_authority.as_ref().is_some_and(|authority| {
+        crate::analysis::workspace::module_excluded_from_tests(&authority.root, seam.file())
+    }) {
+        return Err(NewTestProposalBlocker::InlineUnitOutOfScope);
     }
 
     let owner_fn = owner_fn.ok_or(NewTestProposalBlocker::OwnerUnresolved)?;
@@ -671,9 +676,10 @@ fn path_is_generated_or_vendor(path: &Path, index: &RustIndex) -> bool {
     if is_generated_rust_file_with_patterns(path, &[]) {
         return true;
     }
-    let module = |name: &str| {
+    let module = |at: usize| {
         index.workspace_authority.as_ref().is_some_and(|authority| {
-            crate::analysis::workspace::is_declared_directory_module(&authority.root, path, &[name])
+            let dir = path.components().take(at + 1).collect::<PathBuf>();
+            crate::analysis::workspace::is_declared_directory_module(&authority.root, path, &dir)
         })
     };
     let names = path
@@ -692,9 +698,9 @@ fn path_is_generated_or_vendor(path: &Path, index: &RustIndex) -> bool {
                 !crate::analysis::workspace::is_source_target_dir(
                     before,
                     names.get(index + 1).copied(),
-                ) && !module(name)
+                ) && !module(index)
             }
-            "node_modules" | "fixtures" => !module(name),
+            "node_modules" | "fixtures" => !module(index),
             ".git" => true,
             _ => false,
         }

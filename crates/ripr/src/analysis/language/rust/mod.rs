@@ -3599,25 +3599,21 @@ pub(crate) fn is_generated_rust_file(path: &Path) -> bool {
     // `regex-automata/tests/gen/`, or a tool crate at `tools/gen/` (#17527).
     // Matching them anywhere silently dropped those tests as evidence and
     // made a crate's verdict depend on which directory the run started from.
-    let mut below_source_tree = false;
-    let generated_directory = path.components().any(|component| {
-        let std::path::Component::Normal(value) = component else {
-            return false;
-        };
-        let value = value.to_string_lossy();
-        if below_source_tree && matches!(value.as_ref(), "gen" | "generated" | "out") {
-            return true;
-        }
-        if value == "src" {
-            below_source_tree = true;
-        }
-        false
-    });
-    // A committed Cargo `target/` at the repository root is build output, not
-    // source (#9277). Only the first component counts: a nested `target`
-    // module or crate directory is ordinary hand-written layout.
-    let build_output_root = is_under_root_target(path);
-    generated_file_name(path) || generated_directory || build_output_root
+    generated_file_name(path) || generated_directory(path).is_some() || is_under_root_target(path)
+}
+
+/// The first generated directory beneath src must itself be on the module
+/// route. A package nested in generated output cannot grant itself access.
+fn generated_directory(path: &Path) -> Option<&Path> {
+    path.ancestors()
+        .skip(1)
+        .filter(|dir| {
+            matches!(
+                dir.file_name().and_then(|n| n.to_str()),
+                Some("gen" | "generated" | "out")
+            ) && dir.components().any(|part| part.as_os_str() == "src")
+        })
+        .last()
 }
 
 /// A generated parent cannot grant its children a naming exception.
@@ -3748,34 +3744,24 @@ impl<'a> GeneratedRustSources<'a> {
     }
 
     fn is_convention_excluded(&self, path: &Path) -> bool {
-        is_generated_rust_file(path)
-            && !self.is_in_root_target_package(path)
-            // Only the directory convention can be disproved by a module
-            // route. Conventional filenames, configured patterns, headers
-            // and vendor markers retain their independent exclusions.
-            && (generated_file_name(path)
-                || (is_under_root_target(path)
-                    && !crate::analysis::workspace::walk_enters(self.root, path))
-                || !crate::analysis::workspace::is_declared_directory_module(
-                    self.root, path, &["out", "gen", "generated", "target"],
-                ))
+        if route(path) != Some(LanguageId::Rust) {
+            return false;
+        }
+        // The walk knows whether a root target/ holds build output, a
+        // package of that name, or a file of a flat library. A generated
+        // directory under src/ needs its own exact declaration.
+        let excluded = generated_file_name(path)
+            || (is_under_root_target(path)
+                && !crate::analysis::workspace::walk_enters(self.root, path))
+            || generated_directory(path).is_some_and(|dir| {
+                !crate::analysis::workspace::is_declared_directory_module(self.root, path, dir)
+            });
+        excluded
             && !self
                 .config
                 .handwritten_files
                 .iter()
                 .any(|declared| Path::new(declared) == path)
-    }
-
-    /// Whether the root `target/` is a package of that name and `path` is one
-    /// of its sources: the path rules would read it as build output, but the
-    /// walk enters it (#23446). The other generated names still apply.
-    fn is_in_root_target_package(&self, path: &Path) -> bool {
-        is_under_root_target(path)
-            && crate::analysis::committed_source::is_file_at(&self.root.join("target/Cargo.toml"))
-            && crate::analysis::workspace::walk_enters(self.root, path)
-            && path
-                .strip_prefix("target")
-                .is_ok_and(|inner| !is_generated_rust_file(inner))
     }
 
     fn has_stronger_exclusion(&self, path: &Path) -> bool {

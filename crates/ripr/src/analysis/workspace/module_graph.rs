@@ -1934,6 +1934,17 @@ fn running_test_roots(
     if switched {
         return BTreeSet::new();
     }
+    integration_test_roots(workspace_root, manifest, manifest_text, package_dir)
+}
+
+/// All candidate integration-test roots. A caller granting evidence must
+/// still check whether the particular target runs.
+fn integration_test_roots(
+    workspace_root: &Path,
+    manifest: &toml::Value,
+    manifest_text: &str,
+    package_dir: &Path,
+) -> BTreeSet<PathBuf> {
     // An inherited edition decides whether discovery is on, and its lookup
     // reads root-relative directories only. One that cannot be read names
     // no running target, rather than passing for a current edition.
@@ -2023,22 +2034,27 @@ pub(crate) fn autodiscovered_test_is_shadowed(
 ) -> bool {
     let file = lexical(&normalize(file));
     let tests_dir = lexical(&normalize(&package_dir.join("tests")));
-    let name = if file.parent() == Some(tests_dir.as_path()) {
+    inferred_target_name(&tests_dir, &file)
+        .is_some_and(|name| target_path_overridden(manifest.get("test"), package_dir, &file, name))
+}
+
+fn inferred_target_name<'a>(dir: &Path, file: &'a Path) -> Option<&'a str> {
+    if file.parent() == Some(dir) {
         file.file_stem().and_then(|stem| stem.to_str())
-    } else if file.file_name().and_then(|name| name.to_str()) == Some("main.rs")
-        && file.parent().and_then(Path::parent) == Some(tests_dir.as_path())
-    {
-        file.parent()
-            .and_then(Path::file_name)
-            .and_then(|name| name.to_str())
+    } else if file.ends_with("main.rs") && file.parent().and_then(Path::parent) == Some(dir) {
+        file.parent()?.file_name()?.to_str()
     } else {
         None
-    };
-    let Some(name) = name else {
-        return false;
-    };
-    manifest
-        .get("test")
+    }
+}
+
+fn target_path_overridden(
+    entries: Option<&toml::Value>,
+    package_dir: &Path,
+    file: &Path,
+    name: &str,
+) -> bool {
+    entries
         .and_then(toml::Value::as_array)
         .into_iter()
         .flatten()
@@ -2639,8 +2655,8 @@ pub(super) fn files_targets_may_load(
 }
 
 mod directory_modules;
-pub(super) use directory_modules::directory_modules;
-pub(crate) use directory_modules::is_declared_directory_module;
+pub(super) use directory_modules::{directory_modules, is_directory_layout_name};
+pub(crate) use directory_modules::{is_declared_directory_module, module_excluded_from_tests};
 
 /// Positive module reach for the requested files of a manifest-side library.
 /// Only an unambiguous declaration grants a repair spot. The orphan walk
@@ -2693,11 +2709,11 @@ fn declared_modules(
             let SourceRead::Text(source) = read_source(workspace_root, &file) else {
                 continue;
             };
-            if directory.is_some()
-                && crate::analysis::language::generated_module_source(&file, &source)
-            {
-                continue;
-            }
+            // Keep the leaf for the normal generated-source policy (including
+            // an exact handwritten override), but never let a generated file
+            // grant a directory exception to its own children.
+            let descend = directory.is_none()
+                || !crate::analysis::language::generated_module_source(&file, &source);
             let Some(directory) = file.parent().map(Path::to_path_buf) else {
                 continue;
             };
@@ -2711,9 +2727,9 @@ fn declared_modules(
                 directory,
                 default_directory,
             });
-            names.push(file);
+            names.push((file, descend));
         }
-        for (file, paths) in names.into_iter().zip(library_module_paths(&files, build)) {
+        for ((file, descend), paths) in names.into_iter().zip(library_module_paths(&files, build)) {
             let Some(paths) = paths else {
                 continue;
             };
@@ -2722,6 +2738,9 @@ fn declared_modules(
                 if requested.is_some_and(|files| reached.len() == files.len()) {
                     return reached;
                 }
+            }
+            if !descend {
+                continue;
             }
             pending.extend(
                 paths
@@ -2773,8 +2792,8 @@ pub(super) fn library_child_path(package: &Path, path: &Path) -> Option<PathBuf>
         match component {
             std::path::Component::Normal(name) => {
                 dir.push(name);
-                let real = std::fs::symlink_metadata(&dir)
-                    .map_or_else(|_| is_dir_at(&dir), |metadata| metadata.is_dir());
+                let real = crate::analysis::committed_source::entry_kind_at(&dir)
+                    .is_ok_and(|kind| kind.is_dir());
                 if !real {
                     return None;
                 }
