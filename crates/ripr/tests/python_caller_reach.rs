@@ -1236,10 +1236,10 @@ fn given_a_lookup_that_does_not_lead_to_the_method_then_no_test_path() -> Result
     let other_start = LOOKUP_STEPS.replace("\"_on_\" +", "\"_off_\" +");
     // What the lookup gives is handed on or kept, never called: a plain read
     // of a data attribute by name.
-    let not_called = LOOKUP_STEPS.replace(lookup, "getattr(self, \"_opt_\" + text, text)");
+    let not_called = LOOKUP_STEPS.replace(lookup, "getattr(self, \"_on_\" + type(text).__name__)");
     let kept_not_called = LOOKUP_STEPS.replace(
         &format!("return {lookup}"),
-        "kept: object = getattr(self, \"_opt_\" + text, text)\n        return kept",
+        "kept: object = getattr(self, \"_on_\" + type(text).__name__)\n        return kept",
     );
     let unused_method = LOOKUP_STEPS.replace(
         "    def process(self, text):",
