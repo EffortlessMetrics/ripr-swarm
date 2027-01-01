@@ -452,6 +452,101 @@ fn discover_python_test_files_does_not_count_a_corpus_below_tests()
     Ok(())
 }
 
+/// A source declaration admits just the module and its own children, never a
+/// dependency, fixture copy, unreferenced test, or Cargo output beside them.
+#[test]
+fn discovery_reads_only_declared_modules_in_skipped_directories()
+-> Result<(), Box<dyn std::error::Error>> {
+    for name in ["fixtures", "node_modules", "target"] {
+        let root = tempfile::tempdir()?;
+        let root = root.path();
+        let dir = root.join("src").join(name);
+        fs::create_dir_all(dir.join("package/copy/src"))?;
+        fs::create_dir_all(dir.join("debug/build/demo/out"))?;
+        fs::write(
+            root.join("Cargo.toml"),
+            "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+        )?;
+        fs::write(dir.join("mod.rs"), "mod item;\n")?;
+        fs::write(dir.join("item.rs"), "pub fn value() -> u8 { 1 }\n")?;
+        fs::write(dir.join("package/copy/src/lib.rs"), "mod item;")?;
+        fs::write(dir.join("debug/build/demo/out/generated.rs"), "")?;
+        fs::write(dir.join("unrelated.rs"), "#[test] fn extra() {}")?;
+        if name == "target" {
+            fs::write(dir.join("CACHEDIR.TAG"), "")?;
+        }
+        let library = root.join("src/lib.rs");
+        for gate in ["", "#[cfg(test)]\n", "#[cfg(any())]\n"] {
+            fs::write(&library, format!("{gate}mod {name};\n"))?;
+            let mut expected = vec![PathBuf::from("src/lib.rs")];
+            if gate != "#[cfg(any())]\n" {
+                expected.push(PathBuf::from(format!("src/{name}/mod.rs")));
+                expected.push(PathBuf::from(format!("src/{name}/item.rs")));
+            }
+            expected.sort();
+            assert_eq!(discover_rust_files(root)?, expected, "{gate}mod {name}");
+        }
+        fs::write(&library, format!("// mod {name};\n"))?;
+        assert_eq!(discover_rust_files(root)?, [PathBuf::from("src/lib.rs")]);
+    }
+    Ok(())
+}
+
+#[test]
+fn a_local_file_replacing_a_directory_does_not_hide_committed_modules()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::analysis::committed_source::{CommittedSourceOverlay, with_overlay};
+    let scratch = tempfile::tempdir()?;
+    let root = scratch.path();
+    fs::create_dir_all(root.join("src/a"))?;
+    fs::write(
+        root.join("Cargo.toml"),
+        "[package]\nname=\"demo\"\nversion=\"0.1.0\"\nedition=\"2021\"\n",
+    )?;
+    fs::write(root.join("src/lib.rs"), "pub mod a;")?;
+    fs::write(root.join("src/a/mod.rs"), "pub mod fixtures;")?;
+    fs::write(root.join("src/a/fixtures"), "not a directory")?;
+    let relative = Path::new("src/a/fixtures/x.rs");
+    assert!(!walk_enters(root, relative));
+    let overlay = CommittedSourceOverlay::from_entries(
+        root,
+        [
+            ("src/a/fixtures/mod.rs", Some(b"pub mod x;".as_slice())),
+            ("src/a/fixtures/x.rs", Some(b"pub fn x() {}".as_slice())),
+        ],
+    );
+    with_overlay(Some(std::sync::Arc::new(overlay)), || {
+        assert!(walk_enters(root, relative));
+    });
+    assert!(!walk_enters(root, relative));
+    Ok(())
+}
+
+#[test]
+fn legacy_binary_presence_uses_the_default_roots_committed_view() {
+    use crate::analysis::committed_source::{CommittedSourceOverlay, with_overlay};
+    let root = Path::new(".");
+    for alternate in [false, true] {
+        let overlay = CommittedSourceOverlay::from_entries(root, [
+            ("Cargo.toml", Some(b"[package]\nname='demo'\nversion='0.1.0'\nautobins=false\n[[bin]]\nname='extra'\n".as_slice())),
+            ("src/Cargo.toml", None),
+            ("src/lib.rs", None),
+            ("src/main.rs", Some(b"pub mod fixtures; fn main() {}".as_slice())),
+            ("src/bin/extra.rs", alternate.then_some(b"fn main() {}".as_slice())),
+            ("src/bin/extra/main.rs", None),
+            ("src/extra.rs", None),
+            ("src/fixtures.rs", None),
+            ("src/fixtures/mod.rs", Some(b"pub fn rate() {}".as_slice())),
+        ]);
+        with_overlay(Some(std::sync::Arc::new(overlay)), || {
+            assert_eq!(
+                walk_enters(root, Path::new("src/fixtures/mod.rs")),
+                !alternate
+            );
+        });
+    }
+}
+
 #[test]
 fn discover_rust_files_is_callable() -> Result<(), Box<dyn std::error::Error>> {
     let dir = std::env::temp_dir().join(format!(

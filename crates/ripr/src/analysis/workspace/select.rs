@@ -1,5 +1,5 @@
 use super::super::AnalysisMode;
-use super::classify::package_root;
+use super::SourceRoleContext;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
@@ -26,6 +26,7 @@ fn select_rust_files_for_mode(
         include_unchanged_tests,
         &BTreeSet::new(),
         &[],
+        &SourceRoleContext::empty(),
     )
 }
 
@@ -46,6 +47,7 @@ pub(crate) fn select_rust_files_for_mode_with_dependent_packages(
     include_unchanged_tests: bool,
     dependent_package_roots: &BTreeSet<String>,
     manifest_dir_prefixes: &[String],
+    roles: &SourceRoleContext,
 ) -> Vec<PathBuf> {
     let changed_existing = changed_existing_files(all_files, changed_rust_files);
     if matches!(mode, AnalysisMode::Instant) || !include_unchanged_tests {
@@ -81,7 +83,11 @@ pub(crate) fn select_rust_files_for_mode_with_dependent_packages(
     // only, which left every test unindexed.
     let package_roots = changed_rust_files
         .iter()
-        .filter_map(|path| package_root(path).or_else(|| manifest_owner(path).cloned()))
+        .filter_map(|path| {
+            roles
+                .selection_package(path)
+                .or_else(|| manifest_owner(path).cloned())
+        })
         .collect::<Vec<_>>();
     // #3616 review: custom-target changed files can carry no heuristic root
     // while the expansion still attributed dependent packages, so the
@@ -92,7 +98,7 @@ pub(crate) fn select_rust_files_for_mode_with_dependent_packages(
     }
 
     let package_files = all_files.iter().filter(|file| {
-        if let Some(root) = package_root(file) {
+        if let Some(root) = roles.unchanged_package(file) {
             package_roots.iter().any(|changed| changed == &root)
                 || dependent_package_roots.contains(&root)
         } else {

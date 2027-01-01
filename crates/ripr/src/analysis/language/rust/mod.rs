@@ -3668,6 +3668,13 @@ fn replace_witnessed_no_path_infection_summary(finding: &mut Finding) {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct RustAdapter;
 
+/// Whether the first component of a repository-relative path is `target`.
+fn is_under_root_target(path: &Path) -> bool {
+    path.components().next().is_some_and(
+        |component| matches!(component, std::path::Component::Normal(value) if value == "target"),
+    )
+}
+
 /// Return whether a Rust path is a conventional generated-source surface.
 ///
 /// This is deliberately conservative and always-on. Optional additive
@@ -3679,43 +3686,50 @@ pub(crate) fn is_generated_rust_file(path: &Path) -> bool {
         return false;
     }
 
-    let name = path
-        .file_name()
-        .map(|value| value.to_string_lossy())
-        .unwrap_or_default();
-    let conventional_name = name == "bindings.rs"
-        || name == "generated.rs"
-        || name == "schema.rs"
-        || name.ends_with(".gen.rs")
-        || name.ends_with("_generated.rs")
-        || name.starts_with("generated_");
     // A `gen`, `generated` or `out` directory marks generated code only inside
     // a source tree (below a `src` directory). The same names at other depths
     // are ordinary hand-written layout in real workspaces: a test tree such as
     // `regex-automata/tests/gen/`, or a tool crate at `tools/gen/` (#17527).
     // Matching them anywhere silently dropped those tests as evidence and
     // made a crate's verdict depend on which directory the run started from.
-    let mut below_source_tree = false;
-    let generated_directory = path.components().any(|component| {
-        let std::path::Component::Normal(value) = component else {
-            return false;
-        };
-        let value = value.to_string_lossy();
-        if below_source_tree && matches!(value.as_ref(), "gen" | "generated" | "out") {
-            return true;
-        }
-        if value == "src" {
-            below_source_tree = true;
-        }
-        false
-    });
-    // A committed Cargo `target/` at the repository root is build output, not
-    // source (#9277). Only the first component counts: a nested `target`
-    // module or crate directory is ordinary hand-written layout.
-    let build_output_root = path.components().next().is_some_and(
-        |component| matches!(component, std::path::Component::Normal(value) if value == "target"),
-    );
-    conventional_name || generated_directory || build_output_root
+    generated_file_name(path) || generated_directory(path).is_some() || is_under_root_target(path)
+}
+
+/// The first generated directory beneath src must itself be on the module
+/// route. A package nested in generated output cannot grant itself access.
+fn generated_directory(path: &Path) -> Option<&Path> {
+    path.ancestors()
+        .skip(1)
+        .filter(|dir| is_generated_directory(dir))
+        .last()
+}
+
+/// Keep the generated-directory boundary identical when classifying a file
+/// and when deciding whether a test needs a module exception.
+pub(crate) fn is_generated_directory(dir: &Path) -> bool {
+    matches!(
+        dir.file_name().and_then(|n| n.to_str()),
+        Some("gen" | "generated" | "out")
+    ) && dir.components().any(|part| part.as_os_str() == "src")
+}
+
+/// A generated parent cannot grant its children a naming exception.
+/// This check uses the bytes already read by the module walk.
+pub(crate) fn generated_module_source(path: &Path, source: &str) -> bool {
+    generated_file_name(path) || has_generated_rust_header(source.as_bytes())
+}
+
+fn generated_file_name(path: &Path) -> bool {
+    let name = path
+        .file_name()
+        .map(|value| value.to_string_lossy())
+        .unwrap_or_default();
+    name == "bindings.rs"
+        || name == "generated.rs"
+        || name == "schema.rs"
+        || name.ends_with(".gen.rs")
+        || name.ends_with("_generated.rs")
+        || name.starts_with("generated_")
 }
 
 pub(crate) fn is_generated_rust_file_with_patterns(
@@ -3827,7 +3841,19 @@ impl<'a> GeneratedRustSources<'a> {
     }
 
     fn is_convention_excluded(&self, path: &Path) -> bool {
-        is_generated_rust_file(path)
+        if route(path) != Some(LanguageId::Rust) {
+            return false;
+        }
+        // The walk knows whether a root target/ holds build output, a
+        // package of that name, or a file of a flat library. A generated
+        // directory under src/ needs its own exact declaration.
+        let excluded = generated_file_name(path)
+            || (is_under_root_target(path)
+                && !crate::analysis::workspace::walk_enters(self.root, path))
+            || generated_directory(path).is_some_and(|dir| {
+                !crate::analysis::workspace::is_declared_directory_module(self.root, path, dir)
+            });
+        excluded
             && !self
                 .config
                 .handwritten_files
@@ -4139,6 +4165,20 @@ impl RustAdapter {
             .into_iter()
             .filter(|path| !generated_sources.contains(path))
             .collect::<Vec<_>>();
+        // Authoritative source-role context (#3283): declared Cargo
+        // test/bench targets confirm evidence role outside the default
+        // layouts, and the repository opt-in restores production-like
+        // analysis for selected targets.
+        let mut source_role_context = workspace::context_for_files(
+            &options.root,
+            analyzable_rust_files.iter().map(|path| path.as_path()),
+        );
+        // A changed file in a build directory is not among the indexed files.
+        source_role_context.record_directory_layouts(
+            &options.root,
+            changed_rust_paths.iter().map(|path| path.as_path()),
+        );
+        source_role_context.production_like_targets = options.production_like_targets.clone();
         // #10894 review: a whole-diff retry indexes at least every file the
         // mode selects for all changed Rust files, before any dependent
         // package joins. When that floor is over the index guard the retry
@@ -4158,20 +4198,12 @@ impl RustAdapter {
                 options.include_unchanged_tests,
                 &BTreeSet::new(),
                 &[],
+                &source_role_context,
             );
             if floor.len() > diff_index_file_limit()? {
                 scope.whole_diff_budgets = None;
             }
         }
-        // Authoritative source-role context (#3283): declared Cargo
-        // test/bench targets confirm evidence role outside the default
-        // layouts, and the repository opt-in restores production-like
-        // analysis for selected targets.
-        let mut source_role_context = workspace::context_for_files(
-            &options.root,
-            analyzable_rust_files.iter().map(|path| path.as_path()),
-        );
-        source_role_context.production_like_targets = options.production_like_targets.clone();
         // Cargo-validated file-wide harness evidence (#3608): only
         // registrations whose manifest declares `harness = false` keep
         // the grant.
@@ -4215,7 +4247,10 @@ impl RustAdapter {
                     .iter()
                     .flat_map(|path| match external_module_packages.get(path) {
                         Some(prefixes) => prefixes.iter().cloned().collect::<Vec<_>>(),
-                        None => workspace::package_root(path).into_iter().collect(),
+                        None => source_role_context
+                            .selection_package(path)
+                            .into_iter()
+                            .collect(),
                     })
                     .collect::<std::collections::BTreeSet<_>>();
                 // Files the layout heuristics cannot place (custom Cargo
@@ -4226,7 +4261,7 @@ impl RustAdapter {
                     .iter()
                     .filter(|path| {
                         !external_module_packages.contains_key(*path)
-                            && workspace::package_root(path).is_none()
+                            && source_role_context.selection_package(path).is_none()
                     })
                     .map(|path| workspace::normalize_path(path))
                     .collect::<std::collections::BTreeSet<_>>();
@@ -4259,6 +4294,7 @@ impl RustAdapter {
             options.include_unchanged_tests,
             &dependent_package_roots,
             &manifest_dir_prefixes,
+            &source_role_context,
         );
         // #5320: when the whole reverse closure would exceed the index limit
         // (or the scope mode says so), dependent packages enter the index by
@@ -4317,6 +4353,7 @@ impl RustAdapter {
                     options.include_unchanged_tests,
                     &core_roots,
                     &manifest_dir_prefixes,
+                    &source_role_context,
                 );
                 // Narrowing keeps the changed packages whole, so a core over
                 // the hard limit is refused before its index is built.
@@ -5666,6 +5703,11 @@ impl RustAdapter {
                             .map(|route| (path, route))
                     }),
                 )?)
+                .collect(),
+            rust_production_modules: files_with_findings
+                .iter()
+                .filter(|path| source_role_context.confirmed_directory_production(path))
+                .map(|path| crate::analysis::stable_path_text(path))
                 .collect(),
             rust_diagnostic_origins,
             rust_consumed_sources,

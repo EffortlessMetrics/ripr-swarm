@@ -110,7 +110,74 @@ still refused (#14307).
    stay whole-diff and conservative.
 6. Rust files with a generator header, `cargo vendor` crates and a repository
    root `target/` directory are skipped with a named limitation before the
-   caps, as before; a nested `target` directory is ordinary source.
+   caps, as before; a nested `target` directory is ordinary source, and so is
+   a package named `target` with its own `src` (#23446).
+
+   The workspace walk skips a `target` directory by position, not by name
+   (#23446): beside a `Cargo.toml`, at the analysis root or beside a `src/`
+   (outside every source tree), or carrying Cargo's `CACHEDIR.TAG`,
+   `.rustc_info.json` or a `debug` or `release` `.cargo-lock`. A gitignored
+   tree below a source `target` is pruned like any other. Any other `target` is
+   source (`src/target/mod.rs`, `tests/target/mod.rs`, `lib/target/`,
+   `crates/target/foo/`): its changes seed probes and its tests are evidence.
+   A `target` holding its own `Cargo.toml` is a package of that name; when
+   Cargo also builds into it, its output directories are not read. The source
+   roles and the root `target/` rule take the walk's answer for the file, so a
+   package's tests are not read as build output and a packaged copy in a build
+   directory is not read as production. An `editors/` or `xtask/` directory
+   below a `src` is production source; `editors/` or a root `xtask/` elsewhere
+   keeps its role. A whole-workspace run's analyzed-file list names the walked
+   production files below a source `target` like any other; a reader of that list does
+   not judge the name from the path, and a path the list does not name is not
+   covered.
+
+   An ordinary Rust `mod` declaration can name an individual file inside a
+   skipped directory (#23710). For a flat `[lib] path = "lib.rs"`, `mod target;`
+   can resolve to `target/mod.rs`. The same holds for a module that shares a
+   directory with Cargo's markers. The walk follows the declarations without
+   listing the cache. It admits neither unreferenced siblings nor build output.
+
+   Below a Cargo source root, `fixtures`, `node_modules`, `examples`, `benches`,
+   `gen`, `generated` and `out` can also be module names. An exception requires
+   an unambiguous ordinary module route from a library, binary or running
+   integration test, with every parent active in the same build. Inline parents
+   and both `name.rs` and `name/mod.rs` layouts count. A comment, an unresolved
+   condition, a path override and an `include!` do not grant this exception.
+   Test-only routes supply evidence. A production-only route cannot supply
+   a test or receive a new unit-test proposal. The test route must come from
+   an enabled target with a test harness, including the target's required
+   features. For an optional dependency with the local name `plug`, the
+   default feature request `plug/on` activates `plug`. A weak `plug?/on`
+   request does not. This also covers build dependencies. A target-specific
+   table counts only when RIPR can establish that the build uses it.
+   A disabled binary does not disable a library sharing its file.
+   A shadowed target or a root declaring `#![no_main]`, including through an
+   active `cfg_attr`, cannot supply that route. Declared target roles, generated
+   filenames, generator headers, configured patterns and vendor markers still
+   apply.
+
+   A module that was already indexed as example or bench evidence can
+   keep its existing tests through a second test-only path. The ordinary
+   production route must independently reach the file. The second route
+   can neither add files to the walk nor authorize a new test proposal.
+   It can follow a declaration through a regular file left out of the
+   inventory. Such a helper contributes no findings or tests of its own.
+   An integration target inside the directory can keep tests in its root
+   and its ordinary children where an independent route already admits
+   those files. A running target there can also be the second path to
+   existing example or bench evidence. Each enclosing directory has its
+   own eligibility check. The cache tracks a build marker on a source
+   `target` directory and secondary routes through each boundary, even
+   if they depend on an unlisted root or a directory before `..`. Other omitted inputs retain
+   the cache limitation described in RIPR-SPEC-0153.
+
+   When Draft or Fast narrows the index to the changed packages, a declared
+   module name alone cannot create a package boundary. For example, a running
+   `[[test]]` at `qa/it.rs` can declare `qa/examples/mod.rs` in its own package.
+   A repeated module name cannot move the package boundary either. A changed
+   production module keeps its package's integration tests even if Cargo skips
+   the library's unit tests. Expanding the index to include an unchanged module
+   requires a route in the test build. A nested package keeps its own files.
 7. A scoped `ripr check` prints its `--path`/`--exclude` flags (shell-quoted)
    on the explain, context, and `check --json` drill-in commands. `ripr explain`
    and `ripr context` accept the same flags and apply the same intake filter,

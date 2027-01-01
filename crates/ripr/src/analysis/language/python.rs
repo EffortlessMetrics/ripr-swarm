@@ -4000,6 +4000,7 @@ impl PythonAdapter {
             partial_scope: None,
             skipped_files,
             limitations,
+            rust_production_modules: Vec::new(),
             rust_diagnostic_origins: Default::default(),
             rust_consumed_sources: consumed_sources,
             preview_fact_cache: fact_cache_stats,

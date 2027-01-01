@@ -4978,20 +4978,31 @@ pub(crate) fn hash_bytes(bytes: &[u8]) -> String {
 }
 
 /// Source-role inputs outside the discovered files' content hashes: linked
-/// production roots and the resolved reach of explicit manifest-side libraries.
+/// production roots, explicit manifest-side libraries and secondary test paths.
 fn declared_root_identity(
     root: &Path,
     rust_config: &crate::config::RustLanguageConfig,
 ) -> Option<String> {
     let mut manifests = Vec::new();
-    collect_named_workspace_files(root, root, "Cargo.toml", &mut manifests);
+    let mut lines = BTreeSet::new();
+    collect_workspace_inputs(root, root, "Cargo.toml", &mut manifests, &mut |dir| {
+        if let Ok(path) = dir.strip_prefix(root) {
+            for input in super::workspace::directory_cache_paths(root, path) {
+                // A single endpoint can cross two independent exclusions.
+                lines.insert(format!(
+                    "module-route\t{}\t{}",
+                    super::stable_path_text(path),
+                    super::stable_path_text(&input)
+                ));
+            }
+        }
+    });
     let relative = |path: &Path| {
         path.strip_prefix(root)
             .unwrap_or(path)
             .to_string_lossy()
             .replace('\\', "/")
     };
-    let mut lines = BTreeSet::new();
     for (manifest, bytes) in manifests {
         let Ok(text) = std::str::from_utf8(&bytes) else {
             continue;
@@ -5461,6 +5472,13 @@ const WORKSPACE_SCAN_SKIPPED_DIRS: [&str; 6] = [
     "node_modules",
 ];
 
+/// [`WORKSPACE_SCAN_SKIPPED_DIRS`], where `target` follows the Rust walk's
+/// positional rule so a module or package of that name is read (#23446).
+fn workspace_scan_skips(root: &Path, directory: &Path, name: &str) -> bool {
+    (name != "target" && WORKSPACE_SCAN_SKIPPED_DIRS.contains(&name))
+        || super::workspace::walk_skips_build_dir(root, directory)
+}
+
 fn collect_named_workspace_files_by_name(
     root: &Path,
     directory: &Path,
@@ -5476,7 +5494,7 @@ fn collect_named_workspace_files_by_name(
             .and_then(|value| value.to_str())
             .unwrap_or("");
         if entry.file_type().map(|kind| kind.is_dir()).unwrap_or(false) {
-            if WORKSPACE_SCAN_SKIPPED_DIRS.contains(&name) {
+            if workspace_scan_skips(root, &path, name) {
                 continue;
             }
             collect_named_workspace_files_by_name(root, &path, files);
@@ -5540,6 +5558,16 @@ pub(super) fn collect_named_workspace_files(
     file_name: &str,
     files: &mut Vec<(PathBuf, Vec<u8>)>,
 ) {
+    collect_workspace_inputs(root, directory, file_name, files, &mut |_| {});
+}
+
+fn collect_workspace_inputs(
+    root: &Path,
+    directory: &Path,
+    file_name: &str,
+    files: &mut Vec<(PathBuf, Vec<u8>)>,
+    visit: &mut dyn FnMut(&Path),
+) {
     let Ok(entries) = crate::analysis::committed_source::read_dir_at(directory) else {
         return;
     };
@@ -5550,10 +5578,12 @@ pub(super) fn collect_named_workspace_files(
             .and_then(|value| value.to_str())
             .unwrap_or("");
         if entry.file_type().map(|kind| kind.is_dir()).unwrap_or(false) {
-            if WORKSPACE_SCAN_SKIPPED_DIRS.contains(&name) {
-                continue;
+            // A skipped directory can still contain a declared module.
+            // Ask about that boundary without walking the skipped subtree.
+            visit(&path);
+            if !workspace_scan_skips(root, &path, name) {
+                collect_workspace_inputs(root, &path, file_name, files, visit);
             }
-            collect_named_workspace_files(root, &path, file_name, files);
         } else if name == file_name {
             let relative = path.strip_prefix(root).unwrap_or(&path).to_path_buf();
             let bytes = read_workspace_input(&path, name == "Cargo.lock");
@@ -5587,7 +5617,7 @@ fn collect_manifest_dir_prefixes(root: &Path, directory: &Path, prefixes: &mut V
             .and_then(|value| value.to_str())
             .unwrap_or("");
         if entry.file_type().map(|kind| kind.is_dir()).unwrap_or(false) {
-            if WORKSPACE_SCAN_SKIPPED_DIRS.contains(&name) {
+            if workspace_scan_skips(root, &path, name) {
                 continue;
             }
             collect_manifest_dir_prefixes(root, &path, prefixes);

@@ -74,8 +74,12 @@ Role is derived from authoritative context in priority order:
    `benches/` and `examples/` only in Cargo-autodiscovery shapes
    (`<dir>/<name>.rs`, `<dir>/<name>/main.rs`) — nested src layouts like
    `examples/sample/src/lib.rs` are NOT discoverable targets and stay
-   production subjects;
-   a cargo-fuzz harness (`fuzz/fuzz_targets/**`, consecutive `fuzz` then
+   production subjects. A declared Rust module like `src/benches/mod.rs`
+   or `src/a/fixtures/item.rs` keeps the role of its source tree under
+   RIPR-SPEC-0309 (#23710). A route established only in the test build is
+   test evidence. A package's actual bench and example targets retain their
+   roles.
+   A cargo-fuzz harness (`fuzz/fuzz_targets/**`, consecutive `fuzz` then
    `fuzz_targets` components) is `test_evidence` even when its package
    declares it as a `[[bin]]` root, so it seeds no production findings
    (#11293). The pair must precede any `src` component: an ordinary

@@ -137,7 +137,10 @@ Inventory reuses `GeneratedRustSources::for_repo`: conventional generated names
 and directories, additive `[languages.rust] generated_file_patterns`, generator
 headers and `cargo vendor` markers. Exact normalized `handwritten_files` paths
 exempt naming conventions only; explicit patterns, headers and vendor markers
-retain precedence. Default exclusions remain unchanged.
+retain precedence. A conventional directory name can also belong to an
+ordinary Rust module (RIPR-SPEC-0309, #23710). The inventory lists the exact
+production files reached by those declarations. A directory name alone
+cannot establish that a particular file was analyzed.
 
 Skipped files do not emit seams or supply test-grip evidence. The corpus
 fingerprint covers the analyzed set, so toggling inclusion and editing included

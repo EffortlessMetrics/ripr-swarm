@@ -1755,9 +1755,7 @@ pub(crate) fn explicit_target_roots_are_covered(
     }
     roots.into_iter().all(|target| {
         lexical(&target).strip_prefix(&root).is_ok_and(|relative| {
-            !super::discover::path_enters_ignored_dir(
-                &relative.to_string_lossy().replace('\\', "/"),
-            ) && indexed(relative)
+            super::discover::walk_enters(&root, relative) && indexed(relative)
         })
     })
 }
@@ -1849,6 +1847,7 @@ where
     // (owning package dir, module dir) for each declared crate root that
     // sits in its own directory, both lexically resolved and anchored.
     let mut module_dirs: BTreeSet<(PathBuf, PathBuf)> = BTreeSet::new();
+    context.record_directory_layouts(workspace_root, files.iter().copied());
     for file in &files {
         let anchored = workspace_root.join(file);
         let Some(root) = owning_package_dir(workspace_root, &anchored) else {
@@ -1925,9 +1924,7 @@ impl SourceRoleContext {
                 && !["tests", "benches", "examples"]
                     .iter()
                     .any(|dir| local.starts_with(dir))
-                && !super::discover::path_enters_ignored_dir(
-                    &relative.to_string_lossy().replace('\\', "/"),
-                )
+                && super::discover::walk_enters(workspace_root, relative)
                 && super::discover::is_regular_source_below_root(workspace_root, relative)
                 && !self.build_scripts.contains(relative)
                 && !self.declared_test_targets.contains(relative)
@@ -2071,6 +2068,11 @@ fn package_root_of(floor: &Path, file: &Path) -> Option<PathBuf> {
     loop {
         if !parent.starts_with(floor) {
             return manifestless;
+        }
+        // Under a custom crate root such as my_src/lib.rs an ordinary
+        // my_src/benches/ module must not invent a package at my_src.
+        if manifestless.is_some() && is_file_at(&parent.join("Cargo.toml")) {
+            return Some(parent.to_path_buf());
         }
         let name = parent
             .file_name()

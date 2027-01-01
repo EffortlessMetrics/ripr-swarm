@@ -51,6 +51,8 @@
 //! packages the diff never touched.
 
 use crate::analysis::committed_source::{is_dir_at, is_file_at, read_dir_at};
+use crate::analysis::facts::cfg_predicates::cfg_attribute_decided_with_atoms_off;
+use crate::analysis::facts::member_crates::manifest_target_key_active_for_plain_host_test;
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
@@ -1196,6 +1198,36 @@ fn production_roots(
     manifest: &toml::Value,
     package_dir: &Path,
 ) -> BTreeSet<PathBuf> {
+    production_roots_with_legacy(workspace_root, manifest, package_dir, |_, _| {})
+}
+
+/// A declared library replaces the inferred one. Its path defaults to
+/// src/lib.rs even with autolib disabled (#15877). A disabled binary
+/// sharing this file cannot disable the implicit library (#23710).
+fn uses_default_library_path(manifest: &toml::Value) -> bool {
+    match manifest.get("lib") {
+        Some(lib) => lib
+            .get("path")
+            .and_then(toml::Value::as_str)
+            .is_none_or(|path| path.trim().is_empty()),
+        None => {
+            manifest
+                .get("package")
+                .and_then(|package| package.get("autolib"))
+                .and_then(toml::Value::as_bool)
+                != Some(false)
+        }
+    }
+}
+
+/// An edition-2015 binary can resolve to a path whose stem is not its
+/// target name. Keep that name for callers that need the target's flags.
+fn production_roots_with_legacy(
+    workspace_root: &Path,
+    manifest: &toml::Value,
+    package_dir: &Path,
+    mut legacy_root: impl FnMut(&Path, &str),
+) -> BTreeSet<PathBuf> {
     let mut roots = BTreeSet::new();
     collect_explicit_paths(manifest.get("bin"), package_dir, &mut roots);
     if let Some(lib) = manifest.get("lib") {
@@ -1206,24 +1238,8 @@ fn production_roots(
         );
     }
     let src = package_dir.join("src");
-    // A package has one library: a declared `[lib] path` replaces
-    // `src/lib.rs` as the root. A `path` that is not a string keeps the
-    // default, so an unreadable declaration never drops a real root.
-    let custom_lib_path = manifest
-        .get("lib")
-        .and_then(|lib| lib.get("path"))
-        .and_then(toml::Value::as_str)
-        .is_some_and(|path| !path.trim().is_empty());
-    // `autolib = false` drops the inferred library unless a `[lib]` table
-    // still declares one, whose path then defaults to `src/lib.rs` (#15877).
     let package = manifest.get("package");
-    let discovers = |key: &str| {
-        package
-            .and_then(|package| package.get(key))
-            .and_then(toml::Value::as_bool)
-            != Some(false)
-    };
-    if !custom_lib_path && (discovers("autolib") || manifest.get("lib").is_some()) {
+    if uses_default_library_path(manifest) {
         roots.insert(src.join("lib.rs"));
     }
     if discovers_targets(
@@ -1311,6 +1327,9 @@ fn production_roots(
                     src.join("bin").join("main.rs"),
                 ] {
                     let present = root_present(workspace_root, &candidate) == Some(true);
+                    if present {
+                        legacy_root(&candidate, name);
+                    }
                     roots.insert(candidate);
                     if present {
                         break;
@@ -1586,11 +1605,12 @@ fn test_root_not_run(
     let mut has_switched = false;
     let mut has_running = false;
     if let Some(entries) = manifest.get("test").and_then(toml::Value::as_array) {
+        let defaults = default_enabled_features(workspace_root, manifest);
         for entry in entries {
             if !declared_test_entry_points_at_file(entry, package_dir, file) {
                 continue;
             }
-            if declared_test_entry_runs(manifest, entry) {
+            if declared_test_entry_runs(&defaults, entry) {
                 has_running = true;
             } else {
                 has_switched = true;
@@ -1629,70 +1649,86 @@ fn declared_test_entry_points_at_file(
     file: &Path,
 ) -> bool {
     let file = lexical(&normalize(file));
+    let paths = declared_test_entry_paths(entry, package_dir);
+    paths.contains(&file)
+        && paths
+            .iter()
+            .all(|other| other == &file || !is_file_at(other))
+}
+
+/// An explicit path, or the two possible layouts of a pathless test. The
+/// caller still checks that a second layout does not exist.
+fn declared_test_entry_paths(entry: &toml::Value, package_dir: &Path) -> Vec<PathBuf> {
     if let Some(path) = entry.get("path").and_then(toml::Value::as_str) {
         let path = path.trim();
-        return !path.is_empty() && lexical(&normalize(&package_dir.join(path))) == file;
+        if path.is_empty() {
+            return Vec::new();
+        }
+        return vec![lexical(&normalize(&package_dir.join(path)))];
     }
-    let Some(name) = entry.get("name").and_then(toml::Value::as_str) else {
-        return false;
+    let Some(name) = entry
+        .get("name")
+        .and_then(toml::Value::as_str)
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+    else {
+        return Vec::new();
     };
-    let name = name.trim();
-    if name.is_empty() {
-        return false;
-    }
-    let tests_dir = package_dir.join("tests");
-    let flat = tests_dir.join(format!("{name}.rs"));
-    let nested = tests_dir.join(name).join("main.rs");
-    let (flat, nested) = (lexical(&normalize(&flat)), lexical(&normalize(&nested)));
-    if file != flat && file != nested {
-        return false;
-    }
-    let twin = if file == flat { &nested } else { &flat };
-    !is_file_at(twin)
+    let dir = package_dir.join("tests");
+    vec![
+        lexical(&normalize(&dir.join(format!("{name}.rs")))),
+        lexical(&normalize(&dir.join(name).join("main.rs"))),
+    ]
 }
 
 /// Whether a declared `[[test]]` entry runs through libtest under the
 /// package defaults: neither `harness` nor `test` is `false`, and every
 /// `required-features` entry is enabled by the default feature set.
-fn declared_test_entry_runs(manifest: &toml::Value, entry: &toml::Value) -> bool {
-    entry.get("harness").and_then(toml::Value::as_bool) != Some(false)
-        && entry.get("test").and_then(toml::Value::as_bool) != Some(false)
-        && required_features_met(manifest, entry)
+fn declared_test_entry_runs(defaults: &BTreeSet<String>, entry: &toml::Value) -> bool {
+    target_runs_libtest(entry) && required_features_met(defaults, entry)
 }
 
-fn required_features_met(manifest: &toml::Value, entry: &toml::Value) -> bool {
+fn target_runs_libtest(entry: &toml::Value) -> bool {
+    entry.get("harness").and_then(toml::Value::as_bool) != Some(false)
+        && entry.get("test").and_then(toml::Value::as_bool) != Some(false)
+}
+
+fn required_features_met(enabled: &BTreeSet<String>, entry: &toml::Value) -> bool {
     let Some(required) = entry.get("required-features") else {
         return true;
     };
     let Some(required) = required.as_array() else {
         return true;
     };
-    let enabled = default_enabled_features(manifest);
     required
         .iter()
         .all(|feature| feature.as_str().is_some_and(|name| enabled.contains(name)))
 }
 
 /// The package's own features enabled by `default`, expanded through
-/// feature definitions. `dep:` entries and `crate/feature` entries enable
-/// dependencies or their features, not a feature of this package.
-fn default_enabled_features(manifest: &toml::Value) -> BTreeSet<String> {
+/// feature definitions. A strong request on an optional dependency
+/// also activates its local key, including a rename (#23710).
+fn default_enabled_features(root: &Path, manifest: &toml::Value) -> BTreeSet<String> {
     let mut enabled = BTreeSet::new();
     let Some(features) = manifest.get("features").and_then(toml::Value::as_table) else {
         return enabled;
     };
-    let mut queue: Vec<String> = features
-        .get("default")
-        .and_then(toml::Value::as_array)
-        .map(|entries| {
-            entries
-                .iter()
-                .filter_map(|entry| entry.as_str().map(str::to_string))
-                .collect()
-        })
-        .unwrap_or_default();
+    // The declared feature named default is enabled even when its list of
+    // implied features is empty. Cargo accepts it in required-features.
+    let mut queue = Vec::new();
+    if features.contains_key("default") {
+        queue.push("default".to_owned());
+    }
     while let Some(name) = queue.pop() {
-        if name.starts_with("dep:") || name.contains('/') || !enabled.insert(name.clone()) {
+        let name = if let Some((dep, _)) = name.split_once('/') {
+            if dep.ends_with('?') || !active_optional_dependency(root, manifest, dep) {
+                continue;
+            }
+            dep.to_owned()
+        } else {
+            name
+        };
+        if name.starts_with("dep:") || !enabled.insert(name.clone()) {
             continue;
         }
         if let Some(entries) = features.get(&name).and_then(toml::Value::as_array) {
@@ -1704,6 +1740,48 @@ fn default_enabled_features(manifest: &toml::Value) -> BTreeSet<String> {
         }
     }
     enabled
+}
+
+/// Use the analyzed manifest. A strong dependency request enables its
+/// local key only through a dependency table that Cargo actually selects.
+/// Target predicates use rustc's cfgs, without package features or `test`.
+fn active_optional_dependency(root: &Path, manifest: &toml::Value, dep: &str) -> bool {
+    let optional = |scope: &toml::Value| {
+        [
+            scope.get("dependencies"),
+            scope
+                .get("build-dependencies")
+                .or_else(|| scope.get("build_dependencies")),
+        ]
+        .into_iter()
+        .flatten()
+        .any(|deps| {
+            deps.get(dep)
+                .and_then(|spec| spec.get("optional"))
+                .and_then(toml::Value::as_bool)
+                == Some(true)
+        })
+    };
+    if optional(manifest) {
+        return true;
+    }
+    let Some(targets) = manifest.get("target").and_then(toml::Value::as_table) else {
+        return false;
+    };
+    let native = !super::cargo_configuration_may_select_a_target(root);
+    let empty = BTreeSet::new();
+    targets.iter().any(|(key, scope)| {
+        if !optional(scope) {
+            return false;
+        }
+        if native {
+            manifest_target_key_active_for_plain_host_test(key, &empty, true)
+        } else {
+            // A configured build may use another platform. Only a predicate
+            // independent of all platform facts, e.g. `cfg(all())`, can grant it.
+            cfg_attribute_decided_with_atoms_off(&format!("#[{key}]"), &empty) == Some(true)
+        }
+    })
 }
 
 /// Whether the root file's inner attributes declare `#![no_main]`, so no
@@ -1934,6 +2012,17 @@ fn running_test_roots(
     if switched {
         return BTreeSet::new();
     }
+    integration_test_roots(workspace_root, manifest, manifest_text, package_dir)
+}
+
+/// All candidate integration-test roots. A caller granting evidence must
+/// still check whether the particular target runs.
+fn integration_test_roots(
+    workspace_root: &Path,
+    manifest: &toml::Value,
+    manifest_text: &str,
+    package_dir: &Path,
+) -> BTreeSet<PathBuf> {
     // An inherited edition decides whether discovery is on, and its lookup
     // reads root-relative directories only. One that cannot be read names
     // no running target, rather than passing for a current edition.
@@ -2023,22 +2112,27 @@ pub(crate) fn autodiscovered_test_is_shadowed(
 ) -> bool {
     let file = lexical(&normalize(file));
     let tests_dir = lexical(&normalize(&package_dir.join("tests")));
-    let name = if file.parent() == Some(tests_dir.as_path()) {
+    inferred_target_name(&tests_dir, &file)
+        .is_some_and(|name| target_path_overridden(manifest.get("test"), package_dir, &file, name))
+}
+
+fn inferred_target_name<'a>(dir: &Path, file: &'a Path) -> Option<&'a str> {
+    if file.parent() == Some(dir) {
         file.file_stem().and_then(|stem| stem.to_str())
-    } else if file.file_name().and_then(|name| name.to_str()) == Some("main.rs")
-        && file.parent().and_then(Path::parent) == Some(tests_dir.as_path())
-    {
-        file.parent()
-            .and_then(Path::file_name)
-            .and_then(|name| name.to_str())
+    } else if file.ends_with("main.rs") && file.parent().and_then(Path::parent) == Some(dir) {
+        file.parent()?.file_name()?.to_str()
     } else {
         None
-    };
-    let Some(name) = name else {
-        return false;
-    };
-    manifest
-        .get("test")
+    }
+}
+
+fn target_path_overridden(
+    entries: Option<&toml::Value>,
+    package_dir: &Path,
+    file: &Path,
+    name: &str,
+) -> bool {
+    entries
         .and_then(toml::Value::as_array)
         .into_iter()
         .flatten()
@@ -2638,6 +2732,13 @@ pub(super) fn files_targets_may_load(
     walk.reached.into_keys().collect()
 }
 
+mod directory_modules;
+pub(crate) use directory_modules::{
+    directory_cache_paths, excludes_existing_tests, excludes_new_tests,
+    is_declared_directory_module,
+};
+pub(super) use directory_modules::{directory_modules, is_directory_layout};
+
 /// Positive module reach for the requested files of a manifest-side library.
 /// Only an unambiguous declaration grants a repair spot. The orphan walk
 /// also has to consider possible routes before it can rule a file out.
@@ -2647,7 +2748,27 @@ pub(super) fn declared_library_modules(
     requested: Option<&BTreeSet<PathBuf>>,
     eligible: impl Fn(&Path) -> bool,
 ) -> BTreeSet<PathBuf> {
-    use crate::analysis::syntax::{LibraryFile, library_module_paths};
+    declared_modules(
+        workspace_root,
+        lib,
+        requested,
+        eligible,
+        None,
+        crate::analysis::syntax::ModuleBuild::ManifestLibrary,
+    )
+}
+
+fn declared_modules(
+    workspace_root: &Path,
+    lib: &Path,
+    requested: Option<&BTreeSet<PathBuf>>,
+    eligible: impl Fn(&Path) -> bool,
+    directory: Option<&Path>,
+    build: crate::analysis::syntax::ModuleBuild,
+) -> BTreeSet<PathBuf> {
+    use crate::analysis::syntax::{
+        LibraryFile, LibraryModulePath, ModuleBuild, library_module_paths,
+    };
     let mut reached = BTreeSet::new();
     let Some(package) = lib.parent() else {
         return reached;
@@ -2655,6 +2776,13 @@ pub(super) fn declared_library_modules(
     let mut visited = BTreeSet::new();
     let mut pending = VecDeque::from([(lib.to_path_buf(), ChildAnchor::Directory)]);
     while !pending.is_empty() {
+        // Only the first wave consists of the crate root. Its inner
+        // attributes decide whether libtest supplies an entry point.
+        let wave = if visited.is_empty() && matches!(build, ModuleBuild::Test) {
+            ModuleBuild::TestRoot
+        } else {
+            build
+        };
         // Files are chosen and read here; only their parses, most of a walk's
         // time, go to the workers.
         let (mut names, mut files) = (Vec::new(), Vec::new());
@@ -2671,6 +2799,11 @@ pub(super) fn declared_library_modules(
             let SourceRead::Text(source) = read_source(workspace_root, &file) else {
                 continue;
             };
+            // Keep the leaf for the normal generated-source policy (including
+            // an exact handwritten override), but never let a generated file
+            // grant a directory exception to its own children.
+            let descend = directory.is_none()
+                || !crate::analysis::language::generated_module_source(&file, &source);
             let Some(directory) = file.parent().map(Path::to_path_buf) else {
                 continue;
             };
@@ -2684,9 +2817,9 @@ pub(super) fn declared_library_modules(
                 directory,
                 default_directory,
             });
-            names.push(file);
+            names.push((file, descend));
         }
-        for (file, paths) in names.into_iter().zip(library_module_paths(&files)) {
+        for ((file, descend), paths) in names.into_iter().zip(library_module_paths(&files, wave)) {
             let Some(paths) = paths else {
                 continue;
             };
@@ -2696,9 +2829,20 @@ pub(super) fn declared_library_modules(
                     return reached;
                 }
             }
+            if !descend {
+                continue;
+            }
             pending.extend(
                 paths
                     .iter()
+                    // A directory query only needs the route to that directory
+                    // and the ordinary children declared below it.
+                    .filter(|path| {
+                        directory.is_none_or(|dir| {
+                            matches!(path, LibraryModulePath::Default(stem)
+                                if dir.starts_with(stem) || stem.starts_with(dir))
+                        })
+                    })
                     .filter_map(|path| declared_module_file(package, path)),
             );
         }
@@ -2738,8 +2882,8 @@ pub(super) fn library_child_path(package: &Path, path: &Path) -> Option<PathBuf>
         match component {
             std::path::Component::Normal(name) => {
                 dir.push(name);
-                let real = std::fs::symlink_metadata(&dir)
-                    .map_or_else(|_| is_dir_at(&dir), |metadata| metadata.is_dir());
+                let real = crate::analysis::committed_source::entry_kind_at(&dir)
+                    .is_ok_and(|kind| kind.is_dir());
                 if !real {
                     return None;
                 }

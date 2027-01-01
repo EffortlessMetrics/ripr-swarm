@@ -701,9 +701,9 @@ pub struct AnalysisOutcome {
     /// serialized outcome or its identity.
     #[serde(skip)]
     pub language_view: Option<crate::analysis::language_outcome::LanguageCompletenessView>,
-    /// Run-local index of the diff's changed new-side lines (#15039). Read
-    /// only by the `explain`/`context` location-miss diagnosis; never part of
-    /// the serialized outcome or its identity.
+    /// Run-local changed-file evidence for location misses (#15039) and
+    /// first-finding selection (#23710). Excluded from serialized outcomes
+    /// and their identity.
     #[serde(skip)]
     pub changed_lines: Option<ChangedLineIndex>,
 }
@@ -721,6 +721,7 @@ pub struct ChangedLineIndex {
     removed_lines: std::collections::BTreeMap<String, Vec<(usize, String)>>,
     configured_exclusions: std::collections::BTreeMap<String, String>,
     deleted_files: std::collections::BTreeSet<String>,
+    rust_production_modules: std::collections::BTreeSet<String>,
     other_file_sections: bool,
 }
 
@@ -728,6 +729,19 @@ impl ChangedLineIndex {
     /// Record one changed file by its stable root-relative path text.
     pub fn record(&mut self, path: String, lines: impl IntoIterator<Item = usize>) {
         self.files.entry(path).or_default().extend(lines);
+    }
+
+    /// Record a changed Rust module whose declared production role overrides
+    /// its directory's default role in this analysis.
+    pub fn record_rust_production_module(&mut self, path: String) {
+        if self.files.contains_key(&path) {
+            self.rust_production_modules.insert(path);
+        }
+    }
+
+    /// Did this run establish that role for this exact root-relative path?
+    pub fn is_rust_production_module(&self, path: &str) -> bool {
+        self.rust_production_modules.contains(path)
     }
 
     /// The changed new-side lines of `path`, or `None` when the diff does

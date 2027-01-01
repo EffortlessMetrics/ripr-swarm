@@ -41674,6 +41674,67 @@ fn declined_rust_file_is_a_limitation_in_check_and_pilot_json() -> Result<(), St
     Ok(())
 }
 
+/// #23710. An ordinary module route only overrides the directory-name
+/// convention. The CLI loads the repository's explicit exclusions.
+#[test]
+fn configured_rust_modules_stay_out_of_the_inventory() -> Result<(), Box<dyn std::error::Error>> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path();
+    std::fs::write(
+        root.join("Cargo.toml"),
+        "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[workspace]\n",
+    )?;
+    let mut modules = String::new();
+    let mut patterns = Vec::new();
+    for name in ["fixtures", "node_modules", "out", "generated"] {
+        let path = root.join("src").join(name);
+        std::fs::create_dir_all(&path)?;
+        std::fs::write(
+            path.join("mod.rs"),
+            "pub fn rate(n: u32) -> bool { n >= 5 }\n",
+        )?;
+        modules.push_str(&format!("pub mod {name};\n"));
+        patterns.push(format!("src/{name}/**"));
+    }
+    std::fs::write(root.join("src/lib.rs"), modules)?;
+    for (patterns, expected) in [
+        (
+            Vec::new(),
+            serde_json::json!([
+                "src/fixtures/mod.rs",
+                "src/generated/mod.rs",
+                "src/lib.rs",
+                "src/node_modules/mod.rs",
+                "src/out/mod.rs",
+            ]),
+        ),
+        (patterns, serde_json::json!(["src/lib.rs"])),
+    ] {
+        std::fs::write(
+            root.join("ripr.toml"),
+            format!("[languages.rust]\ngenerated_file_patterns = {patterns:?}\n"),
+        )?;
+        let output = run_ripr(&[
+            "check",
+            "--root",
+            &root.to_string_lossy(),
+            "--format",
+            "repo-exposure-json",
+        ]);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let report: serde_json::Value = serde_json::from_slice(&output.stdout)?;
+        assert_eq!(
+            report["source_subject"]["corpus"]["analyzed_production_files"],
+            expected
+        );
+    }
+    Ok(())
+}
+
 /// #20773: production source that does not parse, or was skipped only for its
 /// file name, was never checked, so pilot names it instead of closing with the
 /// all-clear, on a cold and a warm run. A file that parses keeps the all-clear.
@@ -41688,13 +41749,12 @@ fn pilot_names_rust_source_it_did_not_check() -> Result<(), String> {
             "skipped",
             "pub mod generated;\n",
             Some(HAND_WRITTEN),
-            Some("src/generated/mod.rs"),
+            Some("src/generated.rs"),
         ),
     ];
     for (name, lib, generated, named) in cases {
         let root = unique_temp_workspace(&format!("pilot-unchecked-{name}"));
-        std::fs::create_dir_all(root.join("src/generated"))
-            .map_err(|err| format!("create src: {err}"))?;
+        std::fs::create_dir_all(root.join("src")).map_err(|err| format!("create src: {err}"))?;
         for (path, contents) in [
             (
                 "Cargo.toml",
@@ -41704,7 +41764,7 @@ fn pilot_names_rust_source_it_did_not_check() -> Result<(), String> {
             ("src/empty.rs", ""),
         ]
         .into_iter()
-        .chain(generated.map(|source| ("src/generated/mod.rs", source)))
+        .chain(generated.map(|source| ("src/generated.rs", source)))
         {
             std::fs::write(root.join(path), contents)
                 .map_err(|err| format!("write {path}: {err}"))?;

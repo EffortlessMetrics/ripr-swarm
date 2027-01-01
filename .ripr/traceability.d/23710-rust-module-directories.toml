@@ -1,0 +1,80 @@
+# #23710. Ordinary Rust module routes through tool-named directories.
+[[extend]]
+id = "RIPR-SPEC-0309"
+tests = [
+  "crates/ripr/src/analysis/workspace/discover/tests.rs::discovery_reads_only_declared_modules_in_skipped_directories",
+  "crates/ripr/src/analysis/syntax/library_modules/tests.rs::module_routes_use_one_build_across_inline_parents",
+  "crates/ripr/tests/module_directory.rs::changed_modules_and_nested_children_have_one_real_witness",
+  "crates/ripr/tests/module_directory.rs::declared_source_roots_and_build_markers_recover_only_named_files",
+  "crates/ripr/tests/module_directory.rs::conventional_outputs_and_unmounted_lookalikes_are_not_source",
+  "crates/ripr/tests/module_directory.rs::a_binary_requires_its_default_features_to_grant_a_module",
+  "crates/ripr/tests/module_directory.rs::required_features_gate_tests_loaded_from_an_integration_root",
+  "crates/ripr/tests/module_directory.rs::a_comment_in_a_path_override_cannot_admit_the_default_module",
+  "crates/ripr/tests/module_directory.rs::the_legacy_binary_fallback_keeps_the_declared_target_flags",
+  "crates/ripr/tests/module_directory.rs::a_disabled_binary_cannot_hide_the_library_that_shares_its_file",
+  "crates/ripr/tests/module_directory.rs::package_narrowing_keeps_declared_tests_under_custom_roots",
+  "crates/ripr/tests/module_directory.rs::package_narrowing_cannot_add_an_inactive_unchanged_helper",
+  "crates/ripr/tests/module_directory.rs::a_repeated_target_name_cannot_move_a_member_boundary",
+  "crates/ripr/tests/module_directory.rs::a_changed_production_module_still_uses_the_packages_integration_tests",
+  "crates/ripr/src/analysis/workspace/discover/tests.rs::legacy_binary_presence_uses_the_default_roots_committed_view",
+]
+code = [
+  "crates/ripr/src/analysis/workspace/discover.rs",
+  "crates/ripr/src/analysis/workspace/select.rs",
+  "crates/ripr/src/analysis/facts/member_crates.rs",
+  "crates/ripr/src/analysis/workspace/module_graph.rs",
+  "crates/ripr/src/analysis/workspace/module_graph/directory_modules.rs",
+  "crates/ripr/src/analysis/seam_cache.rs",
+  "crates/ripr/src/analysis/syntax/library_modules.rs",
+  "crates/ripr/src/analysis/language/rust/mod.rs",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0153"
+tests = [
+  "crates/ripr/tests/module_directory.rs::test_only_modules_are_evidence_and_generated_copies_are_not",
+  "crates/ripr/tests/module_directory.rs::declared_integration_modules_contribute_only_their_own_tests",
+  "crates/ripr/tests/module_directory.rs::a_custom_main_does_not_run_the_modules_tests",
+  "crates/ripr/src/analysis/syntax/library_modules/tests.rs::only_the_test_root_can_replace_the_harness",
+  "crates/ripr/tests/module_directory.rs::a_tool_directory_keeps_existing_routes_outside_its_exclusion",
+  "crates/ripr/tests/module_directory.rs::a_second_test_route_preserves_existing_evidence_only",
+  "crates/ripr/tests/module_directory.rs::an_enabled_integration_root_keeps_its_registered_test",
+  "crates/ripr/tests/module_directory.rs::an_unknown_mount_cannot_restore_an_inactive_module_test",
+  "crates/ripr/tests/module_directory.rs::a_test_path_needs_an_active_parent_and_valid_spelling",
+  "crates/ripr/tests/module_directory.rs::a_new_cargo_marker_invalidates_the_cached_test_route",
+  "crates/ripr/tests/module_directory.rs::a_cached_child_test_tracks_its_unlisted_entry_point",
+  "crates/ripr/tests/module_directory.rs::an_interior_test_root_can_keep_an_existing_example_path",
+  "crates/ripr/tests/module_directory.rs::nested_directories_keep_the_remaining_test_after_a_helper_changes",
+  "crates/ripr/tests/module_directory.rs::only_the_existing_test_survives_a_route_through_an_excluded_helper",
+  "crates/ripr/tests/module_directory.rs::an_inline_test_path_validates_its_directory_before_the_default_child",
+  "crates/ripr/tests/module_directory.rs::a_second_test_route_checks_the_leaf_and_every_directory",
+  "crates/ripr/tests/module_directory.rs::a_test_path_cannot_add_its_children_to_the_production_walk",
+  "crates/ripr/tests/module_directory.rs::a_production_only_module_cannot_supply_or_host_a_test",
+]
+code = [
+  "crates/ripr/src/analysis/workspace/source_role.rs",
+  "crates/ripr/src/analysis/workspace/cargo_targets.rs",
+  "crates/ripr/src/analysis/facts/role_composition.rs",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0005"
+tests = [
+  "crates/ripr/tests/module_directory.rs::a_declared_module_preserves_the_producers_inline_test_target",
+  "crates/ripr/tests/module_directory.rs::switched_off_unit_tests_do_not_receive_proposals",
+  "crates/ripr/tests/module_directory.rs::proposed_tests_need_a_test_build_even_under_a_custom_root",
+]
+code = [
+  "crates/ripr/src/analysis/new_test_target.rs",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0122"
+tests = [
+  "crates/ripr/tests/module_directory.rs::a_declared_production_gap_leads_over_an_exposed_sibling",
+  "crates/ripr/src/lsp/diagnostics/seam_diagnostic_tests.rs::partition_drops_anchors_no_module_tree_reaches",
+]
+code = [
+  "crates/ripr/src/output/human/triage.rs",
+  "crates/ripr/src/lsp/diagnostics.rs",
+]

@@ -1575,7 +1575,10 @@ fn rust_files_indexed(directory: &Path, indexed: &std::collections::BTreeSet<Pat
                 return false;
             }
             if kind.is_dir() {
-                if !(current == directory && entry.file_name() == "target") {
+                if !(current == directory
+                    && entry.file_name() == "target"
+                    && crate::analysis::committed_source::is_file_at(&readable.join("Cargo.toml")))
+                {
                     pending.push(path);
                 }
             } else if path.extension().is_some_and(|extension| extension == "rs")
@@ -3294,7 +3297,7 @@ fn test_dependency_tables_for_plain_host_test<'a>(
     out
 }
 
-fn manifest_target_key_active_for_plain_host_test(
+pub(in crate::analysis) fn manifest_target_key_active_for_plain_host_test(
     key: &str,
     consumer_defaults: &BTreeSet<String>,
     native_host_test_build: bool,
@@ -3328,7 +3331,8 @@ fn host_target_triple_key_matches(key: &str) -> bool {
         return key == "x86_64-unknown-linux-musl";
     }
     if cfg!(all(target_arch = "aarch64", target_os = "linux")) {
-        return key == "aarch64-unknown-linux-gnu" || key == "aarch64-unknown-linux-musl";
+        return (cfg!(target_env = "gnu") && key == "aarch64-unknown-linux-gnu")
+            || (cfg!(target_env = "musl") && key == "aarch64-unknown-linux-musl");
     }
     if cfg!(all(
         target_arch = "x86_64",

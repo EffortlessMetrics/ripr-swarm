@@ -368,7 +368,12 @@ fn files_in_skipped_unit_test_targets(
     // roots stay exempt (#14962).
     let mut scanned_roots: BTreeSet<PathBuf> = BTreeSet::new();
     let mut mounts: Option<Option<WorkspaceMountScan>> = None;
+    let _scope = crate::analysis::syntax::run_memo::enter();
     for file in holders {
+        if crate::analysis::workspace::excludes_existing_tests(workspace_root, file) {
+            skipped.insert(file.clone());
+            continue;
+        }
         // The cheap manifest premise first: a holder whose own package
         // switches no target off skips no ancestry walk.
         let holder_premise =
@@ -428,7 +433,9 @@ fn files_in_skipped_unit_test_targets(
                 .and_then(|package_dirs| WorkspaceMountScan::read(workspace_root, &package_dirs))
         });
         let Some(scan) = scan.as_ref() else {
-            return BTreeSet::new();
+            // Doubt prevents this manifest-based skip. It cannot erase an
+            // independent directory verdict or decide later holders (#23710).
+            continue;
         };
         let mut chain: BTreeSet<&Path> = context.roots.iter().map(PathBuf::as_path).collect();
         for edge in &context.edges {

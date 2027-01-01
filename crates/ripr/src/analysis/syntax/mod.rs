@@ -103,7 +103,9 @@ pub(crate) use generated_owner_macros::{
     expand_owner_macro_with_invocation, generated_owner_invocation_start,
     generated_owner_macro_template_span,
 };
-pub(crate) use library_modules::{LibraryFile, LibraryModulePath, library_module_paths};
+pub(crate) use library_modules::{
+    LibraryFile, LibraryModulePath, ModuleBuild, library_module_paths,
+};
 pub(crate) use local_assertion_macros::{
     LocalMacroCall, MacroArm, local_macro_calls, local_macro_calls_many,
 };
