@@ -648,7 +648,7 @@ fn prototype_passed_to_call(
         }
         let args = &source[idx + 1..];
         let Some(end) = call_close_offset(args) else {
-            dynamic = true;
+            dynamic |= !long_call_takes_no_prototype(args, aliases);
             continue;
         };
         let args = &args[..end];
@@ -683,6 +683,72 @@ fn call_close_offset(args: &str) -> Option<usize> {
         .find(|end| args.is_char_boundary(*end))
         .unwrap_or(args.len());
     super::classifier::balanced_close_offset(&args[..window_end])
+}
+
+/// Whether the first argument at the start of `args` is no prototype, and none
+/// stands before the call's first function: a whole string literal (`describe('the
+/// store', () => {...})`), a function (`beforeEach(async () => {...})`) or a
+/// dotted name that is no prototype and no alias of one (`describe(Store,
+/// () => {...})`). A test block is often longer than [`MAX_ARGUMENT_BYTES`],
+/// and it is no write for that (#23457).
+fn long_call_takes_no_prototype(args: &str, aliases: &[String]) -> bool {
+    let args = args.trim_start();
+    if let Some(quote) = args.chars().next().filter(|ch| matches!(ch, '\'' | '"')) {
+        let literal = &args[1..];
+        let Some(end) = literal.find(quote) else {
+            return false;
+        };
+        return !literal[..end].contains(['\\', '\n'])
+            && later_arguments_hold_no_prototype(&literal[end + 1..], aliases);
+    }
+    let function = args
+        .strip_prefix("async")
+        .filter(|rest| rest.starts_with([' ', '(']))
+        .map_or(args, str::trim_start);
+    if function.starts_with("function") && !function[8..].starts_with(is_javascript_identifier_char)
+    {
+        return true;
+    }
+    if let Some(parameters) = function.strip_prefix('(') {
+        // `(done) => {`, `({ page }) => {`: no quote, call or nested group.
+        return parameters.split_once(')').is_some_and(|(names, rest)| {
+            !names.contains(['(', '\'', '"', '`', '/']) && rest.trim_start().starts_with("=>")
+        });
+    }
+    let name_len = function
+        .find(|ch: char| !is_javascript_identifier_char(ch) && ch != '.')
+        .unwrap_or(function.len());
+    let (name, rest) = function.split_at(name_len);
+    if name.is_empty() {
+        return false;
+    }
+    rest.trim_start().starts_with("=>")
+        || (!prototype_shaped(name, aliases) && later_arguments_hold_no_prototype(rest, aliases))
+}
+
+/// Whether `rest`, the text after the first argument, starts a next one and
+/// names no prototype before the first function (`put('total', Cart.prototype,
+/// () => {...})` does), or within the limit when no function comes.
+fn later_arguments_hold_no_prototype(rest: &str, aliases: &[String]) -> bool {
+    let Some(rest) = rest.trim_start().strip_prefix(',') else {
+        return false;
+    };
+    let limit = (MAX_ARGUMENT_BYTES..=MAX_ARGUMENT_BYTES + 3)
+        .find(|end| rest.is_char_boundary(*end))
+        .unwrap_or(rest.len())
+        .min(rest.len());
+    let head = &rest[..limit];
+    let end = [head.find("=>"), head.find("function")]
+        .into_iter()
+        .flatten()
+        .min()
+        .unwrap_or(limit);
+    let head = &head[..end];
+    !head.contains("rototype")
+        && !head.contains("__proto__")
+        && !head
+            .split(|ch: char| !is_javascript_identifier_char(ch) && ch != '.')
+            .any(|name| prototype_shaped(name, aliases))
 }
 
 /// Read-only `Object.prototype` methods a test borrows through `.call` or

@@ -716,7 +716,7 @@ fn extract_tests_expanding_suite_factories(
                 test.written_locals_in_file = rewritten.clone();
             }
         }
-        let replacements = member_replacement_names(source);
+        let replacements = member_replacement_names_beside(source, &without_comments(&ret.program));
         if !replacements.is_empty() {
             let replacements: Shared<_> = replacements.into();
             for test in &mut tests {
@@ -4080,6 +4080,16 @@ pub(super) fn blank_ranges(source: &str, ranges: &[std::ops::Range<usize>]) -> S
     }
     // Only ASCII bytes were replaced, so the result is still valid UTF-8.
     String::from_utf8(bytes).unwrap_or_default()
+}
+
+/// The text of a parsed file with its comments blanked and its strings kept.
+pub(super) fn without_comments(program: &oxc_ast::ast::Program<'_>) -> String {
+    let comments: Vec<std::ops::Range<usize>> = program
+        .comments
+        .iter()
+        .map(|comment| comment.span.start as usize..comment.span.end as usize)
+        .collect();
+    blank_ranges(program.source_text, &comments)
 }
 
 /// Identifiers written as an assignment target anywhere in `text`, each
@@ -9285,8 +9295,15 @@ pub(crate) const MEMBER_REPLACEMENT_ANY: &str = "*";
 ///   (`target[key] = ...`) replaces every name;
 /// - an argument list longer than the scan bound replaces every name.
 pub(crate) fn member_replacement_names(source: &str) -> Vec<String> {
+    member_replacement_names_beside(source, source)
+}
+
+/// [`member_replacement_names`] of `source`, with the prototype writes read
+/// from `code`: the same text with its comments blanked. An apostrophe in a
+/// comment is no string, and a parenthesis there is no call (#23457).
+fn member_replacement_names_beside(source: &str, code: &str) -> Vec<String> {
     let mut names = member_replacement_names_scan(source);
-    let prototype = super::prototype_write_guard::prototype_writes(source);
+    let prototype = super::prototype_write_guard::prototype_writes(code);
     // A literal key names the one member replaced (#18840 review).
     names.extend(prototype.named);
     // `Object.assign(service, { m })` replaces `m` on an object the test
