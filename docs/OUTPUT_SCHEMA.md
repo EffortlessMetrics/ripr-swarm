@@ -3274,7 +3274,9 @@ The evidence-first fields are additive in schema `0.2`:
   `assertion_admission_unproven`) can appear under any
   class (RIPR-SPEC-0224); the class-level values (`weak_assertion`,
   `missing_input`, `missing_exact_assertion`, `observation_unconfirmed`)
-  appear only under `weakly_exposed` and `reachable_unrevealed`, and
+  appear only under `weakly_exposed` and `reachable_unrevealed`, except that a
+  Rust `observation_unconfirmed` recorded while matching one row's own
+  assertion can appear under any class, `exposed` included, and
   `no_call_path` is also the fallback for rows that no per-test value already marks under `no_static_path`. `no_call_path`: linked by name or file location only, no
   call to the changed code. `no_assertion`: the test has no assertion ripr
   recognizes. `assertion_not_observing`: the test asserts, but none of its

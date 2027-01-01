@@ -67,7 +67,9 @@ of weakly exposed rows. `no_call_path`,
 `no_assertion`, `assertion_not_observing`, `assertion_inert`,
 `assertion_admission_unproven` and the legacy `assertion_not_credited` can
 appear under any class, because they describe a single test. The other values
-appear only under `weakly_exposed` and `reachable_unrevealed`.
+appear only under `weakly_exposed` and `reachable_unrevealed`, except that a Rust
+`observation_unconfirmed` about one test's own assertion can also appear under
+another class, `exposed` included.
 On an `exposed` finding, a row with a miss only explains why that test did not
 help; act on it only if you are working on that test, because another test
 already supplies the discriminator.
