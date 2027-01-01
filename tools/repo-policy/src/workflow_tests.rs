@@ -69,14 +69,14 @@ fn hosted_dev_builds_match_the_test_link_settings() -> Result<(), String> {
             }
         }
     }
-    // The gates workflow also runs on scratch hosts, so its two hosted jobs set
+    // The gates workflow also runs on scratch hosts, so its three hosted jobs set
     // the pair in a step before the cache restore and any Cargo build.
     let gates = fs::read_to_string(root.join(".github/workflows/rust-gates.yml"))
         .map_err(|e| e.to_string())?;
     let setting = "run: printf '%s\\n' CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_DEV_STRIP=symbols >> \"$GITHUB_ENV\"\n";
-    assert_eq!(gates.matches(setting).count(), 2);
+    assert_eq!(gates.matches(setting).count(), 3);
     for key in ["CARGO_PROFILE_DEV_", "CARGO_PROFILE_TEST_"] {
-        let expected = if key.contains("DEV") { 4 } else { 0 };
+        let expected = if key.contains("DEV") { 6 } else { 0 };
         assert_eq!(gates.matches(key).count(), expected, "{key}");
     }
     Ok(())

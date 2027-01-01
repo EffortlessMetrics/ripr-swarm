@@ -465,8 +465,8 @@ fn burn_down_pins_preserve_step_local_tool_selections() -> Result<(), String> {
         total += count;
     }
     assert_eq!(
-        total, 60,
-        "60 reviewed action steps retain their explicit selections"
+        total, 62,
+        "62 reviewed action steps retain their explicit selections"
     );
     Ok(())
 }
