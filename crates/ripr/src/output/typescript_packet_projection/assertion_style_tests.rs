@@ -5,7 +5,7 @@ use super::AssertionStyle::{self, Ava, Chai, Matcher, NodeAssert, NodeTestContex
 use crate::domain::ProbeFamily;
 
 use super::{
-    RelatedCheck, changed_return_reads_structure, is_rejection_assertion,
+    RejectionWait, RelatedCheck, changed_return_reads_structure, is_rejection_assertion,
     oracle_text_reads_structure, respell, respell_awaited, respell_beside, respell_rejection,
     style_of_assertion,
 };
@@ -260,21 +260,48 @@ fn a_rejection_test_gets_the_form_that_waits_for_the_promise() {
         ),
         (Chai, "expect(() => parse(-1)).to.throw(TypeError)"),
     ] {
-        assert_eq!(respell_rejection(shape, style), spelled);
+        assert_eq!(
+            respell_rejection(shape, style, RejectionWait::Await),
+            spelled
+        );
     }
     assert_eq!(
-        respell_rejection("expect(async () => parse(-1)).toThrow()", Ava),
+        respell_rejection(
+            "expect(async () => parse(-1)).toThrow()",
+            Ava,
+            RejectionWait::Await
+        ),
         "await t.throwsAsync(async () => parse(-1))"
     );
     // An argument AVA cannot spell keeps the matcher, still waiting.
     assert_eq!(
-        respell_rejection("expect(parse(-1)).toThrow('neg')", Ava),
+        respell_rejection(
+            "expect(parse(-1)).toThrow('neg')",
+            Ava,
+            RejectionWait::Await
+        ),
         "await expect(parse(-1)).rejects.toThrow('neg')"
     );
     // Only a throw shape waits for a rejection.
     assert_eq!(
-        respell_rejection("expect(f(1)).toBe(expected)", Ava),
+        respell_rejection("expect(f(1)).toBe(expected)", Ava, RejectionWait::Await),
         "t.is(f(1), expected)"
+    );
+}
+
+/// A packet is pasted into the related test, so the Jest matcher keeps the
+/// runner-completion form that is valid there: `return` in a block-bodied
+/// callback, or the bare expression in an expression-bodied arrow.
+#[test]
+fn a_rejection_matcher_keeps_the_related_tests_completion_form() {
+    let shape = "expect(parse(-1)).toThrow(TypeError)";
+    assert_eq!(
+        respell_rejection(shape, Matcher, RejectionWait::Return),
+        "return expect(parse(-1)).rejects.toThrow(TypeError)"
+    );
+    assert_eq!(
+        respell_rejection(shape, Matcher, RejectionWait::ImplicitReturn),
+        "expect(parse(-1)).rejects.toThrow(TypeError)"
     );
 }
 
@@ -287,6 +314,7 @@ fn only_a_rejection_assertion_waits() {
         "await t.assert.rejects(parse(-1))",
         "expect(...).rejects.toBe(...)",
         "await expect(...).rejects.toThrow(\"neg\")",
+        "return expect(...).rejects.toThrow()",
     ] {
         assert!(is_rejection_assertion(waited), "{waited}");
     }
@@ -308,7 +336,8 @@ fn an_async_owner_is_awaited_in_every_style() {
         "result" | "result.total" => Some(false),
         _ => None,
     };
-    let awaited = |shape: &str, style| respell_awaited(shape, style, None, pending);
+    let awaited =
+        |shape: &str, style| respell_awaited(shape, style, RejectionWait::Await, None, pending);
     for (style, spelled) in [
         (Matcher, "expect(await load(50)).toBe(expected)"),
         (NodeAssert, "assert.strictEqual(await load(50), expected)"),
@@ -410,6 +439,7 @@ fn an_async_owner_is_awaited_in_every_style() {
             respell_awaited(
                 "expect(load(50)).toBe(expected)",
                 style,
+                RejectionWait::Await,
                 Some(RelatedCheck {
                     text: oracle,
                     expected: None,

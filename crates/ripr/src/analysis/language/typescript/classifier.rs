@@ -13056,6 +13056,49 @@ pub(crate) fn classify_resolved_owner(
     alias_unavailable: Option<&TsAliasMapLoadGap>,
     ast_shape: Option<TypeScriptProbeShape>,
 ) -> Option<Finding> {
+    let mut finding = classify_resolved_owner_read(
+        file,
+        line,
+        line_text,
+        old_line_text,
+        owner,
+        owners,
+        context,
+        all_tests,
+        sources,
+        workspace_root,
+        reexport_index,
+        alias_map,
+        alias_unavailable,
+        ast_shape,
+    )?;
+    // The finding's rows and metadata are final here, so what the packet
+    // pastes into its target is bound to that target (#20219).
+    let owner_async = super::pending_promise_guard::owner_async_result(owner, sources).is_some();
+    bind_target_test_evidence(&mut finding, all_tests, owner_async);
+    Some(finding)
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "13 structurally-distinct context tokens; bundling forces heap allocation; count is stable"
+)]
+fn classify_resolved_owner_read(
+    file: &Path,
+    line: usize,
+    line_text: &str,
+    old_line_text: Option<&str>,
+    owner: &TypeScriptOwner,
+    owners: &[TypeScriptOwner],
+    context: &OwnerLineContext<'_>,
+    all_tests: &[TypeScriptTest],
+    sources: Option<&std::collections::HashMap<PathBuf, String>>,
+    workspace_root: Option<&Path>,
+    reexport_index: &ReExportIndex,
+    alias_map: Option<&TsAliasMap>,
+    alias_unavailable: Option<&TsAliasMapLoadGap>,
+    ast_shape: Option<TypeScriptProbeShape>,
+) -> Option<Finding> {
     // #22501: the two parsed guards share one literal arm. Its line and
     // any unpaired old line describe the same current predicate.
     if context.added_guard.as_ref().is_some_and(|guard| {

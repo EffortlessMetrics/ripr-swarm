@@ -4,6 +4,7 @@ use super::one_value_check::single_value_matcher;
 use super::*;
 
 mod assertion_options;
+mod test_callback_form;
 mod unused_callback;
 
 pub(crate) fn oracle_for_matcher(matcher: &str) -> (OracleKind, OracleStrength) {
@@ -89,12 +90,15 @@ pub(crate) fn oracle_for_ava_assertion(method: &str) -> (OracleKind, OracleStren
 }
 
 /// Whether rendered assertion text is a Jest/Vitest rejection matcher. The
-/// rendered form may carry the `await` that the packet shape needs (#20219).
+/// rendered form may carry the runner-completion keyword the packet shape
+/// needs (#20219).
 pub(crate) fn rendered_call_is_jest_rejection(rendered: &str) -> bool {
-    let rendered = rendered.trim_start();
-    let rendered = rendered
-        .strip_prefix("await ")
-        .map_or(rendered, str::trim_start);
+    let mut rendered = rendered.trim_start();
+    for keyword in ["return ", "await "] {
+        if let Some(rest) = rendered.strip_prefix(keyword) {
+            rendered = rest.trim_start();
+        }
+    }
     rendered.starts_with("expect(...).rejects.")
 }
 
@@ -1032,6 +1036,30 @@ fn collect_nested_callback_assertions(
     context: &AssertionContext<'_>,
     out: &mut Vec<TypeScriptAssertion>,
 ) {
+    let first = out.len();
+    collect_from_nested_callback(expr, returned, source, context, out);
+    // A `.then` or `waitFor` callback's arrow says nothing about how the test
+    // body takes a pasted line; a bare rejection matcher there would be one
+    // that nobody waits for (#20219). Every nested form is corrected here.
+    for assertion in out.iter_mut().skip(first) {
+        if let Some(rendered) = &mut assertion.rendered_call
+            && matches!(
+                rendered.as_str(),
+                "expect(...).rejects.toThrow()" | "expect(...).rejects.toThrowError()"
+            )
+        {
+            rendered.insert_str(0, "await ");
+        }
+    }
+}
+
+fn collect_from_nested_callback(
+    expr: &Expression<'_>,
+    returned: bool,
+    source: &SourceText<'_>,
+    context: &AssertionContext<'_>,
+    out: &mut Vec<TypeScriptAssertion>,
+) {
     let (expr, awaited) = match expr.get_inner_expression() {
         Expression::AwaitExpression(await_expr) => {
             (await_expr.argument.get_inner_expression(), true)
@@ -1681,6 +1709,7 @@ pub(crate) fn expect_assertion_from_expression(
     context: &AssertionContext<'_>,
 ) -> Option<TypeScriptAssertion> {
     let bindings = context.bindings;
+    let awaited = matches!(expr, Expression::AwaitExpression(_));
     let expr = match expr {
         Expression::AwaitExpression(await_expr) => &await_expr.argument,
         _ => expr,
@@ -1919,8 +1948,21 @@ pub(crate) fn expect_assertion_from_expression(
     {
         // A bare rejection matcher otherwise renders exactly like the
         // synchronous throw form, and the packet projection cannot tell that
-        // the test waits for a promise (#20219).
-        Some(format!("await expect(...).rejects.{matcher}()"))
+        // the test waits for a promise (#20219). Keep the runner-completion
+        // keyword the related test uses so the paste-ready packet is valid
+        // in that callback.
+        let wait_prefix = if awaited {
+            "await "
+        } else if context.expression_body {
+            // An arrow returns the whole expression. A nested callback's
+            // arrow is corrected by `collect_nested_callback_assertions`.
+            ""
+        } else if !context.expression_body && context.returned_to_runner {
+            "return "
+        } else {
+            "await "
+        };
+        Some(format!("{wait_prefix}expect(...).rejects.{matcher}()"))
     } else if negated && async_modifier.is_none() && matches!(matcher, "toBeTruthy" | "toBeFalsy") {
         // `not` turns the answer around, and on a `boolean` function the
         // answer is the whole value (`asked_answer`, #21991).
@@ -5261,6 +5303,15 @@ pub(crate) fn collect_oracle_metadata_evidence_lines(
         }
         None => Vec::new(),
     }
+}
+
+/// See `test_callback_form::bind_target_test_evidence`.
+pub(super) fn bind_target_test_evidence(
+    finding: &mut Finding,
+    tests: &[TypeScriptTest],
+    owner_async: bool,
+) {
+    test_callback_form::bind_target_test_evidence(finding, tests, owner_async);
 }
 
 /// Resolve the selected test call before using a renamed import or namespace

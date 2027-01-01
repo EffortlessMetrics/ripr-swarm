@@ -2088,13 +2088,27 @@ pub(crate) fn typescript_gap_record_for(finding: &Finding) -> Option<GapRecord> 
     };
     // #17346: paste-ready only in the related test's own assertion style.
     let style = assertion_style::assertion_style(finding, related_test.oracle.as_deref());
+    // The analyzer records how the targeted test can wait, and names that
+    // test; a record for another row says nothing about this one (#20219).
+    let target_row = format!("{test_file}:{}", related_test.line);
+    let bound_wait = single_evidence_value(finding, "typescript_repair_rejection_wait: ")
+        .and_then(|value| value.split_once(" for "))
+        .filter(|(_, row)| *row == target_row)
+        .and_then(|(form, _)| assertion_style::RejectionWait::from_evidence(form));
+    let rejection_wait = bound_wait.unwrap_or(assertion_style::RejectionWait::Await);
     let rejection = related_test
         .oracle
         .as_deref()
         .is_some_and(assertion_style::is_rejection_assertion);
     // RIPR-SPEC-0243 rule 9c (#21887): the shape awaits an `async` owner.
     let call_result = single_evidence_value(finding, "typescript_repair_call_result: ");
-    let observed_result = single_evidence_value(finding, "typescript_repair_observed_result: ");
+    // It describes a value in the test the observation was read from.
+    let observed_result = single_evidence_value(finding, "typescript_repair_observed_result: ")
+        .filter(|_| {
+            proof_ref
+                .and_then(|reference| proof_row(finding, reference))
+                .is_some_and(|row| std::ptr::eq(row, related_test))
+        });
     let related_check = typescript_related_check(finding, related_test, callable, observed);
     // #21886: the edit makes the call throw at this boundary, so a value
     // comparison there cannot pass.
@@ -2110,14 +2124,22 @@ pub(crate) fn typescript_gap_record_for(finding: &Finding) -> Option<GapRecord> 
         });
     let has_shape = assertion_shape.is_some();
     let assertion_shape = assertion_shape.and_then(|shape| match call_result {
-        None if rejection => Some(assertion_style::respell_rejection(&shape, style)),
+        None if rejection => Some(assertion_style::respell_rejection(
+            &shape,
+            style,
+            rejection_wait,
+        )),
         None => Some(assertion_style::respell_beside(
             &shape,
             style,
             related_check,
         )),
-        Some("promise") => {
-            assertion_style::respell_awaited(&shape, style, related_check, |value| {
+        Some("promise") => assertion_style::respell_awaited(
+            &shape,
+            style,
+            rejection_wait,
+            related_check,
+            |value| {
                 if parse_static_call_expression(value)
                     .is_some_and(|call| call_callee_is_owner(&call.callee, callable))
                 {
@@ -2128,8 +2150,8 @@ pub(crate) fn typescript_gap_record_for(finding: &Finding) -> Option<GapRecord> 
                     Some("settled") => Some(false),
                     _ => None,
                 }
-            })
-        }
+            },
+        ),
         // An async iterator is not settled by `await`.
         Some(_) => None,
     });
@@ -2141,6 +2163,22 @@ pub(crate) fn typescript_gap_record_for(finding: &Finding) -> Option<GapRecord> 
         && evidence_value(finding, "typescript_repair_boundary_result: ") == Some("may_reject")
         && assertion_style::is_value_comparison(target_shape.shape());
     let assertion_shape = assertion_shape.filter(|_| !boundary_may_reject);
+    // No waiting spelling is known for a `done` callback, an unread one, or a
+    // target the analyzer recorded nothing about.
+    let no_wait_form = bound_wait.is_none()
+        && assertion_shape
+            .as_deref()
+            .is_some_and(assertion_style::contains_rejection_check);
+    let assertion_shape = assertion_shape.filter(|_| !no_wait_form);
+    // The observed call is repeated in the targeted test, so a name that only
+    // another test has would not resolve there.
+    let borrowed_names = assertion_shape.is_some()
+        && target_shape.packet_ineligibility_reason().is_none()
+        && finding
+            .evidence
+            .iter()
+            .any(|line| line == "typescript_repair_observed_scope: not_portable");
+    let assertion_shape = assertion_shape.filter(|_| !borrowed_names);
     let mut stop_conditions = vec![
         "Stop if the gap record is no longer present or loses agent-packet eligibility."
             .to_string(),
@@ -2229,6 +2267,21 @@ pub(crate) fn typescript_gap_record_for(finding: &Finding) -> Option<GapRecord> 
                      ripr does not credit that check yet, so this finding can stay"
                 ));
             }
+            if no_wait_form {
+                return Some(
+                    "write the rejection assertion by hand: the related test takes a `done` \
+                     callback or ripr could not read its callback, so no awaited or returned \
+                     assertion is known to be valid there"
+                        .to_string(),
+                );
+            }
+            if borrowed_names {
+                return Some(
+                    "write the assertion by hand: the observed call was read from another \
+                     related test and names something the targeted test may not have"
+                        .to_string(),
+                );
+            }
             unawaitable.then(|| {
                 format!(
                     "write an assertion that waits for the result of `{}` before this repair can \
@@ -2252,7 +2305,8 @@ pub(crate) fn typescript_gap_record_for(finding: &Finding) -> Option<GapRecord> 
         && proof_ref
             .and_then(|reference| proof_row(finding, reference))
             .is_some_and(|row| row.file == related_test.file);
-    if target_ineligibility.is_none()
+    // A borrowed name does not excuse the missing declaration proof.
+    if (target_ineligibility.is_none() || borrowed_names)
         && !witnessed
         && !(is_plain_identifier(original)
             && finding.probe.family != ProbeFamily::ErrorPath

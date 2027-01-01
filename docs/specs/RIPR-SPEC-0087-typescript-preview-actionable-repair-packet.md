@@ -216,9 +216,34 @@ that ineligibility and remains the sole packet-readiness authority.
   test, which carries no expected value. When the missing discriminator names
   a specific thrown class (#12953), the target is `toThrow(<Class>)`. A bare
   `.rejects.toThrow()` / `.rejects.toThrowError()` test waits for a promise
-  rejection, so its emitted target keeps that form as
-  `await expect(<call>).rejects.toThrow(<Class>)`; a synchronous bare throw
-  control keeps `expect(<thunk>).toThrow(<Class>)` (#20219). When it
+  rejection, so its emitted target keeps that form and the related test's own
+  runner-completion shape: `await expect(<call>).rejects.toThrow(<Class>)` in
+  an awaited async callback, `return expect(<call>).rejects.toThrow(<Class>)`
+  in a block-bodied returned callback, or the bare expression in an
+  expression-bodied test arrow or row-table arrow. A bare matcher read from a
+  callback nested in the test (`.then` with or without a parameter, `waitFor`)
+  is never emitted bare, since that arrow does not decide how a line in the test
+  body is waited for. The test callback's own form overrides all of this for
+  every rejection target (`await t.throwsAsync`, `await assert.rejects` and
+  `.rejects` matchers with or without arguments): when the callback is not
+  `async`, the target is `return ...` in a block body or the bare expression in
+  an arrow without braces. The wait form belongs to the one related test the
+  packet targets, never to another test of the same finding. The analyzer picks
+  that test with the packet's own selector after the finding's rows and metadata
+  are final, and records
+  `typescript_repair_rejection_wait: <form> for <file>:<line>`, where `<form>`
+  is `await`, `return`, `expression` or `unavailable`. The projection renders
+  that form only when `<file>:<line>` names its target row. With no such record,
+  or with `unavailable` (a `done` callback, including an extra row-table
+  parameter past the values a literal table fills that is handed on, a callback
+  that cannot be read, or tests on one line that wait differently), there is no
+  target and no complete packet. The observed call may come from another related
+  test. When it names a binding declared in that test, or, across files, any name
+  other than what it calls and a built-in value, the analyzer records
+  `typescript_repair_observed_scope: not_portable` and there is no complete
+  packet. `typescript_repair_observed_result` is read only when the observation
+  comes from the target row. A synchronous bare throw control keeps
+  `expect(<thunk>).toThrow(<Class>)` (#20219). When it
   names the generic `Error` with a literal message (#13827), the target is
   `toThrow('<message>')`, but only when all of these hold:
   - the changed line is exactly `throw new Error('<message>')`, with that one
