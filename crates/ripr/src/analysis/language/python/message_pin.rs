@@ -489,7 +489,9 @@ fn unbound_but_for_instance_dicts(source: &str, statements: &[Stmt], name: &str)
 /// How many `receiver.__dict__` reads the module's methods hold, or None
 /// when one of them may name something other than an instance. A read counts
 /// in an undecorated `def` directly in a top-level class, which the class
-/// body does not assign again (`load = staticmethod(load)`), with no nested
+/// body does not rebind by a plain `load = staticmethod(load)` statement
+/// (an annotated, tuple or alias rebinding still needs an explicit call
+/// handing the method a module, which is not read), with no nested
 /// `def` or `class` and no `lambda` or comprehension binding the receiver's
 /// name, whose receiver is the method's first parameter without a default
 /// (`self.__dict__.update(state)` in a `__setstate__`) or a local made by
