@@ -12634,21 +12634,33 @@ impl RefWriteFacts<'_> {
 }
 
 /// A route from a test to an owner no test is related to. Each variant
-/// carries the finding's `missing` line.
+/// carries the finding's `missing` lines.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum UntracedReach {
     /// A test loads modules by a computed path and a module it may load
     /// imports the owner (#18359).
     ComputedLoad(String),
     /// A test loads a component file ripr does not read (`.vue`, `.svelte`)
-    /// and that component reaches the owner (#20700).
-    Component(String),
+    /// and that component reaches the owner (#20700). `own_test` is a test of
+    /// the owner's package that loads its file without one (#22896).
+    Component {
+        own_test: Option<String>,
+        missing: Vec<String>,
+    },
 }
 
 impl UntracedReach {
-    fn missing(&self) -> &str {
+    fn missing(&self) -> Vec<String> {
         match self {
-            Self::ComputedLoad(missing) | Self::Component(missing) => missing,
+            Self::ComputedLoad(missing) => vec![missing.clone()],
+            Self::Component { missing, .. } => missing.clone(),
+        }
+    }
+
+    fn own_test(&self) -> Option<&str> {
+        match self {
+            Self::ComputedLoad(_) => None,
+            Self::Component { own_test, .. } => own_test.as_deref(),
         }
     }
 }
@@ -13993,6 +14005,20 @@ fn classify_resolved_owner_once(
     } else {
         error_facts
     };
+    // #23134: the message of the project's own error class, asked only when a
+    // related test checks an error.
+    let error_facts = if context.single_line_replacement
+        && related_candidates.iter().any(|candidate| {
+            candidate
+                .test
+                .assertions
+                .iter()
+                .any(|assertion| assertion.error_payload.is_some())
+        }) {
+        error_facts.with_own_error_class(&owner.file, old_line_text, line_text, workspace_root)
+    } else {
+        error_facts
+    };
     // RIPR-SPEC-0247 rule 1 reads the owner body only when an effect seam
     // has a related mock payload to credit.
     let reads_mock_payload = matches!(
@@ -14634,12 +14660,29 @@ fn classify_resolved_owner_once(
                 &change,
                 owner,
                 related_candidates,
+                all_tests,
                 alias_map,
                 workspace_root,
             ) {
                 LiteralArmWitness::Unpinned(expected) => Some((change, expected)),
                 LiteralArmWitness::Kept => None,
             }
+        })
+        // Where both versions of an early exit can be run on the tested inputs,
+        // that reading names the input to change (#20427).
+        .filter(|(change, _)| {
+            change.sole_literal
+                || !pin_facts.is_empty()
+                || lookup_change.is_some()
+                || unseen_change::ts_change_unseen_by_tested_inputs(
+                    &replaced_line,
+                    owner,
+                    related_candidates,
+                    sources,
+                    alias_map,
+                    workspace_root,
+                )
+                .is_none()
         });
     // #17759 / #17784 / #16969 / #17985: a conditional collapsed to one arm,
     // a dropped or added additive term and a dropped or added `&&` / `||`
@@ -15037,7 +15080,7 @@ fn classify_resolved_owner_once(
             StageState::Unknown,
             StageState::Unknown,
             StageState::Unknown,
-            vec![reach.missing().to_string()],
+            reach.missing(),
         )
     } else if related.is_empty()
         && alias_gap.is_none()
@@ -16872,8 +16915,10 @@ fn classify_resolved_owner_once(
         )
     } else if let Some(UntracedReach::ComputedLoad(_)) = untraced_reach {
         "TypeScript preview adapter: a test loads modules by a computed path and one of the modules it may load imports the changed owner; which modules it loads is not modeled, so reach and discriminate are unknown (RIPR-SPEC-0243).".to_string()
-    } else if let Some(UntracedReach::Component(_)) = untraced_reach {
+    } else if let Some(UntracedReach::Component { own_test: None, .. }) = untraced_reach {
         "TypeScript preview adapter: a test loads a component file ripr does not read, and the changed owner is reached from that component, so reach and discriminate are unknown (RIPR-SPEC-0243).".to_string()
+    } else if let Some(UntracedReach::Component { .. }) = untraced_reach {
+        "TypeScript preview adapter: a test of this package loads the changed file, but ripr follows no call from it to the changed owner, and a test of another package reaches it through a component file ripr does not read, so reach and discriminate are unknown (RIPR-SPEC-0243).".to_string()
     } else if caller_reach_unknown && called_as_setup {
         "TypeScript preview adapter: a test file calls the changed owner outside any test, and ripr does not follow which of its tests rely on that; reach and discriminate are unknown (RIPR-SPEC-0243).".to_string()
     } else if caller_reach_unknown {
@@ -17118,9 +17163,14 @@ fn classify_resolved_owner_once(
             )
         }
         ExposureClass::StaticUnknown
-            if matches!(untraced_reach, Some(UntracedReach::Component(_))) =>
+            if matches!(untraced_reach, Some(UntracedReach::Component { .. })) =>
         {
-            "TypeScript preview advisory: tests may reach this change through a component file ripr does not read. Check by hand whether a test that renders that component asserts what this change affects, before adding a test. No repair packet is emitted.".to_string()
+            match untraced_reach.and_then(UntracedReach::own_test) {
+                Some(test) => format!(
+                    "TypeScript preview advisory: `{test}` is a test of this package and loads the changed file. Check by hand whether it asserts what this change affects, before adding a test. A test of another package may also reach this change through a component file ripr does not read. No repair packet is emitted."
+                ),
+                None => "TypeScript preview advisory: tests may reach this change through a component file ripr does not read. Check by hand whether a test that renders that component asserts what this change affects, before adding a test. No repair packet is emitted.".to_string(),
+            }
         }
         ExposureClass::StaticUnknown if untraced_reach.is_some() => {
             "TypeScript preview advisory: a test loads modules by a computed path (for example `import(resolve(dir, name))` over a directory listing), and a module it may load imports the changed owner; check by hand whether that test observes the change. No repair packet is emitted.".to_string()

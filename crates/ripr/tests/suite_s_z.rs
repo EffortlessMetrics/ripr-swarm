@@ -80,6 +80,8 @@ mod suppression_warning_pointer;
 mod tail_witness_cfg_twin;
 #[path = "task_first_facade.rs"]
 mod task_first_facade;
+#[path = "template_saved_as_rust.rs"]
+mod template_saved_as_rust;
 #[path = "terminal_guard_unfilled_expected.rs"]
 mod terminal_guard_unfilled_expected;
 #[path = "terminal_styling_inert.rs"]
@@ -90,6 +92,8 @@ mod test_file_macro_crate_path;
 mod test_file_type_call_identity;
 #[path = "tested_private_helper_reach_21668.rs"]
 mod tested_private_helper_reach_21668;
+#[path = "through_second_crate.rs"]
+mod through_second_crate;
 #[path = "tier_value_flow_13037.rs"]
 mod tier_value_flow_13037;
 #[path = "tokio_select_versions_20595.rs"]
@@ -142,6 +146,8 @@ mod unread_boundary_argument;
 mod unread_boundary_input;
 #[path = "unread_owner_result_field_repair_start.rs"]
 mod unread_owner_result_field_repair_start;
+#[path = "unrun_assertion_receipt.rs"]
+mod unrun_assertion_receipt;
 #[path = "unsafe_context.rs"]
 mod unsafe_context;
 #[path = "untaken_field_default.rs"]
@@ -154,6 +160,8 @@ mod untracked_module_closing_line;
 mod unwritten_array_element;
 #[path = "user_journeys.rs"]
 mod user_journeys;
+#[path = "utoipa_route_path_argument.rs"]
+mod utoipa_route_path_argument;
 #[path = "value_fact_literal_compat.rs"]
 mod value_fact_literal_compat;
 #[path = "value_fact_witness_file.rs"]

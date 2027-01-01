@@ -20,6 +20,9 @@
 //! Rust fact extraction behind this trait, and add the preview adapters
 //! per RIPR-SPEC-0027 and RIPR-SPEC-0028.
 
+#[cfg(feature = "lang-go")]
+mod go;
+
 pub(crate) mod adapter;
 #[cfg(any(feature = "lang-python", feature = "lang-typescript"))]
 mod first_test;

@@ -18,6 +18,7 @@ mod extract;
 mod facts;
 pub(crate) use classify::HELPER_VALUE_REACH_ONLY;
 pub(crate) use classify::compares_value_with_its_own_copy;
+pub(crate) use classify::{MovedLimitValues, moved_limit_values};
 #[cfg(all(test, feature = "lang-rust"))]
 pub(crate) use facts::index_build_probe;
 pub(crate) use facts::{rust_source_raw_offset, rust_source_text};

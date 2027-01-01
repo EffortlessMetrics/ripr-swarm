@@ -112,6 +112,9 @@ cache_layers! {
     // Per-file workspace macro-site scans with their recorded context
     // questions (#11613): content-keyed, written once.
     MacroSiteScans => "repo-macro-site-scans",
+    // What each file adds to the workspace's module declarations and gates
+    // (#11613): keyed by path and content, written once.
+    ModuleReadings => "repo-module-readings",
     ScopedClassifiedSeams => "repo-scoped-classified-seams",
     // Test-only producer: `RepoSeamCountCache` is constructed only under
     // `#[cfg(test)]`. It stays registered so `cache clear` still removes
@@ -180,6 +183,7 @@ pub(crate) fn production_entry_dirs(base: &Path) -> Vec<(PathBuf, bool)> {
     dirs.push(PythonFileFactStore::at_base(base).entry_dir());
     dirs.push(RepoModuleTreeScanCache::at_base(base).entry_dir());
     dirs.push(RepoMacroSiteScanCache::at_base(base).entry_dir());
+    dirs.push(RepoModuleReadingCache::at_base(base).entry_dir());
     dirs.push(RepoScopedInventoryCache::at_base(base).entry_dir());
     dirs
 }
@@ -1463,6 +1467,8 @@ mod macro_site_scans;
 pub(crate) use macro_site_scans::{
     PersistedMacroSiteScan, RepoMacroSiteScanCache, macro_site_scan_key,
 };
+mod module_readings;
+pub(crate) use module_readings::{RepoModuleReadingCache, StoredModuleReading, module_reading_key};
 pub(crate) mod path_dependencies;
 mod scoped_inventory;
 #[cfg(test)]

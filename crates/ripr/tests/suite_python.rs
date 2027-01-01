@@ -104,6 +104,8 @@ mod python_patched_class_receivers;
 mod python_plain_case_base;
 #[path = "python_preview_refusal_circle.rs"]
 mod python_preview_refusal_circle;
+#[path = "python_project_of_named_test.rs"]
+mod python_project_of_named_test;
 #[path = "python_raising_call_api.rs"]
 mod python_raising_call_api;
 #[path = "python_rebound_operand_20310.rs"]

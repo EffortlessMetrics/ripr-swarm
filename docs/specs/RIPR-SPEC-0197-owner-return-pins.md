@@ -938,8 +938,8 @@ wrong credits.
      declaration in the declaring parent, so `use super::name` and
      `use super::*` there resolve past it; include edges never climb.
      Anything unplaced — a
-     foreign crate, an unresolved path, a re-export chain past one hop —
-     refuses
+     foreign crate, an unresolved path, a re-export chain past one hop (the
+     followed names below read a longer one) — refuses
      (`a_bare_call_to_an_imported_same_named_twin_is_not_a_pin`,
      `a_bare_call_beside_a_competing_import_is_not_a_pin`,
      `a_same_named_item_in_the_test_file_is_not_the_owner`,
@@ -1103,7 +1103,7 @@ wrong credits.
      including one that re-exports the owner, does not pin under this rule.
    - Followed names (#21350). When the rules above give no answer, a second
      reading follows what the files write:
-     - a re-export in a crate root that starts at a child module without
+     - a re-export that starts at a child module of its own module without
        `self::` (`mod rates; pub use rates::scale;`). A path that starts
        with `::` is not read this way, since from the 2018 edition on it
        names a dependency;
@@ -1122,6 +1122,18 @@ wrong credits.
        test body may spell the module's name only as the start of a path
        and may hold no glob import, the import carries no alias and no
        `cfg`, and the test's crate may not bind the crate's name.
+     - a chain of at most four re-exports, by name or by glob (#22700).
+       Each module on the way must meet the rules for one re-export: it holds
+       no twin of the name, and its one import of the name, or its only glob,
+       leads on to the owner. An import that comes back to a module already
+       passed uses up the steps and gives no answer.
+     - a path that starts at another library of the workspace (#22716):
+       `use facade::scale;` or `facade::scale(2)`, where `facade` holds
+       `pub use rates::scale;`. The manifest of the test's package must give
+       that name to one library only, and neither the test's crate nor the
+       root of `facade` may bind the name. The re-exports in `facade` count as
+       steps of the chain above. A crate renamed on the way
+       (`pub use rates as core;`) is not followed.
      Every out-of-line `mod name;` on the way must be declared in the module
      the path has reached, not in a function body and not at another depth
      of the same file. In the 2015 edition, or in a package that sets an
@@ -4799,6 +4811,19 @@ reading too, because a snapshot or third-party assertion is the oracle the
 grip reads. A macro name a workspace file may rebind stays a fail-closed limit
 of `check` that the repo grip does not yet read.
 
+The view also drops an assertion that never runs, or whose panic the test
+throws away (#21834): the body of `if false` or `while false`, the `else` of
+`if true`, a loop over `[]` or `0..0`, code after a `return`, `break` or
+`continue` in the same block or after a root statement that always ends the
+test, a closure nothing in the test calls, and a closure handed to
+the standard library's `catch_unwind` or `thread::spawn` whose result is
+dropped with `let _ =` or as a statement. A test that holds one supplies no
+activation values either. A condition ripr cannot evaluate, and a closure
+handed to any other call, keep their reading. So does code after a statement
+with an attribute (`#[cfg(windows)] return;`), a function written inside the
+test, and a caught or spawned closure that shares a name with the code after
+the call: a channel, a flag or a value it writes can fail the test.
+
 ### Same-named method on a number receiver (#20159)
 
 An assertion that spells the changed inherent method's name does not observe
@@ -4980,14 +5005,17 @@ Only that edge is settled. Whether a test tells the value apart stays with the
 existing readers of its assertion, so a dropped result, `assert_ne!` and a
 comparison of the call with itself keep the reading they had.
 
-The pin does not read every spelling, so a correct test can still leave the
-method a gap. Among those it does not read are a receiver written in the
-assertion whose fields hold a method call
-(`Item { name: "ab".to_string() }.name()`), a receiver a test helper returns,
-a dereferenced result (`*item.name()`), a call by path (`Item::name(&item)`) or
-through a local (`let f = Item::name;`), a result wrapped in `Some(..)` or a
-tuple, and, for a method named after its field, a local of that name
-(`let size = item.size();`) or the field as the expected value.
+#22217 extends the owner pin for these added getters: a same-named local
+binding of the call result or of the expected literal; a comparison with the
+receiver's field; UFCS; `Some(..)` or tuple wrappers; a receiver a test-local
+`fn` returns; and a dereferenced string result (`*item.name()` beside `*"ab"`).
+Still not read: a receiver literal whose fields hold a method call
+(`Item { name: "ab".to_string() }.name()`, #22029), a function item
+(`let f = Item::name;`), partial checks such as `.len()` on the result, a
+comparison of the call with itself, UFCS compared with a method call, a
+homonym method on another type, a `mut` or reassigned namesake local, an
+expected local that is not a plain literal, a shadowed crate helper, and
+deref peeling on owners that do not declare `-> &str`.
 
 A name that something else answered before the diff is not always seen: a trait
 of a dependency, or in draft mode of another workspace package; a function a
