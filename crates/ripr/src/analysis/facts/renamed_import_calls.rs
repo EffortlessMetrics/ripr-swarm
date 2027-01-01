@@ -57,23 +57,37 @@ fn normalize_renamed_import_calls_through(
 ) -> Result<(), String> {
     let mut rewrites = Vec::new();
     let mut identities = SpelledPathIdentities::default();
+    let mut renaming = Vec::new();
     for facts in index.files.values() {
         cancellation::checkpoint()?;
-        if !spells_a_renaming_import(&facts.source) {
-            continue;
+        if spells_a_renaming_import(&facts.source) {
+            renaming.push(facts);
         }
+    }
+    // Without a memo the files may be read ahead, on the pool (#21685).
+    let mut ahead = match memo {
+        None => read_scopes_ahead(index, &renaming)?,
+        Some(_) => Vec::new(),
+    };
+    ahead.resize_with(renaming.len(), Vec::new);
+    for (facts, mut ahead) in renaming.into_iter().zip(ahead) {
+        cancellation::checkpoint()?;
         let mut kept = KeptScopes::of(memo, &facts.source);
-        for &id in &facts.tests {
+        ahead.resize_with(facts.tests.len(), || None);
+        for (&id, ahead) in facts.tests.iter().zip(ahead) {
             let test = &index.test_facts[id];
-            if test.generated.is_some() || !test.body.contains('(') {
+            if !reads_scopes(test) {
                 continue;
             }
-            let Some(scopes) = kept.name_scopes(test, || {
-                index
-                    .source_syntax
-                    .get(index, &test.file)
-                    .and_then(|snapshot| snapshot.name_scopes(test))
-            }) else {
+            let scopes = match ahead {
+                Some(scopes) => {
+                    #[cfg(test)]
+                    READ_AHEAD_ANSWERS.with(|answers| answers.set(answers.get() + 1));
+                    scopes
+                }
+                None => kept.name_scopes(test, || read_scopes(index, test)),
+            };
+            let Some(scopes) = scopes else {
                 continue;
             };
             let mut aliases = unambiguous_aliases(&scopes);
@@ -110,6 +124,77 @@ fn normalize_renamed_import_calls_through(
         rewrite_facts(test, &aliases);
     }
     Ok(())
+}
+
+/// Whether the pass reads the name scopes around `test`.
+fn reads_scopes(test: &TestFact) -> bool {
+    test.generated.is_none() && test.body.contains('(')
+}
+
+/// The name scopes around `test`, read from its file's source snapshot.
+fn read_scopes(index: &RustIndex, test: &TestFact) -> Option<Arc<NameScopes>> {
+    index
+        .source_syntax
+        .get(index, &test.file)
+        .and_then(|snapshot| snapshot.name_scopes(test))
+}
+
+/// One file's answers, in the order of its tests: `None` for a test the
+/// pass does not read.
+type FileScopes = Vec<Option<KeptAnswer>>;
+
+/// #21685: read the scopes of every file's tests on the pool.
+///
+/// The first question to a file's source snapshot parses the file. A
+/// one-shot command holds no memo of the answers, so on a large workspace
+/// the pass parsed every test file that renames an import one after
+/// another. Each answer is the one `read_scopes` gives the pass, from the
+/// same snapshot; the answers are handed over rather than left in the
+/// snapshot memo, which keeps only a few megabytes of files. One file, or
+/// a caller already on a pool worker, reads in the pass as before.
+fn read_scopes_ahead(
+    index: &RustIndex,
+    renaming: &[&super::index::IndexedFileFacts],
+) -> Result<Vec<FileScopes>, String> {
+    use rayon::prelude::*;
+
+    if renaming.len() < 2 || rayon::current_thread_index().is_some() {
+        return Ok(Vec::new());
+    }
+    #[cfg(test)]
+    {
+        if READ_AHEAD_OFF.with(std::cell::Cell::get) {
+            return Ok(Vec::new());
+        }
+        READ_AHEAD_FILES.with(|files| files.set(files.get() + renaming.len()));
+    }
+    let token = cancellation::current_token();
+    renaming
+        .par_iter()
+        .map(|facts| {
+            cancellation::with_optional_token(token.as_ref(), || {
+                facts
+                    .tests
+                    .iter()
+                    .map(|&id| {
+                        cancellation::checkpoint()?;
+                        let test = &index.test_facts[id];
+                        Ok(reads_scopes(test).then(|| read_scopes(index, test)))
+                    })
+                    .collect()
+            })
+        })
+        .collect()
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Files handed to the pool by `read_scopes_ahead` on this thread.
+    static READ_AHEAD_FILES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Answers the pass took from `read_scopes_ahead` on this thread.
+    static READ_AHEAD_ANSWERS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Set by a test that wants the pass to read every file itself.
+    static READ_AHEAD_OFF: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 type ScopeKey = (String, usize, usize);
