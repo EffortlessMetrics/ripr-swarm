@@ -647,6 +647,12 @@ jobs:
     steps:
       - name: Upload PR evidence
         if: failure() || inputs.upload-success-artifacts
+  perl-lib-tests:
+    runs-on: ${{ fromJSON(inputs.runner-config) }}
+    timeout-minutes: 90
+    steps:
+      - name: Perl adapter library tests (lang-perl)
+        run: cargo test -p ripr --lib --locked --features lang-perl -- perl
 defaults:
   run:
     shell: bash
@@ -2795,6 +2801,12 @@ fn routed_rust_live_contract_checks_each_reusable_proof_job() {
             "pr-evidence",
             "  pr-evidence:\n    name: PR evidence\n    runs-on: ${{ fromJSON(inputs.runner-config) }}\n",
             "  pr-evidence:\n    name: PR evidence\n    runs-on: ubuntu-latest\n",
+            "must convert the string runner-config input",
+        ),
+        (
+            "perl-lib-tests",
+            "  perl-lib-tests:\n    name: Perl library tests\n    runs-on: ${{ fromJSON(inputs.runner-config) }}\n",
+            "  perl-lib-tests:\n    name: Perl library tests\n    runs-on: ubuntu-latest\n",
             "must convert the string runner-config input",
         ),
         // The gates job's cache removal carries the same condition; it must not

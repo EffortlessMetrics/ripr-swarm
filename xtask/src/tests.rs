@@ -9723,6 +9723,12 @@ jobs:
     steps:
       - name: Upload PR evidence
         if: failure() || inputs.upload-success-artifacts
+  perl-lib-tests:
+    runs-on: ${{ fromJSON(inputs.runner-config) }}
+    timeout-minutes: 90
+    steps:
+      - name: Perl adapter library tests (lang-perl)
+        run: cargo test -p ripr --lib --locked --features lang-perl -- perl
 defaults:
   run:
     shell: bash
