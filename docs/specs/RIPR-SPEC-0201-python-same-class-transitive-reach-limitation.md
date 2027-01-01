@@ -265,12 +265,109 @@ this walk finds no test. The walk does not arrive
 - through a fixture that the test's file, its class or a nearer `conftest.py`
   replaces, or that `parametrize` supplies the parameter for;
 - to a method called on an object from a call, a fixture or a factory, where the
-  class is not named beside the call;
+  class is not named beside the call, unless the reading below finds both
+  apart;
 - for module-level code, which has no name to follow.
 
 It still arrives at a test file through a few uses that may not run: a helper
 with a decorator, a helper method of a test class, a fixture no test takes, and
 the `setUp` of a skipped class that has a base class of the project.
+
+### A class named in one place, its method called in another (#21884)
+
+`def parse(): return Result()` names the class and not the method;
+`parse().search("dot")` in the test, or `for step in self.steps:
+step.process(text)` in tested code, names the method and not the class. So the
+walk above stops at a method: at the owner when it is one, or at a method
+whose code leads to the owner (`Result.search` reads the table that holds
+`dot`). Where the walk finds no test, ripr reads up to 8 of the methods it
+passed, nearest first, in two parts: the test files that the walk reaches from
+the method's class alone, and the calls of the method's name on some object
+(`x.search(..)`, not `self.search(..)`, and not an attribute of an imported
+module). The finding is `static_unknown` with
+`python_transitive_reach_unresolved` when one of those test files has such a
+call in a test that may run or in its other code, or the walk reaches it from
+a definition outside the test files that has one:
+
+> No test calls `dot` directly, but the code of `Result.search` leads to it,
+> and `tests/test_core.py` uses `parse`, whose code leads to class `Result`,
+> and `tests/test_core.py` calls a method named `search` on some object. ripr
+> cannot tell whether that object is an instance of `Result`, or whether that
+> test would notice this change.
+
+Nothing ties the object to the class, so this is weaker than the reading
+above: it relates no test, gives no credit and offers no repair. Code that
+tests never run reads the same way when the class is made by tested code and
+the method's name is called on anything there, which costs that code its
+`no_static_path`. It keeps `no_static_path`:
+
+- when no tested code names the class, or names it only to say a type (a
+  return or variable annotation, what `isinstance` checks against);
+- when the only code that names it names a subclass that defines the method,
+  or another method the object runs on the way to the owner, again;
+- when the name is called only in another test file, in a test that never
+  runs or in code no test reaches, or is only read (`args.search`) and never
+  called, which also leaves a property out;
+- when the test file that would count, or a `conftest.py` above it, mentions
+  a patch or a mock and also quotes a name on the way from the method to the
+  changed function (both included), or mentions a name strictly between
+  them: nothing ties the test to that way, so any such mention counts;
+- when the changed function is a dunder method, which keeps the limit that
+  names how Python runs it;
+- when no test file calls the name itself and more than 24 definitions outside
+  the tests do.
+
+Every changed function behind the same method gets the same answer, up to
+the bounds of one run: past them the finding stays as it was. A dunder
+method follows its class as before.
+
+### A method run through `getattr(self, name)` (#23809)
+
+`func = getattr(self, "_process_" + kind)` then `func(item)` names none of
+the methods it may run. Where the walk above finds no test for a changed
+method, it is asked once more with one reading added: a call of what
+`getattr(self, name)` or `getattr(cls, name)` gives, with a name that is not a
+string literal, is a possible use of every method of the class that is not a
+dunder, and of what those call. The call is `getattr(self, name)(..)` or a
+call of a local that the same function assigns from such a lookup, with or
+without a type written on the assignment (`run: Handler = getattr(..)`); a lookup
+whose result is returned, stored or passed on (a data attribute read by name)
+counts for nothing, and so does a lookup by a string literal (left as it
+was).
+Where the name has a written start or end around one slot
+(`"_on_" + kind`, `"visit_%s" % kind`, as in "Name dispatch" below), only the
+methods whose names have them may be run; `_check_dot` is not behind
+`getattr(self, "_token_led_%s" % kind)(..)`.
+The slot may be empty (`"render" + suffix` runs `render`), a part that
+holds a second slot is not written text, and a `__name` method is ruled out
+only by a start that does not begin with `_`.
+
+So a method run that way, and what it calls, reads as the method holding the
+lookup does: `static_unknown` with `python_transitive_reach_unresolved` where
+tested code leads to that method, and `no_static_path` where none does. The
+finding says the way there runs through such a lookup and that ripr cannot
+tell whether it ever runs the changed method. The lookup counts where it
+stands in the method's own class or in a class that extends it; a lookup in a
+base class does not reach the methods a subclass adds, and one on another
+object (`getattr(other, name)`) reaches none. As above, no test is related
+and no credit follows.
+
+The second reading has its own bounds, the count of files it may read among
+them, and remembers its own dead ends, and is
+asked only where the first finds nothing, so a finding the first reading
+settles is the same with or without lookups in the workspace. It answers
+only where the way from the test to the changed method has a step that such a
+lookup alone makes; a way without one, which the first reading stopped short
+of at a bound, keeps `no_static_path`. Where it reads a method apart from its
+class (#21884), it takes the eight nearest methods behind a lookup among the
+64 nearest passed, so the helpers of a looked-up method are not crowded out by
+nearer methods the first reading already answered for. It is skipped where no file spells
+`getattr(`.
+
+Known limits: `self` is read by name, so a nested function, a lambda or a
+`@staticmethod` with a parameter of that name, or a method that rebinds it,
+counts as the object; a local is matched by name anywhere in the function.
+Both only turn `no_static_path` into "cannot tell".
 
 ### When not found
 

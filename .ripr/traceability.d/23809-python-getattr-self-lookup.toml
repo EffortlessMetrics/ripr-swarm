@@ -1,0 +1,7 @@
+# RIPR-SPEC-0201: a method run through `getattr(self, name)` (#23809).
+[[extend]]
+id = "RIPR-SPEC-0201"
+tests = [
+  "crates/ripr/tests/python_caller_reach.rs::given_a_method_run_through_a_lookup_by_name_then_cannot_tell",
+  "crates/ripr/tests/python_caller_reach.rs::given_a_lookup_that_does_not_lead_to_the_method_then_no_test_path",
+]

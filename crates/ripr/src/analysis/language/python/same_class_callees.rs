@@ -410,7 +410,7 @@ fn string_constant(expr: &Expr) -> Option<&str> {
 
 /// The literal text before and after the one dynamic slot of a method-name
 /// expression, or `None` when the expression is not a one-slot name.
-fn one_slot_name(expr: &Expr) -> Option<(String, String)> {
+pub(super) fn one_slot_name(expr: &Expr) -> Option<(String, String)> {
     match expr {
         // "prefix" + kind
         Expr::BinOp(binop) if matches!(binop.op, ast::Operator::Add) => {

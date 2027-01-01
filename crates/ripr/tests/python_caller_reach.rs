@@ -772,3 +772,512 @@ fn a_test_passed_over_for_one_function_is_still_found_for_the_next() -> Result<(
     );
     Ok(())
 }
+
+/// `Result.search` leads to `dot` through a table; `parse` makes a `Result`.
+const LOOKUP: &str = "from reducers import dot\n\nTABLE = {\"dot\": dot}\n\n\nclass Result:\n    def search(self, name):\n        return TABLE[name](\"a\", \"b\")\n\n\ndef parse():\n    return Result()\n\n\ndef spare():\n    return Result()\n";
+
+const STEPS: &str = "class Step:\n    def process(self, text):\n        return text + \"NEW\"\n\n\ndef build():\n    return [Step()]\n";
+
+const PIPELINE: &str = "class Pipeline:\n    def __init__(self, steps):\n        self.steps = steps\n\n    def run(self, text):\n        for step in self.steps:\n            text = step.process(text)\n        return text\n\n\ndef idle(step):\n    return step.process(\"\")\n";
+
+/// A test that makes no `Result` and calls `search` on another object.
+const OTHER_OBJECT: &str = "import re\n\nimport core\n\n\ndef test_parse():\n    assert core.parse() is None\n    assert re.compile(\"a\").search(\"a\") is not None\n";
+
+/// Every changed function behind the one method gets the same answer, in
+/// whatever order they are read.
+#[test]
+fn given_two_changed_functions_behind_one_method_then_both_cannot_tell() -> Result<(), String> {
+    let found = findings(&[
+        ("reducers.py", REDUCERS),
+        (
+            "joins.py",
+            "def under(left, right):\n    return left + \"_NEW\" + right\n",
+        ),
+        (
+            "core.py",
+            &LOOKUP
+                .replace(
+                    "from reducers import dot",
+                    "from joins import under\nfrom reducers import dot",
+                )
+                .replace("{\"dot\": dot}", "{\"dot\": dot, \"under\": under}"),
+        ),
+        (
+            "tests/test_core.py",
+            "import core\n\n\ndef test_search():\n    assert core.parse().search(\"dot\") == \"ab\"\n",
+        ),
+    ])?;
+    assert_eq!(found.len(), 2, "{found:?}");
+    for (file, class, missing, related) in found {
+        assert_eq!(class, ExposureClass::StaticUnknown, "{file:?}: {missing}");
+        assert!(
+            missing.contains("a method named `search`"),
+            "{file:?}: {missing}"
+        );
+        assert_eq!(related, 0, "{file:?}: {missing}");
+    }
+    Ok(())
+}
+
+/// A dunder method keeps the limit that names how Python runs it.
+#[test]
+fn given_a_changed_dunder_method_then_the_apart_reading_is_not_named() -> Result<(), String> {
+    let (class, missing, related) = finding(&[
+        (
+            "core.py",
+            "class Result:\n    def __call__(self):\n        return \"NEW\"\n\n\nclass Outer:\n    def search(self):\n        return Result()\n\n\ndef parse():\n    return Outer()\n",
+        ),
+        (
+            "tests/test_core.py",
+            &OTHER_OBJECT.replace("is None", "is not None"),
+        ),
+    ])?;
+    assert_eq!(class, ExposureClass::StaticUnknown, "{missing}");
+    assert!(!missing.contains("a method named"), "{missing}");
+    assert_eq!(related, 0, "{missing}");
+    Ok(())
+}
+
+/// Name, files, the test file, what it uses, and where the name is called.
+type ApartCase<'a> = (&'a str, &'a [(&'a str, &'a str)], &'a str, &'a str, &'a str);
+
+/// A method of an object that one function makes and another uses (#21884):
+/// one piece of tested code names the class, another calls the method's name
+/// on some object. ripr cannot tell, and relates no test.
+#[test]
+fn given_a_class_named_in_one_place_and_its_method_called_in_another_then_cannot_tell()
+-> Result<(), String> {
+    let cases: &[ApartCase<'_>] = &[
+        (
+            "the test calls a method that leads to the function, on what another function returns",
+            &[
+                ("reducers.py", REDUCERS),
+                ("core.py", LOOKUP),
+                (
+                    "tests/test_core.py",
+                    "import core\n\n\ndef test_search():\n    assert core.parse().search(\"dot\") == \"aNEWb\"\n",
+                ),
+            ],
+            "tests/test_core.py",
+            "parse",
+            "tests/test_core.py",
+        ),
+        (
+            "the test file patches something else",
+            &[
+                ("reducers.py", REDUCERS),
+                ("core.py", LOOKUP),
+                (
+                    "tests/test_core.py",
+                    "import os\nfrom unittest.mock import patch\n\nimport core\n\n\ndef test_search():\n    with patch.object(os, \"getcwd\", return_value=\"x\"):\n        assert core.parse().search(\"d\") == \"ab\"\n",
+                ),
+            ],
+            "tests/test_core.py",
+            "parse",
+            "tests/test_core.py",
+        ),
+        (
+            "a loop in tested code calls the method on each step",
+            &[
+                ("steps.py", STEPS),
+                ("pipeline.py", PIPELINE),
+                (
+                    "tests/test_pipeline.py",
+                    "from pipeline import Pipeline\nfrom steps import build\n\n\ndef test_run():\n    assert Pipeline(build()).run(\"a\") == \"aNEW\"\n",
+                ),
+            ],
+            "tests/test_pipeline.py",
+            "build",
+            "Pipeline.run",
+        ),
+        (
+            "the method the test calls runs another of its class that leads on",
+            &[
+                ("reducers.py", REDUCERS),
+                (
+                    "core.py",
+                    &LOOKUP.replace("    def search(self, name):\n        return TABLE[name](\"a\", \"b\")", "    def search(self, name):\n        return self._pick(name)(\"a\", \"b\")\n\n    def _pick(self, name):\n        return TABLE[name]"),
+                ),
+                (
+                    "tests/test_core.py",
+                    "import core\n\n\ndef test_search():\n    assert core.parse().search(\"dot\") == \"aNEWb\"\n",
+                ),
+            ],
+            "tests/test_core.py",
+            "parse",
+            "tests/test_core.py",
+        ),
+        (
+            "a helper of the test file calls the method",
+            &[
+                ("reducers.py", REDUCERS),
+                ("core.py", LOOKUP),
+                (
+                    "tests/test_core.py",
+                    "import core\n\n\ndef found(result):\n    return result.search(\"dot\")\n\n\ndef test_search():\n    assert found(core.parse()) == \"aNEWb\"\n",
+                ),
+            ],
+            "tests/test_core.py",
+            "parse",
+            "tests/test_core.py",
+        ),
+    ];
+    for (name, files, test, caller, called_in) in cases {
+        let (class, missing, related) = finding(files)?;
+        assert_eq!(class, ExposureClass::StaticUnknown, "{name}: {missing}");
+        assert!(
+            missing.contains(&format!(
+                "`{test}` uses `{caller}`, whose code leads to class"
+            )),
+            "{name}: {missing}"
+        );
+        assert!(
+            missing.contains(&format!("`{called_in}` calls a method named")),
+            "{name}: {missing}"
+        );
+        assert_eq!(related, 0, "{name}");
+    }
+    Ok(())
+}
+
+#[test]
+fn given_a_class_or_its_method_name_that_no_tested_code_uses_then_no_test_path()
+-> Result<(), String> {
+    let cases: &[(&str, &[(&str, &str)])] = &[
+        (
+            "the class is made, the method's name is called nowhere",
+            &[
+                ("reducers.py", REDUCERS),
+                ("core.py", LOOKUP),
+                (
+                    "tests/test_core.py",
+                    "import core\n\n\ndef test_parse():\n    assert core.parse() is not None\n",
+                ),
+            ],
+        ),
+        (
+            "only a function no test uses makes the class",
+            &[
+                ("reducers.py", REDUCERS),
+                (
+                    "core.py",
+                    &LOOKUP.replace(
+                        "def parse():\n    return Result()",
+                        "def parse():\n    return None",
+                    ),
+                ),
+                (
+                    "tests/test_core.py",
+                    "import core\n\n\ndef test_search():\n    assert core.parse().search(\"dot\") == \"aNEWb\"\n",
+                ),
+            ],
+        ),
+        (
+            "another test file calls the name",
+            &[
+                ("reducers.py", REDUCERS),
+                ("core.py", LOOKUP),
+                (
+                    "tests/test_core.py",
+                    "import core\n\n\ndef test_parse():\n    assert core.parse() is not None\n",
+                ),
+                (
+                    "tests/test_other.py",
+                    "import re\n\n\ndef test_search():\n    assert re.compile(\"a\").search(\"a\") is not None\n",
+                ),
+            ],
+        ),
+        (
+            "only a function no test uses calls the name",
+            &[
+                ("steps.py", STEPS),
+                ("pipeline.py", PIPELINE),
+                (
+                    "tests/test_pipeline.py",
+                    "from pipeline import Pipeline\nfrom steps import build\n\n\ndef test_build():\n    assert len(build()) == 1\n    assert Pipeline([]).steps == []\n",
+                ),
+            ],
+        ),
+        (
+            "the name is read off a module",
+            &[
+                ("reducers.py", REDUCERS),
+                ("core.py", LOOKUP),
+                (
+                    "tests/test_core.py",
+                    "import re\n\nimport core\n\n\ndef test_parse():\n    assert core.parse() is not None\n    assert re.search(\"a\", \"a\") is not None\n",
+                ),
+            ],
+        ),
+        (
+            "tested code calls the name on `self` only",
+            &[
+                ("reducers.py", REDUCERS),
+                (
+                    "core.py",
+                    &LOOKUP.replace("def parse():\n    return Result()", "class Other:\n    def search(self, name):\n        return name\n\n    def run(self):\n        return self.search(\"dot\")\n\n\ndef parse():\n    return Result() and Other().run()"),
+                ),
+                (
+                    "tests/test_core.py",
+                    "import core\n\n\ndef test_parse():\n    assert core.parse() == \"dot\"\n",
+                ),
+            ],
+        ),
+        (
+            "the class tested code makes replaces the method that leads on",
+            &[
+                ("reducers.py", REDUCERS),
+                (
+                    "core.py",
+                    &LOOKUP.replace("    def search(self, name):\n        return TABLE[name](\"a\", \"b\")", "    def search(self, name):\n        return self._pick(name)(\"a\", \"b\")\n\n    def _pick(self, name):\n        return TABLE[name]").replace("def parse():\n    return Result()", "class Fixed(Result):\n    def _pick(self, name):\n        return str.__add__\n\n\ndef parse():\n    return Fixed()"),
+                ),
+                (
+                    "tests/test_core.py",
+                    "import core\n\n\ndef test_search():\n    assert core.parse().search(\"dot\") == \"ab\"\n",
+                ),
+            ],
+        ),
+        (
+            "the test patches a function between the method and the change",
+            &[
+                ("reducers.py", REDUCERS),
+                (
+                    "core.py",
+                    &LOOKUP.replace("TABLE[name](\"a\", \"b\")", "mid(name)").replace(
+                        "def parse():",
+                        "def mid(name):\n    return TABLE[name](\"a\", \"b\")\n\n\ndef parse():",
+                    ),
+                ),
+                (
+                    "tests/test_core.py",
+                    "from unittest.mock import patch\n\nimport core\n\n\ndef test_search():\n    with patch(\"core.mid\", return_value=\"x\"):\n        assert core.parse().search(\"dot\") == \"x\"\n",
+                ),
+            ],
+        ),
+        (
+            "the test patches the method",
+            &[
+                ("reducers.py", REDUCERS),
+                ("core.py", LOOKUP),
+                (
+                    "tests/test_core.py",
+                    "import core\n\n\ndef test_search(monkeypatch):\n    monkeypatch.setattr(core.Result, \"search\", lambda self, name: \"x\")\n    assert core.parse().search(\"dot\") == \"x\"\n",
+                ),
+            ],
+        ),
+        (
+            "a conftest above the test patches the method",
+            &[
+                ("reducers.py", REDUCERS),
+                ("core.py", LOOKUP),
+                (
+                    "tests/conftest.py",
+                    "import pytest\n\nimport core\n\n\n@pytest.fixture(autouse=True)\ndef fixed(monkeypatch):\n    monkeypatch.setattr(core.Result, \"search\", lambda self, name: \"x\")\n",
+                ),
+                (
+                    "tests/test_core.py",
+                    "import core\n\n\ndef test_search():\n    assert core.parse().search(\"d\") == \"x\"\n",
+                ),
+            ],
+        ),
+        (
+            "the test patches the table the method reads",
+            &[
+                ("reducers.py", REDUCERS),
+                ("core.py", LOOKUP),
+                (
+                    "tests/test_core.py",
+                    "from unittest.mock import patch\n\nimport core\n\n\ndef test_search():\n    with patch.dict(core.TABLE, {\"dot\": lambda left, right: \"x\"}):\n        assert core.parse().search(\"dot\") == \"x\"\n",
+                ),
+            ],
+        ),
+        (
+            "tested code names the class only as what it returns",
+            &[
+                ("reducers.py", REDUCERS),
+                (
+                    "core.py",
+                    &LOOKUP.replace(
+                        "def parse():\n    return Result()",
+                        "def parse(found=None) -> Result:\n    return found",
+                    ),
+                ),
+                ("tests/test_core.py", OTHER_OBJECT),
+            ],
+        ),
+        (
+            "tested code names the class only to check a type",
+            &[
+                ("reducers.py", REDUCERS),
+                (
+                    "core.py",
+                    &LOOKUP.replace(
+                        "def parse():\n    return Result()",
+                        "def parse(found=None):\n    return found if isinstance(found, Result) else None",
+                    ),
+                ),
+                ("tests/test_core.py", OTHER_OBJECT),
+            ],
+        ),
+        (
+            "the method's name is only read as an attribute, never called",
+            &[
+                ("reducers.py", REDUCERS),
+                ("core.py", LOOKUP),
+                (
+                    "tests/test_core.py",
+                    "from types import SimpleNamespace\n\nimport core\n\n\ndef test_parse():\n    args = SimpleNamespace(search=\"q\")\n    assert core.parse() is not None\n    assert args.search == \"q\"\n",
+                ),
+            ],
+        ),
+        (
+            "a test that never runs calls the name",
+            &[
+                ("reducers.py", REDUCERS),
+                ("core.py", LOOKUP),
+                (
+                    "tests/test_core.py",
+                    "import pytest\n\nimport core\n\n\ndef test_parse():\n    assert core.parse() is not None\n\n\n@pytest.mark.skip\ndef test_search():\n    assert core.parse().search(\"dot\") == \"aNEWb\"\n",
+                ),
+            ],
+        ),
+    ];
+    for (name, files) in cases {
+        let (class, missing, _) = finding(files)?;
+        assert_eq!(class, ExposureClass::NoStaticPath, "{name}: {missing}");
+        assert!(!missing.contains("leads to"), "{name}: {missing}");
+    }
+    Ok(())
+}
+
+/// `Step.process` looks a method up by a name it works out at run time.
+const LOOKUP_STEPS: &str = "class Step:\n    def process(self, text):\n        return getattr(self, \"_on_\" + type(text).__name__)(text)\n\n    def _on_str(self, text):\n        return self._mark(text)\n\n    def _mark(self, text):\n        return text + \"NEW\"\n\n\ndef build():\n    return [Step()]\n";
+const RUN_TEST: &str = "from pipeline import Pipeline\nfrom steps import build\n\n\ndef test_run():\n    assert Pipeline(build()).run(\"a\") == \"aNEW\"\n";
+
+/// A method its class runs through `getattr(self, name)` with a name worked
+/// out at run time (#23809), and what that method calls: where the method that
+/// looks the name up cannot be told apart from tested, neither can they.
+#[test]
+fn given_a_method_run_through_a_lookup_by_name_then_cannot_tell() -> Result<(), String> {
+    let lookup = "return getattr(self, \"_on_\" + type(text).__name__)(text)";
+    let kept = LOOKUP_STEPS.replace(
+        lookup,
+        "run = getattr(self, \"_on_\" + type(text).__name__)\n        return run(text)",
+    );
+    let kept_with_a_type = LOOKUP_STEPS.replace(
+        lookup,
+        "run: object = getattr(self, \"_on_\" + type(text).__name__)\n        return run(text)",
+    );
+    let on_class = LOOKUP_STEPS.replace(
+        &format!("    def process(self, text):\n        {lookup}"),
+        "    @classmethod\n    def process(cls, text):\n        return getattr(cls, \"_on_\" + type(text).__name__)(cls(), text)",
+    );
+    // `__getattr__` and the like run without a call that names them.
+    let in_dunder = LOOKUP_STEPS.replace(
+        &format!("    def process(self, text):\n        {lookup}\n"),
+        &format!("    def process(self, text):\n        return self.missing\n\n    def __getattr__(self, text):\n        {lookup}\n"),
+    );
+    let empty_slot =
+        LOOKUP_STEPS.replace("\"_on_\" + type(text).__name__", "\"_on_str\" + text[:0]");
+    let two_slots = LOOKUP_STEPS.replace(
+        "\"_on_\" + type(text).__name__",
+        "\"_%s_%s\" % (\"on\", type(text).__name__)",
+    );
+    let cases: &[(&str, &str, bool)] = &[
+        ("the name is worked out at run time", LOOKUP_STEPS, true),
+        ("the method is kept under a name first", &kept, true),
+        (
+            "the method is kept under a name with a type first",
+            &kept_with_a_type,
+            true,
+        ),
+        ("the lookup is on `cls`", &on_class, true),
+        ("nothing stands in the slot", &empty_slot, true),
+        ("the name has two slots", &two_slots, true),
+        ("the lookup is in a method Python calls", &in_dunder, true),
+    ];
+    for (name, steps, said) in cases {
+        let (class, missing, related) = finding(&[
+            ("steps.py", steps),
+            ("pipeline.py", PIPELINE),
+            ("tests/test_pipeline.py", RUN_TEST),
+        ])?;
+        assert_eq!(class, ExposureClass::StaticUnknown, "{name}: {missing}");
+        assert_eq!(related, 0, "{name}");
+        assert!(
+            missing.contains("tests/test_pipeline.py"),
+            "{name}: {missing}"
+        );
+        // The finding says the lookup is why, where it is.
+        assert_eq!(
+            missing.contains("`getattr(self, name)` call with a name worked out at run time"),
+            *said,
+            "{name}: {missing}"
+        );
+    }
+    Ok(())
+}
+
+/// The lookup reads an attribute of the object, so it says nothing where it
+/// is on another object, in another class, names another method, or sits in a
+/// method no tested code leads to.
+#[test]
+fn given_a_lookup_that_does_not_lead_to_the_method_then_no_test_path() -> Result<(), String> {
+    let lookup = "getattr(self, \"_on_\" + type(text).__name__)(text)";
+    let other_object = LOOKUP_STEPS.replace(
+        lookup,
+        "getattr(text, \"_on_\" + type(text).__name__)(text)",
+    );
+    let other_name = LOOKUP_STEPS.replace(lookup, "getattr(self, \"_off_str\")(text)");
+    let other_class = LOOKUP_STEPS.replace(
+        &format!("    def process(self, text):\n        return {lookup}\n"),
+        &format!("    def process(self, text):\n        return text\n\n\nclass Other:\n    def process(self, text):\n        return {lookup}\n\n\nclass Late:\n"),
+    ).replace("return [Step()]", "return [Late(), Other()]");
+    let other_start = LOOKUP_STEPS.replace("\"_on_\" +", "\"_off_\" +");
+    // What the lookup gives is handed on or kept, never called: a plain read
+    // of a data attribute by name.
+    let not_called = LOOKUP_STEPS.replace(lookup, "getattr(self, \"_on_\" + type(text).__name__)");
+    let kept_not_called = LOOKUP_STEPS.replace(
+        &format!("return {lookup}"),
+        "kept: object = getattr(self, \"_on_\" + type(text).__name__)\n        return kept",
+    );
+    let unused_method = LOOKUP_STEPS.replace(
+        "    def process(self, text):",
+        "    def process(self, text):\n        return text\n\n    def spare(self, text):",
+    );
+    let cases: &[(&str, &str, &str)] = &[
+        ("the lookup is on another object", &other_object, RUN_TEST),
+        ("the lookup names another method", &other_name, RUN_TEST),
+        ("the lookup is in another class", &other_class, RUN_TEST),
+        ("what the lookup gives is not called", &not_called, RUN_TEST),
+        (
+            "what the lookup gives is kept under a typed name and not called",
+            &kept_not_called,
+            RUN_TEST,
+        ),
+        (
+            "the name starts another way than the method's",
+            &other_start,
+            RUN_TEST,
+        ),
+        (
+            "the lookup is in a method nothing calls",
+            &unused_method,
+            RUN_TEST,
+        ),
+        (
+            "no test runs the pipeline",
+            LOOKUP_STEPS,
+            "from steps import build\n\n\ndef test_build():\n    assert build() is not None\n",
+        ),
+    ];
+    for (name, steps, test) in cases {
+        let (class, missing, _) = finding(&[
+            ("steps.py", steps),
+            ("pipeline.py", PIPELINE),
+            ("tests/test_pipeline.py", test),
+        ])?;
+        assert_eq!(class, ExposureClass::NoStaticPath, "{name}: {missing}");
+    }
+    Ok(())
+}
