@@ -233,6 +233,83 @@ fn returned_ledger_direct_observation_keeps_partial_identity() -> Result<(), Str
     Ok(())
 }
 
+// #4681: establish the pre-extraction path and guard the wrong-root cases.
+// Both helpers return 9. The assertion alone cannot identify the called one.
+#[test]
+fn module_extraction_public_parent_does_not_borrow_the_crate_root_call() -> Result<(), String> {
+    let tests = "#[cfg(test)]\nmod tests {\n    use super::answer;\n    #[test]\n    fn exact_value() { assert_eq!(answer(), 9); }\n}\n";
+    let sibling = "mod helper { pub(super) fn compute_fee() -> i32 { 9 } }\npub mod api;\n";
+    let wrapper = "pub fn answer() -> i32 { crate::helper::compute_fee() }\n";
+    let moved = "pub(super) fn compute_fee() -> i32 { 9 }\n";
+    let file = "src/api/helper.rs";
+    for (root, api, path, line, changed, reaches) in [
+        (
+            sibling.replace("compute_fee", "other_fee"),
+            format!(
+                "{tests}pub fn answer() -> i32 {{ compute_fee() }}\nfn compute_fee() -> i32 {{ 9 }}\n"
+            ),
+            "src/api.rs",
+            8,
+            "fn compute_fee() -> i32 { 9 }\n",
+            true,
+        ),
+        (
+            sibling.to_owned(),
+            format!("{tests}{wrapper}mod helper {{\n{moved}}}\n"),
+            "src/api.rs",
+            9,
+            moved,
+            false,
+        ),
+        (
+            sibling.to_owned(),
+            format!("{tests}{wrapper}mod helper;\n"),
+            file,
+            1,
+            moved,
+            false,
+        ),
+    ] {
+        let before = changed.replace("{ 9 }", "{ 8 }");
+        let diff = format!(
+            "diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n@@ -{line} +{line} @@\n-{before}+{changed}"
+        );
+        let mut files = vec![("src/api.rs", api.as_str())];
+        if path == file {
+            files.push((file, moved));
+        }
+        let finding = family_finding_with_files(&root, &diff, "return_value", &files)?;
+        let probe = &finding["probe"];
+        assert_eq!(probe["file"], format!("./{path}"), "{finding}");
+        assert_eq!(probe["line"], line, "{finding}");
+        assert_eq!(probe["expression"], "9", "{finding}");
+        let reach = &finding["ripr"]["reach"]["state"];
+        if reaches {
+            assert_eq!(reach, "yes", "{finding}");
+            assert_eq!(finding["classification"], "exposed", "{finding}");
+            assert_eq!(
+                relation_of(&finding, "exact_value"),
+                Some("helper_owner_call"),
+                "{finding}"
+            );
+            let test = &finding["related_tests"][0];
+            assert_eq!(test["file"], "src/api.rs");
+            assert_eq!(test["line"], 5);
+            assert_eq!(test["name"], "exact_value");
+        } else {
+            assert!(matches!(reach.as_str(), Some("weak" | "no")), "{finding}");
+            assert!(
+                matches!(
+                    relation_of(&finding, "exact_value"),
+                    None | Some("same_test_file")
+                ),
+                "{finding}"
+            );
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn forwarding_wrapper_relates_and_pairs_its_boundary_pin() -> Result<(), String> {
     let finding = predicate_finding(&bulk_source(FORWARDING, BOUNDARY_TESTS), BULK_DIFF)?;
