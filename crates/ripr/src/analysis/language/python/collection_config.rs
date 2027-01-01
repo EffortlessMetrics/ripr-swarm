@@ -1217,8 +1217,23 @@ pub(super) fn config_file_names() -> Vec<&'static str> {
     CONFIG_FILES.iter().map(|(name, _)| *name).collect()
 }
 
+/// Whether `text` spells a `-p module` option that loads a plugin (`-p
+/// no:name` only switches one off).
+fn loads_plugin_option(text: &str) -> bool {
+    text.match_indices("-p").any(|(at, found)| {
+        let before = text[..at].chars().next_back();
+        let rest = text[at + found.len()..]
+            .trim_start_matches(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | ','));
+        before.is_none_or(|c| c != '-' && !c.is_alphanumeric() && c != '_')
+            && !rest.is_empty()
+            && !rest.starts_with("no:")
+            && !rest.starts_with('-')
+    })
+}
+
 /// Whether a pytest inifile at or above `test_dir` spells `usefixtures`,
-/// the option that runs the named fixtures for every test (#23798). Every
+/// the option that runs the named fixtures for every test, or `-p`, which
+/// loads a plugin module whose fixtures no scope file names (#23798). Every
 /// candidate file is read, whichever pytest would pick; an unreadable one
 /// names nothing.
 pub(super) fn config_names_usefixtures(root: &Path, test_dir: &Path) -> bool {
@@ -1226,7 +1241,7 @@ pub(super) fn config_names_usefixtures(root: &Path, test_dir: &Path) -> bool {
     while let Some(current) = dir {
         for (name, _) in CONFIG_FILES {
             if std::fs::read_to_string(root.join(current).join(name))
-                .is_ok_and(|text| text.contains("usefixtures"))
+                .is_ok_and(|text| text.contains("usefixtures") || loads_plugin_option(&text))
             {
                 return true;
             }

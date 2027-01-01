@@ -58,8 +58,24 @@ pub(in crate::analysis::language::python) fn python_fixture_message_text_gap(
                         && literal.contains(before) != literal.contains(after))
             })
     };
+    // Only a test that can catch or capture the failure reads its text.
+    let captures = |test: &super::super::PythonTest| {
+        [
+            "raises", "Raises", "except", "caplog", "capsys", "capfd", "warns",
+        ]
+        .iter()
+        .any(|word| test.body_text.contains(word))
+    };
     let read = candidates().any(|candidate| {
         let test = candidate.test;
+        if !captures(test) {
+            return false;
+        }
+        // A test that takes no fixture builds its receiver itself, so it
+        // keeps the reading it had.
+        if test.fixture_defs.is_empty() && test.fixtures.is_empty() {
+            return true;
+        }
         test.assertions.iter().any(|assertion| {
             literal_message_pattern(&assertion.text).is_some_and(|pattern| {
                 let (before, after) = (

@@ -334,14 +334,15 @@ fn is_autouse(decorators: &[Expr], aliases: &[String]) -> bool {
         let is_fixture = decorator_names(std::slice::from_ref(decorator))
             .iter()
             .any(|name| is_fixture_decorator_name(name, aliases));
-        is_fixture
-            && call.keywords.iter().any(|keyword| {
-                keyword.arg.as_ref().is_some_and(|arg| arg == "autouse")
+        is_fixture && call.keywords.iter().any(|keyword| {
+            // `**options` may carry `autouse=True` or a `name=` (#23798).
+            keyword.arg.is_none()
+                || keyword.arg.as_ref().is_some_and(|arg| arg == "autouse")
                     && !matches!(
                         &keyword.value,
                         Expr::Constant(constant) if matches!(constant.value, Constant::Bool(false))
                     )
-            })
+        })
     })
 }
 
@@ -1521,6 +1522,12 @@ fn dynamic_writers_run_late(file: &Path, source: &str, pytest_monkeypatch: bool)
         // undoes its writes at teardown, and a membership read of a
         // `__dict__` are accepted.
         let monkeypatch = pytest_monkeypatch
+            && args
+                .posonlyargs
+                .iter()
+                .chain(&args.args)
+                .chain(&args.kwonlyargs)
+                .any(|arg| arg.def.arg.as_str() == "monkeypatch" && arg.default.is_none())
             && super::module_constants::function_binds_name_once(args, body, "monkeypatch");
         let restored = without_restored_writes(body_text, monkeypatch);
         if restored.len() != end - start {
