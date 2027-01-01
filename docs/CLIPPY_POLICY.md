@@ -54,7 +54,7 @@ A panic-family call site is acceptable only if it satisfies **both rails**.
 ## Required feature coverage
 
 The required Rust lane keeps two strict Clippy invocations, plus a Rust-only
-library lint described below:
+library lint and two one-preview-language library lints described below:
 
 ```bash
 cargo clippy -p ripr --all-targets --all-features -- -D warnings

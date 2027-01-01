@@ -3302,9 +3302,13 @@ fn one_preview_language_clippy_violations(workflow: &str) -> Vec<String> {
                     && !line.starts_with("timeout-minutes: ")
             })
             .collect();
+        // The message below promises an id and a timeout; require both.
         let missing = expected
             .iter()
-            .any(|want| !step.iter().any(|line| line == want));
+            .any(|want| !step.iter().any(|line| line == want))
+            || ["id: ", "timeout-minutes: "]
+                .iter()
+                .any(|prefix| !step.iter().any(|line| line.starts_with(prefix)));
         if missing || !unpinned.is_empty() {
             findings.push(format!(
                 "the `{name}` step must be its name, an id, a timeout and `run: {command}` only, found extra {unpinned:?}"
@@ -3326,7 +3330,17 @@ fn one_preview_language_library_lints_reject_removal_weakening_and_conditions() 
     let python_id = "        id: rust_python_clippy\n";
     let typescript_id = "        id: rust_typescript_clippy\n";
     let python_run = format!("        run: {python}\n");
-    let cases: [(&str, String, String); 7] = [
+    let cases: [(&str, String, String); 8] = [
+        (
+            "timeout removed",
+            WORKFLOW.replace(
+                &format!("{python_id}        timeout-minutes: 15\n"),
+                python_id,
+            ),
+            format!(
+                "the `{python_name}` step must be its name, an id, a timeout and `run: {python}` only, found extra []"
+            ),
+        ),
         (
             "python set removed",
             WORKFLOW.replace(python, "true"),

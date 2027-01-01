@@ -316,7 +316,7 @@ merge base with `main` and selects from them (`cargo policy focused-selection`):
 
 With `touched`, the `Focused checks` job also runs `cargo fmt --check`,
 admission's relocation owner list check (`mechanical_relocation.py indirect-owners --check`), the
-queue's three Clippy commands and, when `crates/ripr/**` outside `tests/`,
+queue's five Clippy commands and, when `crates/ripr/**` outside `tests/`,
 `crates/ripr-contract/**`, `fixtures/**`, `tests/fixtures/**` or a workspace
 input from the last table row changed, `cargo xtask goldens check-with-fixtures`.
 Each of
