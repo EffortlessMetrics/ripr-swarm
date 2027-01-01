@@ -311,51 +311,6 @@ use super::*;
 use crate::analysis::REPAIR_SEAM_CEILING;
 use std::collections::BTreeMap;
 
-/// A default-cap cut within the ceiling reruns at its exact total; an
-/// explicit limit, a repository past the ceiling and a complete inventory
-/// are left alone, so the truncation refusal still guards them.
-#[test]
-fn repair_widens_only_a_default_cut_within_the_ceiling() {
-    use crate::analysis::{SeamLimitInfo, SeamLimitSource};
-    let cut = |analyzed, total, source| SeamLimitInfo {
-        analyzed,
-        total,
-        source,
-    };
-    let default_cap = crate::analysis::DEFAULT_REPO_EXPOSURE_SEAM_LIMIT;
-    assert_eq!(
-        repair_widened_cap(&cut(default_cap, 12_754, SeamLimitSource::Default)),
-        Some(12_754)
-    );
-    assert_eq!(
-        repair_widened_cap(&cut(
-            default_cap,
-            REPAIR_SEAM_CEILING,
-            SeamLimitSource::Default
-        )),
-        Some(REPAIR_SEAM_CEILING)
-    );
-    assert_eq!(
-        repair_widened_cap(&cut(
-            default_cap,
-            REPAIR_SEAM_CEILING + 1,
-            SeamLimitSource::Default
-        )),
-        None,
-        "past the ceiling the refusal stands"
-    );
-    assert_eq!(
-        repair_widened_cap(&cut(default_cap, 12_754, SeamLimitSource::Configured)),
-        None,
-        "an explicit RIPR_REPO_EXPOSURE_SEAM_LIMIT is never overridden"
-    );
-    assert_eq!(
-        repair_widened_cap(&cut(500, 500, SeamLimitSource::Default)),
-        None,
-        "a complete inventory needs no rerun"
-    );
-}
-
 /// #13340: a repair start over a walk whose evidence warm failed refuses
 /// with the pass-wide `producer_failure` error instead of reading the
 /// opaque stand-ins as "no eligible seam". Every gate maps it to its
@@ -543,6 +498,106 @@ fn read_only_gate_inventory_leaves_the_seam_cache_untouched() -> Result<(), Stri
     Ok(())
 }
 
+/// #23758: an explicit `gap:rust:` item is resolved against its own file, so
+/// a repository past the repair ceiling does not refuse it. The premise comes
+/// from the producer: a scope of every file is cut past the ceiling. Controls:
+/// an item whose own file is past the ceiling still refuses, naming the
+/// change, and a stale id in a small file reads as unknown, not as truncated.
+#[test]
+fn named_gap_item_resolves_in_a_repository_past_the_seam_ceiling() -> Result<(), String> {
+    let _stable_cap = crate::analysis::hold_seam_limit_mutators();
+    if std::env::var_os(crate::analysis::REPO_EXPOSURE_SEAM_LIMIT_ENV).is_some() {
+        return Err("unset the seam limit override to observe the default rule".to_string());
+    }
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|error| error.to_string())?
+        .as_nanos();
+    let root = std::env::temp_dir().join(format!("ripr-item-scope-{}-{stamp}", std::process::id()));
+    let _guard = TempRootGuard { root: root.clone() };
+    std::fs::create_dir_all(root.join("src")).map_err(|error| error.to_string())?;
+    std::fs::write(
+        root.join("Cargo.toml"),
+        "[package]\nname = \"itemscope\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    )
+    .map_err(|error| error.to_string())?;
+    std::fs::write(root.join("src/lib.rs"), "pub mod price;\npub mod bulk;\n")
+        .map_err(|error| error.to_string())?;
+    std::fs::write(
+        root.join("src/price.rs"),
+        "pub fn over(x: i32) -> bool {\n    x > 5\n}\n",
+    )
+    .map_err(|error| error.to_string())?;
+    let bulk: String = (0..REPAIR_SEAM_CEILING / 2 + 200)
+        .map(|item| format!("pub fn bulk_{item}(v: i32) -> bool {{ v > {item} }}\n"))
+        .collect();
+    std::fs::write(root.join("src/bulk.rs"), bulk).map_err(|error| error.to_string())?;
+    let config = load_for_root(&root)?;
+
+    let every_file = crate::analysis::inventory_repair_scoped_seams_report(
+        &root,
+        &config,
+        crate::analysis::RepositorySeamTotal::Counted,
+        &|_| true,
+    )?;
+    let cut = every_file
+        .limit_info
+        .ok_or("the fixture must hold more seams than the repair ceiling")?;
+    assert!(cut.total > REPAIR_SEAM_CEILING, "{cut:?}");
+
+    let price = crate::analysis::inventory_repair_scoped_seams_report(
+        &root,
+        &config,
+        crate::analysis::RepositorySeamTotal::NotNeeded,
+        &|file| normalized_relative_path(file).ends_with("price.rs"),
+    )?;
+    let (entry, gap_id) = price
+        .classified
+        .iter()
+        .find_map(|entry| {
+            crate::analysis::canonical_gap::check_gap_id_for_seam(
+                &crate::analysis::stable_path_text(entry.seam.file()),
+                entry.seam.owner(),
+                entry.seam.kind().as_str(),
+                entry.seam.expression(),
+            )
+            .map(|id| (entry, id))
+        })
+        .ok_or("the small file must hold a seam with a check gap id")?;
+    assert!(gap_id.starts_with("gap:rust:src/price.rs:"), "{gap_id}");
+
+    let resolved = match resolve_repair_subject_outcome(&root, &gap_id)? {
+        RepairSubjectOutcome::Seam(seam_id) | RepairSubjectOutcome::Ineligible { seam_id, .. } => {
+            seam_id
+        }
+        _ => return Err(format!("{gap_id} must name its seam")),
+    };
+    assert_eq!(resolved, entry.seam.id().as_str());
+
+    let past = resolve_repair_subject_outcome(
+        &root,
+        "gap:rust:src/bulk.rs:bulk_0:predicate_boundary:predicate:v==0",
+    );
+    let Err(refusal) = past else {
+        return Err("an item in a file past the ceiling must refuse".to_string());
+    };
+    assert!(
+        refusal.contains("the change's seam inventory is truncated")
+            && refusal.contains("narrow the change"),
+        "{refusal}"
+    );
+
+    let stale = resolve_repair_subject_outcome(
+        &root,
+        "gap:rust:src/price.rs:nope:predicate_boundary:predicate:x==1",
+    )?;
+    assert!(
+        matches!(stale, RepairSubjectOutcome::Unknown),
+        "a stale id in a small file is unknown, not truncated"
+    );
+    Ok(())
+}
+
 /// #17045: a diff-scoped repair start runs evidence only for the seams its
 /// keep predicate selects, reads them exactly as the whole-repository pass
 /// does, and still counts every seam. Keeping everything is the negative
@@ -573,15 +628,14 @@ fn scoped_repair_inventory_runs_evidence_only_for_kept_seams() -> Result<(), Str
     }
     std::fs::write(root.join("src/lib.rs"), lib).map_err(|error| error.to_string())?;
     let config = load_for_root(&root)?;
-    let ceiling = crate::analysis::REPAIR_SEAM_CEILING;
     let (whole, _) = inventory_for_repair(&root, &config)?;
     assert!(whole.len() >= 8, "fixture must hold seams in several files");
 
-    let in_m1 =
-        |seam: &crate::analysis::RepoSeam| normalized_relative_path(seam.file()).ends_with("m1.rs");
+    let in_m1 = |file: &Path| normalized_relative_path(file).ends_with("m1.rs");
+    let counted = crate::analysis::RepositorySeamTotal::Counted;
     let before = crate::analysis::EVIDENCE_SEAMS_EVALUATED.get();
     let scoped =
-        crate::analysis::inventory_repair_scoped_seams_report(&root, &config, ceiling, &in_m1)?;
+        crate::analysis::inventory_repair_scoped_seams_report(&root, &config, counted, &in_m1)?;
     let ran = crate::analysis::EVIDENCE_SEAMS_EVALUATED.get() - before;
     assert!(!scoped.classified.is_empty());
     assert_eq!(
@@ -610,7 +664,7 @@ fn scoped_repair_inventory_runs_evidence_only_for_kept_seams() -> Result<(), Str
     // Negative control: keeping every seam moves the counter by all of them.
     let before = crate::analysis::EVIDENCE_SEAMS_EVALUATED.get();
     let all =
-        crate::analysis::inventory_repair_scoped_seams_report(&root, &config, ceiling, &|_| true)?;
+        crate::analysis::inventory_repair_scoped_seams_report(&root, &config, counted, &|_| true)?;
     assert_eq!(
         crate::analysis::EVIDENCE_SEAMS_EVALUATED.get() - before,
         whole.len()
@@ -878,20 +932,15 @@ fn repair_surfaces_agree_on_a_repository_above_the_default_seam_cap() -> Result<
         "repair must return the full widened entry rather than the ordinary prefix"
     );
 
-    // #17045: the scoped repair start reaches the same widening verdict and
-    // total as the whole-repository walk, and classifies only the kept file.
-    let in_m1 = |seam: &crate::analysis::RepoSeam| {
-        normalized_relative_path(seam.file()).ends_with("/m1.rs")
-    };
-    let scoped = crate::analysis::inventory_repair_scoped_seams_report(
-        &root,
-        &config,
-        REPAIR_SEAM_CEILING,
-        &in_m1,
-    )?;
+    // #17045, #23758: the scoped repair start counts the whole repository
+    // but classifies only the kept file, and judges the limit on that file.
+    let in_m1 = |file: &Path| normalized_relative_path(file).ends_with("/m1.rs");
+    let counted = crate::analysis::RepositorySeamTotal::Counted;
+    let scoped =
+        crate::analysis::inventory_repair_scoped_seams_report(&root, &config, counted, &in_m1)?;
     assert!(
         scoped.limit_info.is_none(),
-        "scoped start widens like repair"
+        "a kept file within the limit is complete"
     );
     assert_eq!(scoped.total_seams, classified.len());
     assert!(!scoped.classified.is_empty() && scoped.classified.len() < classified.len());
@@ -914,22 +963,22 @@ fn repair_surfaces_agree_on_a_repository_above_the_default_seam_cap() -> Result<
         (cut.analyzed, cut.total, cut.source),
         (plain.analyzed, plain.total, plain.source.clone())
     );
-    // #17045: past the ceiling the scoped start keeps the same cut and
-    // classifies nothing, since its caller refuses a cut inventory.
-    let scoped_cut = crate::analysis::inventory_repair_scoped_seams_report(
+    // #23758: the scope-only total is the kept file's own seam count.
+    let uncounted = crate::analysis::inventory_repair_scoped_seams_report(
         &root,
         &config,
-        DEFAULT_REPO_EXPOSURE_SEAM_LIMIT + 1,
+        crate::analysis::RepositorySeamTotal::NotNeeded,
         &in_m1,
     )?;
-    let scoped_info = scoped_cut
-        .limit_info
-        .ok_or("the scoped start must keep the cut past the ceiling")?;
-    assert_eq!(
-        (scoped_info.analyzed, scoped_info.total, scoped_info.source),
-        (plain.analyzed, plain.total, plain.source.clone())
+    assert!(uncounted.limit_info.is_none());
+    assert_eq!(uncounted.total_seams, scoped.classified.len());
+    assert!(
+        uncounted
+            .classified
+            .iter()
+            .map(|entry| entry.seam.id())
+            .eq(scoped.classified.iter().map(|entry| entry.seam.id()))
     );
-    assert!(scoped_cut.classified.is_empty());
     assert!(
         past_ceiling
             .classified
@@ -950,24 +999,27 @@ fn repair_surfaces_agree_on_a_repository_above_the_default_seam_cap() -> Result<
         (plain.analyzed, plain.total, plain.source.clone())
     );
     assert_eq!(declined.len(), plain.analyzed);
-    // #17045: a declined Rust file keeps the scoped start's cut as well.
-    let scoped_declined = crate::analysis::inventory_repair_scoped_seams_report(
-        &root,
-        &config,
-        REPAIR_SEAM_CEILING,
-        &in_m1,
-    )?;
-    let declined_info = scoped_declined
+    // #23758: with a declined Rust file the default limit is not widened.
+    // The kept file is still within it, so that scope stays complete; a scope
+    // of every file is past it, so that one is cut and classifies nothing.
+    let scoped_declined =
+        crate::analysis::inventory_repair_scoped_seams_report(&root, &config, counted, &in_m1)?;
+    assert!(scoped_declined.limit_info.is_none());
+    assert!(!scoped_declined.classified.is_empty());
+    let every_file =
+        crate::analysis::inventory_repair_scoped_seams_report(&root, &config, counted, &|_| true)?;
+    let every_file_info = every_file
         .limit_info
-        .ok_or("a declined file must keep the scoped start's cut")?;
+        .ok_or("a scope past the unwidened limit must be cut")?;
     assert_eq!(
         (
-            declined_info.analyzed,
-            declined_info.total,
-            declined_info.source
+            every_file_info.analyzed,
+            every_file_info.total,
+            every_file_info.source
         ),
         (plain.analyzed, plain.total, plain.source.clone())
     );
+    assert!(every_file.classified.is_empty());
 
     // Later plain reads still return their ordinary cap.
     let (_, after) = crate::analysis::inventory_classified_seams_at_with_config(&root, &config)?;

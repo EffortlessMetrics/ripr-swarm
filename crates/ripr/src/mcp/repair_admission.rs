@@ -43,6 +43,11 @@ pub(crate) const SEAM_NOT_FOUND: &str = "seam_not_found";
 /// could not be established. The CLI errors before resolving any item in
 /// that state, so no item may be repair-ready (#9108).
 pub(crate) const SEAM_INVENTORY_TRUNCATED: &str = "seam_inventory_truncated";
+
+/// What an MCP client can do about a truncated change (#23758). The cap is an
+/// environment variable of the server process, which no tool argument sets,
+/// so the first step is the one the client controls.
+pub(crate) const NARROW_THE_REFRESH: &str = "retry ripr_refresh with a nearer `base` so the change holds fewer seams; the cap is RIPR_REPO_EXPOSURE_SEAM_LIMIT in the environment the MCP server was started with (a larger count, or 0 to remove it)";
 /// #7357: a saved tracked-worktree snapshot carries no consumed-source
 /// commitment spanning its findings and the live seam inventory, so repair
 /// readiness is refused rather than claimed current.
@@ -110,8 +115,7 @@ impl InventoryCompleteness {
         match self {
             Self::Complete => None,
             Self::Truncated { analyzed, total } => Some(format!(
-                "the shared repair gate (`ripr repair`) refuses every item while the seam inventory is truncated ({analyzed} of {total} seams); {}",
-                crate::app::task_first::WIDEN_SEAM_BUDGET
+                "the shared repair gate (`ripr repair`) refuses every item while the change's seam inventory is truncated ({analyzed} of {total} seams that could bind a changed item); {NARROW_THE_REFRESH}"
             )),
             Self::Unverified(error) => Some(format!(
                 "the shared repair gate (`ripr repair`) needs the complete repo-wide seam inventory and it could not be established: {error}"

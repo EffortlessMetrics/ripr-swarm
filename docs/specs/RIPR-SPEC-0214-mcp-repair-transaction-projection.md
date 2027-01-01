@@ -155,15 +155,17 @@ read-only and without execution authority (ADR 0022):
   test target), `seam_ambiguous`
   (several seams name the finding; the resolver never picks) or
   `seam_not_found` (no classified seam names it). Before any item is
-  resolved, the refresh also reads the truncation fact from the same repo-wide
-  seam inventory the CLI consults (`limit_info.analyzed < total`): when that
-  inventory is truncated by the seam limit, or cannot be established, the CLI
-  errors for every item, so the adapter refuses every item with
-  `seam_inventory_truncated` (#9108), ahead of every finding-level gate, and
-  the validator's per-seam verdicts are not consulted. The fact comes from a
-  count-only seam walk over the index the diff-scoped inventory already built
-  (no repo-wide evidence or classification); only the no-impact fast path,
-  which builds no index, falls back to the repo-wide authority. The verdict is projected
+  resolved, the refresh also reads the truncation fact by the rule the CLI's
+  scoped repair routes use (`limit_info.analyzed < total`): when the seams
+  the change can bind are truncated by the seam limit, or the limit is
+  invalid, the CLI errors for every item, so the adapter refuses every item
+  with `seam_inventory_truncated` (#9108), ahead of every finding-level gate,
+  and the validator's per-seam verdicts are not consulted. The limit is
+  judged on those seams alone (#23758): the diff-scoped inventory counts the
+  seams it would give evidence to, with the built-in default widened to the
+  repair ceiling when every Rust file was admitted, and the repository's
+  other seams do not count. The no-impact fast path builds no index and binds
+  no seam, so only an invalid limit leaves it unestablished. The verdict is projected
   before the snapshot identity is computed, so the list summary, the
   `ripr_get_gap` readiness block, `ripr_prepare_repair` and the snapshot
   identity carry one decision, and a finding-level refusal remains the first

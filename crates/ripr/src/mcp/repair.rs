@@ -1131,7 +1131,7 @@ fn refusal_next(
         ),
         "seam_inventory_truncated" => (
             "change_policy",
-            "the seam inventory is truncated by the seam limit, so the shared gate refuses every item; widen the seam budget (`ripr repair` names the setting) and re-run ripr_refresh",
+            "the change holds more seams than the seam limit, so the shared gate refuses every item; retry ripr_refresh with a nearer `base` so the change is smaller, or restart the MCP server with a larger RIPR_REPO_EXPOSURE_SEAM_LIMIT (0 removes the cap)",
             Value::Null,
             Value::Null,
         ),

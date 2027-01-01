@@ -48,10 +48,11 @@
 //!   repository's seam total instead of the changed seams.
 //! * `compact_evidence_seams_evaluated`: seams classified by the compact
 //!   (badge/count) path, which runs without an evidence pass.
-//! * `repo_seam_cuts_lifted` and `repo_seam_total_max`: repository seam-limit
-//!   facts whose built-in default cut was lifted because the total is within
-//!   the repair ceiling, and the largest unique seam total such a fact
-//!   counted. They let a guard prove its subject sits in that band.
+//! * `repo_seam_cuts_lifted` and `repo_seam_total_max`: seam-limit facts of a
+//!   diff-scoped refresh. Since #23758 the limit is judged on the seams that
+//!   can bind a changed item, so the total is that scope's seam count and no
+//!   cut is lifted by a second pass; a guard reads both to prove the refresh
+//!   did not count the repository.
 //!
 //! The counters are process-wide and never reset, so a long-lived server
 //! (LSP, MCP) reports cumulative counts at exit.
@@ -137,10 +138,11 @@ pub fn record_compact_evidence_seam_evaluated() {
     bump(&COMPACT_EVIDENCE_SEAMS_EVALUATED);
 }
 
-/// A repository seam-limit fact counted `total` unique seams; `lifted` when
-/// the built-in default cut was lifted because the total sits within the
-/// repair ceiling (#17051). Lets a test prove its subject is in that band
-/// from the producer instead of from its own arithmetic.
+/// A seam-limit fact was judged on `total` seams; `lifted` when a built-in
+/// default cut was lifted by a rerun at the exact total (#17051; no producer
+/// does since #23758, which judges the limit on the change's own seams). Lets
+/// a test read what the limit was judged on from the producer instead of
+/// from its own arithmetic.
 pub fn record_repo_seam_limit_fact(total: usize, lifted: bool) {
     REPO_SEAM_TOTAL_MAX.fetch_max(u64::try_from(total).unwrap_or(u64::MAX), Ordering::Relaxed);
     if lifted {

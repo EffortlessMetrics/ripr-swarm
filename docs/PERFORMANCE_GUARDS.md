@@ -273,12 +273,12 @@ It fails when `evidence_seams_evaluated` is under its floor (the counter
 stopped counting or the refresh stopped analyzing the edit), when the two
 counts together are over the ceiling (a repo-wide pass through either
 path), or when the line is
-missing, repeated or malformed. It also fails unless the same line shows the
-subject inside the band, from the producer: `repo_seam_cuts_lifted`, set where
-the seam-limit fact lifts the built-in default cut, must be at least 1 and
-`repo_seam_total_max` must be over the default limit. A change to seam
-counting, the default limit or the repair ceiling that moves the subject out
-of the band therefore fails instead of passing without exercising the path.
+missing, repeated or malformed. It also fails unless the same line shows, from
+the producer, that the seam limit was judged on the edit's own seams (#23758):
+`repo_seam_cuts_lifted` must be 0 and `repo_seam_total_max` must be at least 1
+and within the ceiling. The subject repository holds 10,406 seams, so a
+refresh that counted the repository again reports a total over the ceiling
+and fails.
 
 | Subject | Count | Measured | Floor | Ceiling |
 | --- | --- | ---: | ---: | ---: |

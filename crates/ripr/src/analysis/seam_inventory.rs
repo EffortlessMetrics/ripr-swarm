@@ -67,14 +67,6 @@ pub(crate) const DEFAULT_REPO_EXPOSURE_SEAM_LIMIT: usize = 10_000;
 /// Past it the refusal stands, so the cap still bounds pathological monorepos.
 pub(crate) const REPAIR_SEAM_CEILING: usize = 2 * DEFAULT_REPO_EXPOSURE_SEAM_LIMIT;
 
-/// The one rule for lifting a seam cut when repair judges an inventory: only a
-/// built-in default cut of a repository within [`REPAIR_SEAM_CEILING`] widens
-/// (to its exact total, when every Rust file was admitted). An explicit
-/// `RIPR_REPO_EXPOSURE_SEAM_LIMIT` is the operator's choice and never widens.
-pub(crate) fn repair_widens_cut(source: &SeamLimitSource, total: usize) -> bool {
-    *source == SeamLimitSource::Default && total <= REPAIR_SEAM_CEILING
-}
-
 /// Environment variable that overrides the pilot artifact seam budget.
 /// Set to `0` to remove the cap (unbounded); any positive integer sets
 /// the budget explicitly.  When unset, `DEFAULT_PILOT_SEAM_BUDGET` applies.
@@ -519,12 +511,23 @@ pub(crate) fn inventory_repair_seams_report(
     inventory_classified_seams_report_inner(root, config, None, Some(ceiling))
 }
 
+/// Whether a scoped repair inventory also counts every seam of the
+/// repository, which costs one walk of every production file.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum RepositorySeamTotal {
+    /// The caller reports how many seams it left unexamined.
+    Counted,
+    /// The caller reads only the scoped seams.
+    NotNeeded,
+}
+
 /// A repair start scoped to the seams a change can touch (#17045).
 #[derive(Debug)]
 pub(crate) struct ScopedRepairInventory {
     /// The classified seams `keep` selected, in inventory order.
     pub(crate) classified: Vec<ClassifiedSeam>,
-    /// Every seam the repository holds, examined or not.
+    /// Every seam the repository holds, examined or not; the scoped seams
+    /// alone under [`RepositorySeamTotal::NotNeeded`].
     pub(crate) total_seams: usize,
     pub(crate) limit_info: Option<SeamLimitInfo>,
     pub(crate) evidence_limitations: Vec<AnalysisLimitation>,
@@ -538,41 +541,46 @@ impl ScopedRepairInventory {
 }
 
 /// The repair inventory with evidence and classification only for the seams
-/// `keep` selects. Discovery still counts every seam, so the seam-limit fact,
-/// the widening rule and the total are those of the whole-repository walk; a
-/// cut inventory classifies nothing, because its caller refuses it anyway.
-/// Each seam's evidence is independent of the others, so a kept seam reads
-/// exactly as it does in the whole-repository pass.
+/// of the production files `keep_file` selects. Discovery still counts every
+/// seam for `total_seams`, but the seam-limit fact and the widening rule are
+/// judged on the kept seams (#23758): a repository past the limit does not
+/// cut a change that is within it. A cut scope classifies nothing, because
+/// its caller refuses it anyway. Each seam's evidence is independent of the
+/// others, so a kept seam reads exactly as it does in the whole-repository
+/// pass.
 pub(crate) fn inventory_repair_scoped_seams_report(
     root: &Path,
     config: &RiprConfig,
-    ceiling: usize,
-    keep: &dyn Fn(&RepoSeam) -> bool,
+    total: RepositorySeamTotal,
+    keep_file: &dyn Fn(&Path) -> bool,
 ) -> Result<ScopedRepairInventory, String> {
     let limit_and_source = repo_exposure_seam_limit()?;
     let prepared = prepare_diff_scoped_classified_workspace(root, config, None)?;
     let index = &prepared.cached.index;
-    let ceiling = Some(ceiling)
-        .filter(|ceiling| {
-            matches!(&limit_and_source, Some((limit, SeamLimitSource::Default)) if limit < ceiling)
-        })
-        .filter(|_| rust_index::declined_rust_files(index).is_empty());
-    let limit = limit_and_source.as_ref().map(|(limit, _)| *limit);
-    let (bounded, shared_context) = inventory_seams_from_index_bounded_with_context(
-        &prepared.production_files,
-        index,
-        ceiling.or(limit),
-    )?;
+    let (total_seams, shared_context) = match total {
+        RepositorySeamTotal::Counted => {
+            let (total, context) = count_seams_from_index(&prepared.production_files, index)?;
+            (Some(total), context)
+        }
+        RepositorySeamTotal::NotNeeded => (None, None),
+    };
     cancellation::checkpoint()?;
-    let total_seams = bounded.total_unique;
-    let cap = ceiling.or(limit);
-    let limit_info = limit_and_source.and_then(|(limit, source)| {
-        cap.filter(|cap| total_seams > *cap).map(|_| SeamLimitInfo {
-            analyzed: bounded.seams.len().min(limit),
-            total: total_seams,
-            source,
-        })
-    });
+    let kept_files = prepared
+        .production_files
+        .iter()
+        .filter(|path| keep_file(path))
+        .cloned()
+        .collect::<Vec<_>>();
+    let (kept, shared_context) =
+        seams_from_index_files_with_seed_context(&kept_files, index, shared_context)?;
+    cancellation::checkpoint()?;
+    let limit_info = scoped_seam_limit_info(
+        kept.len(),
+        rust_index::declined_rust_files(index).is_empty(),
+        limit_and_source,
+    );
+    // A caller that did not ask for the repository's total reads the scope's.
+    let total_seams = total_seams.unwrap_or(kept.len());
     if limit_info.is_some() {
         return Ok(ScopedRepairInventory {
             classified: Vec::new(),
@@ -581,11 +589,6 @@ pub(crate) fn inventory_repair_scoped_seams_report(
             evidence_limitations: Vec::new(),
         });
     }
-    let kept = bounded
-        .seams
-        .into_iter()
-        .filter(|seam| keep(seam))
-        .collect::<Vec<_>>();
     let (evidence, evidence_limitations) =
         test_grip_evidence::evidence_for_seams_reporting_failure_with_shared_context(
             &kept,
@@ -2502,7 +2505,18 @@ fn bound_seams_reuse_identity(
     changed_file_keys: &BTreeSet<Vec<u8>>,
     changed_owner_names: &BTreeSet<&str>,
 ) -> Vec<u8> {
-    let mut identity = b"bound-seams-v2-limit".to_vec();
+    let mut identity = b"bound-seams-v3-limit".to_vec();
+    // The stored seam-limit fact, and whether any seam was classified, follow
+    // the limit (#23758), so an entry is replayed only under the limit it was
+    // produced under.
+    match repo_exposure_seam_limit() {
+        Ok(Some((limit, source))) => {
+            identity.extend_from_slice(format!("{}:{limit}", source.as_str()).as_bytes());
+        }
+        Ok(None) => identity.extend_from_slice(b"unbounded"),
+        Err(_) => identity.extend_from_slice(b"invalid"),
+    }
+    identity.push(2);
     for key in changed_file_keys {
         identity.push(0);
         identity.extend_from_slice(key);
@@ -3608,15 +3622,6 @@ pub(crate) fn evaluate_diff_scoped_classified_seams_from_prepared<'a>(
         .filter(|path| production_file_set.contains(path))
         .collect::<BTreeSet<_>>();
     cancellation::checkpoint()?;
-    // The limit walk's grip context is for this same index, so the scoped
-    // walk's field admission and the evidence pass below read it instead of
-    // each building their own (#20591).
-    let (repo_seam_limit, limit_walk_context) = if with_repo_seam_limit {
-        let (limit, context) = repo_seam_limit_from_index(production_files, &cached.index)?;
-        (Some(limit), context)
-    } else {
-        (None, None)
-    };
     let caller_file_set = immediate_caller_file_set(
         &cached.index,
         &production_file_set,
@@ -3652,7 +3657,7 @@ pub(crate) fn evaluate_diff_scoped_classified_seams_from_prepared<'a>(
     let (seams, shared_context) = inventory_seams_from_index_checked_with_seed_context(
         &scoped_production_files,
         &cached.index,
-        limit_walk_context,
+        None,
     )?;
     trace_latency_phase(
         "inventory_seams",
@@ -3660,8 +3665,29 @@ pub(crate) fn evaluate_diff_scoped_classified_seams_from_prepared<'a>(
         seams_started.elapsed(),
     );
     cancellation::checkpoint()?;
+    // #23758: the seam limit is judged on the seams this run would give
+    // evidence to (the ones that can bind a changed finding), not on the
+    // repository's total. A cut or an invalid limit refuses every item at the
+    // consumer, so no seam is classified for it.
+    let repo_seam_limit = with_repo_seam_limit.then(|| {
+        repo_exposure_seam_limit().map(|limit_and_source| {
+            let bindable = stages.map_or(seams.len(), |stages| {
+                seams.iter().filter(|seam| (stages.first)(seam)).count()
+            });
+            let info = scoped_seam_limit_info(
+                bindable,
+                rust_index::declined_rust_files(&cached.index).is_empty(),
+                limit_and_source,
+            );
+            crate::analysis::work_counts::record_repo_seam_limit_fact(bindable, false);
+            info
+        })
+    });
+    let seam_limit_refuses = matches!(&repo_seam_limit, Some(Err(_) | Ok(Some(_))));
     let (classified, classified_seams_considered, unevaluated_seams, evidence_limitations) =
-        if let Some((consumer, window_size)) = consumer {
+        if seam_limit_refuses {
+            (Vec::new(), 0, 0, Vec::new())
+        } else if let Some((consumer, window_size)) = consumer {
             let (evaluated, unevaluated, limitations) =
                 classify_scoped_seams_streamed_with_shared_context(
                     &seams,
@@ -3927,59 +3953,53 @@ pub(crate) mod diff_scoped_preparation_probe;
 #[path = "seam_inventory/evaluation_probe_tests.rs"]
 pub(crate) mod evaluation_probe;
 
-/// The seam-limit fact of one index: the cut, if any, or the invalid
-/// override's message.
-type SeamLimitFact = Result<Option<SeamLimitInfo>, String>;
-
 /// Retain an empty prefix while counting every distinct seam (#21684).
 /// This is internal to the collector. A user setting of zero maps to
 /// `None` (retain every seam) in `repo_exposure_seam_limit`.
 const COUNT_ONLY: Option<usize> = Some(0);
 
-/// Compute the seam-limit fact from the existing index without a repo-wide
-/// classification pass. Use the full inventory's bounded walk, including
-/// field admission, and report an invalid override as `Err`.
-///
+/// Count every distinct seam of `production_files` without retaining one.
 /// Also returns the grip context the walk's field admission built, when it
-/// built one, so the caller's scoped walk and evidence pass over the same
-/// index reuse it instead of building it again (#20591).
-fn repo_seam_limit_from_index<'index>(
+/// built one, so a later walk and evidence pass over the same index reuse it
+/// (#20591).
+fn count_seams_from_index<'index>(
     production_files: &[PathBuf],
     index: &'index RustIndex,
 ) -> Result<
     (
-        SeamLimitFact,
+        usize,
         Option<test_grip_evidence::CompactGripContext<'index>>,
     ),
     String,
 > {
-    let limit_and_source = match repo_exposure_seam_limit() {
-        Ok(limit) => limit,
-        Err(error) => return Ok((Err(error), None)),
-    };
     let (bounded, walk_context) =
         inventory_seams_from_index_bounded_with_context(production_files, index, COUNT_ONLY)?;
-    let every_file_admitted = rust_index::declined_rust_files(index).is_empty();
-    let limit_fact = limit_and_source.and_then(|(limit, source)| {
-        // The consumer of this fact judges completeness the way `ripr repair`
-        // does: a built-in default cut of a repository within the repair
-        // ceiling is lifted to the exact total when every file was admitted
-        // (`repair_widens_cut`). That verdict needs only the seam count this
-        // walk already has, so it is decided here instead of by a second,
-        // repo-wide classification whose seams were discarded.
-        let widened = every_file_admitted && repair_widens_cut(&source, bounded.total_unique);
-        crate::analysis::work_counts::record_repo_seam_limit_fact(
-            bounded.total_unique,
-            widened && bounded.total_unique > limit,
-        );
-        (bounded.total_unique > limit && !widened).then_some(SeamLimitInfo {
-            // A cut means the full inventory fills exactly this many slots.
-            analyzed: limit,
-            total: bounded.total_unique,
-            source,
-        })
-    });
-    Ok((Ok(limit_fact), walk_context))
+    Ok((bounded.total_unique, walk_context))
+}
+
+/// The seam-limit fact of a repair inventory scoped to a change (#23758):
+/// the limit bounds the seams repair would classify and select from, so it
+/// is judged on their count, whatever the repository holds beside them.
+///
+/// A built-in default limit covers a scope up to [`REPAIR_SEAM_CEILING`] when
+/// every Rust file was admitted (the #1887 widening); an explicit limit is the
+/// operator's choice and is applied as given. `None` is a complete scope.
+pub(crate) fn scoped_seam_limit_info(
+    scoped_total: usize,
+    every_file_admitted: bool,
+    limit_and_source: Option<(usize, SeamLimitSource)>,
+) -> Option<SeamLimitInfo> {
+    let (limit, source) = limit_and_source?;
+    let cap = if every_file_admitted && source == SeamLimitSource::Default {
+        limit.max(REPAIR_SEAM_CEILING)
+    } else {
+        limit
+    };
+    (scoped_total > cap).then_some(SeamLimitInfo {
+        analyzed: limit,
+        total: scoped_total,
+        source,
+    })
 }
 
 /// Classify the scoped seams, first stage only when `stages` accepts it.

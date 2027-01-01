@@ -7776,6 +7776,123 @@ fn truncated_seam_inventory_refuses_repair_readiness_over_stdio() -> Result<(), 
     Ok(())
 }
 
+/// #23758 production path: the seam limit is judged on the change, so a small
+/// change in a repository past the repair ceiling keeps its repair item. The
+/// B4 fixture gains `src/bulk.rs` on `main` (10,200 generated comparisons,
+/// two seams each, the generator the seam-inventory unit tests measure past
+/// the ceiling), merged into `journey`, so the diff is still the one boundary
+/// line. Over stdio the item is repair-ready and no item is refused as
+/// truncated; the CLI resolver's half of the same rule is pinned by
+/// `named_gap_item_resolves_in_a_repository_past_the_seam_ceiling`. The same
+/// server under
+/// `RIPR_REPO_EXPOSURE_SEAM_LIMIT=1` is the negative control: the change's own
+/// seams are then past the limit, every item is refused, and the refusal
+/// names the step an MCP client can take.
+#[cfg(feature = "lang-rust")]
+#[test]
+fn small_change_past_the_seam_ceiling_is_repair_ready_over_stdio() -> Result<(), String> {
+    const REFRESH_TIMEOUT: Duration = Duration::from_mins(5);
+    const REPLY_TIMEOUT: Duration = Duration::from_mins(1);
+    const TRUNCATED: &str = "seam_inventory_truncated";
+    const BULK_FUNCTIONS: usize = 10_200;
+    let root = install_b4_repair_ready_fixture()?;
+    let _guard = FixtureGuard { root: root.clone() };
+    fixture_git_ok(&root, &["checkout", "-q", "main"])?;
+    std::fs::write(root.join(".gitignore"), "/target\n").map_err(|error| error.to_string())?;
+    let mut bulk = String::new();
+    for n in 0..BULK_FUNCTIONS {
+        bulk.push_str(&format!("pub fn bulk_{n}(v: i32) -> bool {{ v > {n} }}\n"));
+    }
+    std::fs::write(root.join("src/bulk.rs"), bulk).map_err(|error| error.to_string())?;
+    let mut lib =
+        std::fs::read_to_string(root.join("src/lib.rs")).map_err(|error| error.to_string())?;
+    lib.push_str("\n\n\n\npub mod bulk;\n");
+    std::fs::write(root.join("src/lib.rs"), lib).map_err(|error| error.to_string())?;
+    commit_fixture(&root, "a large unrelated module")?;
+    fixture_git_ok(&root, &["checkout", "-q", "journey"])?;
+    fixture_git_ok(
+        &root,
+        &[
+            "-c",
+            "user.name=ripr fixture",
+            "-c",
+            "user.email=fixture@ripr.invalid",
+            "merge",
+            "-q",
+            "--no-edit",
+            "main",
+        ],
+    )?;
+
+    let mut session = SequentialStdio::spawn(&root)?;
+    session.call("discover", "server/discover", json!({}), REPLY_TIMEOUT)?;
+    let refresh = session.call_tool("refresh", "ripr_refresh", json!({}), REFRESH_TIMEOUT)?;
+    structured_tool_success(&refresh, "ripr_refresh")?;
+    let list = session.call_tool("list", "ripr_list_gaps", json!({}), REPLY_TIMEOUT)?;
+    let list = structured_tool_success(&list, "ripr_list_gaps")?;
+    let items = list["items"].as_array().ok_or("list omitted items")?;
+    if items
+        .iter()
+        .any(|item| item["repair_ineligibility"] == TRUNCATED)
+    {
+        return Err(format!(
+            "a small change must not be refused for the repository's size: {list}"
+        ));
+    }
+    let ready_id = items
+        .iter()
+        .find(|item| item["repair_packet_ready"] == true)
+        .and_then(|item| item["canonical_id"].as_str())
+        .ok_or_else(|| format!("the boundary item must be repair-ready: {list}"))?
+        .to_string();
+    if !ready_id.starts_with("gap:rust:src/lib.rs:") {
+        return Err(format!(
+            "the ready item must be the changed line's: {ready_id}"
+        ));
+    }
+    drop(session);
+
+    // Negative control: under a limit of one the change itself is past it.
+    let mut limited =
+        SequentialStdio::spawn_with_env(&root, &[("RIPR_REPO_EXPOSURE_SEAM_LIMIT", "1")])?;
+    limited.call("discover", "server/discover", json!({}), REPLY_TIMEOUT)?;
+    let refresh = limited.call_tool("refresh", "ripr_refresh", json!({}), REFRESH_TIMEOUT)?;
+    structured_tool_success(&refresh, "ripr_refresh")?;
+    let list = limited.call_tool("list", "ripr_list_gaps", json!({}), REPLY_TIMEOUT)?;
+    let list = structured_tool_success(&list, "ripr_list_gaps")?;
+    let items = list["items"].as_array().ok_or("list omitted items")?;
+    if items.is_empty()
+        || items
+            .iter()
+            .any(|item| item["repair_ineligibility"] != TRUNCATED)
+    {
+        return Err(format!(
+            "a change past the limit must refuse every item: {list}"
+        ));
+    }
+    let gap = limited.call_tool(
+        "gap-limited",
+        "ripr_get_gap",
+        json!({ "canonical_id": ready_id }),
+        REPLY_TIMEOUT,
+    )?;
+    let gap = structured_tool_success(&gap, "ripr_get_gap")?;
+    let reason = gap["item"]["readiness"]["reason"].as_str().unwrap_or("");
+    if !reason.contains("change's seam inventory is truncated")
+        || !reason.contains("retry ripr_refresh with a nearer `base`")
+    {
+        return Err(format!(
+            "the refusal must name the change and a step the client can take: {reason}"
+        ));
+    }
+    let refusal = cli_repair_refusal_with_env(&root, &ready_id, "1")?
+        .ok_or("`ripr repair` must refuse the gap id under the same seam limit")?;
+    if !refusal.contains("inventory is truncated") {
+        return Err(format!("CLI truncation refusal changed shape: {refusal}"));
+    }
+    Ok(())
+}
+
 /// #9231 production path: `ripr_get_repair_card` shares the truncation fact
 /// with list/get/prepare. Under `RIPR_REPO_EXPOSURE_SEAM_LIMIT=1` the card
 /// refuses with the `incomplete_inventory` kind `ripr agent card` itself
