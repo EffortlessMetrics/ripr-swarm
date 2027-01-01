@@ -1358,6 +1358,13 @@ fn a_call_that_does_not_reach_the_closure_stays_uncredited() -> Result<(), Strin
             MODULE_CHECK,
             format!("{{ {CHECK_FN} }}\n{CALL}"),
         ),
+        (
+            "nested fn of an inner module",
+            "",
+            format!(
+                "mod inner {{ fn check(status: super::Status) {{ assert_eq!(status, super::Status::Complete(5)); }} }}\n{CALL}"
+            ),
+        ),
     ] {
         refused(label, header_arm(&hand_written(items, "", &body))?)?;
     }
@@ -1404,6 +1411,7 @@ fn an_assertion_that_may_not_pin_the_call_result_stays_uncredited() -> Result<()
     )?;
     for closure_body in [
         "{ assert_eq!(status, status); }",
+        "{ assert_eq!(status, Status::clone(&status)); }",
         "{ assert_eq!(status, header(&[1, 3, 0])); }",
         "{ if false { assert_eq!(status, Status::Complete(5)); } }",
         "{ return; assert_eq!(status, Status::Complete(5)); }",

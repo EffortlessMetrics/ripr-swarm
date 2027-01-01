@@ -264,10 +264,7 @@ fn always_called_with(body: &str, assertion: &str, owner: &str) -> Option<Called
             arguments.push(argument.syntax().text().to_string());
         } else if ast::LetStmt::can_cast(statement.kind()) {
             may_have_left |= may_not_return(statement, owner);
-        } else if !(is_assert(statement)
-            || (ast::Item::can_cast(statement.kind())
-                && !ast::MacroCall::can_cast(statement.kind())))
-        {
+        } else if !(ast::Item::can_cast(statement.kind()) || is_assert(statement)) {
             // Any other statement may leave or never return (an `if` that
             // exits the process, a loop that does not end).
             may_have_left = true;
