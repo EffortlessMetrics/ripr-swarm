@@ -10916,8 +10916,9 @@ top-level `snapshot_scope` object (`kind: "seam_file"`, `file`, and a plain
 report carries the same statement as a `- scope:` line. The member and the line
 are absent for a whole pair. A whole snapshot paired with a seam-file snapshot,
 two seam-file snapshots of different files, a seam-file snapshot that names no
-`scope_file`, and one that lists a seam of another file are refused with the
-step that regenerates the pair.
+`scope_file`, one that lists a seam of another file, a `repo` snapshot that
+carries a `scope_file`, and any other `scope` value are refused with the step
+that regenerates the snapshot.
 
 JSON shape:
 

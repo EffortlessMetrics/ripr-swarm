@@ -2182,12 +2182,25 @@ fn require_repo_scope_admits_only_the_repository() -> Result<(), String> {
             "declares scope \"crate\"",
         ),
         (serde_json::json!({"scope": 7}), "declares scope 7"),
+        // A `repo` document names no file; one that does is not a scope
+        // `agent verify` accepts either.
+        (
+            serde_json::json!({"scope": "repo", "scope_file": "src/a.rs"}),
+            "declares scope \"repo\" with a `scope_file`",
+        ),
+        (
+            serde_json::json!({"scope_file": "src/a.rs"}),
+            "declares scope none with a `scope_file`",
+        ),
     ] {
         let Err(refusal) = require_repo_scope(&document, "the count would be one file's") else {
             return Err(format!("{document} must be refused"));
         };
         if !refusal.contains(names)
             || !refusal.contains("so the count would be one file's; next step:")
+            // The step must work where these documents come from: a plain
+            // check there writes a seam-limited file the readers refuse too.
+            || !refusal.contains("`RIPR_REPO_EXPOSURE_SEAM_LIMIT=0`")
         {
             return Err(format!("{document}: {refusal}"));
         }

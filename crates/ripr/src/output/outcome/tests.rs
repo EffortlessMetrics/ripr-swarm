@@ -2908,3 +2908,39 @@ fn mixed_scope_pairs_are_refused_with_a_next_step() -> Result<(), String> {
     );
     Ok(())
 }
+
+/// #23777 review: a scope this reader cannot state is refused, never read as
+/// the whole analysis. Against a whole snapshot, a narrower document under
+/// an unknown scope name would make every seam it lacks read as removed.
+#[test]
+fn unsupported_scope_spellings_are_refused_not_read_as_whole() -> Result<(), String> {
+    let whole = scoped_snapshot_json(None, "weakly_gripped");
+    for (spelling, replacement) in [
+        ("an unknown scope", "\"scope\":\"directory\""),
+        ("a near miss", "\"scope\":\"seam-file\""),
+        ("a non-string scope", "\"scope\":7"),
+        (
+            "repo with a scope_file",
+            "\"scope\":\"repo\",\"scope_file\":\"src/pricing.rs\"",
+        ),
+    ] {
+        let odd = whole.replace("\"scope\":\"repo\"", replacement);
+        assert_ne!(odd, whole, "{spelling}: the fixture must change");
+        for (before, after) in [(&odd, &whole), (&whole, &odd)] {
+            let Err(error) = targeted_test_outcome_report_from_json(
+                before,
+                after,
+                "before.json".to_string(),
+                "after.json".to_string(),
+            ) else {
+                return Err(format!("{spelling} must be refused"));
+            };
+            assert!(
+                error.contains("unsupported scope")
+                    && error.contains("`ripr check --format repo-exposure-json`"),
+                "{spelling}: {error}"
+            );
+        }
+    }
+    Ok(())
+}

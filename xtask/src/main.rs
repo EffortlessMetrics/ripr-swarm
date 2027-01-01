@@ -14407,6 +14407,19 @@ fn parse_repo_exposure_static_seams(json: &str) -> Result<Vec<StaticSeamRecord>,
         .get("seams")
         .and_then(Value::as_array)
         .ok_or_else(|| "repo exposure JSON is missing `seams` array".to_string())?;
+    // #23777: a repair attempt's `seam_file` snapshot holds one file's seams;
+    // these reports speak for the repository, so only a `repo` document (or
+    // one that predates the member) is read.
+    match (value.get("scope"), value.get("scope_file")) {
+        (None, None) => {}
+        (Some(Value::String(scope)), None) if scope == "repo" => {}
+        (scope, _) => {
+            return Err(format!(
+                "repo exposure JSON does not cover the repository (scope {}); pass a file written by `ripr check --format repo-exposure-json`",
+                scope.map_or_else(|| "none".to_string(), Value::to_string)
+            ));
+        }
+    }
 
     let mut records = Vec::new();
     for seam in seams {

@@ -612,11 +612,16 @@ fn parse_static_snapshot(value: &Value) -> Result<StaticSnapshot, String> {
         }
         let owner_opt_outs = repo_exposure_owner_opt_outs(value)?;
         // #23777: a seam-file snapshot holds one file's seams. It must name
-        // that file, so a pair can be checked for one shared scope.
-        let seam_file_scope = match value.get("scope").and_then(Value::as_str) {
-            Some("seam_file") => Some(
-                value
-                    .get("scope_file")
+        // that file, so a pair can be checked for one shared scope. Any other
+        // scope spelling is refused like `agent verify` refuses it: read as
+        // the whole analysis, a narrower document would make every seam it
+        // lacks look removed.
+        let scope_file = value.get("scope_file");
+        let seam_file_scope = match (value.get("scope"), scope_file) {
+            (None, None) => None,
+            (Some(Value::String(scope)), None) if scope == "repo" => None,
+            (Some(Value::String(scope)), _) if scope == "seam_file" => Some(
+                scope_file
                     .and_then(Value::as_str)
                     .filter(|file| !file.trim().is_empty())
                     .map(normalize_report_path)
@@ -624,7 +629,13 @@ fn parse_static_snapshot(value: &Value) -> Result<StaticSnapshot, String> {
                         "static snapshot declares the `seam_file` scope but names no `scope_file`; regenerate it by starting the repair attempt again with `ripr agent repair --phase before`".to_string()
                     })?,
             ),
-            _ => None,
+            (scope, _) => {
+                return Err(format!(
+                    "static snapshot declares an unsupported scope ({}{}), so what its seams[] covers is unknown and a missing seam cannot be read as removed; regenerate it with the current ripr (`ripr check --format repo-exposure-json` for a whole-repository snapshot)",
+                    scope.map_or_else(|| "none".to_string(), Value::to_string),
+                    if scope_file.is_some() { " with a `scope_file`" } else { "" }
+                ));
+            }
         };
         let seams_parsed = parse_repo_exposure_seams(seams)?;
         // As `agent verify` does: a seam-file snapshot lists only its file.

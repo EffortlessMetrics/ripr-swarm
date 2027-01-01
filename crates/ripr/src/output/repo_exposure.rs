@@ -544,20 +544,27 @@ pub(crate) fn seam_limit_cut_repair(controls: &[&str]) -> String {
 /// A document with no `scope` member predates the field and is a repository
 /// document.
 pub(crate) fn require_repo_scope(document: &Value, consequence: &str) -> Result<(), String> {
-    match document.get("scope") {
-        None => Ok(()),
-        Some(Value::String(scope)) if scope == "repo" => Ok(()),
-        Some(Value::String(scope)) if scope == "seam_file" => {
-            let file = document
-                .get("scope_file")
-                .and_then(Value::as_str)
-                .unwrap_or("an unnamed file");
+    // A seam-file document comes from a repository past the seam limit, where
+    // a plain `ripr check` writes a seam-limited file these readers refuse
+    // too, so the step lifts the limit.
+    const WHOLE_FILE_STEP: &str = "next step: produce a whole-repository file with `ripr check --format repo-exposure-json` (in a repository past the seam limit, set `RIPR_REPO_EXPOSURE_SEAM_LIMIT=0` for that run) and pass that instead";
+    match (document.get("scope"), document.get("scope_file")) {
+        (None, None) => Ok(()),
+        (Some(Value::String(scope)), None) if scope == "repo" => Ok(()),
+        (Some(Value::String(scope)), file) if scope == "seam_file" => {
+            let file = file.and_then(Value::as_str).unwrap_or("an unnamed file");
             Err(format!(
-                "repo exposure JSON covers only the seams of `{file}` (`\"scope\": \"seam_file\"`, a repair attempt's snapshot), not the repository, so {consequence}; next step: produce a whole-repository file with `ripr check --format repo-exposure-json` and pass that instead"
+                "repo exposure JSON covers only the seams of `{file}` (`\"scope\": \"seam_file\"`, a repair attempt's snapshot), not the repository, so {consequence}; {WHOLE_FILE_STEP}"
             ))
         }
-        Some(other) => Err(format!(
-            "repo exposure JSON declares scope {other}, which is not the repository, so {consequence}; next step: produce a whole-repository file with `ripr check --format repo-exposure-json` and pass that instead"
+        (scope, _) => Err(format!(
+            "repo exposure JSON declares scope {}{}, which is not the repository, so {consequence}; {WHOLE_FILE_STEP}",
+            scope.map_or_else(|| "none".to_string(), Value::to_string),
+            if document.get("scope_file").is_some() {
+                " with a `scope_file`"
+            } else {
+                ""
+            }
         )),
     }
 }
