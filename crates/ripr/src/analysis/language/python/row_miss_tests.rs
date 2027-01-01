@@ -2757,6 +2757,87 @@ mod direct {
         );
     }
 
+    // #5488, RIPR-SPEC-0224 / 0238. Both unittest methods have the same
+    // name and expect the same value. Only the key they read tells them apart.
+    #[test]
+    fn same_named_checks_keep_separate_dict_key_evidence_in_one_pass_per_row() -> Result<(), String>
+    {
+        use super::super::sink_alignment::{
+            ALIGNMENT_PASSES, AlignmentSite, PythonRowSinkAlignmentState, SinkAlignmentChange,
+            sink_alignment_and_rows,
+        };
+        let case = case(
+            "def totals():\n    return {\"due\": 2, \"paid\": 2}\n",
+            r#"import unittest
+from src.subject import totals
+
+
+class TestAmountDue(unittest.TestCase):
+    def test_read(self):
+        self.assertEqual(totals()["due"], 2)
+
+
+class TestPaid(unittest.TestCase):
+    def test_read(self):
+        self.assertEqual(totals()["paid"], 2)
+"#,
+            2,
+            r#"    return {"due": 1, "paid": 2}"#,
+            r#"    return {"due": 2, "paid": 2}"#,
+        )?;
+        let candidates = related_test_candidates(&case.owner, &case.tests);
+        assert_eq!(candidates.len(), 2);
+        for (candidate, name) in candidates
+            .iter()
+            .zip(["TestAmountDue.test_read", "TestPaid.test_read"])
+        {
+            assert_eq!(candidate.test.qualified_name, name);
+            assert_eq!(candidate.relation, PythonRelationKind::SyntacticCall);
+        }
+        let mut rows = base_rows(&case);
+        let (finding, states, _) = sink_alignment_and_rows(
+            &case.owner,
+            &rows,
+            &AlignmentPrep::new(&case.owner, &case.tests),
+            Default::default(),
+            AlignmentSite::default(),
+            SinkAlignmentChange {
+                line_text: &case.after,
+                old_line_text: Some(&case.before),
+                membership_pins: &[],
+            },
+        );
+        assert!(finding.observes());
+        assert_eq!(rows.len(), 2);
+        assert_eq!(states.len(), rows.len());
+        assert!(rows.iter().all(|row| row.name == "test_read"));
+        assert_eq!((rows[0].line, rows[1].line), (6, 11));
+        assert_eq!(
+            states[0].state,
+            PythonRowSinkAlignmentState::ConfirmedChangedSink
+        );
+        assert_eq!(
+            states[1].state,
+            PythonRowSinkAlignmentState::AffirmativelyOtherSink
+        );
+        assert_eq!(
+            rows[0].oracle.as_deref(),
+            Some(r#"self.assertEqual(totals()["due"], 2)"#)
+        );
+        assert_eq!(
+            rows[1].oracle.as_deref(),
+            Some(r#"self.assertEqual(totals()["paid"], 2)"#)
+        );
+
+        // Drive the weak-finding pass directly. The sibling needs both the
+        // credit decision and its own state, from the same evaluation.
+        ALIGNMENT_PASSES.set(0);
+        annotate(&case, &mut rows);
+        assert!(rows.iter().all(|row| row.miss.is_none()));
+        assert_eq!(ALIGNMENT_PASSES.get(), 2);
+        Ok(())
+    }
+
     #[test]
     fn mismatched_length_or_reordered_rows_annotate_nothing() -> Result<(), String> {
         let case = two_row_case()?;
