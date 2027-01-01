@@ -692,9 +692,9 @@ pub(crate) struct MacroBindingSite {
     /// (#5695).
     pub(crate) scope_bytes: Option<(u32, u32)>,
     /// The binding cannot leave the crate whose module tree holds this file:
-    /// a private import, `#[macro_use] extern crate`, `#![no_implicit_prelude]`
-    /// or a non-exported definition. Exported definitions, `pub` imports,
-    /// opaque macro arguments and unparsed files may reach other crates.
+    /// a private import, `#[macro_use] extern crate`, `#![no_implicit_prelude]`,
+    /// a non-exported definition or an unparsed file. Exported definitions,
+    /// `pub` imports and opaque macro arguments may reach other crates.
     pub(crate) crate_local: bool,
     /// An unscoped private `use` glob: visible only in this file's module and
     /// the modules declared beneath it, even though `scope` is `None`. A
@@ -1589,7 +1589,11 @@ fn macro_binding_ambiguity_sets(
             kind: MacroBindingKind::Unparsed,
             scope: None,
             scope_bytes: None,
-            crate_local: false,
+            // Another crate takes a macro this file may export only through an
+            // import or a `#[macro_use] extern crate` of its own, which
+            // reports its own site, or a glob, which cannot rebind a core
+            // prelude macro (#23182).
+            crate_local: true,
             module_local: false,
         };
         let union: NamedMacroSites = trusted
@@ -2008,7 +2012,8 @@ fn macro_binding_sites_in_tree(
         // including calls in modules declared below it in other files, so
         // the call-range confinement below would not hold there. Textual
         // scope never leaves the crate; an exported definition can reach
-        // another crate only through an import the calling file shows.
+        // another crate only through an import the calling file shows, which
+        // the audit of that call reads (#23182).
         if redefines_pass_through_wrapper(node) {
             let wrapper = ast::MacroRules::cast(node.clone())
                 .and_then(|item| item.name())
@@ -2018,7 +2023,7 @@ fn macro_binding_sites_in_tree(
             ambiguous.extend(all(
                 line_of(node),
                 MacroBindingKind::WrapperRedefinition(wrapper),
-                !is_exported_macro(node),
+                true,
             ));
         }
         let definition = ast::MacroRules::cast(node.clone())
@@ -2188,16 +2193,10 @@ fn macro_binding_sites_in_tree(
                         .syntax()
                         .parent()
                         .map_or_else(|| line_of(node), |parent| item_line(&parent, source));
-                    // `#[macro_use] extern crate` only imports into this crate. An
-                    // unresolved `#[macro_use] mod` may `#[macro_export]` its macros,
-                    // which other crates reach through a glob, so it stays
-                    // workspace-wide.
-                    let extern_crate = attr
-                        .syntax()
-                        .parent()
-                        .is_some_and(|parent| ast::ExternCrate::can_cast(parent.kind()));
-                    let mut sites =
-                        all(line, MacroBindingKind::MacroUse(item.clone()), extern_crate);
+                    // `#[macro_use] extern crate` only imports into this crate. A
+                    // macro that an unresolved `#[macro_use] mod` exports reaches
+                    // another crate as one of an unparsed file does (#23182).
+                    let mut sites = all(line, MacroBindingKind::MacroUse(item.clone()), true);
                     for (name, site) in &mut sites {
                         if let Some(krate) = literal_macro_use_crate(&attr, name) {
                             site.kind = MacroBindingKind::ExternMacroUse {
@@ -2453,7 +2452,7 @@ fn macro_binding_sites_in_tree(
         }
         if let Some(import) = ast::Use::cast(node.clone()) {
             let Some(tree) = import.use_tree() else {
-                return all(line_of(node), MacroBindingKind::Unparsed, false);
+                return all(line_of(node), MacroBindingKind::Unparsed, true);
             };
             let private = import.visibility().is_none();
             let root = tree
@@ -5288,7 +5287,7 @@ pub(crate) fn debug_assert_eq_calls(source: &str) -> Vec<(usize, String)> {
 }
 
 pub(crate) fn owner_pin_assertions(source: &str, trusted: &[&str]) -> OwnerPinAssertions {
-    owner_pin_assertions_with_matches(source, trusted, false, None, false)
+    owner_pin_assertions_with_matches(source, trusted, false, None, &[], false)
 }
 
 /// [`owner_pin_assertions`] for a test file whose package enables
@@ -5301,14 +5300,25 @@ pub(crate) fn owner_pin_assertions(source: &str, trusted: &[&str]) -> OwnerPinAs
 /// `assert!(matches!(..))`. A sole assertion can discriminate through an
 /// expected panic's inverted success condition. This establishes execution
 /// only, never a value pin.
+///
+/// `settled_crates` are the test crates whose name means the crate in every
+/// module of the workspace (#23036); see [`extern_crate_path_holds`].
 pub(crate) fn owner_pin_assertions_with_default_features(
     source: &str,
     trusted: &[&str],
     matches_context: bool,
     default_features: Option<&BTreeSet<String>>,
+    settled_crates: &[&'static str],
 ) -> OwnerPinAssertions {
     let read = || {
-        owner_pin_assertions_with_matches(source, trusted, matches_context, default_features, true)
+        owner_pin_assertions_with_matches(
+            source,
+            trusted,
+            matches_context,
+            default_features,
+            settled_crates,
+            true,
+        )
     };
     // #13754: a long-lived server reads each unchanged file once.
     process_readings::reading_through(
@@ -5317,6 +5327,7 @@ pub(crate) fn owner_pin_assertions_with_default_features(
         trusted,
         matches_context,
         default_features,
+        settled_crates,
         read,
     )
 }
@@ -5391,6 +5402,7 @@ fn owner_pin_assertions_with_matches(
     trusted: &[&str],
     matches_context: bool,
     default_features: Option<&BTreeSet<String>>,
+    settled_crates: &[&'static str],
     whole_file: bool,
 ) -> OwnerPinAssertions {
     let mut result = OwnerPinAssertions::default();
@@ -5414,7 +5426,7 @@ fn owner_pin_assertions_with_matches(
                         })
                 })
         });
-    let _extern_crate_scan = ExternCrateScan::enter();
+    let _extern_crate_scan = ExternCrateScan::enter(settled_crates);
     let _module_scan = scan_memo::ModuleScan::enter(
         super::native_host_items::is_native_host_test_build(default_features),
     );
@@ -10416,7 +10428,12 @@ struct ExternCrateScan {
     outermost: bool,
 }
 
-type ExternCrateAnswers = Vec<(SyntaxNode, String, bool)>;
+#[derive(Default)]
+struct ExternCrateAnswers {
+    /// The crates the workspace settled before the scan (#23036).
+    settled: Vec<&'static str>,
+    known: Vec<(SyntaxNode, String, bool)>,
+}
 
 thread_local! {
     static EXTERN_CRATE_ANSWERS: std::cell::RefCell<Option<ExternCrateAnswers>> =
@@ -10429,12 +10446,15 @@ thread_local! {
 }
 
 impl ExternCrateScan {
-    fn enter() -> Self {
+    fn enter(settled: &[&'static str]) -> Self {
         EXTERN_CRATE_ANSWERS.with(|answers| {
             let mut answers = answers.borrow_mut();
             let outermost = answers.is_none();
             if outermost {
-                *answers = Some(Vec::new());
+                *answers = Some(ExternCrateAnswers {
+                    settled: settled.to_vec(),
+                    known: Vec::new(),
+                });
             }
             Self { outermost }
         })
@@ -10443,7 +10463,11 @@ impl ExternCrateScan {
     fn known(module: &SyntaxNode, krate: &str) -> Option<bool> {
         EXTERN_CRATE_ANSWERS.with(|answers| {
             answers.borrow().as_ref().and_then(|answers| {
+                if answers.settled.contains(&krate) {
+                    return Some(true);
+                }
                 answers
+                    .known
                     .iter()
                     .find(|(node, name, _)| node == module && name == krate)
                     .map(|(_, _, holds)| *holds)
@@ -10454,7 +10478,9 @@ impl ExternCrateScan {
     fn record(module: &SyntaxNode, krate: &str, holds: bool) {
         EXTERN_CRATE_ANSWERS.with(|answers| {
             if let Some(answers) = answers.borrow_mut().as_mut() {
-                answers.push((module.clone(), krate.to_string(), holds));
+                answers
+                    .known
+                    .push((module.clone(), krate.to_string(), holds));
             }
         });
     }
@@ -10484,7 +10510,7 @@ fn extern_crate_path_holds_uncached(module: &SyntaxNode, krate: &str) -> bool {
 
 /// Crates whose own attributes a module check may trust (see
 /// [`extern_crate_path_holds`]).
-const TRUSTED_ATTRIBUTE_CRATES: &[&str] = &[
+pub(crate) const TRUSTED_ATTRIBUTE_CRATES: &[&str] = &[
     "serial_test",
     "tokio",
     "async_std",

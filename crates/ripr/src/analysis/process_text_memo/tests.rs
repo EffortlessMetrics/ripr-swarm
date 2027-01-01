@@ -221,7 +221,7 @@ fn kept_whole_file_readers_equal_fresh_readings() {
     use crate::analysis::syntax::{
         expand_local_test_macros, local_empty_macro_names, module_path_targets,
     };
-    use crate::analysis::workspace::withheld_source_disables_crate_root_routing as disables;
+    use crate::analysis::workspace::unparsed_source_may_mount as may_mount;
     let macros = "macro_rules! cases {\n    ($($name:ident: $value:expr,)*) => {\n        $(\n            #[test]\n            fn $name() {\n                assert_eq!($value, $value);\n            }\n        )*\n    };\n}\ncases! {\n    one: 1,\n    two: 2,\n}\nmacro_rules! nothing { ($($t:tt)*) => {}; }\n";
     let edited = macros.replace("two: 2", "three: 3");
     let paths = "#[path = \"moved.rs\"]\nmod moved;\nmod plain;\n";
@@ -237,9 +237,10 @@ fn kept_whole_file_readers_equal_fresh_readings() {
     assert!(local_empty_macro_names(macros).contains("nothing"));
     assert!(module_path_targets(paths).is_some_and(|targets| !targets.is_empty()));
     assert_eq!(module_path_targets(broken), None);
-    let path = std::path::Path::new("src/lib.rs");
-    assert!(disables(path, broken.as_bytes()));
-    assert!(!disables(path, paths.as_bytes()));
+    let broken_mount = "mod elsewhere;\nfn f( {\n";
+    assert_eq!(may_mount(broken.as_bytes()), Some(false));
+    assert_eq!(may_mount(broken_mount.as_bytes()), Some(true));
+    assert_eq!(may_mount(paths.as_bytes()), None);
     // Edits that change the other two answers.
     let no_empty_macro = macros.replace("macro_rules! nothing { ($($t:tt)*) => {}; }\n", "");
     let other_paths = paths.replace("moved.rs", "elsewhere.rs");
@@ -255,6 +256,7 @@ fn kept_whole_file_readers_equal_fresh_readings() {
         paths,
         other_paths.as_str(),
         broken,
+        broken_mount,
         "",
     ];
     let fresh: Vec<_> = sources
@@ -264,7 +266,7 @@ fn kept_whole_file_readers_equal_fresh_readings() {
                 expand_local_test_macros(source),
                 local_empty_macro_names(source),
                 module_path_targets(source),
-                disables(path, source.as_bytes()),
+                may_mount(source.as_bytes()),
             )
         })
         .collect();
@@ -275,12 +277,12 @@ fn kept_whole_file_readers_equal_fresh_readings() {
                     expand_local_test_macros(source),
                     local_empty_macro_names(source),
                     module_path_targets(source),
-                    disables(path, source.as_bytes()),
+                    may_mount(source.as_bytes()),
                 );
                 assert_eq!(&kept, fresh, "round {round}: {source}");
             }
         }
     });
-    // Invalid UTF-8 disables routing, as it does without the memo.
-    assert!(disables(path, &[0xff, 0xfe, 0x00]));
+    // Invalid UTF-8 may mount, as it does without the memo.
+    assert_eq!(may_mount(&[0xff, 0xfe, 0x00]), Some(true));
 }

@@ -14,10 +14,10 @@ use crate::analysis::classify::{
     chain_forwards_to_observed_hops, chain_passes_effect_target_to_observed_hops, classify,
     confidence_score, constructor_starts_empty, contains_as_whole_word,
     current_path_witness_with_operators, diff_flow_sinks, direct_collection_mutation_receiver,
-    error_path_arm_probe, expected_operand_value, fallible_check_receipt, fallible_literal_witness,
-    function_returns_value, getter_plainly_reads, getter_plainly_reads_key,
-    has_same_test_boundary_oracle_pairing, helper_only_reach, helper_pins_owner_call,
-    infection_evidence_for_owner, is_drop_destructor, method_cannot_store,
+    error_path_selector_probe, expected_operand_value, fallible_check_receipt,
+    fallible_literal_witness, function_returns_value, getter_plainly_reads,
+    getter_plainly_reads_key, has_same_test_boundary_oracle_pairing, helper_only_reach,
+    helper_pins_owner_call, infection_evidence_for_owner, is_drop_destructor, method_cannot_store,
     moved_constant_oracle_pairs, observes_returned_element_field, operand_only_pin,
     oracle_crediting_relations, outer_imported_names, owner_record_read_masked_anywhere,
     owner_returns_record, owner_touches_field_only_at, owner_tuple_component_read_masked_anywhere,
@@ -1923,19 +1923,42 @@ impl ClassifiedProbeEvidence {
         // removed can be tied to an input that reaches this arm.
         let selector_probe = match context.probe.family {
             ProbeFamily::MatchArm => Some(context.probe.clone()),
-            ProbeFamily::ErrorPath => context
-                .owner_fn
-                .and_then(|owner| error_path_arm_probe(context.probe, owner)),
+            ProbeFamily::ErrorPath => context.owner_fn.and_then(|owner| {
+                let removed_line = context.owner_file_diff.and_then(|changed| {
+                    changed.replaced_line_counterpart(context.probe.location.line)
+                });
+                error_path_selector_probe(
+                    context.probe,
+                    owner,
+                    removed_line,
+                    context.owner_file_diff,
+                )
+            }),
             _ => None,
         };
         let arm_selector = context
             .owner_fn
             .filter(|owner| {
-                selector_probe.is_some()
-                    && context.workspace_complete
+                if selector_probe.is_none() {
+                    return false;
+                }
+                if matches!(context.probe.family, ProbeFamily::ErrorPath) {
+                    return true;
+                }
+                context.workspace_complete
                     && crate::analysis::classify::owner_is_unique_beside_tests(owner, context.index)
             })
-            .and_then(|owner| ArmSelector::establish(selector_probe.as_ref()?, owner))
+            .and_then(|owner| {
+                ArmSelector::establish_with_diff(
+                    selector_probe.as_ref()?,
+                    owner,
+                    if matches!(context.probe.family, ProbeFamily::ErrorPath) {
+                        context.owner_file_diff
+                    } else {
+                        None
+                    },
+                )
+            })
             .map(|selector| {
                 selector
                     .in_workspace(
@@ -2047,19 +2070,29 @@ impl ClassifiedProbeEvidence {
         let owner_reach = std::cell::OnceCell::new();
         // #17875: an assertion whose every owner-named call runs another
         // type's own method. #21039: it also cannot pair a boundary input
-        // with the oracle, so it is refused by the same-test pairing too.
-        let reads_other_receiver_method = |test: &TestSummary, assertion: &OracleFact| {
-            context.owner_fn.is_some_and(|owner| {
-                let text = assertion_text_with_local_initializers(
-                    context.index,
-                    test,
-                    &assertion.text,
-                    owner,
-                );
-                owner_reach
-                    .get_or_init(|| proximity_reach.owner_reach(&owner.name))
-                    .assertion_reads_other_receiver_method(owner, test, assertion, &text)
-            })
+        // with the oracle. Both ask about the same assertions, and one answer
+        // types every receiver in the text: keep it.
+        let other_receiver_reads = std::cell::RefCell::new(BTreeMap::new());
+        let reads_other_receiver = |test: &TestSummary, assertion: &OracleFact| {
+            let Some(owner) = context.owner_fn else {
+                return false;
+            };
+            let key = (
+                test.file.clone(),
+                test.start_line,
+                assertion.line,
+                assertion.text.to_string(),
+            );
+            if let Some(known) = other_receiver_reads.borrow().get(&key) {
+                return *known;
+            }
+            let text =
+                assertion_text_with_local_initializers(context.index, test, &assertion.text, owner);
+            let read = owner_reach
+                .get_or_init(|| proximity_reach.owner_reach(&owner.name))
+                .assertion_reads_other_receiver_method(owner, test, assertion, &text);
+            other_receiver_reads.borrow_mut().insert(key, read);
+            read
         };
         // Such an assertion still pairs when it may compare that method's result
         // with the owner's.
@@ -3029,9 +3062,7 @@ impl ClassifiedProbeEvidence {
                         )
                     })
                 },
-                assertion_reads_other_receiver_method: &|test, assertion| {
-                    reads_other_receiver_method(test, assertion)
-                },
+                assertion_reads_other_receiver_method: &reads_other_receiver,
                 closed_constant_call: &|test, assertion, path| {
                     context.owner_fn.is_some_and(|owner| {
                         owner_reach
@@ -3466,6 +3497,10 @@ impl ClassifiedProbeEvidence {
                 },
             },
             arm_selector.as_ref(),
+            matches!(context.probe.family, ProbeFamily::ErrorPath)
+                && arm_selector
+                    .as_ref()
+                    .is_some_and(ArmSelector::pattern_only_edit_shares_fallback_error),
             context.diff_touched,
             &|test| {
                 test.calls
@@ -3618,6 +3653,13 @@ impl ClassifiedProbeEvidence {
             )
             .activation
         };
+        // `v.over(10)` on a `V` that has its own `over` runs no part of
+        // `S::over`, so its input and its check pair with nothing (#22672).
+        let pairing_admitted = |test: &TestSummary, assertion: &OracleFact| {
+            assertion_admitted(test, assertion)
+                && (!reads_other_receiver(test, assertion)
+                    || compares_owner_result(test, assertion))
+        };
         // #9329: the asserting entry's check helper never names the owner,
         // so only the name defeats gate it.
         let entry_loan = |test: &TestSummary, assertion: &OracleFact| {
@@ -3709,7 +3751,7 @@ impl ClassifiedProbeEvidence {
                             owner,
                             &test_summaries,
                             context.index,
-                            &assertion_admitted,
+                            &pairing_admitted,
                             &owner_pin_admits,
                         )
                     })
@@ -3724,7 +3766,7 @@ impl ClassifiedProbeEvidence {
                             owner,
                             &test_summaries,
                             context.index,
-                            &assertion_admitted,
+                            &pairing_admitted,
                             &owner_pin_admits,
                         )
                     })
@@ -3773,7 +3815,7 @@ impl ClassifiedProbeEvidence {
                         &test_summaries,
                         context.index,
                         |test: &TestSummary, assertion: &OracleFact| {
-                            assertion_admitted(test, assertion)
+                            pairing_admitted(test, assertion)
                                 && (crate::analysis::classify::assertion_is_discriminating(
                                     assertion,
                                 ) || owner_pin_admits(test, assertion))
@@ -3786,7 +3828,7 @@ impl ClassifiedProbeEvidence {
                         // helper never names the owner (it could pin a far
                         // call of its own).
                         |test: &TestSummary, assertion: &OracleFact| {
-                            if !(assertion_admitted(test, assertion)
+                            if !(pairing_admitted(test, assertion)
                                 && owner_pin_admits(test, assertion)
                                 && !import_defeats(test, &owner.name)
                                 && !cross_package_defeats(test, &owner.name))
@@ -3818,9 +3860,7 @@ impl ClassifiedProbeEvidence {
                 // `assert_eq!((boundary.retries, opts("-v").verbose), ..)`
                 // reads the field only from a call on another input.
                 &|test, assertion| {
-                    assertion_admitted(test, assertion)
-                        && (!reads_other_receiver_method(test, assertion)
-                            || compares_owner_result(test, assertion))
+                    pairing_admitted(test, assertion)
                         && !pairing_bool_field.zip(context.owner_fn).is_some_and(
                             |(field, owner)| {
                                 owner_record_read_masked_anywhere(
@@ -3967,7 +4007,7 @@ impl ClassifiedProbeEvidence {
                 &test_summaries,
                 context.index,
                 |test, assertion| {
-                    assertion_admitted(test, assertion)
+                    pairing_admitted(test, assertion)
                         && (crate::analysis::classify::assertion_is_discriminating(assertion)
                             || owner_pin_admits(test, assertion))
                         && !import_defeats(test, &owner.name)

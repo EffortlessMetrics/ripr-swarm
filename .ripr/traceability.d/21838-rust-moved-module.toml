@@ -1,0 +1,11 @@
+# A plain `#[path]` moves one file, not the package's module paths (#21838), RIPR-SPEC-0172.
+[[extend]]
+id = "RIPR-SPEC-0172"
+tests = [
+  "crates/ripr/tests/rust_moved_module.rs::a_moved_module_leaves_the_rest_of_the_package_credited",
+  "crates/ripr/tests/rust_moved_module.rs::a_moved_test_file_reads_the_module_that_declares_it",
+  "crates/ripr/tests/rust_moved_module.rs::a_move_that_does_not_settle_keeps_the_doubt",
+  "crates/ripr/src/analysis/classify/call_identity/moved_modules/tests.rs::a_plain_literal_names_the_file_beside_its_declaration",
+  "crates/ripr/src/analysis/classify/call_identity/moved_modules/tests.rs::any_other_path_settles_nothing",
+]
+code = ["crates/ripr/src/analysis/classify/call_identity/moved_modules.rs"]

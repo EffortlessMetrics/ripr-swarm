@@ -1597,7 +1597,7 @@ pub(crate) fn matched_object_misses_edit(
 }
 
 /// The value of a single string-literal source text.
-fn string_literal_value(text: &str) -> Option<String> {
+pub(crate) fn string_literal_value(text: &str) -> Option<String> {
     match tokenize(text)?.as_slice() {
         [LineToken::Literal(value)] => Some(value.clone()),
         _ => None,

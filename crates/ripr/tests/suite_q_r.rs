@@ -110,6 +110,8 @@ mod return_value_repair_start;
 mod returned_closure_pin;
 #[path = "returned_comparison_boundary.rs"]
 mod returned_comparison_boundary;
+#[path = "returned_comparison_start.rs"]
+mod returned_comparison_start;
 #[path = "returned_element_field_pin.rs"]
 mod returned_element_field_pin;
 #[path = "returned_render_buffer.rs"]
@@ -150,6 +152,8 @@ mod rust_macro_crate_scope;
 mod rust_macro_use_audited_crate;
 #[path = "rust_moved_item.rs"]
 mod rust_moved_item;
+#[path = "rust_moved_module.rs"]
+mod rust_moved_module;
 #[path = "rust_named_scope_literal_mount.rs"]
 mod rust_named_scope_literal_mount;
 #[path = "rust_only_pipeline_outcome.rs"]

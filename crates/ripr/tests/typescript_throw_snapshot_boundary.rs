@@ -11,6 +11,26 @@ const PIN: &str =
     "expect(() => chunk([1, 2, 3], 0)).toThrowErrorMatchingInlineSnapshot(`[Error: bad]`);";
 
 fn finding(guard: &str, assertion: &str, runner: &str) -> Result<Value, Box<dyn Error>> {
+    edited(guard, &guard.replacen("<=", "<", 1), assertion, runner)
+}
+
+fn edited(
+    guard: &str,
+    current: &str,
+    assertion: &str,
+    runner: &str,
+) -> Result<Value, Box<dyn Error>> {
+    edited_beside("", guard, current, assertion, runner)
+}
+
+/// `beside` is the rest of the owner's file.
+fn edited_beside(
+    beside: &str,
+    guard: &str,
+    current: &str,
+    assertion: &str,
+    runner: &str,
+) -> Result<Value, Box<dyn Error>> {
     let workspace = tempfile::tempdir()?;
     let root = workspace.path();
     fs::create_dir(root.join("src"))?;
@@ -19,10 +39,9 @@ fn finding(guard: &str, assertion: &str, runner: &str) -> Result<Value, Box<dyn 
         r#"{"type":"module","devDependencies":{"vitest":"^4.1.11"}}"#,
     )?;
     let head = "export function chunk<T>(arr: readonly T[], size: number): readonly T[] {";
-    let current = guard.replacen("<=", "<", 1);
     fs::write(
         root.join("src/index.ts"),
-        format!("{head}\n  {current}\n  return arr;\n}}\n"),
+        format!("{head}\n  {current}\n  return arr;\n}}\n{beside}"),
     )?;
     fs::write(
         root.join("src/index.spec.ts"),
@@ -209,6 +228,257 @@ fn a_broad_throw_or_unmatched_snapshot_does_not_distinguish_two_errors()
             "exposed",
             "{runner}"
         );
+    }
+    Ok(())
+}
+
+/// The edit makes the boundary input throw: the same test now fails before the
+/// change and passes after it (#21886).
+#[test]
+fn a_throw_check_at_an_input_that_starts_to_throw_closes_the_gap() -> Result<(), Box<dyn Error>> {
+    let starts = |guard: &str, assertion: &str| {
+        edited(&guard.replacen("<=", "<", 1), guard, assertion, "vitest")
+    };
+    for (guard, assertion) in [
+        (BLOCK, "expect(() => chunk([], 0)).toThrow();"),
+        (BLOCK, "expect(() => chunk([], 0)).toThrow(Error);"),
+        (BLOCK, "expect(() => chunk([], 0)).toThrow('bad');"),
+        (INLINE, "expect(() => chunk([], 0)).toThrow('ba');"),
+        (BLOCK, "expect(() => { chunk([], 0); }).toThrow('bad');"),
+        (
+            BLOCK,
+            "expect(() => { return chunk([], 0) }).toThrow('bad');",
+        ),
+        (
+            BLOCK,
+            "expect(chunk([], 1)).toEqual([]); expect(() => chunk([], 0)).toThrow(Error);",
+        ),
+    ] {
+        let row = starts(guard, assertion)?;
+        assert_eq!(row["classification"], "exposed", "{assertion}");
+    }
+    let template = starts(
+        &BLOCK.replace("'bad'", "`bad`"),
+        "expect(() => chunk([], 0)).toThrow('bad');",
+    )?;
+    assert_eq!(template["classification"], "exposed");
+    // The message is read in the other direction too.
+    let stops = finding(
+        BLOCK,
+        "expect(() => chunk([], 0)).toThrow('bad');",
+        "vitest",
+    )?;
+    assert_eq!(stops["classification"], "exposed");
+
+    for assertion in [
+        "expect(() => chunk([], 1)).toThrow('bad');",
+        "expect(() => chunk([], -1)).toThrow('bad');",
+        "expect(() => chunk([], 0)).toThrow('other');",
+        "expect(() => chunk([], 0)).toThrow('');",
+        "expect(() => chunk([], 0)).toThrow(TypeError);",
+        "expect(() => chunk([], 0)).not.toThrow('bad');",
+        "expect(async () => chunk([], 0)).toThrow('bad');",
+        "expect(() => { chunk([], -1); chunk([], 0); }).toThrow('bad');",
+        "if (false) { expect(() => chunk([], 0)).toThrow('bad'); }",
+        "expect(() => chunk([], 0)).toThrowErrorMatchingInlineSnapshot(`[Error: other]`);",
+    ] {
+        let row = starts(BLOCK, assertion)?;
+        assert_ne!(row["classification"], "exposed", "{assertion}");
+    }
+    let throws = "expect(() => chunk([], 0)).toThrow('bad');";
+    for guard in [
+        // Whatever a class of the project does with the text is not read.
+        BLOCK.replace("new Error", "new ChunkError"),
+        BLOCK.replace("'bad'", "message"),
+        BLOCK.replace("size <= 0", "size <= 0 && arr.length"),
+        format!("size = 2;\n  {BLOCK}"),
+        format!("{BLOCK}\n  if (size === 0) throw new Error('bad');"),
+    ] {
+        let row = starts(&guard, throws)?;
+        assert_ne!(row["classification"], "exposed", "{guard}");
+    }
+    // A moved limit throws at the new value before the change as well.
+    let moved = edited(
+        &BLOCK.replace("size <= 0", "size >= 1"),
+        &BLOCK.replace("size <= 0", "size >= 2"),
+        "expect(() => chunk([], 2)).toThrow('bad');",
+        "vitest",
+    )?;
+    assert_ne!(moved["classification"], "exposed");
+    Ok(())
+}
+
+/// Where the boundary input passes the guard, the code after it may throw as
+/// well. Only a check that names this error then tells the versions apart.
+#[test]
+fn a_check_of_any_error_needs_plain_code_after_the_guard() -> Result<(), Box<dyn Error>> {
+    let read = |guard: &str, starts: bool, assertion: &str| {
+        let other = guard.replacen("<=", "<", 1);
+        if starts {
+            edited(&other, guard, assertion, "vitest")
+        } else {
+            edited(guard, &other, assertion, "vitest")
+        }
+    };
+    let any = [
+        "expect(() => chunk([], 0)).toThrow();",
+        "expect(() => { chunk([], 0); }).toThrow(Error);",
+    ];
+    for spelling in [BLOCK, INLINE] {
+        for starts in [true, false] {
+            for rest in [
+                "const slots = new Array(size - 1);",
+                "const { a } = arr;",
+                "const known = size in arr;",
+                "const known = arr instanceof size;",
+                "const first = arr[size].id;",
+                "const text = `${read(size)}`;",
+                "const other = LIMIT;",
+                "if (size < 3) { prepare(); }",
+            ] {
+                let guard = format!("{spelling}\n  {rest}");
+                for assertion in any {
+                    let row = read(&guard, starts, assertion)?;
+                    assert_ne!(row["classification"], "exposed", "{guard}: {assertion}");
+                }
+            }
+            let guard = format!("{spelling}\n  const slots = new Array(size - 1);");
+            for assertion in ["expect(() => chunk([], 0)).toThrow('bad');", PIN] {
+                let row = read(&guard, starts, assertion)?;
+                assert_eq!(row["classification"], "exposed", "{guard}: {assertion}");
+            }
+            // A read of a missing value throws a `TypeError`, a call may throw
+            // any class.
+            for (rest, class, counts) in [
+                ("const { a } = arr;", "RangeError", true),
+                ("const { a } = arr;", "TypeError", false),
+                ("const slots = new Array(size - 1);", "RangeError", false),
+            ] {
+                let guard = format!("{}\n  {rest}", spelling.replace("Error", class));
+                let row = read(
+                    &guard,
+                    starts,
+                    &format!("expect(() => chunk([], 0)).toThrow({class});"),
+                )?;
+                assert_eq!(
+                    row["classification"] == "exposed",
+                    counts,
+                    "{guard}: {class}"
+                );
+            }
+            let guard = format!(
+                "{spelling}\n  const half = size / 2;\n  if (half > 3 || !size) {{ return `${{half}}`; }}"
+            );
+            for assertion in any {
+                let row = read(&guard, starts, assertion)?;
+                assert_eq!(row["classification"], "exposed", "{guard}: {assertion}");
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Everyday code that no literal call can make throw keeps the credit of a
+/// check of any error.
+#[test]
+fn everyday_code_after_the_guard_keeps_a_check_of_any_error() -> Result<(), Box<dyn Error>> {
+    const BESIDE: &str = "const RATE = 3;\nconst double = (n: number) => n * 2;\nfunction label(n: number): string {\n  const half = double(n);\n  return `${half}`;\n}\nfunction check(n: number) {\n  if (n === 0) throw new Error('other');\n  return n;\n}\nconst table = { a: 1 };\nlet rate = 2;\n";
+    let read = |beside: &str, rest: &str, starts: bool, call: &str| {
+        let on = format!("{INLINE}\n  {rest}");
+        let off = on.replacen("<=", "<", 1);
+        let (old, new) = if starts { (&off, &on) } else { (&on, &off) };
+        let assertion = format!("expect(() => {call}).toThrow();");
+        edited_beside(beside, old, new, &assertion, "vitest")
+    };
+    for rest in [
+        "const root = Math.max(Math.sqrt(size), 1);",
+        "const text = String(size) + size.toFixed(2) + size.toString();",
+        "const row = { size, total: size * 2, 'a-b': [size, size + 1] };",
+        "const later = () => read(size);",
+        "let total = 0;\n  for (let i = 0; i < size; i++) { total += i; }\n  while (total > 9) total -= 1;",
+        "const out: number[] = [];\n  out.push(size);\n  if (out.length > 3) return out.slice(1) as any;",
+        "const at = new Date(size);\n  const seen = new Map([[size, 1]]);\n  const set = new Set();",
+        "console.log('ok');",
+        "const price = size * RATE;",
+        "const twice = double(size);\n  const text = label(size);",
+        "const pages = Math.ceil(arr.length / size);\n  const first = arr.slice(0, size)[0];",
+    ] {
+        for starts in [true, false] {
+            let row = read(BESIDE, rest, starts, "chunk([1, 2], 0)")?;
+            assert_eq!(row["classification"], "exposed", "{rest}");
+        }
+    }
+    for rest in [
+        "const text = size.toFixed(200);",
+        "const text = 'a'.repeat(size - 1);",
+        "const kept = check(size);",
+        "const known = table.a;",
+        "const next = size * rate;",
+        "const row = { ...arr[0].id };",
+        "const row = [...size];",
+        "const at = new Date(size).toISOString();",
+        "const fixed = 1;\n  fixed = size;",
+        "const run = () => read(size);\n  run();",
+        "let n: any = size;\n  for (let i = 0; i < 2; i++) { n.toFixed(); n = null; }",
+        "let list: any = [];\n  if (size === 0) list = null;\n  const count = list.length;",
+    ] {
+        for starts in [true, false] {
+            let row = read(BESIDE, rest, starts, "chunk([1, 2], 0)")?;
+            assert_ne!(row["classification"], "exposed", "{rest}");
+        }
+    }
+    // The file or the function has its own `Math`, `String` or `double`.
+    for (beside, rest) in [
+        (
+            "import { Math } from './math.js';",
+            "const root = Math.sqrt(size);",
+        ),
+        (
+            "function String(n: any) { return n.a.b; }",
+            "const text = String(size);",
+        ),
+        (
+            BESIDE,
+            "const twice = double(size);\n  function double(n: any) { return n.a.b; }",
+        ),
+    ] {
+        let row = read(beside, rest, true, "chunk([1, 2], 0)")?;
+        assert_ne!(row["classification"], "exposed", "{beside}: {rest}");
+    }
+    // `arr.length` is read as safe only for a test that passes an array.
+    let row = read(BESIDE, "const count = arr.length;", true, "chunk(null, 0)")?;
+    assert_ne!(row["classification"], "exposed");
+    Ok(())
+}
+
+/// A helper of the same file that throws the same text at the boundary hides
+/// the edit from a check of that text.
+#[test]
+fn a_message_that_the_file_holds_twice_does_not_name_this_guard() -> Result<(), Box<dyn Error>> {
+    let guard = format!("{INLINE}\n  prepare(size);");
+    let old = guard.replacen("<=", "<", 1);
+    for (thrown, counts) in [("bad", false), ("too bad", false), ("other", true)] {
+        let beside = format!(
+            "function prepare(n: number) {{\n  if (n === 0) throw new Error('{thrown}');\n}}\n"
+        );
+        for assertion in ["expect(() => chunk([], 0)).toThrow('bad');", PIN] {
+            let row = edited_beside(&beside, &old, &guard, assertion, "vitest")?;
+            assert_eq!(
+                row["classification"] == "exposed",
+                counts,
+                "{thrown}: {assertion}"
+            );
+            // Code that does not use the helper cannot throw its error.
+            let slots = guard.replace("prepare(size)", "new Array(size - 1)");
+            let row = edited_beside(
+                &beside,
+                &slots.replacen("<=", "<", 1),
+                &slots,
+                assertion,
+                "vitest",
+            )?;
+            assert_eq!(row["classification"], "exposed", "{thrown}: {assertion}");
+        }
     }
     Ok(())
 }
