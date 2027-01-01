@@ -6,9 +6,9 @@
 //! reading binds many more assertions to the owner. An edit that only changes
 //! the text of a `raise` or `assert` message is rarely checked by any of
 //! them: on seven projects 57 of 59 such edits passed the tests (#23803). So
-//! where a related test takes its receiver through that wider reading, such
-//! an edit is held at `weakly_exposed`. A test that builds the receiver in
-//! its own body keeps the reading it had.
+//! where a related test takes its receiver through that wider reading, and no
+//! related test spells any of the old text or a pattern that can match it,
+//! such an edit is held at `weakly_exposed`.
 
 use super::*;
 use rustpython_parser::ast::Ranged;
@@ -23,169 +23,331 @@ pub(in crate::analysis::language::python) fn python_fixture_message_text_gap(
     line: usize,
     related_candidates: &[PythonRelatedCandidate<'_>],
 ) -> Option<MessagePinGap> {
-    let wider = related_candidates
-        .iter()
-        .filter(|candidate| candidate.relation.uses_oracle())
-        .any(|candidate| {
-            candidate
-                .test
-                .fixture_defs
-                .iter()
-                .any(|def| def.isolated_on_request || def.test_module_writes_late)
-        });
+    let candidates = || {
+        related_candidates
+            .iter()
+            .filter(|candidate| candidate.relation.uses_oracle())
+    };
+    let wider = candidates().any(|candidate| {
+        candidate
+            .test
+            .fixture_defs
+            .iter()
+            .any(|def| def.isolated_on_request || def.test_module_writes_late)
+    });
     if !wider {
         return None;
     }
-    let statement = message_text_only_edit(line_text, old_line_text?, owner, owner_source?, line)?;
+    let edit = message_text_only_edit(line_text, old_line_text?, owner, owner_source?, line)?;
+    // A test that spells some of the old text, or a pattern that can match
+    // it, may be the one that checks it.
+    let fragments: Vec<&str> = edit
+        .old_texts
+        .iter()
+        .flat_map(|text| text.split(['{', '}', '%']))
+        .map(str::trim)
+        .filter(|fragment| fragment.chars().count() >= 4)
+        .collect();
+    // Text too short to look for is left to the other readings.
+    if fragments.is_empty() {
+        return None;
+    }
+    let old_message = edit.old_texts.concat();
+    let read = candidates().any(|candidate| {
+        let test = candidate.test;
+        test.assertions.iter().any(|assertion| {
+            literal_message_pattern(&assertion.text).is_some_and(|pattern| {
+                pattern_reading(&pattern, &old_message) != PatternReading::MissesText
+            })
+        }) || test.body_text.lines().any(|line| {
+            code_and_literals(line).is_none_or(|(_, literals)| {
+                literals.iter().any(|literal| {
+                    let literal = literal.trim();
+                    literal.chars().count() >= 4
+                        && fragments.iter().any(|fragment| {
+                            fragment.contains(literal) || literal.contains(fragment)
+                        })
+                })
+            }) && fragments.iter().any(|fragment| {
+                // A line the scanner does not read counts when it can hold
+                // the text at all.
+                code_and_literals(line).is_some() || line.contains(fragment)
+            })
+        })
+    });
+    if read {
+        return None;
+    }
+    let statement = edit.statement;
     Some(MessagePinGap {
         action: "Add a test that reaches this statement and checks its message text.",
         discriminator: "the message text".to_string(),
         reason: format!(
-            "the edit only changes the text of this `{statement}` message, and no related assertion is read to check that text"
+            "the edit only changes the text of this `{statement}` message, and no related test spells that text"
         ),
         matches_neither_only: true,
     })
 }
 
-/// `raise` or `assert` when the old and the new line differ only inside the
-/// content of a string literal of that statement's message: the arguments of
-/// `raise Exc(...)`, or the message of `assert test, message`. The differing
-/// text holds no quote, backslash, `%` or brace, so the literal keeps its
-/// shape and its format fields, and it sits outside an f-string's braces.
+/// A message-text edit: the statement kind and the old content of each
+/// string literal that changed.
+struct TextEdit {
+    statement: &'static str,
+    old_texts: Vec<String>,
+}
+
+/// An edit where the old and the new line differ only in the content of
+/// string literals (an f-string counts whole, fields included), and the line
+/// belongs to a message of the owner: the arguments of `raise Exc(...)`, the
+/// message of `assert test, message`, or an assignment `name = ...` whose
+/// name the owner reads only in those places.
 fn message_text_only_edit(
     line_text: &str,
     old_line_text: &str,
     owner: &PythonOwner,
     source: &str,
     line: usize,
-) -> Option<&'static str> {
+) -> Option<TextEdit> {
+    let (new_code, new_literals) = code_and_literals(line_text.trim_end_matches(['\r', '\n']))?;
+    let (old_code, old_literals) = code_and_literals(old_line_text.trim_end_matches(['\r', '\n']))?;
+    if new_code != old_code || new_literals.len() != old_literals.len() {
+        return None;
+    }
+    let changed: Vec<usize> = (0..new_literals.len())
+        .filter(|index| new_literals[*index] != old_literals[*index])
+        .collect();
+    let first_changed = *changed.first()?;
     let Ok(Mod::Module(module)) = parse_module_result(Path::new("<module>"), source) else {
         return None;
     };
     let text = SourceText::new(source);
-    let is_owner = |function: &ast::StmtFunctionDef| {
-        function.name.as_str() == owner.name
-            && line_for_range_start(&text, function.range) == owner.start_line
+    let (body, function_range) = owner_body(&module.body, &text, owner)?;
+    let lines_of = |stmt: &Stmt| {
+        line_for_range_start(&text, stmt.range())..=line_for_range_end(&text, stmt.range())
     };
-    let function = module.body.iter().find_map(|stmt| match stmt {
-        Stmt::FunctionDef(function) if is_owner(function) => Some(function),
-        Stmt::ClassDef(class) => class.body.iter().find_map(|inner| match inner {
-            Stmt::FunctionDef(function) if is_owner(function) => Some(function),
-            _ => None,
-        }),
-        _ => None,
-    })?;
-    let holds = |stmt: &Stmt| {
-        (line_for_range_start(&text, stmt.range())..=line_for_range_end(&text, stmt.range()))
-            .contains(&line)
-    };
-    let mut found: Option<(&'static str, usize, usize)> = None;
-    let mut pending = vec![function.body.as_slice()];
+    // Message regions of the owner, as byte ranges, and the statement at the
+    // changed line.
+    let mut regions: Vec<(usize, usize)> = Vec::new();
+    let mut at_line: Option<&Stmt> = None;
+    let mut pending = vec![body];
     while let Some(block) = pending.pop() {
         for stmt in block {
             match stmt {
-                Stmt::FunctionDef(_) | Stmt::AsyncFunctionDef(_) | Stmt::ClassDef(_) => {}
-                Stmt::Raise(raise) if holds(stmt) => {
-                    let Some(Expr::Call(call)) = raise.exc.as_deref() else {
+                Stmt::FunctionDef(_) | Stmt::AsyncFunctionDef(_) | Stmt::ClassDef(_) => {
+                    if lines_of(stmt).contains(&line) {
                         return None;
-                    };
-                    found = Some((
-                        "raise",
-                        usize::from(call.func.range().end()),
-                        usize::from(call.range().end()),
-                    ));
+                    }
                 }
-                Stmt::Assert(assert) if holds(stmt) => {
-                    let message = assert.msg.as_deref()?;
-                    found = Some((
-                        "assert",
-                        usize::from(message.range().start()),
-                        usize::from(message.range().end()),
-                    ));
+                Stmt::Raise(raise) => {
+                    let start = match raise.exc.as_deref() {
+                        Some(Expr::Call(call)) => call.func.range().end(),
+                        Some(exc) => exc.range().start(),
+                        None => continue,
+                    };
+                    regions.push((usize::from(start), usize::from(stmt.range().end())));
+                }
+                Stmt::Assert(assert) => {
+                    if let Some(message) = assert.msg.as_deref() {
+                        regions.push((
+                            usize::from(message.range().start()),
+                            usize::from(message.range().end()),
+                        ));
+                    }
                 }
                 _ => pending.extend(nested_blocks(stmt)),
             }
+            if lines_of(stmt).contains(&line)
+                && !matches!(
+                    stmt,
+                    Stmt::If(_)
+                        | Stmt::For(_)
+                        | Stmt::AsyncFor(_)
+                        | Stmt::While(_)
+                        | Stmt::With(_)
+                        | Stmt::AsyncWith(_)
+                        | Stmt::Try(_)
+                        | Stmt::TryStar(_)
+                        | Stmt::Match(_)
+                )
+            {
+                at_line = Some(stmt);
+            }
         }
     }
-    let (statement, start, end) = found?;
-    let region = source.get(start..end)?;
-    if region.contains("\"\"\"") || region.contains("'''") || region.contains("\\\n") {
-        return None;
-    }
-    // The changed line as the source holds it, and where it starts.
     let line_start: usize = source
         .split_inclusive('\n')
         .take(line.checked_sub(1)?)
         .map(str::len)
         .sum();
+    // Where the first changed literal opens on the line.
     let current = source.get(line_start..)?.lines().next()?;
-    if current != line_text.trim_end_matches(['\r', '\n']) || current == old_line_text {
+    if current != line_text.trim_end_matches(['\r', '\n']) {
         return None;
     }
-    let prefix = current
-        .bytes()
-        .zip(old_line_text.bytes())
-        .take_while(|(new, old)| new == old)
-        .count();
-    let tail = current.len().min(old_line_text.len()) - prefix;
-    let suffix = current
-        .bytes()
-        .rev()
-        .zip(old_line_text.bytes().rev())
-        .take(tail)
-        .take_while(|(new, old)| new == old)
-        .count();
-    let new_part = current.get(prefix..current.len() - suffix)?;
-    let old_part = old_line_text.get(prefix..old_line_text.len() - suffix)?;
-    let plain = |part: &str| !part.contains(['"', '\'', '\\', '%', '{', '}', '#']);
-    if !plain(new_part) || !plain(old_part) {
-        return None;
-    }
-    if line_start + prefix < start || line_start + current.len() - suffix > end {
-        return None;
-    }
-    inside_literal_text(current, prefix).then_some(statement)
-}
-
-/// Whether byte `at` of `line` sits in the content of a string literal that
-/// opens on the line, outside the braces of an f-string. The line holds no
-/// triple quote and starts outside a literal.
-fn inside_literal_text(line: &str, at: usize) -> bool {
-    // The open literal: its quote, whether it is an f-string, brace depth.
-    let mut open: Option<(char, bool, usize)> = None;
-    let mut chars = line.char_indices().peekable();
-    while let Some((index, c)) = chars.next() {
-        if index >= at {
-            break;
-        }
-        match open {
-            None if c == '#' => return false,
-            None if c == '"' || c == '\'' => {
-                let kind = line.get(..index).map_or("", |head| {
-                    let start = head
-                        .rfind(|c: char| !c.is_ascii_alphabetic())
-                        .map_or(0, |at| at + 1);
-                    head.get(start..).unwrap_or("")
-                });
-                open = Some((c, kind.contains(['f', 'F']), 0));
-            }
-            None => {}
-            Some(_) if c == '\\' => {
-                chars.next();
-            }
-            Some((quote, _, _)) if c == quote => open = None,
-            Some((quote, true, depth)) if c == '{' => {
-                if depth == 0 && chars.peek().is_some_and(|(_, next)| *next == '{') {
-                    chars.next();
-                } else {
-                    open = Some((quote, true, depth + 1));
+    let literal_at = line_start + literal_offset(current, first_changed)?;
+    let in_region = |at: usize| {
+        regions
+            .iter()
+            .any(|(start, end)| (*start..*end).contains(&at))
+    };
+    let statement = match at_line? {
+        Stmt::Raise(_) if in_region(literal_at) => "raise",
+        Stmt::Assert(_) if in_region(literal_at) => "assert",
+        Stmt::Assign(assign) => {
+            let [Expr::Name(name)] = assign.targets.as_slice() else {
+                return None;
+            };
+            let name = name.id.as_str();
+            let function = source
+                .get(usize::from(function_range.start())..usize::from(function_range.end()))?;
+            let base = usize::from(function_range.start());
+            let mut reads = 0;
+            for at in identifier_starts(function, name) {
+                if in_region(base + at) {
+                    reads += 1;
+                } else if base + at != usize::from(assign.targets[0].range().start()) {
+                    return None;
                 }
             }
-            Some((quote, true, depth)) if c == '}' && depth > 0 => {
-                open = Some((quote, true, depth - 1));
+            if reads == 0 {
+                return None;
             }
-            Some(_) => {}
+            "raise"
+        }
+        _ => return None,
+    };
+    Some(TextEdit {
+        statement,
+        old_texts: changed
+            .into_iter()
+            .map(|index| old_literals[index].clone())
+            .collect(),
+    })
+}
+
+/// The body and range of the owner's `def`, sync or async, wherever it is
+/// nested.
+fn owner_body<'a>(
+    block: &'a [Stmt],
+    text: &SourceText<'_>,
+    owner: &PythonOwner,
+) -> Option<(&'a [Stmt], rustpython_parser::text_size::TextRange)> {
+    for stmt in block {
+        let (name, body, range) = match stmt {
+            Stmt::FunctionDef(function) => (
+                function.name.as_str(),
+                function.body.as_slice(),
+                function.range,
+            ),
+            Stmt::AsyncFunctionDef(function) => (
+                function.name.as_str(),
+                function.body.as_slice(),
+                function.range,
+            ),
+            Stmt::ClassDef(class) => match owner_body(&class.body, text, owner) {
+                Some(found) => return Some(found),
+                None => continue,
+            },
+            _ => {
+                for nested in nested_blocks(stmt) {
+                    if let Some(found) = owner_body(nested, text, owner) {
+                        return Some(found);
+                    }
+                }
+                continue;
+            }
+        };
+        if name == owner.name && line_for_range_start(text, range) == owner.start_line {
+            return Some((body, range));
+        }
+        if let Some(found) = owner_body(body, text, owner) {
+            return Some(found);
         }
     }
-    matches!(open, Some((_, _, 0)))
+    None
+}
+
+/// Start offsets of every whole-word occurrence of `name` in `text`.
+fn identifier_starts<'a>(text: &'a str, name: &'a str) -> impl Iterator<Item = usize> + 'a {
+    let word = |c: char| c == '_' || c.is_alphanumeric();
+    text.match_indices(name).filter_map(move |(at, found)| {
+        let before = text[..at].chars().next_back().is_some_and(word);
+        let after = text[at + found.len()..].chars().next().is_some_and(word);
+        (!before && !after).then_some(at)
+    })
+}
+
+/// A line split into its code, with each string literal's content replaced
+/// by a marker, and those contents in order. Prefix letters and quotes stay
+/// in the code, so a changed prefix or quote is a code change. `None` for a
+/// triple-quoted or unterminated literal; a comment is code.
+fn code_and_literals(line: &str) -> Option<(String, Vec<String>)> {
+    let mut code = String::with_capacity(line.len());
+    let mut literals = Vec::new();
+    let mut chars = line.chars().peekable();
+    while let Some(c) = chars.next() {
+        code.push(c);
+        if c == '#' {
+            code.extend(chars);
+            break;
+        }
+        if c != '"' && c != '\'' {
+            continue;
+        }
+        if chars.peek() == Some(&c) {
+            chars.next();
+            if chars.peek() == Some(&c) {
+                return None;
+            }
+            // An empty literal.
+            code.push('\u{0}');
+            code.push(c);
+            literals.push(String::new());
+            continue;
+        }
+        let mut content = String::new();
+        loop {
+            match chars.next()? {
+                '\\' => {
+                    content.push('\\');
+                    content.push(chars.next()?);
+                }
+                end if end == c => break,
+                other => content.push(other),
+            }
+        }
+        code.push('\u{0}');
+        code.push(c);
+        literals.push(content);
+    }
+    Some((code, literals))
+}
+
+/// The byte offset in `line` where the content of literal number `index`
+/// starts.
+fn literal_offset(line: &str, index: usize) -> Option<usize> {
+    let mut seen = 0;
+    let mut chars = line.char_indices().peekable();
+    while let Some((at, c)) = chars.next() {
+        if c == '#' {
+            return None;
+        }
+        if c != '"' && c != '\'' {
+            continue;
+        }
+        if seen == index {
+            return Some(at + 1);
+        }
+        seen += 1;
+        loop {
+            match chars.next()?.1 {
+                '\\' => {
+                    chars.next()?;
+                }
+                end if end == c => break,
+                _ => {}
+            }
+        }
+    }
+    None
 }

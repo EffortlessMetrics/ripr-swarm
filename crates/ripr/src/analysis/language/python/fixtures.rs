@@ -1114,27 +1114,40 @@ pub(super) fn mark_isolated_fixture_defs<'src>(
                     // left to the test's own text when it is a plain fixture
                     // no other fixture and no module-level statement of the
                     // scope spells (#23798).
+                    let tool_untouched = def.inert_tool.as_ref().is_none_or(|class| {
+                        !imported_modules_may_touch_fixture(
+                            &scope_modules,
+                            &def.name,
+                            class,
+                            defs_by_file,
+                            side_by_file,
+                            &module_files,
+                        )
+                    });
                     let on_request = (isolated
+                        && tool_untouched
+                        && !spellers.is_empty()
                         && spellers.iter().all(|speller| {
                             !speller.autouse
                                 && !speller.extra_decorators
                                 && speller.binding == speller.name
+                                && !PYTEST_FIXTURE_NAMES
+                                    .split_ascii_whitespace()
+                                    .any(|name| name == speller.name)
                                 && !mentions_identifier(&def.body_text, &speller.name)
+                                // A fixture of any file can be brought into
+                                // the scope by an alias or a plugin option.
+                                && defs_by_file.values().flatten().all(|other| {
+                                    (other.file == speller.file
+                                        && other.binding == speller.binding)
+                                        || !mentions_identifier(&other.body_text, &speller.name)
+                                })
                                 && std::iter::once(test_file.clone())
                                     .chain(conftest_chain(&test_file))
                                     .all(|file| {
                                         side_by_file.get(&file).is_none_or(|side| {
                                             !side.texts.iter().any(|text| {
                                                 mentions_identifier(text, &speller.name)
-                                            })
-                                        }) && defs_by_file.get(&file).is_none_or(|defs| {
-                                            defs.iter().all(|other| {
-                                                (other.file == speller.file
-                                                    && other.binding == speller.binding)
-                                                    || !mentions_identifier(
-                                                        &other.body_text,
-                                                        &speller.name,
-                                                    )
                                             })
                                         })
                                     })
@@ -1149,17 +1162,7 @@ pub(super) fn mark_isolated_fixture_defs<'src>(
                     // A name imported into the scope can be an autouse fixture
                     // defined in a workspace module that spells this one (#11016);
                     // the tool read refuses it, unlike the owner-module rule.
-                    let isolated = isolated
-                        && def.inert_tool.as_ref().is_none_or(|class| {
-                            !imported_modules_may_touch_fixture(
-                                &scope_modules,
-                                &def.name,
-                                class,
-                                defs_by_file,
-                                side_by_file,
-                                &module_files,
-                            )
-                        });
+                    let isolated = isolated && tool_untouched;
                     (isolated, on_request, scope_imports)
                 })
                 .clone();
@@ -1180,8 +1183,19 @@ pub(super) fn mark_isolated_fixture_defs<'src>(
                 && def.file != test_file
                 && def.literal_construction.is_some()
                 && *late_writers.entry(test_file.clone()).or_insert_with(|| {
-                    read_source(&test_file)
-                        .is_some_and(|source| dynamic_writers_run_late(&test_file, source))
+                    let pytest_monkeypatch =
+                        !defs_by_file.values().flatten().any(|other| {
+                            other.name == "monkeypatch" || other.binding == "monkeypatch"
+                        }) && std::iter::once(test_file.clone())
+                            .chain(conftest_chain(&test_file))
+                            .all(|file| {
+                                side_by_file.get(&file).is_none_or(|side| {
+                                    !side.bound.iter().any(|name| name == "monkeypatch")
+                                })
+                            });
+                    read_source(&test_file).is_some_and(|source| {
+                        dynamic_writers_run_late(&test_file, source, pytest_monkeypatch)
+                    })
                 });
         }
     }
@@ -1409,6 +1423,15 @@ fn imported_modules_may_touch_fixture(
     false
 }
 
+/// Fixtures pytest itself provides. A workspace fixture of one of these
+/// names replaces it for every fixture that asks for it, pytest's own
+/// included (`tmp_path` asks for `tmp_path_factory`).
+const PYTEST_FIXTURE_NAMES: &str = "\
+    cache capfd capfdbinary caplog capsys capsysbinary capteesys doctest_namespace \
+    monkeypatch pytestconfig pytester record_property record_testsuite_property \
+    record_xml_attribute recwarn request subtests testdir tmp_path tmp_path_factory \
+    tmpdir tmpdir_factory";
+
 /// Whether every dynamic namespace writer of a test module (`setattr`,
 /// `__dict__`, `globals`, ...) sits in the body of a top-level `def` that
 /// nothing else in the file names (#23798). Such a body runs when pytest
@@ -1418,29 +1441,34 @@ fn imported_modules_may_touch_fixture(
 /// and a `def` whose body holds one must be spelled once in the file, so no
 /// import-time statement or other function can call it. A file that does
 /// not parse answers `false`.
-fn dynamic_writers_run_late(file: &Path, source: &str) -> bool {
+fn dynamic_writers_run_late(file: &Path, source: &str, pytest_monkeypatch: bool) -> bool {
     let Ok(module) = super::module_parse::parse_module_shared(file, source) else {
         return false;
     };
     let Mod::Module(module) = &*module else {
         return false;
     };
-    let mut import_time = source.as_bytes().to_vec();
+    // The file with each accepted body's restored writes blanked. The whole
+    // text is scanned once at the end, so a writer a body reaches through a
+    // module-level import (`patch`) is still seen.
+    let mut remaining = source.as_bytes().to_vec();
+    let mut spellings: Option<BTreeMap<&str, usize>> = None;
     for stmt in &module.body {
-        let (name, body, end) = match stmt {
+        let (name, args, body, end) = match stmt {
             Stmt::FunctionDef(function) => (
-                (&function.name, &function.args),
+                &function.name,
+                &function.args,
                 &function.body,
                 function.range.end(),
             ),
             Stmt::AsyncFunctionDef(function) => (
-                (&function.name, &function.args),
+                &function.name,
+                &function.args,
                 &function.body,
                 function.range.end(),
             ),
             _ => continue,
         };
-        let (name, args) = name;
         let Some(first) = body.first() else {
             return false;
         };
@@ -1451,40 +1479,38 @@ fn dynamic_writers_run_late(file: &Path, source: &str) -> bool {
         if !super::module_constants::writes_namespace_dynamically(body_text) {
             continue;
         }
-        let spellings = source
-            .split(|c: char| !(c == '_' || c.is_alphanumeric()))
-            .filter(|word| *word == name.as_str())
-            .count();
-        if spellings != 1 {
+        let spellings = spellings.get_or_insert_with(|| {
+            let mut counts = BTreeMap::new();
+            for word in source.split(|c: char| !(c == '_' || c.is_alphanumeric())) {
+                *counts.entry(word).or_insert(0) += 1;
+            }
+            counts
+        });
+        if spellings.get(name.as_str()) != Some(&1) {
             return false;
         }
         // The body runs before later tests, so what it writes must be gone
         // when it returns: only pytest's own `monkeypatch` parameter, which
         // undoes its writes at teardown, and a membership read of a
         // `__dict__` are accepted.
-        let monkeypatch =
-            super::module_constants::function_binds_name_once(args, body, "monkeypatch");
-        if super::module_constants::writes_namespace_dynamically(&without_restored_writes(
-            body_text,
-            monkeypatch,
-        )) {
+        let monkeypatch = pytest_monkeypatch
+            && super::module_constants::function_binds_name_once(args, body, "monkeypatch");
+        let restored = without_restored_writes(body_text, monkeypatch);
+        if restored.len() != end - start {
             return false;
         }
-        for byte in &mut import_time[start..end] {
-            if *byte != b'\n' {
-                *byte = b' ';
-            }
-        }
+        remaining[start..end].copy_from_slice(restored.as_bytes());
     }
-    String::from_utf8(import_time)
+    String::from_utf8(remaining)
         .is_ok_and(|text| !super::module_constants::writes_namespace_dynamically(&text))
 }
 
 /// `body` with the writers that leave nothing behind blanked: a
 /// `monkeypatch.setattr` / `delattr` / `setitem` / `delitem` call when
 /// `monkeypatch` is the function's own parameter (pytest restores each at
-/// teardown), and `in <dotted name>.__dict__` at the end of an expression,
-/// which only reads. Any other spelling stays for the writer scan.
+/// teardown), and the statement `assert "name" in <dotted name>.__dict__`
+/// (or `not in`), which only reads. Any other spelling stays for the writer
+/// scan.
 fn without_restored_writes(body: &str, monkeypatch: bool) -> String {
     let word = |c: char| c == '_' || c.is_alphanumeric();
     let mut text = body.as_bytes().to_vec();
@@ -1507,20 +1533,33 @@ fn without_restored_writes(body: &str, monkeypatch: bool) -> String {
             }
         }
     }
-    for (at, found) in body.match_indices(".__dict__") {
-        let receiver = body[..at].trim_end_matches(|c: char| word(c) || c == '.');
-        let read_by_in = receiver
-            .strip_suffix(' ')
-            .is_some_and(|before| before.ends_with(" in") || before.ends_with("\tin"))
-            && receiver.len() < at;
-        let after = body[at + found.len()..].trim_start_matches(' ');
-        let ends = after.is_empty()
-            || after.starts_with(['\n', '\r', ')', ':', ','])
-            || after.starts_with("and ")
-            || after.starts_with("or ");
-        if read_by_in && ends {
-            blank(at + 1, found.len() - 1);
+    // `assert "name" in module.__dict__` and its `not in` form, alone on a
+    // line: the dictionary is only asked a question.
+    let mut offset = 0;
+    for line in body.split_inclusive('\n') {
+        let statement = line.trim();
+        let read = statement
+            .strip_prefix("assert ")
+            .and_then(|rest| rest.strip_suffix(".__dict__"))
+            .and_then(|rest| rest.rsplit_once(" in "))
+            .is_some_and(|(probe, receiver)| {
+                let probe = probe.strip_suffix(" not").unwrap_or(probe).trim();
+                let quoted = |quote: char| {
+                    probe
+                        .strip_prefix(quote)
+                        .and_then(|rest| rest.strip_suffix(quote))
+                        .is_some_and(|name| !name.is_empty() && name.chars().all(word))
+                };
+                (quoted('"') || quoted('\''))
+                    && !receiver.is_empty()
+                    && receiver
+                        .split('.')
+                        .all(|part| !part.is_empty() && part.chars().all(word))
+            });
+        if read && let Some(at) = line.find(".__dict__") {
+            blank(offset + at + 1, "__dict__".len());
         }
+        offset += line.len();
     }
     String::from_utf8(text).unwrap_or_else(|_| body.to_string())
 }
