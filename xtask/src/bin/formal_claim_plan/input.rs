@@ -75,9 +75,44 @@ impl<'de> Deserialize<'de> for UniqueJson {
     }
 }
 
+/// Derived decoders also accept an array as a struct's positional fields and a
+/// `{"variant": null}` map as a unit enum. The input schema allows neither, so
+/// every supplied value must keep the JSON kind the decoded document writes.
+fn require_declared_kinds(
+    supplied: &serde_json::Value,
+    decoded: &serde_json::Value,
+) -> PlanResult<()> {
+    use serde_json::Value;
+    require(
+        std::mem::discriminant(supplied) == std::mem::discriminant(decoded),
+        "input uses a JSON encoding the selection-input schema does not allow",
+    )?;
+    match (supplied, decoded) {
+        (Value::Object(supplied), Value::Object(decoded)) => {
+            for (key, value) in supplied {
+                let decoded = decoded
+                    .get(key)
+                    .ok_or_else(|| format!("unrecognized input field {key}"))?;
+                require_declared_kinds(value, decoded)?;
+            }
+        }
+        (Value::Array(supplied), Value::Array(decoded)) => {
+            for (value, decoded) in supplied.iter().zip(decoded) {
+                require_declared_kinds(value, decoded)?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
 pub(super) fn parse_input(bytes: &[u8]) -> PlanResult<SelectionInput> {
     let UniqueJson(value) = serde_json::from_slice(bytes).map_err(|error| error.to_string())?;
-    serde_json::from_value(value).map_err(|error| error.to_string())
+    let input: SelectionInput =
+        serde_json::from_value(value.clone()).map_err(|error| error.to_string())?;
+    let decoded = serde_json::to_value(&input).map_err(|error| error.to_string())?;
+    require_declared_kinds(&value, &decoded)?;
+    Ok(input)
 }
 
 fn read_input(path: &Path) -> PlanResult<Vec<u8>> {

@@ -60,7 +60,9 @@ cargo run --locked -p xtask --no-default-features \
 ```
 
 `--format markdown` renders the same typed plan for review. Input is limited to
-4 MiB. Malformed or contradictory input exits 2.
+4 MiB. Malformed or contradictory input exits 2, including encodings the input
+schema rejects, such as an array in place of an object or an object in place of
+an enumerated string.
 
 ## Input contract
 
@@ -186,6 +188,7 @@ The focused Rust tests cover:
 - global fallback details listed once for many claims and many paths;
 - JSON/Markdown projection parity;
 - duplicate keys, unknown fields, and missing required values;
+- array-for-object and object-for-enum encodings;
 - exact ordered stack identity retention.
 
 Before this slice is accepted, run the focused tests and Clippy above, scoped

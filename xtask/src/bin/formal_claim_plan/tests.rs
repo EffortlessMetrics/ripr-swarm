@@ -460,6 +460,38 @@ fn duplicate_keys_unknown_fields_and_missing_values_reject() -> PlanResult<()> {
 }
 
 #[test]
+fn encodings_the_input_schema_rejects_are_refused() -> PlanResult<()> {
+    let valid = serde_json::to_value(fixture()).map_err(|error| error.to_string())?;
+    let encode =
+        |value: &serde_json::Value| serde_json::to_vec(value).map_err(|error| error.to_string());
+    assert!(parse_input(&encode(&valid)?).is_ok());
+    let member_head = "3".repeat(40);
+    for (pointer, replacement) in [
+        (
+            "/change_set/members/0",
+            serde_json::json!([10, member_head]),
+        ),
+        (
+            "/claim_index/claims/0/criticality",
+            serde_json::json!({"critical": null}),
+        ),
+        (
+            "/change_set/changes/0/impact",
+            serde_json::json!({"non_semantic": null}),
+        ),
+    ] {
+        let mut value = valid.clone();
+        *value.pointer_mut(pointer).ok_or("missing fixture value")? = replacement;
+        assert!(
+            rejection(parse_input(&encode(&value)?))?
+                .contains("encoding the selection-input schema does not allow"),
+            "{pointer}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn complete_ordered_stack_identity_is_preserved() -> PlanResult<()> {
     let input = fixture();
     let result = plan(&input, "sha256:test".to_string())?;
