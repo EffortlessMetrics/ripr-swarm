@@ -71,8 +71,11 @@ pub(in crate::analysis::language::python) fn python_fixture_message_text_gap(
             .lines()
             .any(|line| match code_and_literals(line) {
                 Some((_, literals)) => literals.iter().any(|literal| tells_apart(literal)),
-                // A line the scanner does not read may hold anything.
-                None => true,
+                // A line the scanner does not read (a triple-quoted literal)
+                // counts when it spells the old text.
+                None => edit.texts.iter().any(|(before, _)| {
+                    before.trim().chars().count() >= 4 && line.contains(before.trim())
+                }),
             })
     });
     if read {
