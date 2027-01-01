@@ -3818,6 +3818,7 @@ impl PythonAdapter {
                 changed,
                 &counterparts,
                 &deleted_lines::OldSideRanges {
+                    owners: &old_owners,
                     docstrings: &old_docstring_ranges,
                     imports: &old_import_ranges,
                     type_checking_only: &old_type_checking_ranges,

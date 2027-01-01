@@ -48,15 +48,23 @@ pub(super) fn class_holding(source: &str, owner: &PythonOwner, line: usize) -> O
             .rev()
             .filter(|function| function.name == owner.name)
     };
+    let direct_class = |function: &Function<'_>| {
+        function.body.iter().find_map(|statement| match statement {
+            Stmt::ClassDef(class) if holds(class.range(), at) => Some(class.name.to_string()),
+            _ => None,
+        })
+    };
     // Functions of one name can stand inside each other: take the one that
-    // ends where the owner does, and failing that the innermost.
-    let function = named()
-        .find(|function| line_of(source, function.end) == owner.end_line)
-        .or_else(|| named().next())?;
-    function.body.iter().find_map(|statement| match statement {
-        Stmt::ClassDef(class) if holds(class.range(), at) => Some(class.name.to_string()),
-        _ => None,
-    })
+    // starts and ends where the owner does. When none does, any of them that
+    // holds the line in a class of its own names that class, so that a
+    // mismatch of lines withholds instead of crediting.
+    match named().find(|function| {
+        line_of(source, function.start + 1) == owner.start_line
+            && line_of(source, function.end) == owner.end_line
+    }) {
+        Some(function) => direct_class(function),
+        None => named().find_map(direct_class),
+    }
 }
 
 /// The same for a removed line, read in the old file at its old `line`. The
@@ -64,40 +72,14 @@ pub(super) fn class_holding(source: &str, owner: &PythonOwner, line: usize) -> O
 /// the owner is the one the old file gives the line.
 pub(super) fn removed_class_holding(
     old_source: &str,
-    owner: &PythonOwner,
+    old_owners: &[PythonOwner],
     line: usize,
 ) -> Option<String> {
-    // Collecting the old file's owners is the costly step: take it only for
-    // a line that stands in a class written in some function around it.
-    if !in_some_local_class(&owner.file, old_source, line) {
-        return None;
-    }
-    let owners = super::source_facts::extract_source_facts(&owner.file, old_source).owners;
-    let old_owner = owners
+    let old_owner = old_owners
         .iter()
         .filter(|old| !old.is_module_owner() && old.start_line <= line && line <= old.end_line)
         .min_by_key(|old| old.end_line - old.start_line)?;
     class_holding(old_source, old_owner, line)
-}
-
-fn in_some_local_class(file: &std::path::Path, source: &str, line: usize) -> bool {
-    let Some(at) = code_offset(source, line) else {
-        return false;
-    };
-    let Ok(parsed) = parse_module_shared(file, source) else {
-        return false;
-    };
-    let Mod::Module(module) = parsed.as_ref() else {
-        return false;
-    };
-    let mut around = Vec::new();
-    functions_around(&module.body, at, &mut around);
-    around.iter().any(|function| {
-        function
-            .body
-            .iter()
-            .any(|statement| matches!(statement, Stmt::ClassDef(_)) && holds(statement.range(), at))
-    })
 }
 
 /// The 1-based line of the last character before byte offset `end`.
@@ -126,7 +108,8 @@ fn holds(range: rustpython_parser::text_size::TextRange, at: usize) -> bool {
 struct Function<'a> {
     name: &'a str,
     body: &'a [Stmt],
-    /// Byte offset just past the function.
+    /// Byte offsets of the function's first character and just past it.
+    start: usize,
     end: usize,
 }
 
@@ -153,6 +136,7 @@ fn functions_around<'a>(statements: &'a [Stmt], at: usize, found: &mut Vec<Funct
     found.push(Function {
         name,
         body,
+        start: statement.range().start().to_usize(),
         end: statement.range().end().to_usize(),
     });
     functions_around(body, at, found);

@@ -65,6 +65,8 @@ pub(super) struct OldSideRanges<'a> {
     /// The old file, rebuilt from the diff; `None` when the diff and the
     /// candidate file disagree.
     pub(super) source: Option<&'a str>,
+    /// The owners of the old file, collected once for the file.
+    pub(super) owners: &'a [PythonOwner],
 }
 
 /// The candidate source of the changed file, when it was read.
@@ -177,6 +179,7 @@ pub(super) fn deleted_line_findings_with_value_origins<'a>(
                     |(old_source, new_source)| super::classify::DeletedMembershipView {
                         old_source,
                         old_line: removed.line,
+                        old_owners: old_side.owners,
                         new_source,
                     },
                 ),

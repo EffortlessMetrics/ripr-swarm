@@ -597,6 +597,8 @@ pub(super) struct ChangeSite<'a> {
 pub(super) struct DeletedMembershipView<'a> {
     pub(super) old_source: &'a str,
     pub(super) old_line: usize,
+    /// The old file's owners, collected once for the file.
+    pub(super) old_owners: &'a [PythonOwner],
     pub(super) new_source: &'a str,
 }
 
@@ -1476,7 +1478,7 @@ fn classify_change_for_owner_inner<'a>(
             deleted_membership.and_then(|view| {
                 super::local_class_body::removed_class_holding(
                     view.old_source,
-                    owner,
+                    view.old_owners,
                     view.old_line,
                 )
             })
