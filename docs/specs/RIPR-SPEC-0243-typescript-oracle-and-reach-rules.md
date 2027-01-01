@@ -5710,8 +5710,8 @@ line. The finding reads `weakly_exposed` when all of these hold:
   stands above it, only the exits above that one count;
 - every oracle-eligible related test that carries an exact assertion shows each
   of its owner calls, on any receiver, with literal arguments that keep the
-  line from running. A test without an exact assertion earns no such credit and
-  is not asked, unless it calls the owner on an object that the tests share, which
+  line from running. A constructor is called as `new Cart(..)` (#23166). A test
+  without an exact assertion earns no such credit and is not asked, unless it calls the owner on an object that the tests share, which
   a later one may read: made outside the tests (`const menu = new Menu()`) or in
   `beforeAll`. An object that `beforeEach` makes anew is not shared;
 - its file names the owner only in calls inside tests, no string of the file
@@ -5731,8 +5731,9 @@ it. A name put together from parts (`"a" + "dd"`) is not seen. Nor is an earlier
 writes a variable of its module that a later test reads.
 Owner: `typescript/classifier/never_reached.rs`. The production-path
 positive and controls are
-`a_line_no_exact_test_reaches_earns_no_exact_credit` and
-`a_line_an_exact_test_may_reach_keeps_its_credit` in
+`a_line_no_exact_test_reaches_earns_no_exact_credit`,
+`a_line_an_exact_test_may_reach_keeps_its_credit` and
+`a_guard_that_no_new_expression_enters_earns_no_exact_credit` in
 `crates/ripr/tests/typescript_line_never_reached.rs`, with the fixtures
 `typescript_exact_test_never_reaches_line` and
 `typescript_exact_test_reaches_line_control`.
@@ -7748,15 +7749,16 @@ keys); do not take the next number.
   line (an arrow after `export const dir =` starts one line later), and the
   text must hold the changed line there. Argument slots skip commas inside comments; an unterminated comment
   or string leaves them unreadable. A `return undefined` with an `undefined`
-  binding in scope, and a BigInt literal (`5n !== 5`), are refused. A catch
-  parameter that binds `undefined` is in scope only inside its own clause: an
-  explicit `return undefined` there is refused, while a bare `return;` there
-  and a `return undefined` after the clause read the global and keep the rule
-  (`a_catch_bound_undefined_withholds_only_inside_its_clause`).
+  binding in scope is refused, and a BigInt literal (`5n !== 5`) is an
+  unreadable return. A catch parameter that binds `undefined` is in scope only
+  inside its own clause: an explicit `return undefined` there is an unreadable
+  return, while a bare `return;` there and a `return undefined` after the
+  clause read the global
+  (`a_catch_bound_undefined_does_not_credit_another_arm`).
   When every strong assertion on a direct owner call expects another arm's
   readable literal, the change is not observed: the existing literal-return reading makes it
   `infection_unknown`, with a line naming the unpinned arm result.
-  A duplicated old literal, any non-literal or multi-line return, a generator
+  A changed multi-line return, a generator
   or concise-arrow owner, a non-direct relation, and a snapshot, structural,
   dynamic or table-row expected side on a direct owner call, and any strong
   assertion whose expected text spells the old or new literal (alone or inside an
@@ -7775,8 +7777,43 @@ keys); do not take the next number.
   `a_multiline_arrow_reads_the_changed_arms_own_selector`,
   `a_source_that_starts_after_the_owner_line_or_binds_undefined_is_refused`,
   `a_bigint_return_is_not_a_readable_scalar`,
-  `an_unreadable_expected_side_keeps_the_verdict` and
-  `a_lookup_that_is_not_all_distinct_literals_keeps_exposed`.
+  `an_unreadable_expected_side_keeps_the_verdict`.
+- #21823: the #15306 rule also applies when another return is computed,
+  unreadable or repeats the old literal, and when the changed return becomes
+  `undefined`. An exact assertion on a whole owner call that expects a
+  readable value equal to neither literal came back through another return. An
+  object or array literal on the expected side of an exact matcher is such a
+  value. The changed result can still come back into the call, or reach an
+  assertion, another way, so this rule and the #15306 one both need three
+  proofs. First, the owner can't run itself again: its module names it once
+  beside plain exports, and a function expression's own name is not used.
+  Second, every mention of the owner in the test files is an import or a call
+  whose whole result a strong assertion reads, or one only checked to throw
+  (`expect(() => dir(3)).toThrow()`). A second call held in a local or a hook,
+  a helper or callback, an expected side built from the owner and a check rated
+  below strong (`toBeNull()`, `toBeLessThan(0)`) each keep the verdict. Third,
+  nothing else can bring a test to the owner. Every scanned source file that
+  names the owner's module, or names a file that does, is marked, by a resolved
+  specifier or by the last segment of a path it spells
+  (`new URL('../src/b.ts', ..)`). So is a file that loads something this reader
+  can't place: a path alias, an unlisted package, one of the workspace's own
+  packages, a missing file, a computed specifier, a glob or a child process. A
+  file that only re-exports passes on the names it re-exports. The verdict stays
+  when a mark reaches the owner's own module, a test, a setup file or a
+  configuration that names one, other than by the calls already read, and when
+  the scan is incomplete. A loose `==` check against a value of another type
+  keeps it too. Class and object-literal methods, multi-line returns, `as const`
+  and a trailing comment are out of scope and keep the verdict. A re-export
+  relation counts as a direct call here. Pinned by
+  `an_arm_beside_a_shared_or_computed_return_is_located_as_not_sole`,
+  `an_arm_beside_a_repeated_or_computed_return_needs_its_own_assertion`,
+  `an_early_exit_is_credited_only_by_an_assertion_that_can_return_through_it`,
+  `an_early_exit_is_kept_when_another_test_file_can_load_the_owner`,
+  `an_exit_is_kept_when_a_test_may_reach_the_owner_by_an_unread_path`,
+  `a_literal_only_owner_keeps_an_exit_a_weaker_check_sees`
+  and `a_recursive_owner_keeps_an_exit_its_own_calls_reach`, and by the
+  honesty-corpus fixtures `typescript_early_exit_other_result` (must not
+  promote) and `typescript_early_exit_own_result` (must stay `exposed`).
 - #18936: a one-line `return <expression>` replaced by a one-line
   `return <scalar literal>` at the function level of a plain function or
   arrow owner is not observed when every assertion of every oracle-eligible
@@ -8410,7 +8447,9 @@ keys); do not take the next number.
 - #15306: `crates/ripr/src/analysis/language/typescript/literal_arm_return_guard.rs`
   reads the owner's literal returns and the related assertions' expected
   values; `classify_resolved_owner` in `classifier.rs` withholds
-  `observation_confirmed` when the changed arm is unpinned.
+  `observation_confirmed` when the changed arm is unpinned (extended by #21823).
+  `crates/ripr/src/analysis/language/typescript/owner_load_paths.rs` shows
+  that tests reach the owner only through the calls the rule has read.
 - #18936: `crates/ripr/src/analysis/language/typescript/returned_literal_pin_guard.rs`
   reads the changed literal return and the related assertions' expected
   values; `classify_resolved_owner` in `classifier.rs` withholds

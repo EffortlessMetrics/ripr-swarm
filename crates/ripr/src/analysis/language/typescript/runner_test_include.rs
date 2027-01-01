@@ -218,10 +218,21 @@ const IMPORT_EXTENSIONS: [&str; 8] = [".ts", ".tsx", ".mts", ".cts", ".js", ".js
 /// specifier, a file in `known_tests`. Bare package specifiers and computed
 /// specifiers never count. A file that does not parse imports nothing.
 fn imports_test_file(file: &str, source: &str, known_tests: &BTreeSet<String>) -> bool {
+    let dir = parent_dir(file);
+    loaded_specifiers(Path::new(file), source)
+        .iter()
+        .any(|specifier| resolves_to_known_test(dir, specifier, known_tests))
+}
+
+/// The literal specifiers `source` loads when it runs: value and side-effect
+/// imports, value re-exports and `import("...")`. An import of types only, a
+/// comment and a plain string load nothing, nor does a file that does not
+/// parse.
+pub(super) fn loaded_specifiers(file: &Path, source: &str) -> Vec<String> {
     if !source.contains("import") && !source.contains("export") {
-        return false;
+        return Vec::new();
     }
-    let specifiers = parse_on_worker(Path::new(file), source, |path, source, allocator| {
+    parse_on_worker(file, source, |path, source, allocator| {
         use oxc_ast_visit::Visit;
         let ret = Parser::new(allocator, source, source_type_for(path)).parse();
         if !ret.errors.is_empty() {
@@ -231,11 +242,7 @@ fn imports_test_file(file: &str, source: &str, known_tests: &BTreeSet<String>) -
         finder.visit_program(&ret.program);
         finder.specifiers
     })
-    .unwrap_or_default();
-    let dir = parent_dir(file);
-    specifiers
-        .iter()
-        .any(|specifier| resolves_to_known_test(dir, specifier, known_tests))
+    .unwrap_or_default()
 }
 
 /// Whether a relative specifier from `dir` names a file in `known_tests`,
@@ -316,8 +323,14 @@ impl<'a> oxc_ast_visit::Visit<'a> for ImportFinder {
         &mut self,
         declaration: &oxc_ast::ast::ExportNamedDeclaration<'a>,
     ) {
+        let only_type_specifiers = !declaration.specifiers.is_empty()
+            && declaration
+                .specifiers
+                .iter()
+                .all(|specifier| specifier.export_kind.is_type());
         if let Some(source) = &declaration.source
             && !declaration.export_kind.is_type()
+            && !only_type_specifiers
         {
             self.specifiers.push(source.value.as_str().to_string());
         }

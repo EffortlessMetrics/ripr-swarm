@@ -1779,7 +1779,7 @@ pub(super) fn line_rebinds_parameter(line: &str, name: &str) -> bool {
         // `as name:` target (`with .. as name`, `except .. as name`) ends
         // the same way. A subscript slice (`x[name:]`) over-refuses, which
         // is the safe fail-open direction.
-        if rest.starts_with(':') {
+        if rest.starts_with(':') && !ends_a_reading_header(line, start, rest) {
             return true;
         }
         // Destructuring targets later in the target list: `(total, other) =
@@ -1811,6 +1811,22 @@ pub(super) fn line_rebinds_parameter(line: &str, name: &str) -> bool {
         }
     }
     false
+}
+
+/// Whether the colon after the name at `start` ends the header of an `if`,
+/// `elif`, `while`, `for` or `match` (`match top:`, `if not top:`), which only
+/// reads the name (#22125). `case top:` and `with .. as top:` bind it, and so do
+/// `if (top := 9):` and the statement after the header (`if x: top: int = 9`).
+fn ends_a_reading_header(line: &str, start: usize, rest: &str) -> bool {
+    let before = line[..start].trim_start();
+    let keyword = before
+        .split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+        .next()
+        .unwrap_or_default();
+    matches!(keyword, "if" | "elif" | "while" | "for" | "match")
+        && !before.contains(':')
+        && !before.contains("lambda")
+        && !rest.starts_with(":=")
 }
 
 /// Whether any of the zero-based `lines` of `source` holds a character in code

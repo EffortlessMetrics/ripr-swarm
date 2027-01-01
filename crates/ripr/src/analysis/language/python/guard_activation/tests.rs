@@ -954,6 +954,47 @@ fn rebinding_scan_keeps_reads_and_attributes_readable() {
     );
 }
 
+/// The colon that ends a header is no annotation (#22125).
+#[test]
+fn rebinding_scan_reads_a_name_before_the_header_colon() {
+    let row = test_row(&[("total", "100.0")]);
+    for (above, bound) in [
+        (
+            "    match total:\n        case 0:\n            return 1\n",
+            false,
+        ),
+        ("    if total:\n        print(1)\n", false),
+        ("    if not total:\n        return 1\n", false),
+        (
+            "    if rate:\n        pass\n    elif total:\n        pass\n",
+            false,
+        ),
+        ("    while not total:\n        break\n", false),
+        ("    for _ in range(3) or total:\n        pass\n", false),
+        // These bind the name.
+        ("    total: float = 2000\n", true),
+        ("    if rate: total: float = 2000\n", true),
+        ("    if (total := 2000):\n        pass\n", true),
+        ("    if total: total = 2000\n", true),
+        (
+            "    match rate:\n        case total:\n            pass\n",
+            true,
+        ),
+        ("    with rate as total:\n        pass\n", true),
+        ("    for total in [2000]:\n        pass\n", true),
+    ] {
+        let source =
+            format!("def quote(total, rate):\n{above}    if total > 1000:\n        return 42\n");
+        let line = source.lines().count() - 2;
+        let expected = if bound { None } else { Some(false) };
+        assert_eq!(
+            eval_comparison("total > 1000", line, &row, &[], &source, 0),
+            expected,
+            "{above}"
+        );
+    }
+}
+
 #[test]
 fn entered_guard_stops_at_the_queried_line() -> Result<(), String> {
     let source = "def quote(x):\n    if x > 0:\n        first = 1\n        a = 1; b = 2\n        next = 2\n        return first\n        late = 3\n";

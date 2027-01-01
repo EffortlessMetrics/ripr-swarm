@@ -1540,7 +1540,14 @@ N spots, names up to three of them (`and N more` beyond that), says ripr will no
 pick one, and sends the reader to the Next step above, instead of claiming no
 spot could be tied to the line (#15157). When the test advice above names
 one changed comparison, the refusal explains that multiple spots still
-share the line and points to that test (#22054). Several binding seams
+share the line and points to that test (#22054). A finding whose
+changed line moved a limit (`total >= 100` to `total >= 200`) gets no start
+when a test at the new limit would not tell the two versions apart, because
+`ripr repair` reads only the new line and would ask for that limit: the refusal
+names both values and says which one to test, or says that no input can tell the
+versions apart (#22981). An input where both branches return the same value is
+never named. An edit of the operator alone, and a move whose new limit does tell
+the versions apart (`total >= 100` to `total > 200`), keep the start. Several binding seams
 say `ripr repair` needs the ID of
 the chosen seam without promising a listing; a repair route that is not ready
 says ripr cannot build a repair packet for the finding yet, lists the

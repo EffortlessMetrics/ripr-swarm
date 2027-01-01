@@ -806,6 +806,11 @@ fn expected(name: &str) -> Option<ExposureClass> {
     match name {
         // The test's own function of the owner's name shadows the owner.
         "test_local_function_of_the_owner_name" => Some(ExposureClass::StaticUnknown),
+        // The test does not name the owner, and the macro it calls is spelled
+        // out in the same file, so no call is hidden (#17339).
+        "call_one_argument" | "route_another_owner" | "route_no_owner_call" => {
+            Some(ExposureClass::NoStaticPath)
+        }
         _ => Some(ExposureClass::ReachableUnrevealed),
     }
 }

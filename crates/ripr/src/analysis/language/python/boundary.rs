@@ -73,6 +73,7 @@ use std::collections::BTreeMap;
 mod owner_call_names_tests;
 
 mod after_guards;
+mod agreeing_sides;
 mod guarded_rebinding;
 mod later_rebinding;
 mod length_boundary;
@@ -438,6 +439,11 @@ pub(super) fn python_boundary_evidence(
     focus: &PythonAssertionFocus,
     added: AddedCode<'_>,
 ) -> Option<PythonBoundaryEvidence> {
+    let condition = predicate_condition(line_text);
+    // #21910: at the limit of a clamp both sides give the same result, so a
+    // call there does not check the comparison and none is asked for.
+    let agrees_at_the_limit = owner_source
+        .is_some_and(|source| agreeing_sides::sides_agree_at_the_limit(source, owner, &condition));
     let inserted_guard = added.arm;
     // The header of an inserted arm can stand where a comment was removed.
     let old_line_text = old_line_text.filter(|_| inserted_guard.is_none());
@@ -493,9 +499,27 @@ pub(super) fn python_boundary_evidence(
     // (no input named) still fails closed.
     // A changed `!=` is credited only on a read difference and stays as it
     // is.
-    let condition = predicate_condition(line_text);
     let changed_inequality =
         relational_operators(&condition).is_empty() && condition.contains("!=");
+    // A moved limit has already been read past the new one: its witness, or
+    // the input it asks for, is no longer the limit.
+    if agrees_at_the_limit
+        && evidence
+            .discriminator
+            .as_deref()
+            .is_none_or(|input| agreeing_sides::is_the_limit(input, &condition))
+    {
+        evidence.activation = BoundaryActivation::UnplacedOperand;
+        evidence.discriminator = None;
+        evidence.observed_calls = ObservedCalls::default();
+        evidence
+            .observed_values
+            .retain(|fact| !fact.value.contains(" == "));
+        evidence.reason = format!(
+            "`{condition}` gives the same result on both sides at its limit, so a test there checks nothing; ripr can't judge one past it yet"
+        );
+        return Some(evidence);
+    }
     if evidence.activation == BoundaryActivation::Missing
         && evidence.discriminator.is_some()
         && !changed_inequality
@@ -650,6 +674,10 @@ fn boundary_evidence_from_test_calls(
         .and_then(|_| line_text.find(':'))
         .map_or(line_text, |end| &line_text[..=end]);
     let condition = predicate_condition(line_text);
+    // #21910: at the limit of a clamp both sides give the same result, so a
+    // call there does not check the comparison and none is asked for.
+    let agrees_at_the_limit = owner_source
+        .is_some_and(|source| agreeing_sides::sides_agree_at_the_limit(source, owner, &condition));
     if let Some(source) = owner_source
         && let Some(read) = length_boundary::evidence(
             line_text,
@@ -879,6 +907,10 @@ fn boundary_evidence_from_test_calls(
         // at equality, so the skipped rebinding must not place the operand.
         let split_off_boundary =
             !equality_gate && predicate_edit::splits_off_boundary(line_text, old_line_text, &rows);
+        // The clamp's own `n = top` runs after its comparison read the call's
+        // argument (#21910).
+        let assigned_only_after =
+            || later_rebinding::only_after_the_condition(source, owner, line_text);
         for (operand, other) in [(left, right), (right, left)]
             .into_iter()
             .chain(old_pairs.into_iter().flatten())
@@ -908,9 +940,9 @@ fn boundary_evidence_from_test_calls(
                     .is_none_or(|line| inserted_guard::binds_above(source, owner, line, operand))
                 && (moved_end.is_some()
                     || !numeric_coercion_rebinding(source, owner, operand, &rows, small_bound))
-                && (split_off_boundary
+                && ((split_off_boundary && !(agrees_at_the_limit && assigned_only_after()))
                     || (!guarded_rebinding::never_runs(source, owner, operand, &rows)
-                        && !later_rebinding::only_after_the_condition(source, owner, line_text)))
+                        && !assigned_only_after()))
             {
                 // A moved range end is read without the guards above it.
                 if moved_end.is_none()
@@ -1293,6 +1325,9 @@ fn boundary_evidence_from_test_calls(
             )
         })
         .flatten()
+        .map(|moved| moved.on_a_clamp(agrees_at_the_limit))
+        // Bounds one apart leave no whole number to ask for beside the limit.
+        .filter(|moved| !agrees_at_the_limit || moved.splits_beside_the_new_bound())
         // `amount >= 100` -> `amount > 99` gives every integer the same
         // result, so no integer input separates the two versions and the
         // equality rule keeps reading whether the tests pin the boundary the
