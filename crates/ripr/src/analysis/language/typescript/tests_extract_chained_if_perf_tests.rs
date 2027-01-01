@@ -1,9 +1,10 @@
 #![cfg(not(ripr_lib_test_skip = "analysis::language::typescript"))]
 //! `#20756`: test files holding a deep chain of braceless `if`s or `else if`s
-//! must not make conditional-credit discovery quadratic in depth.
+//! must keep credit, hook regions, name hoisting and runner searches near-linear.
 
 use super::tests_extract::{
-    conditional_credit_walk_cost, detect_conditional_assertion_credit, extract_tests,
+    HOIST_STATEMENTS, HOOK_REGION_IFS, RUNNER_SEARCH_BYTES, conditional_credit_walk_cost,
+    detect_conditional_assertion_credit, extract_tests,
 };
 use std::path::Path;
 
@@ -13,6 +14,13 @@ const HEADER: &str =
 fn issue_20756_suffix(shape: &str, depth: usize) -> String {
     match shape {
         "noblk" => format!("{}\ny();\n", "if(x)\n".repeat(depth)),
+        "mixed" => ["if(x)\n", "if(true)\n"]
+            .into_iter()
+            .cycle()
+            .take(depth)
+            .chain(["y();\n"])
+            .collect(),
+        "else_top" => format!("if(x==0){{}}\n{}", "else if(x==1){}\n".repeat(depth)),
         "elseif" => format!(
             "function g(x){{ if(x==0){{}}\n{}}}\n",
             "else if(x==1){}\n".repeat(depth)
@@ -25,40 +33,85 @@ fn issue_20756_source(shape: &str, depth: usize) -> String {
     format!("{}{}", HEADER, issue_20756_suffix(shape, depth))
 }
 
-/// Work done for one chain, after checking that the registered test
-/// and its assertion are still extracted at that depth.
-fn walk_cost(shape: &str, depth: usize) -> Result<usize, String> {
-    let source = issue_20756_source(shape, depth);
-    let path = Path::new("tests/m.test.ts");
-    let tests = extract_tests(path, &source);
-    let assertions = tests
-        .iter()
-        .map(|test| test.assertions.len())
-        .sum::<usize>();
-    if tests.len() != 1 || assertions != 1 {
-        return Err(format!(
-            "{shape} at depth {depth} must keep one test with one assertion, got {} and {assertions}",
-            tests.len()
-        ));
-    }
-    conditional_credit_walk_cost(path, &source)
+struct Work {
+    credit: usize,
+    hook_ifs: usize,
+    hoist_statements: usize,
+    runner_bytes: usize,
 }
 
-/// Counts work instead of timing it: a wall-clock ratio failed on a busy
-/// machine without any change to the walker.
+fn walk_cost(shape: &str, depth: usize) -> Result<Work, String> {
+    let source = issue_20756_source(shape, depth);
+    let path = Path::new("tests/m.test.ts");
+    // The extraction runs inline on this worker. Reset before every sample:
+    // the worker can be reused across files and depths.
+    let (tests, hook_ifs, hoist_statements, runner_bytes) =
+        super::parse_on_worker(path, &source, |file, source, _| {
+            HOOK_REGION_IFS.set(0);
+            HOIST_STATEMENTS.set(0);
+            RUNNER_SEARCH_BYTES.set(0);
+            let tests = extract_tests(file, source);
+            (
+                tests,
+                HOOK_REGION_IFS.get(),
+                HOIST_STATEMENTS.get(),
+                RUNNER_SEARCH_BYTES.get(),
+            )
+        })?;
+    let [test] = tests.as_slice() else {
+        return Err(format!(
+            "{shape} at depth {depth} must keep one test, got {}",
+            tests.len()
+        ));
+    };
+    let [assertion] = test.assertions.as_slice() else {
+        return Err(format!(
+            "{shape} at depth {depth} must keep one assertion, got {}",
+            test.assertions.len()
+        ));
+    };
+    assert_eq!(test.file, path);
+    assert_eq!((test.name.as_str(), test.line), ("b", 2));
+    assert!(test.conditional_registration.is_none());
+    assert_eq!(
+        test.assertion_admission,
+        super::TypeScriptAssertionAdmission::Recognized
+    );
+    assert_eq!((assertion.matcher.as_str(), assertion.line), ("toBe", 2));
+    assert_eq!(assertion.observed_expression.as_deref(), Some("f(1)"));
+    assert_eq!(assertion.expected_value_or_variant.as_deref(), Some("true"));
+    Ok(Work {
+        credit: conditional_credit_walk_cost(path, &source)?,
+        hook_ifs,
+        hoist_statements,
+        runner_bytes,
+    })
+}
+
 fn assert_near_linear(shape: &str) -> Result<(), String> {
     let small = walk_cost(shape, 500)?;
     let large = walk_cost(shape, 2_000)?;
-    if small == 0 || large <= small {
-        return Err(format!(
-            "{shape} must record work at both depths: 500-deep={small}, 2000-deep={large}"
-        ));
-    }
+    // Bound each walk separately: a linear pass must not mask a quadratic one.
     // 4x the depth is about 4x the source; one tail walk per level is ~16x.
-    if large > small.saturating_mul(6) {
-        return Err(format!(
-            "work must stay near-linear for shape {shape}: 500-deep={small}, 2000-deep={large}"
-        ));
+    for (walk, small, large) in [
+        ("conditional credit", small.credit, large.credit),
+        ("hook region ifs", small.hook_ifs, large.hook_ifs),
+        (
+            "runner search bytes",
+            small.runner_bytes,
+            large.runner_bytes,
+        ),
+        (
+            "hoisted-name statements",
+            small.hoist_statements,
+            large.hoist_statements,
+        ),
+    ] {
+        if small == 0 || large <= small || large > small.saturating_mul(6) {
+            return Err(format!(
+                "{shape} {walk} must grow near-linearly: 500-deep={small}, 2000-deep={large}"
+            ));
+        }
     }
     Ok(())
 }
@@ -71,6 +124,98 @@ fn chained_braceless_ifs_stay_near_linear_in_depth() -> Result<(), String> {
 #[test]
 fn chained_else_ifs_stay_near_linear_in_depth() -> Result<(), String> {
     assert_near_linear("elseif")
+}
+
+#[test]
+fn chained_braceless_ifs_with_constant_links_stay_near_linear() -> Result<(), String> {
+    assert_near_linear("mixed")
+}
+
+#[test]
+fn top_level_else_ifs_stay_near_linear() -> Result<(), String> {
+    assert_near_linear("else_top")
+}
+
+/// RIPR-SPEC-0243 rule 11: a constant link can still contain an exit that
+/// withholds a following assertion. Record the exit just once.
+#[test]
+fn chained_environment_exit_still_guards_the_following_assertion() -> Result<(), String> {
+    let source = format!(
+        "{HEADER}it('extra', () => {{\n  if (true) if (process.env.CI) return;\n  expect(f(1)).toBe(true);\n}});\n"
+    );
+    let (tests, gap) = super::tests_extract::extract_tests_and_conditional_credit_gap(
+        Path::new("tests/m.test.ts"),
+        &source,
+    );
+    let [first, extra] = tests.as_slice() else {
+        return Err("expected the unconditional and guarded tests".into());
+    };
+    assert_eq!(first.assertions.len(), 1);
+    assert!(extra.assertions.is_empty());
+    let gap = gap.ok_or_else(|| "missing guarded return".to_string())?;
+    let [site] = gap.sites.as_slice() else {
+        return Err(format!("expected one guarded return: {gap:?}"));
+    };
+    assert_eq!((site.condition.as_str(), site.line), ("process.env.CI", 4));
+    assert!(site.withheld);
+    Ok(())
+}
+
+/// A type-only `vi.` inside a transparent callee disappears from the
+/// projected source. A real `vi.` still selects the runner collector.
+#[test]
+fn setup_hooks_use_the_projected_runner_signal_per_file() -> Result<(), String> {
+    for (rhs, expected) in [("(f as vi.Mock)(1)", (1, 0)), ("vi.fn(() => f(1))", (0, 1))] {
+        let source = format!(
+            "import {{ expect }} from 'chai';\nimport {{ f }} from '../src/m';\nlet result; beforeEach(() => {{ result = {rhs}; }});\nit('b', () => {{ expect(result).to.equal(true); }});\n"
+        );
+        let tests = extract_tests(Path::new("tests/m.test.ts"), &source);
+        let [test] = tests.as_slice() else {
+            return Err(format!("expected one test for {rhs}"));
+        };
+        assert_eq!(
+            (
+                test.setup_hook_bodies.len(),
+                test.runner_setup_hook_bodies.len()
+            ),
+            expected,
+            "{rhs}"
+        );
+    }
+    Ok(())
+}
+
+/// RIPR-SPEC-0243 rule 20: the scaling fixtures register their test before
+/// the chain. Also check both guarded arms and the following scope.
+#[test]
+fn chained_braceless_if_keeps_guarded_registrations_and_their_sibling() {
+    use super::TypeScriptAssertionAdmission::{Recognized, Unresolved};
+
+    let tests = extract_tests(
+        Path::new("tests/m.test.ts"),
+        "if (a) if (b) it('yes', () => { expect(1).toBe(1); });
+         else it('no', () => { expect(2).toBe(2); });
+         it('after', () => { expect(3).toBe(3); });",
+    );
+    let registrations = tests
+        .iter()
+        .map(|test| {
+            (
+                test.name.as_str(),
+                test.conditional_registration.as_deref(),
+                test.assertion_admission,
+                test.assertions.len(),
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        registrations,
+        [
+            ("yes", Some("a && b"), Unresolved, 0),
+            ("no", Some("a && !(b)"), Unresolved, 0),
+            ("after", None, Recognized, 1),
+        ]
+    );
 }
 
 fn credit_gap_for_issue_20756_tail(tail: &str) -> Option<super::TypeScriptConditionalCreditGap> {
