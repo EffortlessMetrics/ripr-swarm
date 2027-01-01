@@ -4978,20 +4978,26 @@ pub(crate) fn hash_bytes(bytes: &[u8]) -> String {
 }
 
 /// Source-role inputs outside the discovered files' content hashes: linked
-/// production roots and the resolved reach of explicit manifest-side libraries.
+/// production roots, explicit manifest-side libraries and secondary test paths.
 fn declared_root_identity(
     root: &Path,
     rust_config: &crate::config::RustLanguageConfig,
 ) -> Option<String> {
     let mut manifests = Vec::new();
-    collect_named_workspace_files(root, root, "Cargo.toml", &mut manifests);
+    let mut lines = BTreeSet::new();
+    collect_workspace_inputs(root, root, "Cargo.toml", &mut manifests, &mut |dir| {
+        if let Ok(path) = dir.strip_prefix(root) {
+            for file in super::workspace::preserved_test_modules(root, path) {
+                lines.insert(format!("test-route\t{}", super::stable_path_text(&file)));
+            }
+        }
+    });
     let relative = |path: &Path| {
         path.strip_prefix(root)
             .unwrap_or(path)
             .to_string_lossy()
             .replace('\\', "/")
     };
-    let mut lines = BTreeSet::new();
     for (manifest, bytes) in manifests {
         let Ok(text) = std::str::from_utf8(&bytes) else {
             continue;
@@ -5547,6 +5553,16 @@ pub(super) fn collect_named_workspace_files(
     file_name: &str,
     files: &mut Vec<(PathBuf, Vec<u8>)>,
 ) {
+    collect_workspace_inputs(root, directory, file_name, files, &mut |_| {});
+}
+
+fn collect_workspace_inputs(
+    root: &Path,
+    directory: &Path,
+    file_name: &str,
+    files: &mut Vec<(PathBuf, Vec<u8>)>,
+    visit: &mut dyn FnMut(&Path),
+) {
     let Ok(entries) = crate::analysis::committed_source::read_dir_at(directory) else {
         return;
     };
@@ -5560,7 +5576,8 @@ pub(super) fn collect_named_workspace_files(
             if workspace_scan_skips(root, &path, name) {
                 continue;
             }
-            collect_named_workspace_files(root, &path, file_name, files);
+            visit(&path);
+            collect_workspace_inputs(root, &path, file_name, files, visit);
         } else if name == file_name {
             let relative = path.strip_prefix(root).unwrap_or(&path).to_path_buf();
             let bytes = read_workspace_input(&path, name == "Cargo.lock");

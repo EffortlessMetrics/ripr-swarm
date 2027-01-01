@@ -432,7 +432,9 @@ fn files_in_skipped_unit_test_targets(
                 .and_then(|package_dirs| WorkspaceMountScan::read(workspace_root, &package_dirs))
         });
         let Some(scan) = scan.as_ref() else {
-            return BTreeSet::new();
+            // Doubt prevents this manifest-based skip. It cannot erase an
+            // independent directory verdict or decide later holders (#23710).
+            continue;
         };
         let mut chain: BTreeSet<&Path> = context.roots.iter().map(PathBuf::as_path).collect();
         for edge in &context.edges {

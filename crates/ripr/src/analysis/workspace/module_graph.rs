@@ -1704,8 +1704,8 @@ fn required_features_met(manifest: &toml::Value, entry: &toml::Value) -> bool {
 }
 
 /// The package's own features enabled by `default`, expanded through
-/// feature definitions. `dep:` entries and `crate/feature` entries enable
-/// dependencies or their features, not a feature of this package.
+/// feature definitions. A strong request on an optional dependency
+/// also activates its local key, including a rename (#23710).
 fn default_enabled_features(manifest: &toml::Value) -> BTreeSet<String> {
     let mut enabled = BTreeSet::new();
     let Some(features) = manifest.get("features").and_then(toml::Value::as_table) else {
@@ -1718,7 +1718,22 @@ fn default_enabled_features(manifest: &toml::Value) -> BTreeSet<String> {
         queue.push("default".to_owned());
     }
     while let Some(name) = queue.pop() {
-        if name.starts_with("dep:") || name.contains('/') || !enabled.insert(name.clone()) {
+        let name = if let Some((dep, _)) = name.split_once('/') {
+            // Use the manifest from the analyzed revision. A metadata probe
+            // can fall back to an unrelated working-tree configuration.
+            let optional = manifest
+                .get("dependencies")
+                .and_then(|deps| deps.get(dep))
+                .and_then(|spec| spec.get("optional"))
+                .and_then(toml::Value::as_bool);
+            if dep.ends_with('?') || optional != Some(true) {
+                continue;
+            }
+            dep.to_owned()
+        } else {
+            name
+        };
+        if name.starts_with("dep:") || !enabled.insert(name.clone()) {
             continue;
         }
         if let Some(entries) = features.get(&name).and_then(toml::Value::as_array) {
@@ -2684,6 +2699,7 @@ mod directory_modules;
 pub(super) use directory_modules::{directory_modules, is_directory_layout};
 pub(crate) use directory_modules::{
     excludes_existing_tests, excludes_new_tests, is_declared_directory_module,
+    preserved_test_modules,
 };
 
 /// Positive module reach for the requested files of a manifest-side library.

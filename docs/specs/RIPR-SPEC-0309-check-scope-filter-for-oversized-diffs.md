@@ -146,7 +146,9 @@ still refused (#14307).
    Test-only routes supply evidence. A production-only route cannot supply
    a test or receive a new unit-test proposal. The test route must come from
    an enabled target with a test harness, including the target's required
-   features. A disabled binary does not disable a library sharing its file.
+   features. For an optional dependency named `plug`, the default feature
+   request `plug/on` activates `plug`. A weak `plug?/on` request does not.
+   A disabled binary does not disable a library sharing its file.
    A shadowed target or a root declaring `#![no_main]`, including through an
    active `cfg_attr`, cannot supply that route. Declared target roles, generated
    filenames, generator headers, configured patterns and vendor markers still
@@ -158,8 +160,12 @@ still refused (#14307).
    can neither add files to the walk nor authorize a new test proposal.
    It can follow a declaration through a regular file left out of the
    inventory. Such a helper contributes no findings or tests of its own.
-   The cache limit for edits confined to omitted helpers still applies
-   (RIPR-SPEC-0153).
+   An integration target inside the directory can keep tests in its root
+   and its ordinary children where an independent route already admits
+   those files. The repository cache includes resolved
+   secondary test paths, including paths whose validity depends on a
+   directory before `..`. Other omitted inputs retain the cache limitation
+   described in RIPR-SPEC-0153.
 
    When Draft or Fast narrows the index to the changed packages, a declared
    module name alone cannot create a package boundary. For example, a running

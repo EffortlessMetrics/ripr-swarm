@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use ra_ap_syntax::{
-    AstNode,
+    AstNode, SyntaxKind,
     ast::{self, HasAttrs, HasModuleItem, HasName},
 };
 
@@ -126,7 +126,22 @@ fn active_attributes(
     attrs
         .map(|attr| {
             // Inner attributes of a module guard its items just like outer ones.
-            let attribute = format!("#[{}]", attr.meta()?.syntax().text());
+            // A comment in `#[path /* ... */ = "..."]` is whitespace, never
+            // part of the attribute name. A slash inside a literal stays put.
+            let mut attribute = String::from("#[");
+            for token in attr
+                .meta()?
+                .syntax()
+                .descendants_with_tokens()
+                .filter_map(|e| e.into_token())
+            {
+                if token.kind() == SyntaxKind::COMMENT {
+                    attribute.push(' ');
+                } else {
+                    attribute.push_str(token.text());
+                }
+            }
+            attribute.push(']');
             (attribute_build_availability(
                 &attribute,
                 matches!(build, ModuleBuild::Test | ModuleBuild::ExistingTest),

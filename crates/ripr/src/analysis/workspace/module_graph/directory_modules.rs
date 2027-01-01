@@ -238,20 +238,23 @@ fn collect(root: &Path, relative: &Path) -> BTreeMap<PathBuf, Member> {
         return files;
     };
     let mut test_roots = BTreeSet::new();
+    let mut endpoints = BTreeSet::new();
+    let relevant = |entry: &Path| {
+        entry.starts_with(&package)
+            && (entry.starts_with(&dir) || entry.parent().is_some_and(|base| dir.starts_with(base)))
+    };
     let mut extend = |entry: &Path, build| {
-        let entry = lexical(entry);
-        if !entry.starts_with(&package)
-            || !entry
-                .parent()
-                .is_some_and(|base| base != dir && dir.starts_with(base))
-        {
+        if entry.starts_with(&dir) {
+            if matches!(build, ModuleBuild::Test) {
+                endpoints.insert(entry.to_path_buf());
+            }
             return;
         }
-        let reached = declared_modules(root, &entry, None, regular, Some(&dir), build);
+        let reached = declared_modules(root, entry, None, regular, Some(&dir), build);
         // Only a root whose test attributes and entry point passed the
         // ordinary walk can confirm an existing test below.
-        if matches!(build, ModuleBuild::Test) && reached.contains(&entry) {
-            test_roots.insert(entry);
+        if matches!(build, ModuleBuild::Test) && reached.contains(entry) {
+            test_roots.insert(entry.to_path_buf());
         }
         for file in reached.iter().filter(|file| file.starts_with(&dir)) {
             let Ok(relative) = file.strip_prefix(&floor) else {
@@ -289,7 +292,7 @@ fn collect(root: &Path, relative: &Path) -> BTreeMap<PathBuf, Member> {
         });
     for entry in roots {
         let entry = lexical(&entry);
-        if !entry.parent().is_some_and(|base| dir.starts_with(base)) {
+        if !relevant(&entry) {
             continue;
         }
         let Some(active) = active_root(
@@ -317,7 +320,7 @@ fn collect(root: &Path, relative: &Path) -> BTreeMap<PathBuf, Member> {
     let mut settings = None;
     for entry in tests {
         let entry = lexical(&entry);
-        if !entry.parent().is_some_and(|base| dir.starts_with(base)) {
+        if !relevant(&entry) {
             continue;
         }
         let runs = settings
@@ -329,7 +332,7 @@ fn collect(root: &Path, relative: &Path) -> BTreeMap<PathBuf, Member> {
             extend(&entry, ModuleBuild::Test);
         }
     }
-    preserve_existing_tests(root, &floor, &dir, test_roots, &mut files);
+    preserve_existing_tests(root, &floor, &dir, endpoints, test_roots, &mut files);
     // Explicit tests and benches already win in classify_with. A layout
     // exception must not turn an explicit example into a production target.
     let mut examples = BTreeSet::new();
@@ -344,57 +347,75 @@ fn collect(root: &Path, relative: &Path) -> BTreeMap<PathBuf, Member> {
     files
 }
 
-/// Example and bench files already participated as evidence before the
-/// directory exception. A production-only mod declaration can share a file
-/// with a test-only path override. Confirm only previously visible endpoints
-/// from the ordinary production walk. No path override can add a file here.
+/// Fold positively resolved secondary paths into the cache. Even an empty
+/// directory referenced before `..` can decide whether the path is valid.
+pub(crate) fn preserved_test_modules(root: &Path, dir: &Path) -> Vec<PathBuf> {
+    if !matches!(
+        dir.file_name().and_then(|name| name.to_str()),
+        Some("examples" | "benches")
+    ) {
+        return Vec::new();
+    }
+    directory_modules(root, dir)
+        .iter()
+        .filter(|(_, member)| member.test == TestRoute::ExistingOnly)
+        .map(|(file, _)| file.clone())
+        .collect()
+}
+
+/// A second route can preserve an already indexed test. It can neither
+/// grant a file membership nor authorize a new test in it.
 fn preserve_existing_tests(
     root: &Path,
     floor: &Path,
     dir: &Path,
+    endpoints: BTreeSet<PathBuf>,
     roots: BTreeSet<PathBuf>,
     files: &mut BTreeMap<PathBuf, Member>,
 ) {
-    let Some(name @ ("examples" | "benches")) = dir.file_name().and_then(|n| n.to_str()) else {
-        return;
+    let regular = |file: &Path| {
+        file.strip_prefix(floor)
+            .is_ok_and(|path| is_regular_source_below_root(root, path))
     };
-    let known: BTreeSet<_> = files
-        .iter()
-        .filter(|(file, member)| {
-            member.test == TestRoute::Absent
-                && member.role.seeds_production_findings()
-                && super::super::source_role::cargo_discoverable_under(
-                    &file.components().collect::<Vec<_>>(),
-                    name,
-                )
-        })
-        .map(|(file, _)| floor.join(file))
-        .collect();
-    if known.is_empty() {
-        return;
-    }
-    for entry in roots {
-        // A helper, even a generated one, can declare a path back to a
-        // registered test. Follow declarations without a directory filter.
-        // Only the requested endpoints can be returned. Neither the helper
-        // nor its own tests gain membership from this walk.
-        let confirmed = declared_modules(
-            root,
-            &entry,
-            Some(&known),
-            |file| {
-                file.strip_prefix(floor)
-                    .is_ok_and(|path| is_regular_source_below_root(root, path))
-            },
-            None,
-            ModuleBuild::ExistingTest,
-        );
-        for path in confirmed {
-            if let Ok(relative) = path.strip_prefix(floor)
-                && let Some(member) = files.get_mut(relative)
-            {
-                member.test = TestRoute::ExistingOnly;
+    let mut confirm = |entries: BTreeSet<PathBuf>, build, eligible: &dyn Fn(&Path) -> bool| {
+        if entries.is_empty() {
+            return;
+        }
+        let mut known: BTreeSet<_> = files
+            .iter()
+            .filter(|(file, member)| {
+                member.test == TestRoute::Absent
+                    && member.role.seeds_production_findings()
+                    && eligible(file)
+            })
+            .map(|(file, _)| floor.join(file))
+            .collect();
+        let limit = matches!(build, ModuleBuild::Test).then_some(dir);
+        for entry in entries {
+            if known.is_empty() {
+                break;
+            }
+            for path in declared_modules(root, &entry, Some(&known), regular, limit, build) {
+                known.remove(&path);
+                if let Ok(relative) = path.strip_prefix(floor)
+                    && let Some(member) = files.get_mut(relative)
+                {
+                    member.test = TestRoute::ExistingOnly;
+                }
             }
         }
+    };
+    // A running target inside the directory can test its own root and
+    // ordinary children. Check its crate attributes even for the root.
+    confirm(endpoints, ModuleBuild::Test, &|_| true);
+    // Only files already indexed as example or bench evidence can keep
+    // a test through a path override, possibly through an excluded helper.
+    if let Some(name @ ("examples" | "benches")) = dir.file_name().and_then(|n| n.to_str()) {
+        confirm(roots, ModuleBuild::ExistingTest, &|file| {
+            super::super::source_role::cargo_discoverable_under(
+                &file.components().collect::<Vec<_>>(),
+                name,
+            )
+        });
     }
 }

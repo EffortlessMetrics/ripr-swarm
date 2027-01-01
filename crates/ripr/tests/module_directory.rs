@@ -159,9 +159,48 @@ impl Fixture {
         Ok(report)
     }
 
+    fn check_proposal(&self, file: &str, allowed: bool) -> Result<(), String> {
+        let private = AFTER.trim_start_matches("pub ");
+        self.write(
+            file,
+            &format!("{private}\n\n#[cfg(test)]\nmod tests {{\n    use super::*;\n}}\n"),
+        )?;
+        let report = self.repo()?;
+        let seam = &report["seams"][0];
+        assert_eq!(seam["file"], file);
+        let expected = if allowed {
+            json!({
+                "file": file,
+                "name": "rate_boundary_test",
+                "reason": "use the producer-owned new-test target proposal",
+            })
+        } else {
+            Value::Null
+        };
+        assert_eq!(
+            seam["evidence_record"]["recommendation"]["recommended_test"], expected,
+            "{file}"
+        );
+        Ok(())
+    }
+
     fn inventory(&self) -> Result<Value, String> {
         Ok(self.repo()?["source_subject"]["corpus"]["analyzed_production_files"].clone())
     }
+}
+
+fn assert_registration(report: &Value, file: &str, live: bool) -> Result<(), String> {
+    let rows = report["findings"][0]["related_tests"]
+        .as_array()
+        .ok_or("missing tests")?;
+    assert_eq!(rows.len(), usize::from(live), "{file} {rows:?}");
+    if live {
+        assert_eq!(rows[0]["file"], file);
+        assert_eq!(rows[0]["name"], "pins");
+        assert_eq!(rows[0]["line"], 2);
+        assert_eq!(rows[0]["relation_reason"], "direct_owner_call");
+    }
+    Ok(())
 }
 
 #[test]
@@ -470,21 +509,7 @@ fn a_declared_module_preserves_the_producers_inline_test_target() -> Result<(), 
         )?;
         f.write(&format!("{dir}/lib.rs"), &format!("pub mod {name};\n"))?;
         let file = format!("{dir}/{name}/mod.rs");
-        f.write(
-            &file,
-            "fn rate(n: u32) -> u32 { if n >= 5 { 1 } else { 0 } }\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n}\n",
-        )?;
-        let report = f.repo()?;
-        let proposal = &report["seams"][0]["evidence_record"]["recommendation"]["recommended_test"];
-        assert_eq!(
-            proposal,
-            &json!({
-                "file": file,
-                "name": "rate_boundary_test",
-                "reason": "use the producer-owned new-test target proposal",
-            }),
-            "{file}"
-        );
+        f.check_proposal(&file, true)?;
     }
     Ok(())
 }
@@ -555,17 +580,49 @@ fn a_production_only_module_cannot_supply_or_host_a_test() -> Result<(), String>
         assert_eq!(report["findings"][0]["related_tests"], json!([]), "{file}");
 
         f.write("src/lib.rs", &declaration)?;
+        f.check_proposal(&file, false)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn an_unknown_mount_cannot_restore_an_inactive_module_test() -> Result<(), String> {
+    let f = Fixture::new()?;
+    f.write(
+        "Cargo.toml",
+        &format!("{MANIFEST}[[bin]]\nname='demo'\npath='src/main.rs'\ntest=false\n"),
+    )?;
+    f.write(
+        "src/main.rs",
+        "fn main() {}\n#[test]\nfn unrelated() { assert_eq!(1+2,3); }\n",
+    )?;
+    f.write(
+        "src/lib.rs",
+        &format!("{AFTER}\n#[cfg(not(test))]\npub mod fixtures;\n"),
+    )?;
+    f.write("src/fixtures/mod.rs", &test("crate::rate"))?;
+    for noise in ["", "include!(concat!(env!(\"OUT_DIR\"), \"/m.rs\"));"] {
+        f.write("fixtures/noise.rs", noise)?;
+        let report = f.check("src/lib.rs")?;
+        assert_eq!(report["findings"][0]["classification"], "no_static_path");
+        assert_eq!(report["findings"][0]["related_tests"], json!([]));
+    }
+    Ok(())
+}
+
+#[test]
+fn a_comment_in_a_path_override_cannot_admit_the_default_module() -> Result<(), String> {
+    let f = Fixture::new()?;
+    f.write("src/fixtures/mod.rs", &test("crate::rate"))?;
+    f.write("src/real.rs", "pub fn real() -> u32 { 8 }\n")?;
+    for attr in ["path", "path /* c */", "r#path /* = */"] {
         f.write(
-            &file,
-            "fn rate(n: u32) -> u32 { if n >= 5 { 1 } else { 0 } }\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n}\n",
+            "src/lib.rs",
+            &format!("{AFTER}\n#[{attr} = \"real.rs\"]\npub mod fixtures;\n"),
         )?;
-        let report = f.repo()?;
-        let seam = &report["seams"][0];
-        assert_eq!(seam["file"], file);
-        assert!(
-            seam["evidence_record"]["recommendation"]["recommended_test"].is_null(),
-            "{file}"
-        );
+        let expected = json!(["src/lib.rs", "src/real.rs"]);
+        assert_eq!(f.inventory()?, expected, "{attr}");
+        assert_registration(&f.check("src/lib.rs")?, "src/fixtures/mod.rs", false)?;
     }
     Ok(())
 }
@@ -604,43 +661,45 @@ fn switched_off_unit_tests_do_not_receive_proposals() -> Result<(), String> {
         let file = "src/fixtures/mod.rs";
         f.write("Cargo.toml", &format!("{MANIFEST}{target}\ntest = false\n"))?;
         f.write(entry, "pub mod fixtures;\nfn main() {}\n")?;
-        f.write(file, "fn rate(n: u32) -> u32 { if n >= 5 { 1 } else { 0 } }\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n}\n")?;
-        let report = f.repo()?;
-        let seam = &report["seams"][0];
-        assert_eq!(seam["file"], file);
-        assert!(
-            seam["evidence_record"]["recommendation"]["recommended_test"].is_null(),
-            "{entry}"
-        );
+        f.check_proposal(file, false)?;
     }
     Ok(())
 }
 
 #[test]
 fn a_binary_requires_its_default_features_to_grant_a_module() -> Result<(), String> {
-    for (feature, defaults) in [
-        ("extra", ""),
-        ("extra", "default = [\"extra\"]"),
-        ("default", "default = []"),
+    for (feature, defaults, enabled) in [
+        ("extra", "", false),
+        ("extra", "default=['extra']", true),
+        ("default", "default=[]", true),
+        ("plug", "default=['plug/on']", true),
+        ("plug", "default=['plug?/on']", false),
     ] {
         let f = Fixture::new()?;
-        let file = "src/fixtures/mod.rs";
+        let mut manifest = MANIFEST.to_string();
+        if feature == "plug" {
+            manifest.push_str("[dependencies]\nplug={optional=true,path='plug'}\n");
+            f.write(
+                "plug/Cargo.toml",
+                "[package]\nname='plug'\nversion='0.1.0'\nedition='2021'\n[features]\non=[]\n",
+            )?;
+            f.write("plug/src/lib.rs", "")?;
+        }
         f.write("Cargo.toml", &format!(
-            "{MANIFEST}[features]\nextra=[]\n{defaults}\n[[bin]]\nname=\"demo\"\nrequired-features=[\"{feature}\"]\n"
+            "{manifest}[features]\nextra=[]\n{defaults}\n[[bin]]\nname='demo'\nrequired-features=['{feature}']\n"
         ))?;
         f.write("src/lib.rs", "")?;
+        let pins = test("crate::fixtures::rate");
         f.write(
             "src/main.rs",
-            &format!(
-                "pub mod fixtures;\nfn main() {{}}\n{}",
-                test("crate::fixtures::rate")
-            ),
+            &format!("pub mod fixtures;\nfn main() {{}}\n{pins}"),
         )?;
+        let file = "src/fixtures/mod.rs";
         f.write(file, AFTER)?;
-        if defaults.is_empty() {
-            assert_eq!(f.check(file)?["findings"], json!([]));
-        } else {
+        if enabled {
             f.exposed(file, "src/main.rs")?;
+        } else {
+            assert_eq!(f.check(file)?["findings"], json!([]));
         }
     }
     Ok(())
@@ -750,6 +809,50 @@ fn a_tool_directory_keeps_existing_routes_outside_its_exclusion() -> Result<(), 
 }
 
 #[test]
+fn an_enabled_integration_root_keeps_its_registered_test() -> Result<(), String> {
+    for (name, leaf) in [
+        ("examples", "mod.rs"),
+        ("benches", "mod.rs"),
+        ("fixtures", "mod.rs"),
+        ("examples", "child.rs"),
+        ("benches", "child.rs"),
+        ("fixtures", "child.rs"),
+    ] {
+        let entry = format!("src/{name}/mod.rs");
+        let file = format!("src/{name}/{leaf}");
+        let f = Fixture::new()?;
+        f.write(
+            "src/lib.rs",
+            &format!("{AFTER}\n#[cfg(not(test))]\npub mod {name};\n"),
+        )?;
+        let mut body = test("demo::rate");
+        if file != entry {
+            f.write(&file, &body)?;
+            body = "pub mod child;\n".into();
+        }
+        for (setting, gate, live) in [
+            ("", "", true),
+            ("test=false", "", false),
+            ("", "#![cfg(not(test))]\n", false),
+        ] {
+            f.write(
+                "Cargo.toml",
+                &format!("{MANIFEST}[[test]]\nname='verify'\npath='{entry}'\n{setting}\n"),
+            )?;
+            f.write(&entry, &format!("{gate}{body}"))?;
+            assert_registration(&f.check("src/lib.rs")?, &file, live)?;
+            let mut expected = vec!["src/lib.rs"];
+            if file != entry {
+                expected.push(&file);
+            }
+            expected.sort();
+            assert_eq!(f.inventory()?, json!(expected));
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn a_second_test_route_preserves_existing_evidence_only() -> Result<(), String> {
     for name in ["examples", "benches"] {
         let f = Fixture::new()?;
@@ -763,29 +866,14 @@ fn a_second_test_route_preserves_existing_evidence_only() -> Result<(), String> 
             let report = f.check_in("src/lib.rs", mode)?;
             let finding = &report["findings"][0];
             assert_eq!(finding["classification"], "infection_unknown");
-            let rows = finding["related_tests"].as_array().ok_or("missing tests")?;
-            assert_eq!(rows.len(), 1);
-            assert_eq!(rows[0]["file"], file);
-            assert_eq!(rows[0]["name"], "pins");
-            assert_eq!(rows[0]["line"], 2);
-            assert_eq!(rows[0]["oracle_kind"], "unknown");
-            assert_eq!(rows[0]["relation_reason"], "direct_owner_call");
+            assert_registration(&report, &file, true)?;
+            assert_eq!(finding["related_tests"][0]["oracle_kind"], "unknown");
         }
         assert_eq!(f.inventory()?, json!([file, "src/lib.rs"]));
 
         // A test-only alias is insufficient authority to place a new test.
         f.write("src/lib.rs", &declaration)?;
-        f.write(
-            &file,
-            &format!(
-                "{}\n\n#[cfg(test)]\nmod tests {{\n    use super::*;\n}}\n",
-                AFTER.trim_start_matches("pub ")
-            ),
-        )?;
-        let repo = f.repo()?;
-        let seam = &repo["seams"][0];
-        assert_eq!(seam["file"], file);
-        assert!(seam["evidence_record"]["recommendation"]["recommended_test"].is_null());
+        f.check_proposal(&file, false)?;
     }
     Ok(())
 }
@@ -816,14 +904,14 @@ fn a_test_path_needs_an_active_parent_and_valid_spelling() -> Result<(), String>
             ),
         )?;
         f.write("src/benches/mod.rs", &test("crate::rate"))?;
-        let report = f.check("src/lib.rs")?;
-        let rows = report["findings"][0]["related_tests"]
-            .as_array()
-            .ok_or("missing tests")?;
-        assert_eq!(rows.len(), usize::from(runs), "{dir} {rows:?}");
-        if runs {
-            assert_eq!(rows[0]["file"], "src/benches/mod.rs");
-            assert_eq!(rows[0]["name"], "pins");
+        assert_registration(&f.check("src/lib.rs")?, "src/benches/mod.rs", runs)?;
+        if dir == "bridge" {
+            let root = f.dir.path();
+            assert_eq!(f.repo()?["seams"][0]["related_tests"][0]["name"], "pins");
+            // No Rust or Cargo input changed. A cached route must still expire.
+            std::fs::rename(root.join("src/bridge"), root.join("src/unused"))
+                .map_err(|e| e.to_string())?;
+            assert_eq!(f.repo()?["seams"][0]["related_tests"], json!([]));
         }
     }
     Ok(())
@@ -861,10 +949,7 @@ fn only_the_existing_test_survives_a_route_through_an_excluded_helper() -> Resul
         let result = f.check("src/lib.rs")?;
         let finding = &result["findings"][0];
         assert_eq!(finding["classification"], "infection_unknown", "{helper}");
-        let rows = finding["related_tests"].as_array().ok_or("missing tests")?;
-        assert_eq!(rows.len(), 1, "{helper} {rows:?}");
-        assert_eq!(rows[0]["file"], file);
-        assert_eq!(rows[0]["name"], "pins");
+        assert_registration(&result, file, true)?;
         if helper == "src/target/helper.rs" {
             assert_eq!(f.inventory()?, json!([file, "src/lib.rs"]));
         }
@@ -887,15 +972,7 @@ fn an_inline_test_path_validates_its_directory_before_the_default_child() -> Res
         )?;
         f.write("src/benches/mod.rs", "pub mod child;\n")?;
         f.write(file, &test("crate::rate"))?;
-        let report = f.check("src/lib.rs")?;
-        let rows = report["findings"][0]["related_tests"]
-            .as_array()
-            .ok_or("missing tests")?;
-        assert_eq!(rows.len(), usize::from(runs), "{dir} {rows:?}");
-        if runs {
-            assert_eq!(rows[0]["file"], file);
-            assert_eq!(rows[0]["name"], "pins");
-        }
+        assert_registration(&f.check("src/lib.rs")?, file, runs)?;
     }
     Ok(())
 }
@@ -917,23 +994,7 @@ fn proposed_tests_need_a_test_build_even_under_a_custom_root() -> Result<(), Str
                 "#[test]\nfn unrelated() { assert_eq!(1+2,3); }\n",
             )?;
             f.write(&format!("my_src/{name}.rs"), "pub mod checks;\n")?;
-            f.write(
-                &file,
-                &format!(
-                    "{}\n\n#[cfg(test)]\nmod tests {{\n    use super::*;\n}}\n",
-                    AFTER.trim_start_matches("pub ")
-                ),
-            )?;
-            let repo = f.repo()?;
-            let seam = &repo["seams"][0];
-            assert_eq!(seam["file"], file);
-            let proposed = &seam["evidence_record"]["recommendation"]["recommended_test"];
-            if gate.is_empty() && !disabled {
-                assert_eq!(proposed["file"], file);
-                assert_eq!(proposed["name"], "rate_boundary_test");
-            } else {
-                assert!(proposed.is_null(), "{file} {proposed}");
-            }
+            f.check_proposal(&file, gate.is_empty() && !disabled)?;
         }
     }
     Ok(())
@@ -950,10 +1011,7 @@ fn a_second_test_route_checks_the_leaf_and_every_directory() -> Result<(), Strin
         file,
         &format!("#![cfg(not(test))]\n{}", test("crate::rate")),
     )?;
-    assert_eq!(
-        f.check("src/lib.rs")?["findings"][0]["related_tests"],
-        json!([])
-    );
+    assert_registration(&f.check("src/lib.rs")?, file, false)?;
 
     let f = Fixture::new()?;
     f.write(
@@ -964,11 +1022,9 @@ fn a_second_test_route_checks_the_leaf_and_every_directory() -> Result<(), Strin
         ),
     )?;
     f.write("src/fixtures/mod.rs", "pub mod examples;\n")?;
-    f.write("src/fixtures/examples/mod.rs", &test("crate::rate"))?;
-    assert_eq!(
-        f.check("src/lib.rs")?["findings"][0]["related_tests"],
-        json!([])
-    );
+    let nested = "src/fixtures/examples/mod.rs";
+    f.write(nested, &test("crate::rate"))?;
+    assert_registration(&f.check("src/lib.rs")?, nested, false)?;
     Ok(())
 }
 
