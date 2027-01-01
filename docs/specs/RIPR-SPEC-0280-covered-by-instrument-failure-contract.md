@@ -593,11 +593,17 @@ on a dispatched branch.
 The opt-in is the environment variable `RIPR_PRECOMMIT_HOSTED_LINT` set to
 exactly `1`. Any other value, or none, leaves the run as Rules 1 to 12
 describe. It applies to the `local_precommit` composition only; `ci-policy`
-and the native gate ignore it. With it on, the lint stage:
+and the native gate ignore it. It applies on a Linux host only. The hosted
+job runs on `ubuntu-latest`, so it does not lint code built only for Windows
+or macOS. On any other system the variable is ignored: the full local lint
+runs, and one line says the variable was ignored and why. With it on, the
+lint stage:
 
-- does not run the workspace Clippy when the impact plan selects it;
-- does not run the `ripr` package Clippy, staged or whole, and runs every
-  other impacted package's Clippy here as before;
+- with a workspace plan, does not run the workspace Clippy. Nothing is then
+  linted here, `xtask` included: the hosted job runs the same workspace
+  command;
+- with a per-package plan, does not run the `ripr` package Clippy, staged or
+  whole, and runs every other impacted package's Clippy here as before;
 - does not run the Rust-only `ripr` library Clippy.
 
 Policy gates, diff checks and the `ripr` contract tests are unchanged.
@@ -612,10 +618,17 @@ A step that is left out is not a step that passed:
 - the process exits 0 and prints once, at the end, which steps were not run
   and not passed, the command
   `gh api -X POST repos/EffortlessMetrics/ripr-swarm/actions/workflows/focused-tests.yml/dispatches -f ref=<branch>`
-  with the current branch filled in when it is a plain ref name, and that
-  the branch must be pushed first and the job must succeed on this head
-  before `merge-ready` is applied. One line at the start of the lint stage
-  says the mode is on;
+  with the current branch filled in when `HEAD` is a branch with a plain
+  name, that the ref is the branch name on the remote, and that these
+  changes must be committed and pushed first and the job must succeed on the
+  commit that holds them before `merge-ready` is applied;
+- `precommit` also reads staged, unstaged and untracked files, and the
+  hosted job lints only what is pushed. When the change set has any such
+  file the report says so (`uncommitted_changes`) and the closing text adds
+  `This run included uncommitted changes; the hosted job lints only what is
+  pushed.`;
+- one line before the lint stage says which steps are left out. It is
+  printed only when the plan has such a step;
 - when the plan selects none of the three steps the status stays `pass` and
   the report names no hosted job;
 - a run that fails keeps its failure status. It names no hosted job: a step
@@ -625,11 +638,14 @@ Claim boundary: `hosted_lint_pending` is pre-queue evidence the person must
 still obtain. Nothing in the local run observes the hosted job, so the report
 says pending, not pass. The merge-queue lint remains the authority.
 
-`xtask` and every other package stay local. Every unit of
+In a per-package plan `xtask` and every other package stay local; a workspace
+plan is left to the hosted job whole, `xtask` included. Every unit of
 `cargo check -p ripr --all-targets` is in the `--workspace --all-targets`
 unit graph with the same features, for workspace members and for external
 dependencies, and the Rust-only command is the same text (unit graphs
-compared under #14201). `-p xtask --all-targets` is not the same build: in
+compared under #14201). The workspace command is the hosted command itself,
+so leaving a workspace plan to it drops nothing on Linux.
+`-p xtask --all-targets` is not the same build: in
 the workspace graph `ripr-contract` also has the feature `test-fixtures`, and
 `libc`, `rmcp` and `tokio` have more features, so a finding of the package
 build need not appear in the workspace build.
@@ -686,16 +702,21 @@ build need not appear in the workspace build.
    lints), reporting the lib-test lint as not run on a small host, and
    relying on each session to add swap.
 
+Decision 11 is recorded with Rule 12's text after the acceptance examples.
+
 12. **Leave the `ripr` lint to the hosted job only on request, and say
-   pending.** Adopted: an explicit opt-in whose report status is
+   pending.** Adopted: an explicit opt-in on Linux whose report status is
    `hosted_lint_pending` and whose left-out steps are `skipped` rows, limited
    to the commands the hosted job repeats unit for unit. Rejected: making it
    the default on a small host (the local run would stop linting `ripr`
    without anyone choosing that), reporting `pass` with a note (a reader of
    the status alone would take the lint as run), a non-zero exit (the
    remaining local checks did pass and scripts would read it as a failure),
-   and leaving `xtask` to the hosted job too (its dependency features differ
-   in the workspace graph).
+   honouring it on Windows or macOS (the Linux job does not lint code built
+   only there), and, in a per-package plan, leaving `xtask` to the hosted job
+   too (its dependency features differ in the workspace graph; a workspace
+   plan is left whole, `xtask` included, because the hosted command is the
+   same one).
 
 ## Required Evidence
 
@@ -833,13 +854,19 @@ succeeds, the existing enumeration mode and packet acceptance checks apply.
    status is `hosted_lint_pending`, `skipped` has `Clippy for ripr left to
    the hosted Focused checks job` and the Rust-only row, no `-p ripr` Clippy
    is in the command list, and the report and stderr give the dispatch
-   command ending `-f ref=topic/hosted-lint`. With only `rustfmt.toml`
-   changed, no Clippy call is made and the status is pending. With only
+   command ending `-f ref=topic/hosted-lint`. The edits are not committed,
+   so the text says the run included uncommitted changes; with them
+   committed it does not. With only `rustfmt.toml` changed (a workspace
+   plan), no Clippy call is made, `xtask` included, no Clippy row is in the
+   command list and the status is pending. With only
    `docs/guide.md` or only `xtask/src/lib.rs` changed, the status is `pass`
-   and no hosted job is named. With the policy gate or the `xtask` Clippy
-   failing, the status is `source_or_policy_failure` and the row reads
-   `Clippy for ripr was not run`. `ci-policy` with the variable set runs as
-   without it.
+   and no hosted job is named. With the policy gate, the `xtask` Clippy or
+   the `ripr` contract tests failing, the status is
+   `source_or_policy_failure` and the row reads `Clippy for ripr was not
+   run`; with a deferred instrument failure it is `infrastructure_failure`
+   with the same row. `ci-policy` with the variable set runs as without it.
+   On Windows or macOS the variable is ignored and all three Clippy calls
+   are made.
 
 Source resolution precedes combined preparation: only the native remainder may
 reuse preparation, source-resolved rows remain explicitly not listed, and the
@@ -858,8 +885,10 @@ effect and form part of the effective preparation context.
 - `xtask/tests/rust_gate_workflow_contract.rs::covered_by_selectors_are_left_only_to_a_verifier_that_checks_them`:
   the workflow side of rule 12.
 
-- `xtask/src/precommit_v2.rs::tests::hosted_lint_is_off_unless_the_variable_is_exactly_one`,
+- `xtask/src/precommit_v2.rs::tests::hosted_lint_mode_needs_the_exact_value_the_local_composition_and_linux`,
+  `hosted_lint_off_or_ignored_runs_the_full_local_lint`,
   `hosted_lint_leaves_the_ripr_lint_out_and_reports_pending`,
+  `hosted_lint_notices_say_what_is_pending_and_only_when_something_is`,
   `hosted_lint_is_pending_only_for_a_lint_it_left_out`,
   `hosted_lint_failure_keeps_the_failure_status_and_names_no_hosted_job` and
   `hosted_lint_dispatch_command_fills_in_only_a_plain_branch_name`: rule 13.
@@ -940,10 +969,11 @@ effect and form part of the effective preparation context.
 - `xtask/src/policy/file_policy_test_lists.rs`: `selection`,
   `partition_left_to_test_shards`, `check_selectors_in_test_lists` (rule 12).
 
-- `xtask/src/precommit_v2.rs`: `HOSTED_LINT_VARIABLE`, `hosted_lint_wanted`,
-  `HostedLint`, `disclaim_hosted_lint`, `hosted_lint_dispatch_command`,
-  `hosted_lint_notice` and the lint stage of `run_composition_with`
-  (rule 13).
+- `xtask/src/precommit_v2.rs`: `HOSTED_LINT_VARIABLE`, `hosted_lint_mode`,
+  `HostedLintMode`, `stages_ripr_clippy`, `hosted_lint_start_notice`,
+  `has_uncommitted_changes`, `HostedLint`, `disclaim_hosted_lint`,
+  `hosted_lint_dispatch_command`, `hosted_lint_notice` and the lint stage of
+  `run_composition_with` (rule 13).
 
 ## Metrics
 
