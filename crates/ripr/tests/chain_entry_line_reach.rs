@@ -55,6 +55,14 @@ fn class_after(lib: &str, (was, now): (&str, &str), body: &str) -> Result<String
     for (path, text) in [
         ("Cargo.toml", MANIFEST),
         ("src/big.rs", BIG_FILE),
+        (
+            "src/log.rs",
+            if lib.contains("mod log;") {
+                LOG_FILE
+            } else {
+                ""
+            },
+        ),
         ("src/lib.rs", after.as_str()),
         ("tests/api.rs", tests.as_str()),
         ("change.diff", diff.as_str()),
@@ -564,6 +572,10 @@ const LIMIT_EDIT: (&str, &str) = ("        return x * 2;", "        return x * 3
 const BIG_FILE: &str = "pub const LIMIT: u64 = 100;\n";
 const BIG: &str = "const LIMIT: u64 = 1;\n\nmod big;\n\n";
 
+/// `src/log.rs` beside a `src/lib.rs` that declares `mod log;`: a macro that
+/// leaves, exported under the name `debug`.
+const LOG_FILE: &str = "macro_rules! leave {\n    ($x:ident) => {\n        if $x < 10 {\n            return $x;\n        }\n    };\n}\npub(crate) use leave as debug;\n";
+
 #[test]
 fn a_constant_another_scope_may_redeclare_is_not_read() -> Result<(), String> {
     let pin = "assert_eq!(double(4), 4);";
@@ -704,6 +716,13 @@ fn a_guard_past_more_shapes_is_read() -> Result<(), String> {
         ),
         ("", "    const MAX: u64 = 100;\n", named_guard),
         (tests_mod, "", named_guard),
+        ("const MAX: u64 = 0x64;\n\n", "", named_guard),
+        ("const MAX: u64 = 0o144;\n\n", "", named_guard),
+        (
+            "",
+            "    let max = 0b110_0100;\n",
+            "    if x > max {\n        return 100;\n    }\n",
+        ),
     ] {
         let lib = typed("u64", items, &format!("{first}{guard}    x * 2\n"));
         assert_class(&lib, TAIL_EDIT, "assert_eq!(double(4), 8);", "exposed")?;
@@ -715,4 +734,46 @@ fn a_guard_past_more_shapes_is_read() -> Result<(), String> {
         )?;
     }
     Ok(())
+}
+
+#[test]
+fn a_const_generic_of_the_owner_hides_the_module_constant() -> Result<(), String> {
+    // `helper` reads its own `LIMIT`, not the module's.
+    let helper = "fn helper<const LIMIT: u64>(x: u64) -> u64 {\n    if x > LIMIT {\n        return x * 2;\n    }\n    x\n}\n";
+    let direct = format!(
+        "const LIMIT: u64 = 1;\n\npub fn double(x: u64) -> u64 {{\n    helper::<100>(x)\n}}\n\n{helper}"
+    );
+    let two_hops = format!(
+        "const LIMIT: u64 = 1;\n\npub fn double(x: u64) -> u64 {{\n    mid::<100>(x)\n}}\n\nfn mid<const N: u64>(x: u64) -> u64 {{\n    helper::<N>(x)\n}}\n\n{helper}"
+    );
+    for lib in [direct, two_hops] {
+        assert_class(
+            &lib,
+            LIMIT_EDIT,
+            "assert_eq!(double(4), 4);",
+            "weakly_exposed",
+        )?;
+    }
+    Ok(())
+}
+
+#[test]
+fn an_import_or_a_macro_name_that_hides_a_local_macro_may_leave() -> Result<(), String> {
+    let pin = "assert_eq!(double(4), 4);";
+    let call = "    debug!(x);\n    x * 2\n";
+    let raw = "macro_rules! r#debug {\n    ($x:ident) => {\n        if $x < 10 {\n            return $x;\n        }\n    };\n}\n\n";
+    for items in [
+        "mod log;\nuse log::debug;\n\n",
+        "mod log;\nuse log::{debug};\n\n",
+        raw,
+    ] {
+        assert_class(&typed("u64", items, call), TAIL_EDIT, pin, "weakly_exposed")?;
+    }
+    // `std` is the standard library here, so its macro hands control back.
+    let std = typed(
+        "u64",
+        "use std::{self, println};\n\n",
+        "    println!(\"{x}\");\n    x * 2\n",
+    );
+    assert_class(&std, TAIL_EDIT, "assert_eq!(double(4), 8);", "exposed")
 }

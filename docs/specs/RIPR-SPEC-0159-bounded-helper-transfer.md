@@ -202,7 +202,9 @@ can only hint that a caller "may lead here" without changing anything.
   another macro off the list. No reading applies where an attribute other than
   a lint level sits on or around the line; where the owner invokes a listed
   bare name that the workspace defines with `macro_rules!` or the owner's file
-  imports from outside `std`, `core`, `log` and `tracing`; where a listed
+  imports from outside `std`, `core`, `log` and `tracing`, or through one of
+  those roots that the workspace binds to something of its own as below (`r#`
+  is not part of a macro's name); where a listed
   name is written with any other path, or with `std::`, `core::`, `alloc::`,
   `log::` or `tracing::` while an indexed file binds that first segment with
   `mod`, `extern crate .. as` or `use`, or it names a workspace member or a
@@ -210,17 +212,22 @@ can only hint that a caller "may lead here" without changing anything.
   standard list has space before its `!`. Not read: a macro brought in by a
   glob import or `#[macro_use]`, or defined outside the indexed files.
 - In reading (4) a condition may name an immutable `let NAME = <integer>;` of
-  the body whose name no other pattern of the owner binds; a `const` statement
+  the body whose name no other pattern or `const` generic parameter of the
+  owner binds (an integer literal of any radix, with no suffix); a `const` statement
   of the body, the only `const` or `static` of that name there; or a `const`
   that is an item of the same module node as the owner `fn` and the only item
   of that module with the name, where the module has no glob import, no import
   of the name and no item macro call. A `const` may carry lint levels only.
+  No `const` is read under a name that a pattern, a parameter or a `const`
+  generic parameter of the owner binds, and none for a method.
   No name is read when the body holds a `use` item or a statement macro call
   off the list.
 - The line running is not the line's value mattering: a changed argument or
   element that the result discards is still credited. A pin that none of the
   readings shows is not credited, including a real catch whose argument a hop
-  transforms or whose line sits in a shape not read.
+  transforms or whose line sits in a shape not read. Not read either: an exit
+  through a call such as `std::process::exit` before the line, so such a pin
+  is still credited.
 - Computed chain-edge argument (#9638): a hop argument that is a closed integer
   expression over the hop caller's own parameters (`add_fee(items * 10)`)
   binds the owner's parameter when the test calls the entry with an exact

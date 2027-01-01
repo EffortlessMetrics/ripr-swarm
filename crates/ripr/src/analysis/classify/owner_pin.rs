@@ -434,8 +434,11 @@ pub(super) fn macro_rules_names(index: &RustIndex) -> BTreeSet<String> {
             else {
                 continue;
             };
+            // `r#debug` defines the macro `debug`.
+            let rest = rest.trim_start();
             let name: String = rest
-                .trim_start()
+                .strip_prefix("r#")
+                .unwrap_or(rest)
                 .chars()
                 .take_while(|ch| crate::analysis::is_name_letter(ch) || *ch == '_')
                 .collect();

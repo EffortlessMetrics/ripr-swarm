@@ -4,4 +4,4 @@
   test whose argument returns at a guard above the change no longer reads
   `exposed`. Some tests that do run the line in a shape `ripr` does not read
   also lose the credit. A line that runs but whose value is discarded is still
-  credited (#23587).
+  credited; see the known limits in RIPR-SPEC-0159 (#23587).

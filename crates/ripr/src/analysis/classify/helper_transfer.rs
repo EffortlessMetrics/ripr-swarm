@@ -3986,8 +3986,9 @@ fn chain_entry_call_runs_line(
 
 /// Whether the owner invokes a macro this reading takes to fall through but
 /// that may be another one: a bare name the workspace defines itself
-/// (`macro_rules! debug`) or the owner's file imports from elsewhere, or a
-/// path whose first segment the workspace binds to something of its own.
+/// (`macro_rules! debug`) or the owner's file imports from elsewhere (also
+/// through a `std`, `core`, `log` or `tracing` that the workspace binds to
+/// something of its own), or a path whose first segment it binds so.
 /// Also a name written apart from its `!`, which [`super::line_reach`] does
 /// not see. Such a macro may leave the owner.
 fn owner_macro_may_be_rebound(owner: &FunctionSummary, index: &RustIndex) -> bool {
@@ -4016,14 +4017,16 @@ fn owner_macro_may_be_rebound(owner: &FunctionSummary, index: &RustIndex) -> boo
             _ => return true,
         }
     }
-    if roots.iter().any(|root| {
+    // Whether the workspace binds the crate name `root` to something of its own.
+    let rebound = |root: &str| {
         let dependencies = index.member_crates.foreign_dependency_names(&owner.file);
-        index.workspace_member_crates().contains(*root)
-            || (dependencies.declared.contains(*root) && !dependencies.foreign.contains(*root))
+        index.workspace_member_crates().contains(root)
+            || (dependencies.declared.contains(root) && !dependencies.foreign.contains(root))
             || index.files().values().any(|file| {
-                file.source.contains(*root) && super::file_rebinds_crate_name(&file.source, root)
+                file.source.contains(root) && super::file_rebinds_crate_name(&file.source, root)
             })
-    }) {
+    };
+    if roots.iter().any(|root| rebound(root)) {
         return true;
     }
     if bare.is_empty() {
@@ -4050,7 +4053,7 @@ fn owner_macro_may_be_rebound(owner: &FunctionSummary, index: &RustIndex) -> boo
                 let root = path.split("::").next().unwrap_or("");
                 let last = path.rsplit("::").next().unwrap_or("");
                 import.alias.as_deref().unwrap_or(last) == name
-                    && !matches!(root, "std" | "core" | "log" | "tracing")
+                    && (!matches!(root, "std" | "core" | "log" | "tracing") || rebound(root))
             })
     })
 }

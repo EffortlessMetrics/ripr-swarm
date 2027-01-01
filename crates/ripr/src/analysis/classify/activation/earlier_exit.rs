@@ -1728,14 +1728,15 @@ pub(super) fn call_surely_reaches_line(
 /// as that literal:
 ///
 /// - an immutable `let NAME = <integer>;` statement of the body, the only
-///   pattern in the owner that binds the name;
+///   pattern or `const` generic parameter of the owner that binds the name;
 /// - a `const NAME: T = <integer>;` statement of the body, the only `const`
 ///   or `static` of that name in it;
 /// - a `const NAME: T = <integer>;` that is an item of the same module node as
 ///   the owner `fn`, the only item of that module with that name, where the
 ///   module has no glob import, no import of the name and no item macro call.
 ///
-/// A `const` may carry lint-level attributes only. Nothing is read when the
+/// No `const` is read under a name that a pattern or a `const` generic
+/// parameter of the owner binds. A `const` may carry lint-level attributes only. Nothing is read when the
 /// body holds a `use` item or a statement macro call that is not known to
 /// fall through, either of which may bring another `NAME` into scope.
 fn literal_names(
@@ -1744,8 +1745,7 @@ fn literal_names(
     file_source: Option<&str>,
 ) -> Vec<(String, String, String)> {
     let literal = |expr: Option<ast::Expr>| {
-        let text = expr?.syntax().text().to_string();
-        decimal(&text).is_some().then_some(text)
+        integer_literal(&expr?.syntax().text().to_string()).map(|value| value.to_string())
     };
     let plain_name = |pat: Option<ast::Pat>| match pat? {
         ast::Pat::IdentPat(ident) if ident.mut_token().is_none() && ident.pat().is_none() => {
@@ -1753,12 +1753,14 @@ fn literal_names(
         }
         _ => None,
     };
+    // A pattern or a `const` generic parameter of the owner binds the name.
     let bound = |name: &str| {
         read.file
             .syntax()
             .descendants()
-            .filter_map(ast::IdentPat::cast)
-            .filter(|ident| ident.name().is_some_and(|it| it.text() == name))
+            .filter(|node| matches!(node.kind(), SyntaxKind::IDENT_PAT | SyntaxKind::CONST_PARAM))
+            .filter_map(|node| node.children().find_map(ast::Name::cast))
+            .filter(|it| it.text() == name)
             .count()
     };
     let inside = read.body.syntax();
@@ -1866,6 +1868,16 @@ fn literal_names(
         }
     }
     found
+}
+
+/// An integer literal with no suffix, in any radix.
+fn integer_literal(text: &str) -> Option<i128> {
+    for (prefix, radix) in [("0x", 16), ("0o", 8), ("0b", 2)] {
+        if let Some(digits) = text.strip_prefix(prefix) {
+            return i128::from_str_radix(&digits.replace('_', ""), radix).ok();
+        }
+    }
+    decimal(text)
 }
 
 /// The items of the module node that holds the `fn` of `owner` as one of its
@@ -2087,7 +2099,7 @@ pub(super) fn invoked_macros(text: &str) -> Option<Vec<InvokedMacro>> {
             }
             InvokedMacro {
                 qualifier: tokens[from..at - 1].iter().map(SyntaxToken::text).collect(),
-                name: name.text().to_string(),
+                name: name.text().trim_start_matches("r#").to_string(),
                 spaced: name.text_range().end() != tokens[at].text_range().start(),
             }
         })
@@ -2110,13 +2122,24 @@ pub(super) fn rebinds_crate_name(source: &str, name: &str) -> bool {
                 .and_then(|rename| rename.name())
                 .is_some_and(|it| it.text() == name)
         } else if let Some(tree) = ast::UseTree::cast(node) {
-            let whole = tree.path().is_some_and(|path| {
-                path.syntax().text() == name
+            // `use name;` and `use name::{self, ..};` bind the name itself.
+            let is_statement = |tree: &ast::UseTree| {
+                tree.syntax()
+                    .parent()
+                    .is_some_and(|parent| parent.kind() == SyntaxKind::USE)
+            };
+            let is_name =
+                |tree: &ast::UseTree| tree.path().is_some_and(|path| path.syntax().text() == name);
+            let whole = (is_name(&tree) && is_statement(&tree))
+                || (tree
+                    .path()
+                    .is_some_and(|path| path.syntax().text() == "self")
                     && tree
                         .syntax()
                         .parent()
-                        .is_some_and(|parent| parent.kind() == SyntaxKind::USE)
-            });
+                        .and_then(|list| list.parent())
+                        .and_then(ast::UseTree::cast)
+                        .is_some_and(|outer| is_name(&outer) && is_statement(&outer)));
             (tree.rename().is_some() || !whole) && use_binds(&tree).is_some_and(|it| it == name)
         } else {
             false

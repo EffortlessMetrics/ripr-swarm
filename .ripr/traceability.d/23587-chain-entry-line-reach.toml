@@ -21,6 +21,8 @@ tests = [
   "crates/ripr/tests/chain_entry_line_reach.rs::an_exit_inside_macro_arguments_is_an_exit",
   "crates/ripr/tests/chain_entry_line_reach.rs::a_qualified_macro_the_workspace_rebinds_may_leave",
   "crates/ripr/tests/chain_entry_line_reach.rs::a_guard_past_more_shapes_is_read",
+  "crates/ripr/tests/chain_entry_line_reach.rs::a_const_generic_of_the_owner_hides_the_module_constant",
+  "crates/ripr/tests/chain_entry_line_reach.rs::an_import_or_a_macro_name_that_hides_a_local_macro_may_leave",
 ]
 code = [
   "crates/ripr/src/analysis/classify/helper_transfer.rs::chain_entry_call_runs_line",
@@ -32,4 +34,6 @@ code = [
   "crates/ripr/src/analysis/classify/activation/earlier_exit.rs::literal_names",
   "crates/ripr/src/analysis/classify/activation/earlier_exit.rs::module_items_beside",
   "crates/ripr/src/analysis/classify/activation/earlier_exit.rs::rebinds_crate_name",
+  "crates/ripr/src/analysis/classify/activation/earlier_exit.rs::integer_literal",
+  "crates/ripr/src/analysis/classify/owner_pin.rs::macro_rules_names",
 ]
