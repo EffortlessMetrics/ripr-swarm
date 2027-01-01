@@ -35,22 +35,30 @@ const JOBS_VARIABLE: &str = "CARGO_BUILD_JOBS";
 /// has been measured above one job.
 const SMALL_INTEGRATION_TEST_PACKAGES: &[(&str, &str)] = &[("ripr", "crates/ripr/tests")];
 
-/// A `--test` target whose source is larger than this keeps the one-job cap.
-/// The source is the root file plus the files it mounts
-/// ([`test_program_source_bytes`]). The largest program in the measured build
-/// is `mcp_stdio`, 0.46 MB; `cli_smoke`, 3.1 MB, is over the limit.
-pub(crate) const SMALL_TEST_SOURCE_BYTES: u64 = 2 * 1024 * 1024;
+/// A `--test` target whose source is larger than this keeps the one-job cap,
+/// and precommit says so ([`JobEnvs::size_guard_notice`]). The source is the
+/// root file plus the files it mounts ([`test_program_source_bytes`]).
+///
+/// The limit keeps a second large unit away from the library; it is not a
+/// memory bound. It was 2 MiB until the grouped `suite_*` programs, which
+/// gain files daily, came within 2% of it (`suite_typescript`, 2,065,306
+/// bytes on 2027-01-01). A four-job build of all eleven suites and
+/// `cli_smoke` (3,214,836 bytes, the largest program) was then measured: the
+/// compilers together never held more than the library's compiler alone.
+/// Nothing larger than `cli_smoke` has been measured.
+pub(crate) const SMALL_TEST_SOURCE_BYTES: u64 = 4 * 1024 * 1024;
 
 /// The widest job count measured for the small-integration-test exception.
 const SMALL_TEST_JOBS_CEILING: usize = 4;
 
-/// Below this much memory the exception does not apply. It was last measured
-/// on 2026-12-31 on a host reporting 15.7 GiB, where the build peaked at
-/// 12.9 GB (12.0 GiB) in use with four jobs against 11.2 GB with one. No
+/// Below this much memory the exception does not apply. It was measured on
+/// 2026-12-31 on a host reporting 15.7 GiB, where the build peaked at
+/// 12.6 GiB in use with four jobs against 11.0 GiB with one (13.4 GiB with
+/// four jobs a day later, on a larger selection). No
 /// smaller host has been measured at either job count; one that small may
-/// have room for the one-job build only, so it keeps one job. The largest
-/// `rustc` process in this build grew from 9.4 GB to 12.7 GB in a week, so
-/// measure again before lowering this.
+/// have room for the one-job build only, so it keeps one job. The library's
+/// compiler keeps growing with the library, so measure again before
+/// lowering this.
 const SMALL_TEST_MIN_MEMORY_BYTES: u64 = 15 * 1024 * 1024 * 1024;
 
 type JobEnv = (&'static str, &'static str);
@@ -84,6 +92,69 @@ impl JobEnvs {
             &self.capped
         }
     }
+
+    /// What to tell the user when the size guard alone keeps this child at
+    /// the capped job count: the argv selects only integration tests, this
+    /// host would give small ones more jobs, and one program is over
+    /// [`SMALL_TEST_SOURCE_BYTES`] or cannot be sized. `None` for every other
+    /// child, and on a host where both environments are the same.
+    pub(crate) fn size_guard_notice(
+        &self,
+        args: &[String],
+        source_bytes: &dyn Fn(&str) -> Option<u64>,
+    ) -> Option<String> {
+        let (_, capped) = self.capped.first()?;
+        let (_, small) = self.small_tests.first()?;
+        if capped == small {
+            return None;
+        }
+        let kept = format!(
+            "keeping {JOBS_VARIABLE}={capped} instead of {small} for a covered_by build of ripr integration tests"
+        );
+        match small_test_selection(args, source_bytes) {
+            SmallTestSelection::NotIntegrationTestsOnly | SmallTestSelection::Small => None,
+            SmallTestSelection::TooLarge { source, bytes } => Some(format!(
+                "{kept}: {source} is {bytes} bytes with the files it mounts, over the {SMALL_TEST_SOURCE_BYTES}-byte limit (RIPR-SPEC-0280 Rule 8)"
+            )),
+            SmallTestSelection::Unsized { source } => Some(format!(
+                "{kept}: the size of {source} with the files it mounts could not be read (RIPR-SPEC-0280 Rule 8)"
+            )),
+        }
+    }
+}
+
+/// How the size guard reads one `cargo` argv.
+#[derive(Debug, PartialEq, Eq)]
+enum SmallTestSelection {
+    /// Not a selection of integration tests alone; the guard has no say.
+    NotIntegrationTestsOnly,
+    /// Every selected program is sized and within the limit.
+    Small,
+    /// The first selected program over the limit.
+    TooLarge { source: String, bytes: u64 },
+    /// The first selected program whose size could not be read.
+    Unsized { source: String },
+}
+
+/// Reads an argv for the size guard. A program that cannot be sized is
+/// reported before one that is too large, in selection order.
+fn small_test_selection(
+    args: &[String],
+    source_bytes: &dyn Fn(&str) -> Option<u64>,
+) -> SmallTestSelection {
+    let Some(sources) = integration_test_only_sources(args) else {
+        return SmallTestSelection::NotIntegrationTestsOnly;
+    };
+    for source in sources {
+        match source_bytes(&source) {
+            None => return SmallTestSelection::Unsized { source },
+            Some(bytes) if bytes > SMALL_TEST_SOURCE_BYTES => {
+                return SmallTestSelection::TooLarge { source, bytes };
+            }
+            Some(_) => {}
+        }
+    }
+    SmallTestSelection::Small
 }
 
 /// The root sources of the integration tests a `cargo test` argv selects,
@@ -237,11 +308,7 @@ pub(crate) fn selects_only_small_integration_tests(
     args: &[String],
     source_bytes: &dyn Fn(&str) -> Option<u64>,
 ) -> bool {
-    integration_test_only_sources(args).is_some_and(|sources| {
-        sources.iter().all(|source| {
-            source_bytes(source).is_some_and(|bytes| bytes <= SMALL_TEST_SOURCE_BYTES)
-        })
-    })
+    small_test_selection(args, source_bytes) == SmallTestSelection::Small
 }
 
 /// The job count for the small-integration-test exception on a host with
@@ -860,9 +927,11 @@ mod tests {
     }
 
     /// #14201: on the real tree, the nine targets RIPR-SPEC-0280 Rule 8 was
-    /// measured with are sized and small, and `cli_smoke` is sized and over
-    /// the limit. A scan that tripped on a string literal in one of them
-    /// would put the whole combined build back to one job.
+    /// first measured with are sized and small, and `cli_smoke` and the
+    /// grouped `suite_*` programs are sized. A scan that tripped on a string
+    /// literal in one of them would put the whole combined build back to one
+    /// job. The growing programs are not held to the limit here: passing it
+    /// costs a slower local build and a notice, not a red test.
     #[test]
     fn the_measured_targets_are_sized_on_the_real_tree() -> Result<(), String> {
         let repository = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -892,11 +961,13 @@ mod tests {
             sized("mcp_stdio")? > u64::try_from(root_only).map_err(|error| error.to_string())?,
             "the files mcp_stdio mounts are counted"
         );
-        let cli_smoke = sized("cli_smoke")?;
-        assert!(
-            cli_smoke > SMALL_TEST_SOURCE_BYTES,
-            "cli_smoke: {cli_smoke}"
-        );
+        for name in ["cli_smoke", "suite_c", "suite_typescript"] {
+            let root = read(&format!("crates/ripr/tests/{name}.rs")).map_or(0, |text| text.len());
+            assert!(
+                sized(name)? > u64::try_from(root).map_err(|error| error.to_string())?,
+                "the files {name} mounts are counted"
+            );
+        }
         Ok(())
     }
 
@@ -928,6 +999,71 @@ mod tests {
             !selects_only_small_integration_tests(&argv("test -p ripr --lib"), &|_| Some(1)),
             "size is consulted only for a recognized selection"
         );
+    }
+
+    /// #14201: when the size guard alone keeps a build of integration tests
+    /// at one job, the notice names the program, its size and the limit. It
+    /// is silent for a small selection, for a child the guard has no say
+    /// over, and on a host where no child gets more than the capped count.
+    #[test]
+    fn the_size_guard_says_which_program_kept_one_job() {
+        let args = argv("test --no-run -p ripr --test mcp_stdio --test grown");
+        let sizes = |grown: Option<u64>| {
+            move |path: &str| match path {
+                "crates/ripr/tests/mcp_stdio.rs" => Some(430_416),
+                "crates/ripr/tests/grown.rs" => grown,
+                _ => None,
+            }
+        };
+        let roomy = job_envs(false, Some(SMALL_TEST_MIN_MEMORY_BYTES), Some(4));
+        let over = SMALL_TEST_SOURCE_BYTES + 1;
+        assert_eq!(
+            roomy.size_guard_notice(&args, &sizes(Some(over))),
+            Some(format!(
+                "keeping CARGO_BUILD_JOBS=1 instead of 4 for a covered_by build of ripr integration tests: crates/ripr/tests/grown.rs is {over} bytes with the files it mounts, over the {SMALL_TEST_SOURCE_BYTES}-byte limit (RIPR-SPEC-0280 Rule 8)"
+            ))
+        );
+        assert_eq!(
+            roomy.size_guard_notice(&args, &sizes(None)),
+            Some(
+                "keeping CARGO_BUILD_JOBS=1 instead of 4 for a covered_by build of ripr integration tests: the size of crates/ripr/tests/grown.rs with the files it mounts could not be read (RIPR-SPEC-0280 Rule 8)"
+                    .to_string()
+            )
+        );
+        // The notice and the environment agree: silent exactly when the
+        // child gets the wider count, or when the guard is not the reason.
+        assert_eq!(
+            roomy.size_guard_notice(&args, &sizes(Some(SMALL_TEST_SOURCE_BYTES))),
+            None
+        );
+        assert_eq!(
+            roomy.for_cargo_args(&args, &sizes(Some(SMALL_TEST_SOURCE_BYTES))),
+            [("CARGO_BUILD_JOBS", "4")]
+        );
+        assert_eq!(
+            roomy.for_cargo_args(&args, &sizes(Some(over))),
+            [("CARGO_BUILD_JOBS", "1")]
+        );
+        for other in [
+            "test -p ripr --lib --test grown",
+            "test -p xtask --test grown",
+            "clippy -p ripr",
+        ] {
+            assert_eq!(
+                roomy.size_guard_notice(&argv(other), &sizes(Some(over))),
+                None,
+                "{other}"
+            );
+        }
+        // No wider count on this host, so nothing was lost to the guard.
+        for same in [
+            job_envs(false, Some(SMALL_TEST_MIN_MEMORY_BYTES - 1), Some(4)),
+            job_envs(false, Some(LOW_MEMORY_BYTES), Some(4)),
+            job_envs(true, Some(SMALL_TEST_MIN_MEMORY_BYTES), Some(4)),
+            job_envs(false, None, Some(4)),
+        ] {
+            assert_eq!(same.size_guard_notice(&args, &sizes(Some(over))), None);
+        }
     }
 
     /// #14201: the two environments follow the cap decision together, and the
@@ -965,8 +1101,8 @@ mod tests {
         for (memory, expected) in [
             (SMALL_TEST_MIN_MEMORY_BYTES - 1, "1"),
             (8 * GIB, "1"),
-            // 12 GiB was the first floor. The four-job build now peaks at
-            // 12.0 GiB in use, which leaves such a host no room.
+            // 12 GiB was the first floor. The four-job build now peaks above
+            // 12.6 GiB in use, which leaves such a host no room.
             (12 * GIB, "1"),
             (14 * GIB, "1"),
             (SMALL_TEST_MIN_MEMORY_BYTES, "4"),

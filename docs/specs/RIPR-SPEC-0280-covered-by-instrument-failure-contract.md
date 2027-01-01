@@ -297,28 +297,36 @@ widest count measured). The decision is made from the host's memory and the
 child's arguments, and keeps the one-job cap unless all of these hold:
 
 - the host has at least 15 GiB of memory (the exception was measured on a
-  host reporting 15.7 GiB, where the four-job build peaked at 12.9 GB in
-  use, 1.7 GB above the one-job build). A host below that keeps the one-job
+  host reporting 15.7 GiB, where the four-job build peaked at 12.6 GiB in
+  use, 1.6 GiB above the one-job build). A host below that keeps the one-job
   build, which is the same check at the lower job count, not a skipped one;
 - the arguments are `test`, exactly one `-p`/`--package` naming `ripr`, one
   or more `--test NAME`, and otherwise only `--no-run`, `--locked`,
   `--offline` and test-name filters before `--`;
 - every `NAME` is a plain identifier whose program source is readable and
-  at most 2 MiB: the root `crates/ripr/tests/NAME.rs` plus every file the
+  at most 4 MiB: the root `crates/ripr/tests/NAME.rs` plus every file the
   root mounts, one level deep, by a `#[path = "…"]` attribute or a
   `mod name;` item that starts a line. A mount that cannot be read, a
   `cfg_attr` that names `path` or does not end on its line, and a line that
   starts with `include!` keep one job.
+
+When the first two hold and only the third fails, precommit says so on
+stderr once, naming the first program that is over the limit or cannot be
+sized, its size and the limit. The build then runs at one job; it is slower,
+not skipped.
 
 So `--lib`, `--bin`, `--bins`, `--tests`, `--benches`, `--examples`,
 `--all-targets`, `--doc`, a selection with no `--test` (Cargo's default
 targets include the library unit tests), any other flag and any `xtask`
 selection keep one job. The mounts are read as text, line by line. Files that
 the mounted files mount themselves, a `mod` item a macro writes and the
-directory an inline module gives its children are not followed. The size limit is a guard,
-not a memory bound: the largest program in the measured build is `mcp_stdio`
-(0.46 MB with its mounts), and `cli_smoke` (3.1 MB with its mounts; 1.17 GB
-and 20 s to build alone at one job) is over the limit and keeps one job.
+directory an inline module gives its children are not followed. The size limit is a guard
+that keeps a second large unit away from the library, not a memory bound.
+It was 2 MiB at first, which kept `cli_smoke` (3.1 MB with its mounts then;
+1.17 GB and 20 s to build alone at one job) at one job. The grouped
+`suite_*` programs gain files daily and came within 2% of that limit, so
+it is 4 MiB, from the third measurement below. No program over 3.2 MB has
+been measured beside the library.
 
 Measured on a 4-core, 15 GB host after an edit under `crates/ripr/src`, for
 the nine-target build `cargo test --no-run -p ripr --test …`
@@ -350,16 +358,32 @@ to the library:
 
 | Build | Jobs | Wall | Largest process | Memory in use, peak |
 | --- | --- | --- | --- | --- |
-| `CARGO_INCREMENTAL=0` | 1 | 561 s | 11.09 GB | 11.2 GB |
-| `CARGO_INCREMENTAL=0` | 4 | 406 s | 12.70 GB | 12.9 GB |
+| `CARGO_INCREMENTAL=0` | 1 | 561 s | 10.57 GiB | 10.96 GiB |
+| `CARGO_INCREMENTAL=0` | 4 | 406 s | 12.11 GiB | 12.61 GiB |
 
-The four-job peak is 12.0 GiB in use on that 15.7 GiB host, which leaves a
+(An earlier version of this table gave the same readings as 11.09, 11.2,
+12.70 and 12.9 "GB"; they are 11,086,616 and 12,699,100 kB of resident
+memory and 11,225 and 12,909 MiB in use.)
+
+The four-job peak is 12.6 GiB in use on that 15.7 GiB host, which leaves a
 12 GiB host, the first floor, no room. Neither build was tried on a smaller
 host, and the incremental rows were not measured again. The floor is 15 GiB:
 the measured host keeps the exception, and anything reporting less, where
 four jobs has not been measured, keeps one job. A machine sold as 16 GB that
 reports under 15 GiB (memory reserved for graphics or firmware) is one of
-those. One run per row; the saving is about a quarter of
+those.
+
+Measured a third time on 2027-01-01 on the same kind of host, for the size
+limit: `cargo test --no-run -p ripr` with `--test` for all eleven `suite_*`
+programs (0.67 to 2.07 MB each with their mounts) and `cli_smoke`
+(3,214,836 bytes), four jobs, `CARGO_INCREMENTAL=0`, after a comment-only
+edit to the library. It exited 0 in 349 s. The largest process, the
+library's compiler, reached 12.87 GiB, memory in use peaked at 13.40 GiB,
+and the compilers running at any one sample together never held more than
+that one process had at its own peak (sampled every 2 s). So the twelve
+test programs, built up to four at a time, did not raise the peak. One run;
+the one-job build of this selection was not measured. The peak is 0.8 GiB
+above the day before, which leaves 2.3 GiB on this host. One run per row; the saving is about a quarter of
 a full rebuild and little for an incremental one. The preparation key of each
 child carries the job count that child is started with.
 
