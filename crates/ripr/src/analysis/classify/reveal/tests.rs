@@ -3689,6 +3689,7 @@ fn match_arm_literal_confirmation_respects_owner_ambiguity_and_guards() {
             owner_shadowed: false,
             proximity_token_withheld: false,
             sibling_excluded: false,
+            pins_another_value: false,
             owner_pin_required: false,
             removed_variant_arm: None,
             removed_variant_exit: None,
