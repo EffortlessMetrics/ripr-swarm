@@ -453,6 +453,7 @@ mod typed_loose_equality_guard;
 mod types;
 mod vitest_context;
 mod workspace_packages;
+mod wrapped_effect_result;
 mod wrapped_identifier_write;
 mod zone_callbacks;
 

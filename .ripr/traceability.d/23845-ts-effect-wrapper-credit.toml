@@ -1,0 +1,11 @@
+# Registers the Effect-wrapped owner result guard (#23845) under RIPR-SPEC-0243.
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/tests/typescript_effect_wrapper_credit.rs::the_four_reported_shapes_are_not_exposed",
+  "crates/ripr/tests/typescript_effect_wrapper_credit.rs::the_run_result_itself_stays_exposed",
+  "crates/ripr/tests/typescript_effect_wrapper_credit.rs::pipes_data_last_forms_and_generators_are_not_exposed",
+  "crates/ripr/tests/typescript_effect_wrapper_credit.rs::a_local_or_a_member_read_of_the_result_is_not_exposed",
+  "crates/ripr/tests/typescript_effect_wrapper_credit.rs::effect_is_resolved_through_aliases_namespaces_and_re_exports",
+  "crates/ripr/tests/typescript_effect_wrapper_credit.rs::an_unrelated_object_called_effect_keeps_its_reading",
+]

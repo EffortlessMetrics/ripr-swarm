@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- TypeScript: a changed function that returns an Effect is no longer `exposed` by an assertion that reads the value through another `effect` function (`Effect.as`, `Effect.map`, `Effect.exit`, `Effect.isEffect`, a pipe stage that is not a runner) or reads only a member of the run result. Such a finding is `weakly_exposed`; comparing what `Effect.runSync` or `Effect.runPromise` returns keeps its credit (#23845).
