@@ -40,13 +40,13 @@ use super::related_tests::{PythonHiddenCode, PythonRelatedCandidate, python_text
 use super::source_utils::{SourceText, line_for_range_end, line_for_range_start, text_for_range};
 use super::static_limits::has_identifier_boundary;
 use super::{PythonAssertion, PythonOwner, PythonParameter, PythonTest, expr_full_name};
+use crate::analysis::language::python::rustpython_substrate::{Mode, parse};
 use crate::{
     domain::{OracleStrength, OwnerKind, ValueContext},
     value_origins::LocatedValueFact as ValueFact,
 };
 use rustpython_parser::ast::{self, Expr, Mod, Ranged, Stmt};
 use rustpython_parser::text_size::TextSize;
-use rustpython_parser::{Mode, parse};
 
 /// A function body that is one guarded return of literals:
 /// `if <parameter> <op> <operand>: return <then>` then `return <else>`.
@@ -122,6 +122,11 @@ pub(super) struct PythonTermFacts {
     /// with every parameter in order, literals aside (#21491, #22645).
     #[serde(default)]
     forwards_to: Option<ForwardedCall>,
+    /// The keywords the body asks of its `**kwargs` that no code of the
+    /// workspace passes (`unpassed_keyword/callers.rs`, #23186). Found per run,
+    /// so it is never stored: a cached fact has none.
+    #[serde(skip)]
+    unpassed_keywords: Vec<String>,
 }
 
 /// The one call a pure forwarder makes (#21491).
@@ -179,6 +184,14 @@ fn literal_text(value: &Expr) -> Option<String> {
 }
 
 impl PythonTermFacts {
+    pub(super) fn unpassed_keywords(&self) -> &[String] {
+        &self.unpassed_keywords
+    }
+
+    pub(super) fn set_unpassed_keywords(&mut self, keywords: Vec<String>) {
+        self.unpassed_keywords = keywords;
+    }
+
     /// The start line of the first top-level body statement that mentions
     /// `name`: before it, the body cannot have changed the object the caller
     /// passed (#16203).
@@ -361,6 +374,7 @@ pub(super) fn term_facts(
         first_mention_lines,
         module_namesake_reach: None,
         forwards_to: None,
+        unpassed_keywords: Vec::new(),
     }
 }
 
@@ -1099,16 +1113,7 @@ fn owner_call_count_on_line(line: &str, owner: &PythonOwner, test: &PythonTest) 
 }
 
 fn owner_call_names(owner: &PythonOwner, test: &PythonTest) -> Vec<String> {
-    let mut names = vec![owner.name.clone()];
-    names.extend(
-        test.imports
-            .iter()
-            .filter(|import| import.imported == owner.name)
-            .map(|import| import.alias.clone()),
-    );
-    names.sort();
-    names.dedup();
-    names
+    super::boundary::owner_call_names(owner, test, false)
 }
 
 fn return_change_has_no_effect_store(old_line: &str, new_line: &str, owner: &PythonOwner) -> bool {

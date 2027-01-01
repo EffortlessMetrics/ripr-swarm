@@ -489,6 +489,9 @@ fn test_pairs_boundary_input_with_oracle(
     let calls_resolve = |text: &str, line: usize| {
         super::call_identity::boundary_owner_calls_resolve(index, owner, test, text, line)
     };
+    let without_other_calls = |text: &str| {
+        super::other_receiver_method::without_other_receiver_calls(index, test, owner, text)
+    };
     // Computed at most once per test, and only when the entry path is live.
     let own_rows: std::cell::OnceCell<ActivationEvidence> = std::cell::OnceCell::new();
     // Read once for the whole test: each is a pass over its body, and a long
@@ -569,11 +572,25 @@ fn test_pairs_boundary_input_with_oracle(
                 .is_some_and(|arguments| {
                     activation_arguments_admit_line_fallback(probe, owner, arguments)
                 });
-        activation_pairs_boundary
-            || (calls_resolve(&operands, assertion.line)
-                && assertion_observes_boundary_owner_call(
-                    probe, owner, test, assertion, &operands, activation, index,
-                ))
+        // #22672: in `(v.over(10), l.over(50))` a call that runs another
+        // type's method lends no input to the owner's call beside it.
+        let direct_call_pairs = |operands: &str| {
+            calls_resolve(operands, assertion.line)
+                && pairs_without_other_calls(operands, &without_other_calls, &|operands| {
+                    assertion_observes_boundary_owner_call(
+                        probe, owner, test, assertion, operands, activation, index,
+                    )
+                })
+        };
+        let reads_another_type = || without_other_calls(&operands).is_some();
+        (activation_pairs_boundary && !reads_another_type())
+            || direct_call_pairs(&operands)
+            // Beside it, `run(10)` for `let run = |x| l.over(x);` is the
+            // owner's call.
+            || (test.body.contains("= |")
+                && reads_another_type()
+                && super::other_receiver_method::with_closure_calls_written(&operands, &test.body)
+                    .is_some_and(|written| direct_call_pairs(&written)))
             || assertion_observes_boundary_local(
                 &operands,
                 test,
@@ -588,6 +605,7 @@ fn test_pairs_boundary_input_with_oracle(
                         scope,
                         &calls_resolve,
                         BindingScan {
+                            without_other_calls: &without_other_calls,
                             body: masked,
                             names,
                             before: ScanEnd {
@@ -617,6 +635,17 @@ fn test_pairs_boundary_input_with_oracle(
                         )
                 }))
     })
+}
+
+/// Whether `text` pairs, and still does without the calls in it that run
+/// another type's method of the owner's name. The receivers are read only for a
+/// text that pairs.
+fn pairs_without_other_calls(
+    text: &str,
+    without_other_calls: &dyn Fn(&str) -> Option<String>,
+    pairs: &dyn Fn(&str) -> bool,
+) -> bool {
+    pairs(text) && without_other_calls(text).is_none_or(|text| pairs(&text))
 }
 
 /// The assertion's subject is one call of the chain's entry whose arguments
@@ -1474,9 +1503,10 @@ fn assertion_observes_boundary_owner_call(
     // belong to the call result the assertion actually observes (#13373).
     // Looking through a call argument or arithmetic can borrow an inner
     // boundary input even when the outer expression masks its result.
-    let lists = if owner.impl_context == crate::analysis::facts::FunctionImplContext::Free
+    let lists = if (owner.impl_context == crate::analysis::facts::FunctionImplContext::Free
         && (line_owner_call_count(test, assertion.line, owner) > 1
-            || free_owner_calls_in_text(&subject, owner) > 1)
+            || free_owner_calls_in_text(&subject, owner) > 1))
+        || repeats_method_call(test, assertion.line, &subject, owner)
     {
         observed_free_owner_call_sites(&subject, owner, index)
     } else {
@@ -1539,7 +1569,20 @@ fn assertion_observes_boundary_owner_call(
     // pairs, and only for the one owner call the assertion names.
     let boundary_call = boundary_owner_call_at_assertion(assertion, test, owner);
     let site_line = boundary_call.line;
-    let line_activation_fallback = single_owner_call_in_assertion(assertion, owner, test)
+    // #22672: the caller settled every owner-named call of a method's assertion,
+    // so one call list is that method's one call.
+    let one_owner_call = if owner.impl_context == crate::analysis::facts::FunctionImplContext::Free
+    {
+        single_owner_call_in_assertion(assertion, owner, test)
+    } else {
+        lists.len() == 1
+            && compared_assertion_operands(&assertion.text)
+                .iter()
+                .filter(|operand| !owner_call_sites(operand, owner).is_empty())
+                .map(|operand| is_whole_call_of(operand, &owner.name))
+                .eq([true])
+    };
+    let line_activation_fallback = one_owner_call
         && !crate::analysis::extract::line_at_call_budget(test.calls.iter(), site_line)
         && line_owner_call_count(test, site_line, owner) <= 1
         && assertion_activation_marks_boundary_call(activation, test, assertion, &boundary_call);
@@ -1658,7 +1701,24 @@ pub(in crate::analysis) fn observed_owner_call_rows_on_line(
         .collect()
 }
 
-/// Directly observed free-owner returns in a multi-occurrence assertion.
+/// Whether the assertion's subject or its line calls the changed method again
+/// on the same receiver (#22962), so each call is an input of its own.
+fn repeats_method_call(
+    test: &TestSummary,
+    line: usize,
+    subject: &str,
+    owner: &FunctionSummary,
+) -> bool {
+    let repeats =
+        |text: &str| !super::activation::further_method_call_rows(text, &owner.name).is_empty();
+    owner.impl_context != crate::analysis::facts::FunctionImplContext::Free
+        && (repeats(subject)
+            || test
+                .body_calls()
+                .any(|call| call.line == line && call.name == owner.name && repeats(&call.text)))
+}
+
+/// Directly observed owner returns in a multi-occurrence assertion.
 /// Parentheses, tuples and non-repeated arrays retain their values. A call's
 /// arguments, operators, projections and arbitrary wrappers
 /// do not establish observation of a nested call's return. Definition identity
@@ -1712,6 +1772,21 @@ fn observed_free_owner_call_sites(
                 if super::related_tests::is_free_function_call_at(&masked, at, &owner.name)
                     && let Some(arguments) = call.arg_list()
                 {
+                    calls.push(
+                        arguments
+                            .args()
+                            .map(|arg| arg.syntax().text().to_string())
+                            .collect(),
+                    );
+                }
+            }
+            ast::Expr::MethodCallExpr(call)
+                if owner.impl_context != crate::analysis::facts::FunctionImplContext::Free
+                    && call
+                        .name_ref()
+                        .is_some_and(|name| name.text() == owner.name.as_str()) =>
+            {
+                if let Some(arguments) = call.arg_list() {
                     calls.push(
                         arguments
                             .args()
@@ -1909,12 +1984,18 @@ struct BindingScan<'a> {
     body: &'a MaskedBody,
     names: &'a std::collections::BTreeSet<&'a str>,
     before: ScanEnd,
+    /// The text without the calls that run another type's method.
+    without_other_calls: &'a dyn Fn(&str) -> Option<String>,
 }
 
 impl MaskedBody {
     fn of(test: &TestSummary) -> Self {
         let text = crate::analysis::extract::mask_comments_and_strings(&test.body);
-        let bound = test.body.lines().filter_map(let_binding_name).collect();
+        let bound = test
+            .body
+            .lines()
+            .filter_map(|line| let_binding_name(line).or_else(|| deferred_let_name(line)))
+            .collect();
         let mutable = mutable_let_names(&text);
         Self {
             text,
@@ -1937,6 +2018,7 @@ fn boundary_bound_locals(
         body: masked,
         names,
         before,
+        without_other_calls,
     } = scan;
     // Last binding of a name wins so `let got = gate(10); let got = gate(100)`
     // does not keep the shadowed boundary result. A post-let mutation
@@ -1967,6 +2049,9 @@ fn boundary_bound_locals(
     // at the observation pairs with no boundary binding, and nothing else
     // in the scan reads this table.
     let mut hidden = binder_scope::Hidden::default();
+    // The names of `let got;`, with their depth. Such a local is written once
+    // on each path, so `got = gate(10);` in the same block binds it.
+    let mut deferred: Vec<(String, u32)> = Vec::new();
     // Parentheses the observation's own text has open at the end of a line:
     // its later lines are read up to the one that closes it.
     let mut tail_open = 0i32;
@@ -2015,6 +2100,24 @@ fn boundary_bound_locals(
             tail_pending.push('\n');
             continue;
         }
+        deferred.extend(deferred_let_name(masked_line).map(|name| (name, depth)));
+        let binds_deferred = line_number != before.line
+            && deferred.iter().any(|(name, at)| {
+                *at == depth
+                    && masked_line
+                        .trim_start()
+                        .strip_prefix(name.as_str())
+                        .is_some_and(|rest| {
+                            let rest = rest.trim_start();
+                            rest.starts_with('=') && !rest.starts_with("==")
+                        })
+            });
+        let as_let = binds_deferred
+            .then(|| [original_line, masked_line].map(|line| format!("let {}", line.trim_start())));
+        let (original_line, masked_line) = match &as_let {
+            Some([original, masked]) => (original.as_str(), masked.as_str()),
+            None => (original_line, masked_line),
+        };
         // A helper may share its line with an earlier reassignment or a
         // later shadow. Stop at the actual call, keeping only its prefix.
         let (original_line, masked_line, rest) = match before.column {
@@ -2038,18 +2141,19 @@ fn boundary_bound_locals(
             let statement_end = crate::analysis::value_resolution::top_level_semicolon(masked_line)
                 .unwrap_or(original_line.len());
             let binding = original_line.get(..statement_end).unwrap_or(original_line);
-            let call = CallFact {
-                line: line_number,
-                name: owner.name.clone(),
-                text: binding.trim().to_string().into(),
-            };
-            let is_boundary =
+            let is_boundary = pairs_without_other_calls(binding, without_other_calls, &|binding| {
+                let call = CallFact {
+                    line: line_number,
+                    name: owner.name.clone(),
+                    text: binding.trim().to_string().into(),
+                };
                 bound_result::boundary_call(binding, owner, &test.body).is_some_and(|result| {
                     calls_resolve(&result.text, line_number)
                         && owner_call_activates_boundary(
                             probe, owner, test, &call, activation, scope, &result,
                         )
-                });
+                })
+            });
             // A plain `let` of the name is the binding in force again.
             hidden.rebound(name, depth);
             if let Some(existing) = last
@@ -2083,6 +2187,7 @@ fn boundary_bound_locals(
                     pending.clear();
                     depth = depth.saturating_sub(1);
                     last.retain(|(_, bind_depth, _)| *bind_depth <= depth);
+                    deferred.retain(|(_, declared)| *declared <= depth);
                     hidden.leave(depth);
                 }
                 ';' => {
@@ -2354,6 +2459,51 @@ fn let_binding_name(line: &str) -> Option<String> {
     let (before_eq, _) = after.split_once('=')?;
     let before_eq = before_eq.trim();
     (before_eq.is_empty() || before_eq.starts_with(':')).then_some(name)
+}
+
+/// The name of a line that only declares a local that is bound later
+/// (`let got;`, `let got: u32;`). A `mut` one can be written again.
+fn deferred_let_name(line: &str) -> Option<String> {
+    let rest = line.trim().strip_prefix("let ")?.strip_suffix(';')?;
+    let (name, ascribed) = match rest.split_once(':') {
+        Some((name, ascribed)) => (name.trim(), ascribed),
+        None => (rest.trim(), ""),
+    };
+    let plain = name.starts_with(|ch: char| ch.is_ascii_alphabetic() || ch == '_')
+        && name
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_');
+    (plain && name != "_" && !ascribed.contains([';', '='])).then(|| name.to_string())
+}
+
+/// Whether `operand` is one call of `name` and nothing around it:
+/// `limits.over(LIMIT)` or `Limits::over(LIMIT)`, not `limits.over(LIMIT) || on`.
+fn is_whole_call_of(operand: &str, name: &str) -> bool {
+    match crate::analysis::syntax::parse_clean_expression(operand) {
+        Some(ast::Expr::MethodCallExpr(call)) => {
+            call.name_ref().is_some_and(|called| called.text() == name)
+        }
+        Some(ast::Expr::CallExpr(call)) => {
+            matches!(call.expr(), Some(ast::Expr::PathExpr(path))
+                if path.path().and_then(|path| path.segment())
+                    .and_then(|segment| segment.name_ref())
+                    .is_some_and(|called| called.text() == name))
+        }
+        _ => false,
+    }
+}
+
+/// The values a compared operand can hold: the number of the constant it names
+/// (`Self::LIMIT`, `LIMIT - 1`, #22672), else its literals.
+fn boundary_literals(
+    operand: &str,
+    owner: &FunctionSummary,
+    scope: super::argument_fold::FoldScope<'_>,
+) -> Vec<String> {
+    scope
+        .index
+        .and_then(|index| super::activation::constant_operand_literal(operand, owner, index))
+        .map_or_else(|| extract_literals(operand), |value| vec![value])
 }
 
 /// True when the masked `;` segment reassigns or mutably borrows `name`
@@ -2697,6 +2847,11 @@ pub(in crate::analysis) fn helper_argument_is_boundary_call(
                         }))
             },
             BindingScan {
+                without_other_calls: &|text| {
+                    super::other_receiver_method::without_other_receiver_calls(
+                        index, test, owner, text,
+                    )
+                },
                 body: &MaskedBody::of(test),
                 names: &std::collections::BTreeSet::from([expression]),
                 before: ScanEnd {
@@ -2815,14 +2970,14 @@ fn argument_list_activates_boundary(
         return values_overlap(left_values, right_values);
     }
     if let Some(left_index) = left_index {
-        let right_literals = extract_literals(&right);
+        let right_literals = boundary_literals(&right, owner, scope);
         return values_overlap(
             arg_values.get(left_index).map(Vec::as_slice).unwrap_or(&[]),
             &right_literals,
         );
     }
     if let Some(right_index) = right_index {
-        let left_literals = extract_literals(&left);
+        let left_literals = boundary_literals(&left, owner, scope);
         return values_overlap(
             arg_values
                 .get(right_index)
@@ -3358,7 +3513,14 @@ fn parameter_index(parameters: &[String], operand: &str) -> Option<usize> {
 }
 
 fn values_overlap(left: &[String], right: &[String]) -> bool {
-    !left.is_empty() && !right.is_empty() && left.iter().any(|value| right.contains(value))
+    let number = |value: &str| value.starts_with(|ch: char| ch.is_ascii_digit() || ch == '-');
+    left.iter().any(|value| {
+        right.contains(value)
+            || (number(value)
+                && right
+                    .iter()
+                    .any(|other| number(other) && value.replace('_', "") == other.replace('_', "")))
+    })
 }
 
 /// Infection already recorded that this owner-call line sits on the boundary

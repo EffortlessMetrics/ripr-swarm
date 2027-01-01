@@ -35,11 +35,14 @@ mod module_reach;
 use super::FunctionSourceRole;
 use super::invisible_owners::InvisibleOwners;
 use super::model::{
-    ModuleDeclarationFact, ModulePathTarget, ResolvedIncludeParent, RustIndex, SourceRoleProvenance,
+    ModuleDeclarationFact, ModulePathTarget, ResolvedIncludeParent, RustIndex,
+    SourceRoleProvenance, TestFact,
 };
 use super::stray_files;
 use super::{SourceRoleProvenanceEdge, SourceRoleProvenanceEdgeKind};
 use crate::analysis::committed_source::{committed_bytes_at, is_file_at};
+#[cfg(test)]
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
 
@@ -114,6 +117,7 @@ impl Context {
 /// ordered, so grants and provenance are byte-identical across runs.
 pub(super) fn compose_index_source_roles(index: &mut RustIndex, workspace_root: &Path) {
     index.workspace_root = Some(workspace_root.to_path_buf());
+    index.relative_imports_memo = Default::default();
     let mut execution_parents = BTreeMap::new();
     let mut unresolved_declaration = false;
     let module_edges = resolved_module_edges(
@@ -221,6 +225,61 @@ fn withhold_tests_outside_module_tree(index: &mut RustIndex, outside: &BTreeSet<
     index
         .test_order
         .retain(|&id| !outside.contains(&test_facts[id].file));
+}
+
+/// Drops, from a built index, the tests a default `cargo test` does not run
+/// (#6979): those of the `unreached` files, except the trybuild pass files'
+/// registered `main` tests, which run when a runner selecting them does. A
+/// registered test whose every runner is unreached is dropped too. `keep`
+/// keeps all its tests when none of them would survive, so the caller can
+/// refuse the file by name; the result says whether that happened.
+pub(in crate::analysis) fn withhold_unrun_tests(
+    index: &mut RustIndex,
+    unreached: &BTreeSet<PathBuf>,
+    keep: Option<&Path>,
+) -> bool {
+    // Whether the file is a registered pass file and some runner of it runs.
+    let live_runner = |file: &Path| {
+        index
+            .trybuild_pass_runners
+            .get(file)
+            .map(|runners| runners.iter().any(|runner| !unreached.contains(runner)))
+    };
+    let is_unrun = |test: &TestFact| match live_runner(&test.file) {
+        Some(live) if test.name == super::trybuild_pass::SYNTHETIC_PASS_TEST_NAME => !live,
+        _ => unreached.contains(&test.file),
+    };
+    let keep = keep.map(crate::analysis::workspace::normalize_path);
+    let is_kept = |file: &Path| Some(crate::analysis::workspace::normalize_path(file)) == keep;
+    // A pass file can also be a compiled module with tests of its own, which
+    // survive a dead runner, so ask each of the file's tests.
+    let refused = index
+        .files
+        .iter()
+        .find(|(file, _)| is_kept(file))
+        .is_some_and(|(_, facts)| {
+            !facts.tests.is_empty()
+                && facts
+                    .tests
+                    .iter()
+                    .all(|&id| is_unrun(&index.test_facts[id]))
+        });
+    let dropped = index
+        .test_order
+        .iter()
+        .copied()
+        .filter(|&id| {
+            let test = &index.test_facts[id];
+            !(refused && is_kept(&test.file)) && is_unrun(test)
+        })
+        .collect::<BTreeSet<_>>();
+    if !dropped.is_empty() {
+        for facts in index.files.values_mut() {
+            facts.tests.retain(|id| !dropped.contains(id));
+        }
+        index.test_order.retain(|id| !dropped.contains(id));
+    }
+    refused
 }
 
 /// The test-holding files whose every execution root is a crate root that
@@ -548,7 +607,7 @@ fn macro_body_may_mount(tokens: &[MountToken], from: usize, first_group_only: bo
 /// One Rust token as the mount check needs it: comments and whitespace are
 /// dropped, and a string literal keeps its raw contents.
 #[derive(Debug, PartialEq)]
-enum MountToken {
+pub(super) enum MountToken {
     Ident(String),
     Str(String),
     Punct(char),
@@ -559,7 +618,7 @@ enum MountToken {
 /// with any `#` count), char and byte literals, lifetimes, numbers, nested
 /// block comments and line comments. An unterminated literal or comment runs
 /// to the end of the text.
-fn mount_tokens(source: &str) -> Vec<MountToken> {
+pub(super) fn mount_tokens(source: &str) -> Vec<MountToken> {
     let chars: Vec<char> = source.chars().collect();
     let len = chars.len();
     let at_is = |at: usize, mark: char| chars.get(at) == Some(&mark);
@@ -1111,6 +1170,9 @@ fn files_outside_module_tree(
     // reaches never compiles its own declarations either, and a poisoning
     // file that is a root or is linked blocks every claim.
     let conditional_targets = conditional_module_targets(index);
+    let mut invisible_declaration_scans: BTreeMap<PathBuf, PackageInvisibleDeclarationScan> =
+        BTreeMap::new();
+    let mut package_direct_src_stems: BTreeMap<PathBuf, BTreeSet<String>> = BTreeMap::new();
     let poison_only_in_unlinked = index
         .files
         .iter()
@@ -1119,6 +1181,26 @@ fn files_outside_module_tree(
     let mut outside = BTreeSet::new();
     let mut stray_candidates = Vec::new();
     let mut manifest_dirs: BTreeSet<PathBuf> = BTreeSet::new();
+    for file in &unlinked {
+        let Some(package_dir) = crate_roots.package_manifest_dir(workspace_root, file) else {
+            continue;
+        };
+        let Ok(relative) = file.strip_prefix(&package_dir) else {
+            continue;
+        };
+        if matches!(
+            relative.components().collect::<Vec<_>>().as_slice(),
+            [Component::Normal(dir), Component::Normal(name)]
+                if dir.to_str() == Some("src")
+                    && name.to_str().is_some_and(|name| name.ends_with(".rs"))
+        ) && let Some(stem) = file.file_stem().and_then(|stem| stem.to_str())
+        {
+            package_direct_src_stems
+                .entry(normalized_package_dir(&package_dir))
+                .or_default()
+                .insert(stem.to_owned());
+        }
+    }
     for file in unlinked {
         let Some(package_dir) = crate_roots.package_manifest_dir(workspace_root, file) else {
             continue;
@@ -1144,9 +1226,21 @@ fn files_outside_module_tree(
             if conditional_targets
                 .as_ref()
                 .is_some_and(|targets| !targets.contains(file))
-                && !module_may_be_declared_invisibly(index, workspace_root, &package_dir, file)
             {
-                outside.insert(file.clone());
+                let scan = invisible_declaration_scans
+                    .entry(normalized_package_dir(&package_dir))
+                    .or_insert_with(|| {
+                        let stems = stems_for_package(&package_direct_src_stems, &package_dir);
+                        build_package_invisible_declaration_scan(
+                            index,
+                            workspace_root,
+                            &package_dir,
+                            &stems,
+                        )
+                    });
+                if !scan.may_hide_declaration(file) {
+                    outside.insert(file.clone());
+                }
             }
         } else if poison_only_in_unlinked && stray_files::is_stray_shape(relative) {
             stray_candidates.push((file.clone(), package_dir.clone()));
@@ -1199,12 +1293,244 @@ fn conditional_module_targets(index: &RustIndex) -> Option<BTreeSet<PathBuf>> {
     Some(targets)
 }
 
-/// True when a `mod <stem>` declaration for `file` could exist where the
-/// producer does not capture it: anywhere in the package's sources or build
-/// script as text (inline or nested modules, macro token trees), or when the
-/// package defines or uses a module-generating macro (`macro_rules!`,
-/// `cfg_if!`). Unreadable sources count as doubt.
-fn module_may_be_declared_invisibly(
+#[cfg(test)]
+thread_local! {
+    static INVISIBLE_DECLARATION_SOURCE_READS: Cell<usize> = const { Cell::new(0) };
+    static INVISIBLE_DECLARATION_SOURCE_TRAVERSALS: Cell<usize> = const { Cell::new(0) };
+    static INVISIBLE_DECLARATION_STEM_LOOKUPS: Cell<usize> = const { Cell::new(0) };
+}
+
+/// One pass over a package's indexed sources and `build.rs` for invisible
+/// `mod` declarations (#20765).
+struct PackageInvisibleDeclarationScan {
+    macro_rules_or_cfg_if: bool,
+    unreadable_source_doubt: bool,
+    mentioned_candidate_stems: BTreeSet<String>,
+}
+
+impl PackageInvisibleDeclarationScan {
+    /// True when a `mod <stem>` declaration for `file` could exist where the
+    /// producer does not capture it: anywhere in the package's sources or build
+    /// script as text (inline or nested modules, macro token trees), or when the
+    /// package defines or uses a module-generating macro (`macro_rules!`,
+    /// `cfg_if!`). Unreadable sources count as doubt.
+    fn may_hide_declaration(&self, file: &Path) -> bool {
+        let Some(stem) = file.file_stem().and_then(|stem| stem.to_str()) else {
+            return true;
+        };
+        if self.unreadable_source_doubt || self.macro_rules_or_cfg_if {
+            return true;
+        }
+        self.mentioned_candidate_stems.contains(stem)
+    }
+}
+
+fn normalized_package_dir(package_dir: &Path) -> PathBuf {
+    if package_dir.as_os_str().is_empty() || package_dir == Path::new(".") {
+        PathBuf::new()
+    } else {
+        package_dir.to_path_buf()
+    }
+}
+
+fn stems_for_package(
+    stems_by_package: &BTreeMap<PathBuf, BTreeSet<String>>,
+    package_dir: &Path,
+) -> BTreeSet<String> {
+    let normalized = normalized_package_dir(package_dir);
+    if let Some(stems) = stems_by_package.get(&normalized) {
+        return stems.clone();
+    }
+    if let Some(stems) = stems_by_package.get(package_dir) {
+        return stems.clone();
+    }
+    BTreeSet::new()
+}
+
+fn mod_declaration_boundary_ok(text: &str, declaration_end: usize) -> bool {
+    !text[declaration_end..]
+        .chars()
+        .next()
+        .is_some_and(|next| crate::analysis::is_name_letter(next) || next == '_')
+}
+
+fn group_stems_by_byte_len(stems: &BTreeSet<String>) -> BTreeMap<usize, BTreeSet<&str>> {
+    let mut buckets = BTreeMap::new();
+    for stem in stems {
+        buckets
+            .entry(stem.len())
+            .or_insert_with(BTreeSet::new)
+            .insert(stem.as_str());
+    }
+    buckets
+}
+
+/// Mentioned direct `src/*.rs` candidate stems in one source text: one `mod `
+/// pass, length-indexed byte checks, and per-stem next-eligible offsets after
+/// each full `mod {stem}` attempt (matching the reference advance rule).
+fn mentioned_candidate_stems_in_text(
+    text: &str,
+    stems_by_byte_len: &BTreeMap<usize, BTreeSet<&str>>,
+    out: &mut BTreeSet<String>,
+) {
+    #[cfg(test)]
+    INVISIBLE_DECLARATION_SOURCE_TRAVERSALS.with(|count| count.set(count.get() + 1));
+    if stems_by_byte_len.is_empty() {
+        return;
+    }
+    let mut next_eligible: BTreeMap<&str, usize> = BTreeMap::new();
+    for (at, _) in text.match_indices("mod ") {
+        let payload_start = at + 4;
+        if payload_start > text.len() {
+            continue;
+        }
+        let payload_tail = &text[payload_start..];
+        for (&byte_len, stems) in stems_by_byte_len {
+            let Some((payload, _)) = payload_tail.split_at_checked(byte_len) else {
+                continue;
+            };
+            #[cfg(test)]
+            INVISIBLE_DECLARATION_STEM_LOOKUPS.with(|count| count.set(count.get() + 1));
+            let Some(&stem) = stems.get(payload) else {
+                continue;
+            };
+            if at < next_eligible.get(stem).copied().unwrap_or(0) {
+                continue;
+            }
+            let declaration_end = payload_start + byte_len;
+            if mod_declaration_boundary_ok(text, declaration_end) {
+                out.insert(stem.to_owned());
+            }
+            next_eligible.insert(stem, declaration_end);
+        }
+    }
+}
+
+fn read_source_for_invisible_declaration_scan(
+    workspace_root: &Path,
+    source: &Path,
+) -> Result<String, std::io::Error> {
+    #[cfg(test)]
+    INVISIBLE_DECLARATION_SOURCE_READS.with(|count| count.set(count.get() + 1));
+    crate::analysis::committed_source::read_text_at(&workspace_root.join(source))
+}
+
+#[cfg(test)]
+pub(super) fn invisible_declaration_source_reads_reset() {
+    INVISIBLE_DECLARATION_SOURCE_READS.with(|count| count.set(0));
+}
+
+#[cfg(test)]
+pub(super) fn invisible_declaration_source_reads_take() -> usize {
+    INVISIBLE_DECLARATION_SOURCE_READS.with(|count| {
+        let value = count.get();
+        count.set(0);
+        value
+    })
+}
+
+#[cfg(test)]
+pub(super) fn invisible_declaration_source_traversals_reset() {
+    INVISIBLE_DECLARATION_SOURCE_TRAVERSALS.with(|count| count.set(0));
+    INVISIBLE_DECLARATION_STEM_LOOKUPS.with(|count| count.set(0));
+}
+
+#[cfg(test)]
+pub(super) fn invisible_declaration_source_traversals_take() -> usize {
+    INVISIBLE_DECLARATION_SOURCE_TRAVERSALS.with(|count| {
+        let value = count.get();
+        count.set(0);
+        value
+    })
+}
+
+#[cfg(test)]
+pub(super) fn invisible_declaration_stem_lookups_take() -> usize {
+    INVISIBLE_DECLARATION_STEM_LOOKUPS.with(|count| {
+        let value = count.get();
+        count.set(0);
+        value
+    })
+}
+
+fn direct_src_module_stems_under_package(
+    index: &RustIndex,
+    package_dir: &Path,
+) -> BTreeSet<String> {
+    let mut stems = BTreeSet::new();
+    let package_dir = normalized_package_dir(package_dir);
+    for path in index.files.keys() {
+        if !path.starts_with(&package_dir) {
+            continue;
+        }
+        let Ok(relative) = path.strip_prefix(&package_dir) else {
+            continue;
+        };
+        if matches!(
+            relative.components().collect::<Vec<_>>().as_slice(),
+            [Component::Normal(dir), Component::Normal(name)]
+                if dir.to_str() == Some("src")
+                    && name.to_str().is_some_and(|name| name.ends_with(".rs"))
+        ) && let Some(stem) = path.file_stem().and_then(|stem| stem.to_str())
+        {
+            stems.insert(stem.to_owned());
+        }
+    }
+    stems
+}
+
+fn build_package_invisible_declaration_scan(
+    index: &RustIndex,
+    workspace_root: &Path,
+    package_dir: &Path,
+    candidate_stems: &BTreeSet<String>,
+) -> PackageInvisibleDeclarationScan {
+    let candidate_stems = if candidate_stems.is_empty() {
+        direct_src_module_stems_under_package(index, package_dir)
+    } else {
+        candidate_stems.clone()
+    };
+    let stems_by_byte_len = group_stems_by_byte_len(&candidate_stems);
+    let package_prefix = normalized_package_dir(package_dir);
+    let build_rs = package_prefix.join("build.rs");
+    let mut sources: Vec<PathBuf> = index
+        .files
+        .keys()
+        .filter(|candidate| candidate.starts_with(&package_prefix))
+        .cloned()
+        .collect();
+    if !sources.iter().any(|path| path == &build_rs) {
+        sources.push(build_rs.clone());
+    }
+    let mut scan = PackageInvisibleDeclarationScan {
+        macro_rules_or_cfg_if: false,
+        unreadable_source_doubt: false,
+        mentioned_candidate_stems: BTreeSet::new(),
+    };
+    for source in sources {
+        match read_source_for_invisible_declaration_scan(workspace_root, &source) {
+            Ok(text) => {
+                if text.contains("macro_rules!") || text.contains("cfg_if") {
+                    scan.macro_rules_or_cfg_if = true;
+                }
+                mentioned_candidate_stems_in_text(
+                    &text,
+                    &stems_by_byte_len,
+                    &mut scan.mentioned_candidate_stems,
+                );
+            }
+            Err(_) => {
+                if source != build_rs {
+                    scan.unreadable_source_doubt = true;
+                }
+            }
+        }
+    }
+    scan
+}
+
+#[cfg(test)]
+pub(super) fn module_may_be_declared_invisibly_reference(
     index: &RustIndex,
     workspace_root: &Path,
     package_dir: &Path,
@@ -1227,14 +1553,9 @@ fn module_may_be_declared_invisibly(
             Ok(text) => {
                 text.contains("macro_rules!")
                     || text.contains("cfg_if")
-                    || text.match_indices(&declaration).any(|(at, _)| {
-                        !text[at + declaration.len()..]
-                            .chars()
-                            .next()
-                            .is_some_and(|next| {
-                                crate::analysis::is_name_letter(next) || next == '_'
-                            })
-                    })
+                    || text
+                        .match_indices(&declaration)
+                        .any(|(at, _)| mod_declaration_boundary_ok(&text, at + declaration.len()))
             }
             Err(_) => source != &package_dir.join("build.rs"),
         }
@@ -2531,3 +2852,6 @@ mod tests;
 
 #[cfg(test)]
 mod cycle_depth_tests;
+
+#[cfg(test)]
+mod invisible_module_declaration_tests;

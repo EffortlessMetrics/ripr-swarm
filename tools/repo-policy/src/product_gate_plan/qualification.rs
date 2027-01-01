@@ -310,7 +310,7 @@ impl ProductGateId {
                 (TESTS, WORKSPACE_TESTS, &[WorkspacePreparation])
             }
             WorkspaceTests => (TESTS, "nextest.exact-cover", &[PartitionOne, PartitionTwo]),
-            PerlTests => (TESTS, "ripr.lib.test.default+lang-perl", &[]),
+            PerlTests => (GATES, "ripr.lib.test.default+lang-perl", &[]),
             RustOnlyClippy => (TESTS, "ripr.lib.clippy.no-default+lang-rust", &[]),
             DocsPreflight => (DOCS, "repo-policy.dev", &[]),
             DocsInventory => (DOCS, "git.docs-inventory", &[DocsPreflight]),

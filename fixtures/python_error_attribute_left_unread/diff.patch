@@ -1,0 +1,10 @@
+diff --git a/src/rows.py b/src/rows.py
+--- a/src/rows.py
++++ b/src/rows.py
+@@ -6,5 +6,5 @@
+ 
+ def find_row(rows, key):
+     if key not in rows:
+-        raise RowMissing(f"no row {key}", status=404)
++        raise RowMissing(f"no row {key}", status=410)
+     return rows[key]

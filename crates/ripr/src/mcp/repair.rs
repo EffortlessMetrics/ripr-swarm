@@ -1210,6 +1210,27 @@ fn refusal_next(
     next
 }
 
+/// #11978: says that the stub command is for another line's gap, as
+/// `ripr agent stub`'s `at_target` does. Nothing is added when no command is
+/// named or the command is for the finding's own gap.
+fn mark_stub_target(
+    mut next: Value,
+    requested_line: Option<usize>,
+    stub_seam_id: Option<&str>,
+    stub_route: Option<&(String, usize, &'static str)>,
+) -> Value {
+    if let (Some(requested), None, Some((_, nearest, _))) =
+        (requested_line, stub_seam_id, stub_route)
+        && next.get("stub_route").is_some()
+    {
+        next["stub_route"]["at_target"] = json!({
+            "requested_line": requested,
+            "nearest_line": nearest,
+        });
+    }
+    next
+}
+
 fn cli_gap_repair_next(route: &GapRepairRoute, address: &str) -> Value {
     json!({
         "kind": "run_cli_repair",
@@ -1236,9 +1257,10 @@ fn cli_gap_repair_route(
         return None;
     }
     let output = snapshot.gap_repair_output.as_ref()?;
-    let finding = output.findings.iter().find(|finding| {
-        finding.id == item.finding_id && finding.language == Some(crate::domain::LanguageId::Python)
-    })?;
+    let finding = output
+        .findings
+        .iter()
+        .find(|finding| finding.id == item.finding_id)?;
     let config = &snapshot.card_producers.as_ref()?.config;
     let revisions = output.analyzed_revisions.as_ref()?;
     let head_commit = revisions.head_commit.as_ref()?;
@@ -1255,7 +1277,17 @@ fn cli_gap_repair_route(
     let route = crate::app::task_first::gap_bound_route(output, config, finding)
         .ok()
         .flatten()?;
-    if route.gap_id != item.canonical_id
+    // Python items already use the CLI gap as their canonical id. A
+    // TypeScript-family item currently keeps its probe id as the MCP canonical
+    // id while the CLI start names the projected gap id. Project from the
+    // finding id: the route was computed for that finding, while a canonical id
+    // can later be shared or migrated.
+    let gap_id_matches_item = route.gap_id == item.canonical_id
+        || route.gap_id
+            == crate::output::typescript_packet_projection::typescript_canonical_gap_id(
+                &item.finding_id,
+            );
+    if !gap_id_matches_item
         || !route.uncommitted_files.is_empty()
         || crate::edit_cage::exact_git_top_level_above(root).is_some()
         || crate::agent::artifact::current_git_head(root).ok().as_ref() != Some(head_commit)
@@ -1931,14 +1963,19 @@ impl WorkspaceSession {
             let mut next = if let Some(route) = cli_gap_route {
                 cli_gap_repair_next(route, item.address())
             } else {
-                refusal_next(
-                    reason,
-                    item.class(),
-                    item.address(),
-                    item.stub_route.as_ref(),
+                mark_stub_target(
+                    refusal_next(
+                        reason,
+                        item.class(),
+                        item.address(),
+                        item.stub_route.as_ref(),
+                        item.stub_seam_id.as_deref(),
+                        item.stub_route_was.as_deref(),
+                        item.terminal_static_limit().as_ref(),
+                    ),
+                    item.stub_requested_line,
                     item.stub_seam_id.as_deref(),
-                    item.stub_route_was.as_deref(),
-                    item.terminal_static_limit().as_ref(),
+                    item.stub_route.as_ref(),
                 )
             };
             // A seam held only by an uncommitted inline test target: a refresh

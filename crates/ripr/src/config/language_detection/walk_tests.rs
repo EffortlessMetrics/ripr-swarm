@@ -334,7 +334,8 @@ fn the_doctor_inventory_leaves_a_settled_scope_alone() -> Checked {
     for settled in [known, cut, unclaimed] {
         assert_eq!(doctor_language_inventory(root.path(), &settled), settled);
     }
-    // The walk of a JavaScript root spends only what the scope left.
+    // The walk of a JavaScript root has an allowance of its own, so a scope
+    // that spent all but one entry does not cut it short (#21979).
     let javascript = LanguageDetectionOutcome {
         languages: vec![JavaScript],
         partial: false,
@@ -342,8 +343,18 @@ fn the_doctor_inventory_leaves_a_settled_scope_alone() -> Checked {
         entry_budget: 100,
     };
     let inventory = doctor_language_inventory(root.path(), &javascript);
+    assert_eq!(inventory.languages, [JavaScript, Python]);
+    assert!(!inventory.partial);
+    assert_eq!(inventory.entries_visited, 99);
+    // That allowance is still a limit.
+    let short = LanguageDetectionOutcome {
+        entries_visited: 0,
+        entry_budget: 1,
+        ..javascript
+    };
+    let inventory = doctor_language_inventory(root.path(), &short);
     assert_eq!(inventory.languages, [JavaScript]);
     assert!(inventory.partial);
-    assert_eq!(inventory.entries_visited, 100);
+    assert_eq!(inventory.entries_visited, 1);
     Ok(())
 }

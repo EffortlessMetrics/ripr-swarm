@@ -890,7 +890,21 @@ A test that imports a free-function owner's name from a workspace module that
 defines its own function of that name, when no import reaches the owner's module,
 is not related to the owner even if its call text matches the name (#8759). The
 evidence must be affirmative: the import's source module is exactly the module
-path of another workspace source file defining the same free function. A facade
+path of another workspace source file defining the same free function. A file
+named like a test (`pkg/names_end_in_test.py`, `tests/helpers.py`) counts only
+when its function does its own work (#20405): the function, and each definition
+of the file it uses, reads nothing but its own names, builtins that compute and
+standard library modules that start no other code, and calls no parameter, nor a
+method of one other than a text or collection method. A helper that wraps an
+operation under its own name (`return Client().post("/quote", total)`) may run
+the owner, so it rules nothing out. Nor does one whose names the file replaces
+with anything it does not read here (`K.go = base`, `setattr(os, "sep", base)`,
+a helper called for that while the file loads). Such a function rules the owner
+out only for a test that no fixture, hook or `conftest.py` replaces a name
+around and that has no workspace object to hand it: the test's file imports
+nothing but that name, pytest, `unittest` and self-contained standard library
+modules, and the test asks for no project fixture (`quote(Order(5))` runs the
+owner when `quote` reads `order.total` and that property calls it). A facade
 or package re-export, an unresolved or third-party source, a source the owner's
 path could also be spelled as under an import root the adapter cannot see, an
 ambiguous src-layout name, a test with no import of the name, a star import, and
@@ -1323,8 +1337,19 @@ route of that name to one view. A test file that mentions `ROOT_URLCONF` or
 `exposed`: the finding lists the test and reads `static_unknown`, with
 `missing_import_graph` when no other limit applies, because the response is not
 compared with the change.
-A class view keeps the older relation of its method name (`self.client.get(...)`
-spells `get`), which is read first.
+A request also spells the method of a class view (`self.client.get(...)` spells
+`get`). It is no call of that method (#22567) when every call of the name in the
+test is a request whose outcome is known: it leads to the view, which gives the
+relation above, or to another view or no route. The other view must not be able
+to run the method: its class and bases are read, down to classes of `django` or
+`rest_framework`, and do not include the method's class, and its code neither
+mentions `as_view` nor calls a method named like a request verb, apart from
+`super()` and the data of `request`. Nor may other production code name the
+method's class, or a subclass of it, outside `path(...)`, `re_path(...)`,
+`super(...)` and imports: a middleware or a `handler404` that builds the view
+keeps the older relation. A request with `follow=` or `**options`, an
+unread URL, or a call of the name on any other object keeps the older relation
+by name.
 
 A top-level `click.command` or `click.group` function that no test calls is
 related, with the weak `cli_runner_invoke` relation, to a test that passes it
@@ -1367,6 +1392,8 @@ package above it) calls `.invoke(` on a recognised fresh `CliRunner` keeps its
 class but replaces the generic "ripr found no Python test that references" line with one
 naming that test and saying ripr does not follow into command internals, and
 withdraws the add-a-test next step (#11069). No recognised invoke, no change.
+A test of another project in the repository, one whose nearest directory with a
+project file does not hold the changed file, is not named (#23116).
 
 A changed module-level statement with no related test reads `static_unknown`
 with `missing_import_graph`, not `no_static_path`, when a test that runs uses
@@ -1841,9 +1868,12 @@ attribute. A conftest that changes the class under another name
 (`c = p.Account`, then `c.__init__ = _init`) is not seen. The test imports the class from
 the owner's module, builds it exactly once with arguments the constructor
 rows read whole, and calls the method only on that object: inline
-(`Account(100).can_withdraw(100)`) or through one local bound once to the
-build and used for nothing else. A test with a nested function, lambda or
-class, a receiver from a fixture or setup hook, a second build, or a test
+(`Account(100).can_withdraw(100)`), through one local bound once to the
+build and used for nothing else, or through one fixture parameter used for
+nothing else whose fixture is a plain function-scoped one whose whole body is
+`return Account(<literals>)` with the class imported from the owner's module.
+A test with a nested function, lambda or
+class, a receiver from any other fixture or a setup hook, a second build, or a test
 that writes the field or hands the object on lends no field value, and the
 call keeps the earlier reading. So does a comparison the call may not reach:
 one in an `and`/`or` chain, a comprehension or a lambda, or on one line of a
@@ -2026,6 +2056,21 @@ attribute (`__new__`, `__getattribute__`, ...; in the owner module too)
 decides nothing, and the finding keeps its verdict. So do `__class__`,
 `__bases__` or `eval` in the owner module, a call nesting deeper than 16, more
 than 4096 calls, and any name, call, operator or value outside that model.
+
+For a changed module function, the same evaluator also reads a scalar from
+`return [f("value") for f in (str,)][0]` (#19111). The iterable is a
+one-element tuple or list containing the unshadowed builtin `str`, `int` or
+`bool`. The target calls that constructor on one literal of the same type.
+There is one generator, no filter and the index is the integer zero. Both
+sides must qualify. The owning module has an unambiguous import path and
+contains only strings and plain function definitions. The function may
+define plain nested functions before its return. It accepts positional
+arguments with optional literal defaults, and the call supplies only
+literals within its declared arity. A possible competing binding or
+workspace write to the constructor withholds this reading. Access to the
+implicit `__builtins__` mapping in another file also withholds it because
+that file can replace a constructor through the mapping. The assertion
+must still pass on the old result and fail on the new result.
 
 Reflection refuses the credit wherever it appears, in the owner module or in
 any other workspace file: a reflective spelling (`getattr`, `dir`,
@@ -2609,6 +2654,15 @@ case with a starred item or any other value leaves that call unread.
 Where such rows still leave the boundary unplaced (a parameter the owner
 changes first, an owner that calls itself), the finding fails closed like one
 with an unread input.
+Such rows are not taken for every call when another test runs the owner in a
+way they do not show (#21949): a caller that a test with a strong assertion calls,
+a test helper module that such a test uses, a test that names the owner without
+calling it there (`run = pick`), or a setup hook, a fixture or other code outside
+the test functions that names the owner. Rows like direct calls that never reach
+the changed line keep it `weakly_exposed` beside
+such a test. The finding then names that way and no missing input, and carries
+no repair card: ripr does not read which inputs the test passes. A caller that
+only forwards its arguments is read as calls of the owner.
 When no strong related call binds a literal
 argument, static evidence cannot see the activating input either way. If a
 strong related test does make a recognized owner call but passes its inputs in
@@ -2618,7 +2672,8 @@ table is named by a variable or whose rows name values), that call is
 not established to reach the changed boundary: the finding fails closed to
 `weakly_exposed`, says why no call reaches the boundary, and names no missing
 discriminator, because the unread input may already sit on the boundary
-(#15287). When the calls the reader recognizes pass only expressions it does
+(#15287). A comment after an `if`, `elif` or `while` header is no part of the
+condition read here (#23458). When the calls the reader recognizes pass only expressions it does
 not evaluate (a constructor call such as `td(seconds=0.12)`, a function call,
 a dict display), no input is placed at the boundary either: the finding fails
 closed the same way, and its reason quotes one such call (#18095; a related
@@ -2977,6 +3032,19 @@ finding keeps the limitation the same condition over a scalar has, and names no
 missing input. A length copied into a local first (`n = len(items)`) is not
 covered and keeps the existing reading.
 
+Such a call is a witness all the same when the function certainly gives
+different results for it with the old and the new condition (#21980). ripr then
+follows the function on the written arguments, once with each condition. It
+reads `if`, `for`, plain assignments, `append`, `return` and `raise` over
+integers, booleans, strings, `None` and lists of them, with the operators and
+`len`, `sum`, `min`, `max` and `abs`. `evens([1, 2, 3]) == [2]` therefore
+credits `item % 2 == 0` changed to `== 1`, and a list on which both conditions
+end alike does not. The test must be able to pass on one of the two versions:
+an assertion that fails on both, or another one of the same test that fails on
+the version the first passes on, gives no witness. A named flag added beside a
+length comparison keeps the reading of #22359. Anything else in the function gives no witness, and the
+finding keeps the limitation above.
+
 For a changed `if` or `elif len(sequence) == N` threshold, a single
 `assert owner(*args) == expected` (either operand order) can establish an
 observed boundary (#16974). A direct pytest row must supply exactly one
@@ -3072,6 +3140,50 @@ row, the finding is `weakly_exposed` and the missing discriminator asks for
 inputs that give the predicates different results. A distinguishing call, an
 unresolved call path or a rebinding that could execute leaves the existing
 verdict in place (#18203).
+
+A strong call is a boundary witness only when it is not shown to stay away
+from the changed condition (#20271). The reader follows the `if` statements to
+the changed line of a function or method that has no decorator other than
+`staticmethod` or `classmethod` and does not run beyond the test calls. A call
+is excluded when an enclosing condition keeps it out, an earlier arm of the
+same chain takes it, or an earlier `if` arm that ends in `return` or `raise`
+takes it. A comparison between parameters the owner never binds again and
+literals is evaluated directly; any other condition goes to the guarded-arm
+condition reader, at most 64 times for one call. A condition neither can
+evaluate excludes nothing.
+
+A raise before the changed line excludes a call only when that call is shown to
+raise there, in one of two ways. Its arguments do not fit the signature. Or a
+step the call reaches, an assignment, augmented assignment or expression whose
+value is a binary operation between a parameter not yet bound again and a
+number literal, does arithmetic the argument's type rejects: any arithmetic on
+`None`, or on a string any operator other than `*` and `%` (`k += 1` with
+`f(5, 'a')`). What a test expects to raise, a `raise` elsewhere in the owner and
+a `try` in the test are not read, so a later `raise` of the same class does not
+restore such a call.
+
+With no other witness the finding is `weakly_exposed`, the reason names the
+excluded call and why, and the boundary value is not offered as a repair target
+when the path to the line already excludes it. A changed line under an `elif`
+arm that every strong call is kept off, at least one by an earlier arm, reads as
+an unreached arm (RIPR-SPEC-0260), only when every related test has such a call
+and every other use of the owner read in the tests is a direct call with one.
+An owner passed as a value, aliased, stored, partially applied, named by a
+string, or called under an assertion that is not counted leaves the previous
+verdict.
+The finding names the way in when it is only plain comparisons between
+parameters and literals. When such comparisons of one parameter with whole
+numbers, `==` and `!=` included, leave no number, it says that no input runs the
+line. When the way in is anything more, it names what kept the calls out and
+offers no input and no repair card, because part of the way in would name inputs
+that do not run the line.
+
+Not covered, so the previous verdict stands: a `return` inside `for`, `while`,
+`try`, `match` or `with` (the walk to a later raise stops there); nested
+`if a: if b: return`; a raise from a called helper, an explicit `raise`,
+division by zero or any other error type; decorated or recursive owners; the
+compound-atom and uncredited-boolean readers, which do not ask this question;
+and lines outside an `elif` chain for the unreached-arm reading.
 
 For a plain two-return function whose only edit widens `a == b` to
 `a <= b` or `a >= b`, equality takes the same path on both versions.
@@ -3713,6 +3825,22 @@ into file nesting (#8561): covered by
 (including real nesting after the table still declining) and the CLI test
 `crates/ripr/tests/python_parse_nesting.rs::unbalanced_bracket_string_literals_do_not_trip_the_nesting_budget`.
 
+The pre-parse decimal-integer budget (`decimal_integer_budget.rs`, #20754)
+declines plain decimal integer literals longer than CPython's default
+4,300-digit `int_max_str_digits` limit before `rustpython_parser` builds a
+`num-bigint` value (quadratic decimal parsing). Digit separators count as
+digits; f-string replacement fields are scanned as code; strings, comments,
+floats (including a trailing `.` or `.e` exponent without a fraction),
+imaginary `j`/`J` suffixes, and radix literals are not mistaken for decimal
+integers. Foreign-index lexes and other substrate consumers honor the same
+refusal before RustPython's lexer runs: every reader of the adapter reaches the
+lexer and the parser through `rustpython_substrate.rs`, which answers such a
+source with a lexical error, and the CLI test
+`crates/ripr/tests/python_read_budget.rs::a_very_long_number_in_the_changed_file_is_a_named_limitation`
+runs the check on a literal of a million digits. Covered by
+`crates/ripr/src/analysis/language/python/decimal_integer_budget/tests.rs`
+and `module_parse_tests.rs::an_oversized_decimal_integer_refusal_never_reaches_the_parser`.
+
 Package re-export reach is covered end to end, in diff and repo mode, by
 `crates/ripr/src/analysis/language/python/reexport_tests.rs`: attribute calls
 through an explicit `__init__.py` re-export, `from package import name`
@@ -3836,7 +3964,26 @@ observes its own call only.
 The arithmetic rule needs every input the tests pass, and stands down when code
 outside the test functions names the changed function (#16973). A helper whose
 every call was replaced is not such code: its calls are read in the tests
-(#22204). It still is when nothing in the file called it, when a call of its
+(#22204). Neither is a function that nothing can run: one `def` or `async def`
+at module level with no decorator, a name that pytest and unittest do not run
+by themselves (not `test...`, `setup...`, `teardown...`, `pytest_...`,
+`load_tests` or a name that starts with two underscores), and no other spelling
+anywhere in the file, comments and strings included. A file that reads its own
+names at run time (`globals()`, `locals()`, `vars()`, `dir()`, `exec`, `eval`,
+`sys.modules`, `inspect`, `__import__`, `import_module`, `__dict__`,
+`f_globals`, `__globals__`, `run_path`, `run_module`, a `.module` attribute, a
+star import, a module `__getattr__`, a `setattr` whose target is not read) has
+no such function. Its body is read again when a pytest setting in a folder
+above the file names `python_functions` or cannot be evaluated, since the
+function may be a test there, and when something outside the file may run it:
+another Python file of the run spells the test file's name, in an import, a
+string or anywhere else; the test file's name is not one word, which no such
+search finds; any file of the run reaches test modules without naming them
+(`.module`, `session.items`, `run_path`, `run_module`, `__globals__`); or a
+file of the run was refused or could not be read. A caller in a file the run
+never lists (a doctest text file, a folder the walk skips, an installed
+plugin) is not seen. A method that nothing
+calls is still such code. A helper is still such code when a call of its
 simplest shape was read beside one that stayed, or when another test file may
 call it: an import statement of that file, at any depth, names this file or a
 folder of its path that has `test` in its name. A helper handed on another way,
@@ -3874,6 +4021,16 @@ and seen only through its call in the test body, a discriminating call under
 a non-strong oracle (`assert not pick(0, 3)`), and an owner doctest the
 reader does not see. The change is only `exposed` to `weakly_exposed`, the
 conservative direction.
+
+### A condition that becomes a comparison (#23015)
+
+A call on the new bound is no witness when the old condition was no comparison
+and took the same branch for it: `not total` to `total <= 0`, tested with `0`,
+differs only for a negative number. When every strong related call can be read
+and gives the old and the new condition the same truth value, the finding is
+`weakly_exposed`. It names the missing input only where no test reaches the
+function through other code. A call the edit turns, or one that cannot be read,
+keeps the existing verdict.
 
 ### Compound and `self.<attr>` operands (#11890)
 
@@ -4230,6 +4387,9 @@ existing reading, since a test may hand its object to code of another module.
 Where only
 truth matters and an operand is not a bool, the advice asks for inputs where
 exactly one of the two operands is true.
+When both operands compare the same plain name with a whole number, the advice
+names a number at which they differ instead: `total > 100` to `total >= 100`
+asks for a `total` of 100 (#23265).
 The rule only withholds: a mixed chain, a conditional expression, an operand
 it cannot read on the way, or no resolved call at all, leaves the reading to
 the other rules.
@@ -4425,6 +4585,27 @@ Tests: `call_variant_tests.rs::inputs_without_trailing_whitespace_do_not_expose_
 `call_variant_tests.rs::a_held_key_is_read_whatever_the_dict_key_order`,
 `call_variant_tests.rs::a_parametrized_dict_keeps_a_get_fallback_change_exposed`.
 
+The same gate reads a one-line edit that changes only the string key of
+`<name>.get(<key>)`, `<name>.get(<key>, <fallback>)` or
+`<name>.pop(<key>, <fallback>)` (#20684): the result differs only when the
+mapping holds one of the two keys. `<name>` is either a parameter, read under
+the conditions of the fallback edit above, or the owner's `**` parameter. For
+the latter, the keys are the keywords a call passes beyond the named
+parameters, so a parametrized call is read too; the owner must have no
+decorator other than `@classmethod` or `@staticmethod` and no nested
+definition or lambda, and its body may only read the mapping, take keys out
+of it, unpack it with `**`, or test it. When no strong related call supplies
+either key, the edit reads `weakly_exposed` and the missing discriminator
+names both keys. A call that hides its keywords (`f(1, **opts)`) leaves the
+reading to the other rules. Known gaps, still `exposed`: a call that passes
+the old key with the value the lookup falls back to, and a dict the test
+binds to a name first.
+
+Tests: `changed_key_tests.rs::a_key_no_call_supplies_is_not_exposed`,
+`changed_key_tests.rs::a_call_that_supplies_either_key_keeps_the_credit`,
+`changed_key_tests.rs::a_key_the_reader_cannot_place_keeps_the_credit`,
+`changed_key_tests.rs::only_a_lone_string_key_of_a_lookup_with_a_fallback_is_read`.
+
 The same gate reads a one-line edit that drops the default of a whole-line
 `next(<iterator>, <literal>)` statement, to `next(<iterator>)` or
 `next(<iterator>, )` (#18201). The result differs only once the iterator is
@@ -4544,6 +4725,26 @@ inputs, zero steps, rebinding, other loop bodies and unavailable owner source
 remain unresolved. This does not add a repair-packet producer or change the
 packet validator. The Rust range-bound producer in RIPR-SPEC-0370 remains a
 separate proposed contract.
+
+## Both Sides Agree at the Limit Amendment (#21910)
+
+A clamp gives the same result on both sides at its limit: with
+`if n > top: return top` followed by `return n`, a call with `n == top`
+returns the same number with the guard, without it and with the limit moved
+by one. Such a call does not check the comparison. The finding stays
+`weakly_exposed`, names no missing discriminator and offers no repair, so a
+receipt cannot call the gap closed for that input. The reading needs an `if`
+or conditional expression whose whole condition is one ordering of two plain
+operands, and whose two sides return, or bind to one name, values that read
+the same once the operands stand for each other. `n = top` with no `else` is
+the same clamp. Any other shape keeps its reading, and so does an owner that
+spells the comparison anywhere else (`over = n > top`).
+
+When the edit moved a literal limit (`n > 10` to `n > 20`), the input between
+the two limits still tells the versions apart (#18250): a call there keeps its
+credit, a call at the new limit earns none, and a missing input is asked for
+beside the new limit. Otherwise ripr does not yet read an input past the
+limit, and says so.
 
 ## Calls Back Into the Owner Amendment (#19548)
 
@@ -4702,6 +4903,24 @@ other rules give. A method of another object (`"a-b".count("-")`,
 outside a field, and a caller of the owner that the owner never reaches do not
 stop the rules. Such a caller is a helper, which the existing caller scans read
 through its own tests.
+
+A class in the owner's module and a test of another function in the same test
+file do not stop these rules by themselves (#23150). They do under the
+conditions given for a wrapped operand (#22099): the class or function leads
+back to the owner and a test names it, or a test of another file may reach the
+owner through it. A `raises` that is handed the function
+(`pytest.raises(TypeError, total, None)`) stops them, since its input is not
+among those read.
+
+These rules read the calls of the tests with a strong assertion. A related test
+with a weaker one (`assert not total(3)`) stops them, unless it is shown to pass
+on both versions: every input it passes gives the same answer on both, or each
+of its calls stands alone, stands in a check that any value passes
+(`is not None`, `isinstance`), in an `assert` that comes out alike for the old
+and the new result, or alone under a `raises` for `ValueError`, `TypeError` or
+`KeyError`. The checks of `unittest` (`self.assertLess(total(3), 9)`) are read
+as the `assert` they stand for. In a `for` loop or an `all(..)` over `range(..)`
+of numbers or a written list, each value is tried.
 
 Limit: a function of another module that the owner calls and that calls the
 owner back is not seen, nor is a call through a module fetched at run time
@@ -5014,6 +5233,8 @@ unchanged. Rationale: hosted mutation runs on real Python repositories killed
 132 of 143 (cosmic-ray) and 1043 of 1219 (mutmut) mutants that ripr read as
 having no discriminating test, so an instruction to add a test the user
 usually already has was the wrong default.
+For a dunder method the line names its class (`Box`) in place of
+`__init__(`, which no test spells (#23374).
 
 When the workspace holds no Python test at all, there is nothing to check
 first (#20297). The Missing line then reads "ripr found no Python tests in the

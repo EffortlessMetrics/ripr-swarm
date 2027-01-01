@@ -35,9 +35,9 @@ use super::boundary::literal_value;
 use super::source_facts::parse_module_result;
 use super::source_utils::{SourceText, line_for_range_start, text_for_range};
 use super::{PythonImport, PythonTest, expr_full_name};
+use crate::analysis::language::python::rustpython_substrate::{Mode, Tok, lexer::lex};
 use rustpython_parser::ast::{self, Expr, Ranged, Stmt};
 use rustpython_parser::text_size::TextRange;
-use rustpython_parser::{Mode, Tok, lexer::lex};
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -747,6 +747,16 @@ impl ModuleBindingFacts {
             && !self.counts.contains_key(name)
     }
 
+    /// Whether the module binds `name` at its own scope, or may rebind it by
+    /// a walrus, a `global` declaration, a star import or an attribute write.
+    pub(super) fn binds_or_rebinds(&self, name: &str) -> bool {
+        self.star_import
+            || self.rebound.contains(name)
+            || self.attributes.contains(name)
+            || self.attributes.contains("*")
+            || self.counts.contains_key(name)
+    }
+
     /// Whether a builtin name stays the builtin even in a module that may write
     /// its namespace: such a write has to spell the name as data. `source` is
     /// the text these facts were read from.
@@ -855,6 +865,35 @@ pub(super) fn closure_owner_scope_names(
     Some(names)
 }
 
+/// Whether an owner that may define closures may bind `name` in its own
+/// scope: [`closure_owner_scope_names`] with walrus targets read from the
+/// text even where one sits in a branch test (#21643). True when the answer
+/// cannot be read.
+pub(super) fn closure_owner_may_bind(
+    args: &ast::Arguments,
+    body: &[Stmt],
+    body_text: &str,
+    name: &str,
+) -> bool {
+    if mentions_identifier(body_text, "nonlocal") || mentions_identifier(body_text, "global") {
+        return true;
+    }
+    let mut locals = ScopeBindings::default();
+    collect_scope_bindings(body, &mut locals);
+    locals.unenumerable
+        || locals.names.iter().any(|bound| bound == name)
+        || args
+            .posonlyargs
+            .iter()
+            .chain(&args.args)
+            .chain(&args.kwonlyargs)
+            .map(|arg| &arg.def)
+            .chain(args.vararg.as_deref())
+            .chain(args.kwarg.as_deref())
+            .any(|arg| arg.arg.as_str() == name)
+        || walrus_target_names(body_text).contains(name)
+}
+
 /// What a test file can do to a module constant's value, for one test.
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(super) struct PythonTestRebinding {
@@ -923,6 +962,10 @@ pub(super) struct PythonTestRebinding {
     /// #22204).
     #[serde(default)]
     pub(super) helper_reach_inlined: bool,
+    /// `helper_reach_inlined` holds only because a function that nothing runs
+    /// was left out; taken back with that reading (`unrun_function_reading`).
+    #[serde(default)]
+    pub(super) helper_reach_unrun_only: bool,
     /// A module `def`/`class` header (decorator, default, annotation, base) or
     /// a conditional import can run code at import (#10040 `no_call_path`).
     pub(super) header_reach: bool,
@@ -983,6 +1026,12 @@ pub(super) struct PythonTestRebinding {
     /// is no such helper. Another file may still call one.
     #[serde(default)]
     pub(super) names_outside_read_helpers: Option<Arc<Vec<String>>>,
+    /// What `names_outside_read_helpers` was before the bodies of functions
+    /// that nothing runs were left out too (#22204). Something outside the
+    /// file may run one: a `python_functions` setting, or another file that
+    /// names this one. The list then falls back to this.
+    #[serde(default)]
+    pub(super) names_outside_called_helpers: Option<Arc<Vec<String>>>,
     /// Every part of a module or name that an import statement of the file
     /// spells, at any depth, relative ones resolved: `tests`, `test_core` and
     /// `verify` for `from .test_core import verify` in `tests/` (#22204).
@@ -1037,6 +1086,22 @@ pub(super) struct PythonTestRebinding {
 }
 
 impl PythonTestRebinding {
+    /// Whether the body of a function that nothing in the file runs was left
+    /// out of `names_outside_read_helpers` (#22204).
+    pub(super) fn leaves_unrun_functions_out(&self) -> bool {
+        self.helper_reach_unrun_only
+            || (self.names_outside_read_helpers.is_some()
+                && self.names_outside_read_helpers != self.names_outside_called_helpers)
+    }
+
+    /// Reads those bodies again: something outside the file may run one.
+    pub(super) fn read_unrun_functions_again(&mut self) {
+        self.names_outside_read_helpers = self.names_outside_called_helpers.clone();
+        if std::mem::take(&mut self.helper_reach_unrun_only) {
+            self.helper_reach_inlined = false;
+        }
+    }
+
     /// Whether the test may see `name` at a value other than its import.
     pub(super) fn rebinds(&self, name: &str) -> bool {
         self.opaque
@@ -1127,6 +1192,7 @@ pub(super) fn python_test_rebinding(
         implicit_reach: false,
         setup_reach: false,
         helper_reach_inlined: false,
+        helper_reach_unrun_only: false,
         header_reach: false,
         class_may_replace_methods: false,
         plain_test_module: false,
@@ -1141,6 +1207,7 @@ pub(super) fn python_test_rebinding(
         quiet_imports: Arc::default(),
         outside_test_names: None,
         names_outside_read_helpers: None,
+        names_outside_called_helpers: None,
         import_parts: Arc::default(),
         module_instances: Arc::default(),
         module_subclasses: Arc::default(),
@@ -2696,12 +2763,27 @@ pub(super) fn scope_binding_count(statements: &[Stmt], name: &str) -> Option<usi
     (!bindings.opaque).then(|| bindings.names.iter().filter(|bound| *bound == name).count())
 }
 
+/// How many statements bind `name` in the scope that owns `statements`, not
+/// counting walrus targets, which the caller reads from the expressions
+/// itself. `None` when a star import or a `match` can bind names unseen.
+pub(super) fn scope_binding_count_beside_walruses(
+    statements: &[Stmt],
+    name: &str,
+) -> Option<usize> {
+    let mut bindings = ScopeBindings::default();
+    collect_scope_bindings(statements, &mut bindings);
+    (!bindings.unenumerable).then(|| bindings.names.iter().filter(|bound| *bound == name).count())
+}
+
 /// Every binding of a name in one scope, counted per occurrence. `opaque`
 /// marks a construct that can bind names this walk does not enumerate.
 #[derive(Default)]
 struct ScopeBindings {
     names: Vec<String>,
     opaque: bool,
+    /// A star import or a `match`: bindings no walk here can name. A walrus
+    /// sets `opaque` alone, since its target can be read from the expression.
+    unenumerable: bool,
 }
 
 impl ScopeBindings {
@@ -2794,6 +2876,7 @@ fn collect_scope_bindings(statements: &[Stmt], out: &mut ScopeBindings) {
                 for alias in &import.names {
                     if alias.name.as_str() == "*" {
                         out.opaque = true;
+                        out.unenumerable = true;
                     }
                     out.names
                         .push(alias.asname.as_ref().unwrap_or(&alias.name).to_string());
@@ -2801,7 +2884,10 @@ fn collect_scope_bindings(statements: &[Stmt], out: &mut ScopeBindings) {
             }
             // Case patterns capture names in forms this walk does not
             // enumerate, so a `match` in scope resolves nothing.
-            Stmt::Match(_) => out.opaque = true,
+            Stmt::Match(_) => {
+                out.opaque = true;
+                out.unenumerable = true;
+            }
             Stmt::Expr(stmt) => opaque_on_walrus(&stmt.value, out),
             _ => {}
         }

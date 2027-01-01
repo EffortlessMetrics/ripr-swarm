@@ -23,7 +23,7 @@ after writing its report. Bare `ripr gate` prints help and exits `0`. With
 evaluator flags (for example, `ripr gate --pr-guidance PATH`), it runs
 the same evaluator and uses its exit codes. `ripr gate check --base REV` runs `review-comments`
 and then the same evaluation, with the same exit codes. If `review-comments`
-cannot complete, gate check exits `2` (config_error); it never passes. That includes a root inside the Cargo project the changed Rust files belong to (`cd src`, `--root src`, `cd docs`) that has no project manifest of its own: review-comments refuses it, naming the directory to pass as `--root` when it could read the project's diff, because from such a root those files are not read as a package's code. A root that holds every changed package below it (`--root crates`), or its own `Cargo.toml`, is not refused, and a root with its own Python or TypeScript project file or `ripr.toml` is refused only for changed Rust files under it that no package owns (#21182). In `calibrated-gate` mode a changed Rust file the parser could not read, or one missing from the working tree the review read, also blocks (exit `3`), since no seam was judged for it; the other modes report it as an `advisory` warning (#14485, #17231). Do not build a CI gate on `check`'s exit code; read
+cannot complete, gate check exits `2` (config_error); it never passes. That includes a root inside the Cargo project the changed Rust files belong to (`cd src`, `--root src`, `cd docs`) that has no project manifest of its own: review-comments refuses it, naming the directory to pass as `--root` when it could read the project's diff, because from such a root those files are not read as a package's code. A root that holds every changed package below it (`--root crates`), or its own `Cargo.toml`, is not refused, and a root with its own Python or TypeScript project file or `ripr.toml` is refused only for changed Rust files under it that no package owns (#21182). In `calibrated-gate` mode a changed Rust file the parser could not read, or one missing from the working tree the review read, also blocks (exit `3`), since no seam was judged for it; the other modes report it as an `advisory` warning (#14485, #17231). A changed file in a language ripr does not read is an `advisory` warning in every mode (#21218). When the exit is `0` and a changed file was not judged for one of these reasons, one stderr line names it (#21220). A run that ends before it decides removes the decision report an earlier run left, so the next step cannot read an old result as this one's (#21223). Do not build a CI gate on `check`'s exit code; read
 its output, or run the gate.
 
 The review behind the gate lists at most ten seams, and the gate judges only
@@ -40,6 +40,12 @@ judged in full yet, so it stays blocked in `calibrated-gate` (#21204).
 not the head commit's: another commit is checked out, or tracked files have
 uncommitted changes. A gap in the head commit can be missing from such a
 review. The other modes warn (#21184).
+
+The exit `3` for an unparsed Rust file is for source files: with an unparsed
+file under `tests/` the gate did not block in our runs. It also holds only when
+the guidance carries no `ripr check` outcome. Guidance from
+`review-comments --check-output`, as in the generated workflow, that records a
+partial analysis is a `config_error` (exit `2`) in every mode.
 
 ## Why codes 2 and 3?
 
@@ -308,7 +314,8 @@ reached the caller.
   (`unsupported_language`, exit `3`; a `.py` or `.ts` path prints `stub
   generation supports Rust files only`: follow any check-provided test
   guidance, edit and run the test by hand, then refresh the finding), or the selector names no
-  reported gap (`seam_not_found`), or the location selector
+  reported gap (`seam_not_found`), or the `--at` line has no stubbable gap of
+  its own and `--nearest` was not passed (`no_gap_at_line`, #11978), or the location selector
   matches several files or tied disjoint seams (`selector_ambiguous`: choose
   a specific path or one of the suggested seam IDs), or a single related
   test already reaches the changed predicate boundary and only its assertion
@@ -317,7 +324,7 @@ reached the caller.
   refusal: among those gated by plain `cfg(test)`, the stub goes into the
   one that already names the owner, else the nearest one after it, else the
   nearest one before it. The named reason is on stderr; under `--json` a
-  `rust_test_stub` schema `0.4` `state: refused` envelope is the stdout
+  `rust_test_stub` schema `0.5` `state: refused` envelope is the stdout
   document. A failed read, analysis, or `--write` stays exit `2`.
 - **Typed agent card refusal**: `ripr agent card` reached a deliberate named
   refusal of the default handoff — the seam id names no seam

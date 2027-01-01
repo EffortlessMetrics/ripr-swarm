@@ -533,9 +533,11 @@ pub(in crate::analysis::language::python) fn owner_defining_modules_for(
 /// test sits in a rival project where `M` does not identify the owner, and
 /// that rival's own `M` defines a function of the owner's name. This is the
 /// affirmative evidence `bare_name_bound_to_other_module` needs; a rival that
-/// does not define the name, or a shadowed name, proves nothing.
+/// does not define the name, or a shadowed name, proves nothing. `rivals` are
+/// the module paths of the definitions that count for the test.
 pub(super) fn project_name_binds_rival_definition(
     owner: &PythonOwner,
+    rivals: &[&str],
     module: &str,
     test_file: &Path,
 ) -> bool {
@@ -561,9 +563,6 @@ pub(super) fn project_name_binds_rival_definition(
         };
         let flat = format!("{prefix}{module}");
         let src = format!("{prefix}src.{module}");
-        owner
-            .rival_definition_modules
-            .iter()
-            .any(|rival| rival == flat || rival == src)
+        rivals.iter().any(|rival| *rival == flat || *rival == src)
     })
 }

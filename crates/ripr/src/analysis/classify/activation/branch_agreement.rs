@@ -13,9 +13,10 @@
 //!   `B`, with nothing between them;
 //! - the body's tail `if <cmp> { A } else { B }`.
 //!
-//! `A` and `B` are each read only as a plain integer literal or the compared
-//! parameter itself. Any other shape, or a branch with statements, is not
-//! read, and every separating input keeps today's reading.
+//! `A` and `B` are each read only as a plain integer literal, with or without
+//! a sign, or as the compared parameter itself. Any other shape, or a branch
+//! with statements, is not read, and every separating input keeps today's
+//! reading.
 
 use super::moved_threshold::plain_integer;
 use crate::analysis::facts::FunctionSummary;
@@ -36,6 +37,16 @@ impl Returned {
             ast::Expr::ParenExpr(paren) => Self::read(&paren.expr()?, parameter),
             ast::Expr::Literal(_) => {
                 plain_integer(&expr.syntax().text().to_string()).map(Self::Literal)
+            }
+            // `-10`: the sign is no part of the literal (#22578).
+            ast::Expr::PrefixExpr(negated)
+                if matches!(negated.op_kind(), Some(ast::UnaryOp::Neg)) =>
+            {
+                let ast::Expr::Literal(literal) = negated.expr()? else {
+                    return None;
+                };
+                let value = plain_integer(&literal.syntax().text().to_string())?;
+                Some(Self::Literal(value.checked_neg()?))
             }
             ast::Expr::PathExpr(path) => {
                 let path = path.path()?;
@@ -63,8 +74,40 @@ pub(super) struct BranchAgreement {
 
 impl BranchAgreement {
     pub(super) fn read(owner: &FunctionSummary, line: usize, parameter: &str) -> Option<Self> {
-        let offset = line.checked_sub(owner.start_line)?;
-        let text = owner.body.as_str();
+        Self::read_text(
+            owner.body.as_str(),
+            line.checked_sub(owner.start_line)?,
+            parameter,
+        )
+    }
+
+    /// [`BranchAgreement::read`] for the innermost function of the whole file
+    /// `source` that holds the 1-based `line`.
+    pub(super) fn read_in_file(source: &str, line: usize, parameter: &str) -> Option<Self> {
+        let changed = source
+            .split_inclusive('\n')
+            .take(line.checked_sub(1)?)
+            .map(str::len)
+            .sum::<usize>();
+        let changed = TextSize::try_from(changed).ok()?;
+        let file = parse_clean_source_file_memoized(source)?.tree();
+        let function = file
+            .syntax()
+            .descendants()
+            .filter_map(ast::Fn::cast)
+            .filter(|function| function.syntax().text_range().contains(changed))
+            .last()?;
+        let start = usize::from(function.syntax().text_range().start());
+        let above = source
+            .get(start..usize::from(changed))?
+            .matches('\n')
+            .count();
+        Self::read_text(&function.syntax().text().to_string(), above, parameter)
+    }
+
+    /// The branch values around the comparison `offset` lines below the first
+    /// line of the function `text`.
+    fn read_text(text: &str, offset: usize, parameter: &str) -> Option<Self> {
         let mut start = 0usize;
         for _ in 0..offset {
             start += text.get(start..)?.find('\n')? + 1;

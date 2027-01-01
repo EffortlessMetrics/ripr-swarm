@@ -319,10 +319,7 @@ impl<'a> Visit<'a> for OwnerUses<'_, '_> {
 /// The text the analysis reads for `path`: a committed diff reads `HEAD`, not
 /// uncommitted edits.
 fn analyzed_text(root: &Path, path: &Path) -> Option<String> {
-    crate::analysis::committed_source::read_source_bytes(root, path)
-        .ok()
-        .flatten()
-        .and_then(super::decode_source_bytes)
+    super::read_judged_source(root, path)
 }
 
 /// The owner is a top-level `function` or `const` binding of its module, and

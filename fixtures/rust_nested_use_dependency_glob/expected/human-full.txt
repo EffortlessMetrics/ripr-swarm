@@ -2,7 +2,7 @@ ripr static RIPR exposure analysis
 mode: fast
 root: fixtures/rust_nested_use_dependency_glob/input
 
-Summary: 3 changed behavior(s) checked: 0 exposed, 0 weakly_exposed, 0 reachable_unrevealed, 0 no_static_path, 3 infection_unknown, 0 propagation_unknown, 0 static_unknown; 3 of 3 finding(s) unsuppressed (1 base-side evidence, not candidate edit targets)
+Summary: 2 changed behavior(s) checked: 0 exposed, 0 weakly_exposed, 0 reachable_unrevealed, 0 no_static_path, 2 infection_unknown, 0 propagation_unknown, 0 static_unknown; 2 of 2 finding(s) unsuppressed
 Terms: exposed = tests appear to notice the change; weakly_exposed = linked to a test, but checked
   only loosely; reachable_unrevealed = linked to a test, but nothing appears to notice a change
   (both can rest on a test link ripr could not confirm; the reach stage says which); no_static_path
@@ -11,20 +11,20 @@ Terms: exposed = tests appear to notice the change; weakly_exposed = linked to a
   hidden by your suppression policy
 
 Analysis outcome: findings below (analysis complete; complete_with_findings)
-  Counts: 1 changed file(s), 2 changed line(s), 1 candidate line(s), 3 changed behavior(s) checked, 3 finding(s)
+  Counts: 1 changed file(s), 2 changed line(s), 1 candidate line(s), 2 changed behavior(s) checked, 2 finding(s)
 
 Shared evidence and guidance
-  E1 [findings 1, 3]: reach yes: Related tests appear to reach thr: at, high, low
-  E2 [findings 1, 3]: infection unknown: Changed boundary input is unresolved: call identity does not resolve to the owner, so ripr cannot establish the boundary inputs; activation/infection is unknown
-  E3 [findings 1, 3]: observation yes: A related test observes a value or effect near the changed behavior
-  E4 [findings 1, 3]: discriminator not established (infection_unknown); related oracle: Strong oracle found: exact value or pattern assertion
-  E5 [findings 1, 3]: local flow reaches returned value: x > 101 (line 2)
-  E6 [findings 1, 3]: related test tests/api.rs:12 at uses weak relational check oracle: assert!(!thr::thr(101));
-  E7 [findings 1, 3]: related test tests/api.rs:7 high uses strong relational check oracle: assert!(thr::internal::thr(500));
-  E8 [findings 1, 3]: related test tests/api.rs:2 low uses strong relational check oracle: assert!(!thr::internal::thr(50));
-  E9 [findings 1, 3]: source function argument value x = 50 at line 3
-  E10 [findings 1, 3]: source function argument value x = 500 at line 8
-  E11 [findings 1, 3]: source function argument value x = 101 at line 13
+  E1 [findings 1, 2]: reach yes: Related tests appear to reach thr: at, high, low
+  E2 [findings 1, 2]: infection unknown: Changed boundary input is unresolved: call identity does not resolve to the owner, so ripr cannot establish the boundary inputs; activation/infection is unknown
+  E3 [findings 1, 2]: observation yes: A related test observes a value or effect near the changed behavior
+  E4 [findings 1, 2]: discriminator not established (infection_unknown); related oracle: Strong oracle found: exact value or pattern assertion
+  E5 [findings 1, 2]: local flow reaches returned value: x > 101 (line 2)
+  E6 [findings 1, 2]: related test tests/api.rs:12 at uses weak relational check oracle: assert!(!thr::thr(101));
+  E7 [findings 1, 2]: related test tests/api.rs:7 high uses strong relational check oracle: assert!(thr::internal::thr(500));
+  E8 [findings 1, 2]: related test tests/api.rs:2 low uses strong relational check oracle: assert!(!thr::internal::thr(50));
+  E9 [findings 1, 2]: source function argument value x = 50 at line 3
+  E10 [findings 1, 2]: source function argument value x = 500 at line 8
+  E11 [findings 1, 2]: source function argument value x = 101 at line 13
 
 Finding 1: WARNING ./src/internal.rs:2
   id: probe:src_internal.rs:predicate:2361a6b7
@@ -56,47 +56,7 @@ Drill in:
   ripr explain --root <cwd>/fixtures/rust_nested_use_dependency_glob/input --diff <cwd>/fixtures/rust_nested_use_dependency_glob/diff.patch --mode fast probe:src_internal.rs:predicate:2361a6b7
   ripr context --root <cwd>/fixtures/rust_nested_use_dependency_glob/input --diff <cwd>/fixtures/rust_nested_use_dependency_glob/diff.patch --mode fast --at probe:src_internal.rs:predicate:2361a6b7
 
-Finding 2: NOTE ./src/internal.rs:2
-  id: probe:src_internal.rs:predicate:fa3cd745
-Changed
-  before: x > 100
-  expr:   x > 100
-  source:  base_deleted — base-side evidence, not a candidate edit target (old line 2)
-Change type
-  a condition or comparison changed
-  family: predicate
-  delta:  control (changes which code path runs)
-  owner:  src/internal.rs::thr
-  gap id (for scripts): gap:rust:src/internal.rs:thr:predicate_boundary:predicate:x==100
-Static exposure
-  infection_unknown (note, confidence 0.66)
-Evidence
-  - reach yes: Related tests appear to reach thr: at, high, low
-  - infection unknown: Changed boundary input is unresolved: call identity does not resolve to the owner, so ripr cannot establish the boundary inputs; activation/infection is unknown
-  - propagation unknown: Propagation is not statically obvious from syntax-first analysis
-  - observation yes: A related test observes a value or effect near the changed behavior
-  - discriminator weak: Only relational oracle found; it may not discriminate the changed value exactly
-  - related test tests/api.rs:12 at uses weak relational check oracle: assert!(!thr::thr(101));
-  - related test tests/api.rs:7 high uses weak relational check oracle: assert!(thr::internal::thr(500));
-  - related test tests/api.rs:2 low uses weak relational check oracle: assert!(!thr::internal::thr(50));
-  - source function argument value x = 50 at line 3
-  - source function argument value x = 500 at line 8
-  - source function argument value x = 101 at line 13
-Weakness
-  - Changed boundary input is unresolved: call identity does not resolve to the owner, so ripr cannot establish the boundary inputs; activation/infection is unknown
-  - No detected boundary input for the changed predicate
-  - No strong discriminator was detected
-Stop reasons:
-  - ripr could not tell whether a test input reaches a value that makes the change matter (infection_evidence_unknown)
-    Next: Add a test input that reaches the changed value, such as a boundary value, then assert on the result.
-Next step
-  - Not a candidate edit target (base_deleted): the changed source is not current on the candidate side, so this finding recommends no test change
-Drill in:
-  (finding id, for explain/context)
-  ripr explain --root <cwd>/fixtures/rust_nested_use_dependency_glob/input --diff <cwd>/fixtures/rust_nested_use_dependency_glob/diff.patch --mode fast probe:src_internal.rs:predicate:fa3cd745
-  ripr context --root <cwd>/fixtures/rust_nested_use_dependency_glob/input --diff <cwd>/fixtures/rust_nested_use_dependency_glob/diff.patch --mode fast --at probe:src_internal.rs:predicate:fa3cd745
-
-Finding 3: WARNING ./src/internal.rs:2
+Finding 2: WARNING ./src/internal.rs:2
   id: probe:src_internal.rs:return_value:42dc8ea8
 Changed
   before: x > 100

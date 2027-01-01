@@ -71,10 +71,12 @@ pub(in crate::analysis::classify) use receiver_value::{
     project_receiver_field, receiver_cell_value,
 };
 mod selected_inherent_call;
+mod shared_method_name;
 pub(in crate::analysis) use field_projection::{FieldProjectionReceipt, field_projection_receipt};
 pub(in crate::analysis) use selected_inherent_call::{
     SelectedInherentCall, selected_inherent_calls,
 };
+pub(in crate::analysis::classify) use shared_method_name::typed_method_call_is_shadowed;
 #[cfg(test)]
 mod rival_method_tests;
 mod type_name;
@@ -5513,10 +5515,26 @@ fn transparent_macro_name_rebound_uncached(
     index: &RustIndex,
     in_scope: &dyn Fn(&std::path::Path) -> bool,
 ) -> bool {
+    // #11613: a file whose text a stored scan holds is not parsed again, so a
+    // repeat check reads the edited files.
+    let reuse = super::owner_pin::stored_macro_scans(index);
     let sites = |file: &crate::analysis::facts::FileData,
                  path: &std::path::Path,
                  requested: &[&str],
                  context: &[&str]| {
+        // Read in the context of its own names it is the plain binding scan,
+        // which the store holds. A wider context is asked only for a file
+        // that binds a name, and is read from source.
+        if requested == context {
+            return super::owner_pin::stored_macro_binding_sites(
+                reuse.as_deref(),
+                &file.source,
+                index.macro_scope_crates(),
+                requested,
+                &|_, _| false,
+                &|krate| index.drop_in_manifests.verified_root(path, krate),
+            );
+        }
         crate::analysis::syntax::trusted_macro_binding_sites_in_context(
             &file.source,
             index.macro_scope_crates(),

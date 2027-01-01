@@ -15,9 +15,11 @@
 //!    type from `super` as a plain unattributed `use`, since without it the
 //!    bare name may be a prelude type such as `Vec` (#21677). The test
 //!    runs the call on every pass: it carries only plain attributes (not
-//!    `ignore`), and the call sits under no branch, loop or short-circuit
-//!    operator and after no `return`, `?`, `break` or non-standard macro
-//!    (#21745);
+//!    `ignore`), and the call sits under no branch, loop, `let .. else`
+//!    block or short-circuit operator, in no labeled block with an earlier
+//!    `break`, and after no `return`, `?` or macro that may hide one;
+//!    `donor_runs_call` lists which macros and which replaced names of
+//!    macros and test attributes refuse (#21745, #23318);
 //! 2. a no-argument constructor named `new`, `empty` or `default`, in that
 //!    order;
 //! 3. `<T as ::core::default::Default>::default()` when `T`, spelled without
@@ -302,67 +304,176 @@ fn reused_call(
         })
 }
 
-/// Attributes a donor test may carry: none skips or rewrites its body.
-/// `ignore` is left out, since an ignored test is collected but not run.
-const DONOR_ATTRIBUTES: [&str; 6] = ["test", "allow", "expect", "warn", "deny", "doc"];
-
-/// Whether the test around `call` runs it on every pass (#21745): the test
-/// carries only plain attributes (so a harness attribute such as
-/// `#[tokio::test]` takes no copy either), the call sits under no `if`,
-/// `match`, loop, `let .. else` block or short-circuit operator, and no
-/// `return`, `?` or `break` (one inside a macro's tokens counts too) and no
-/// macro other than a standard one comes before it.
+/// Whether the test around `call` runs it on every pass (#21745):
+///
+/// - the test carries only the plain attributes the input copy accepts (so
+///   an ignored test, which is collected but not run, and a harness
+///   attribute such as `#[tokio::test]` take no copy);
+/// - the call sits under no `if`, `match`, loop, `let .. else` block or
+///   short-circuit operator, and in no labeled block with a `break` before
+///   it (a `break` elsewhere cannot skip the call);
+/// - no `return` or `?` comes before it, one inside a macro's tokens
+///   included (`leaves_before`, shared with the input copy);
+/// - every macro before it, and every macro called in its tokens, is an
+///   unqualified standard one, since any other may expand to an early
+///   `return`;
+/// - the file leaves those macros and the test's attributes as the standard
+///   ones: it defines no macro of one of those macros' names, no `use` path
+///   or rename in it ends in one of the macros' or attributes' names, and
+///   it has no `#[macro_use]` when a macro comes before the call. A glob
+///   import and another file's macros are not read.
 fn donor_runs_call(call: &ra_ap_syntax::SyntaxNode) -> bool {
+    use super::reused_inputs::{
+        PLAIN_TEST_ATTRIBUTES, STANDARD_MACROS, leaves_before, standard_names_replaced,
+    };
     use ra_ap_syntax::SyntaxKind;
     let Some(function) = call.ancestors().find_map(ast::Fn::cast) else {
         return false;
     };
-    let plain = function
+    if !function
         .attrs()
-        .all(|attr| attr_named(&attr, &DONOR_ATTRIBUTES));
+        .all(|attr| attr_named(&attr, &PLAIN_TEST_ATTRIBUTES))
+    {
+        return false;
+    }
+    let before_call = |range: ra_ap_syntax::TextRange| range.end() <= call.text_range().start();
     let conditional = call
         .ancestors()
         .take_while(|ancestor| !ast::Fn::can_cast(ancestor.kind()))
         .any(|ancestor| {
-            matches!(
-                ancestor.kind(),
-                SyntaxKind::IF_EXPR
-                    | SyntaxKind::MATCH_EXPR
-                    | SyntaxKind::WHILE_EXPR
-                    | SyntaxKind::FOR_EXPR
-                    | SyntaxKind::LOOP_EXPR
-                    | SyntaxKind::LET_ELSE
-            ) || ast::BinExpr::cast(ancestor)
-                .is_some_and(|binary| matches!(binary.op_kind(), Some(ast::BinaryOp::LogicOp(_))))
+            let skippable_block = ancestor.kind() == SyntaxKind::BLOCK_EXPR
+                && ancestor
+                    .children()
+                    .any(|child| child.kind() == SyntaxKind::LABEL)
+                && ancestor.descendants_with_tokens().any(|inner| {
+                    inner.kind() == SyntaxKind::BREAK_KW && before_call(inner.text_range())
+                });
+            skippable_block
+                || matches!(
+                    ancestor.kind(),
+                    SyntaxKind::IF_EXPR
+                        | SyntaxKind::MATCH_EXPR
+                        | SyntaxKind::WHILE_EXPR
+                        | SyntaxKind::FOR_EXPR
+                        | SyntaxKind::LOOP_EXPR
+                        | SyntaxKind::LET_ELSE
+                )
+                || ast::BinExpr::cast(ancestor).is_some_and(|binary| {
+                    matches!(binary.op_kind(), Some(ast::BinaryOp::LogicOp(_)))
+                })
         });
-    let leaves_first = function.syntax().descendants_with_tokens().any(|inner| {
-        matches!(
-            inner.kind(),
-            SyntaxKind::RETURN_EXPR
-                | SyntaxKind::TRY_EXPR
-                | SyntaxKind::QUESTION
-                | SyntaxKind::RETURN_KW
-                | SyntaxKind::BREAK_EXPR
-        ) && inner.text_range().end() <= call.text_range().start()
-    });
-    // A macro defined elsewhere may expand to an early `return`.
-    let opaque_macro_first = function
+    if conditional || leaves_before(&function, call) {
+        return false;
+    }
+    // Every macro before the call is a standard one, and so is every macro
+    // called in its tokens; `relied` collects their names.
+    let mut relied: Vec<String> = Vec::new();
+    let earlier_macros = function
         .syntax()
         .descendants()
         .filter_map(ast::MacroCall::cast)
-        .filter(|earlier| earlier.syntax().text_range().end() <= call.text_range().start())
-        .any(|earlier| {
-            !earlier.path().is_some_and(|path| {
-                path.qualifier().is_none()
-                    && path
-                        .segment()
-                        .and_then(|segment| segment.name_ref())
-                        .is_some_and(|name| {
-                            super::reused_inputs::STANDARD_MACROS.contains(&name.text())
-                        })
-            })
-        });
-    plain && !conditional && !leaves_first && !opaque_macro_first
+        .filter(|earlier| before_call(earlier.syntax().text_range()));
+    for earlier in earlier_macros {
+        let Some(name) = earlier
+            .path()
+            .filter(|path| path.qualifier().is_none())
+            .and_then(|path| path.segment())
+            .and_then(|segment| segment.name_ref())
+            .map(|name| unraw(name.text()).to_string())
+            .filter(|name| STANDARD_MACROS.contains(&name.as_str()))
+        else {
+            return false;
+        };
+        relied.push(name);
+        if !earlier
+            .token_tree()
+            .is_none_or(|tree| standard_macros_in_tokens(&tree, &mut relied))
+        {
+            return false;
+        }
+    }
+    // The file must leave those macros and the test's own attributes as the
+    // standard ones: a `use tokio::test;` turns a bare `#[test]` into a
+    // harness attribute, and a local `println!` may return.
+    let attributes: Vec<String> = function
+        .attrs()
+        .filter_map(|attr| attr.meta().and_then(|meta| meta.simple_name()))
+        .map(|name| name.to_string())
+        .collect();
+    call.ancestors()
+        .last()
+        .and_then(ast::SourceFile::cast)
+        .is_some_and(|file| {
+            !standard_names_replaced(
+                &file,
+                &|name| relied.iter().any(|used| used == name),
+                &|name| attributes.iter().any(|carried| carried == name),
+                !relied.is_empty(),
+            )
+        })
+}
+
+/// Reads the macro calls spelled in a macro's tokens (a name, `!`, then an
+/// opening delimiter, so `a != b` and `!ready` are none) into `names`.
+/// `false` when one is not an unqualified standard macro, or the tokens
+/// hold a `macro_rules!`.
+fn standard_macros_in_tokens(tree: &ast::TokenTree, names: &mut Vec<String>) -> bool {
+    use super::reused_inputs::STANDARD_MACROS;
+    use ra_ap_syntax::SyntaxKind;
+    let tokens: Vec<ra_ap_syntax::SyntaxToken> = tree
+        .syntax()
+        .descendants_with_tokens()
+        .filter_map(|element| element.into_token())
+        .filter(|token| !token.kind().is_trivia())
+        .collect();
+    for (index, name) in tokens.iter().enumerate() {
+        let (Some(bang), Some(open)) = (tokens.get(index + 1), tokens.get(index + 2)) else {
+            break;
+        };
+        // `::` before the name: one token, or two adjacent `:` tokens (a
+        // single `:` is a field or type separator, as in `S { v: vec![1] }`).
+        let before = |back: usize| index.checked_sub(back).and_then(|at| tokens.get(at));
+        let after_path = match (before(2), before(1)) {
+            (_, Some(last)) if last.kind() == SyntaxKind::COLON2 => true,
+            (Some(first), Some(last)) => {
+                first.kind() == SyntaxKind::COLON
+                    && last.kind() == SyntaxKind::COLON
+                    && first.text_range().end() == last.text_range().start()
+            }
+            _ => false,
+        };
+        if bang.kind() != SyntaxKind::BANG {
+            continue;
+        }
+        // `macro_rules! name { .. }` has a name where a call has a delimiter.
+        if name.kind() == SyntaxKind::IDENT && name.text() == "macro_rules" {
+            return false;
+        }
+        if !matches!(
+            open.kind(),
+            SyntaxKind::L_PAREN | SyntaxKind::L_BRACK | SyntaxKind::L_CURLY
+        ) {
+            continue;
+        }
+        match name.kind() {
+            SyntaxKind::IDENT => {
+                let called = unraw(name.text());
+                if after_path || !STANDARD_MACROS.contains(&called) {
+                    return false;
+                }
+                names.push(called.to_string());
+            }
+            // `try!(..)` of the 2015 edition returns early, and the other
+            // keywords name macros in older editions.
+            SyntaxKind::TRY_KW
+            | SyntaxKind::GEN_KW
+            | SyntaxKind::ASYNC_KW
+            | SyntaxKind::AWAIT_KW
+            | SyntaxKind::DYN_KW => return false,
+            _ => {}
+        }
+    }
+    true
 }
 
 /// The name of the `#[test]` function whose own body runs `node` to

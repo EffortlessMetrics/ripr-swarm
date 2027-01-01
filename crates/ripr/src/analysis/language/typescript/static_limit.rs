@@ -21,6 +21,7 @@ use super::build_output::{BuildOutput, build_output_of};
 use super::*;
 use crate::analysis::committed_source::is_file_at;
 
+mod closest_import;
 mod omitted_assertion;
 
 /// A named TypeScript limitation derived from a real detected TypeScript construct.
@@ -620,7 +621,7 @@ pub(crate) fn alias_gap_for_unresolved_import(
     alias_unavailable: Option<&TsAliasMapLoadGap>,
     workspace_root: Option<&Path>,
 ) -> Option<TsAliasGapDisclosure> {
-    for test in all_tests {
+    for test in closest_import::closest_import_first(owner, all_tests) {
         if owner_was_credited(test) {
             // Already credited — no gap to disclose.
             continue;
@@ -975,9 +976,12 @@ pub(crate) fn named_limitations_for_spy_fabrication_from_candidates(
         ) {
             continue;
         }
-        if let Some(replacement) =
-            super::function_replacement::owner_replacement_beside(test, owner, &other_default)
-        {
+        if let Some(replacement) = super::function_replacement::owner_replacement_beside(
+            test,
+            owner,
+            reexport_index,
+            &other_default,
+        ) {
             limitations.push(TypeScriptNamedLimitation {
                 name: "typescript_spy_fabricated_observer",
                 sample_source: format!("{}:{}", normalized_path(&test.file), test.line),
@@ -999,6 +1003,12 @@ fn replaced_owner_reason(
 ) -> String {
     use super::function_replacement::OwnerReplacement;
     let what = match replacement {
+        // #21857: the target or the member name is not read.
+        OwnerReplacement::NotRuledOut => {
+            return format!(
+                "ripr cannot rule out that the file of test `{test}` replaces `{owner}` on its module object (it writes or stubs through an object or a member name that ripr does not read); the observed value may not flow from the changed sink"
+            );
+        }
         OwnerReplacement::Named => format!(
             "replaces `{owner}` on its module object (a stub, a member assignment or a spy fabricated outside the test body)"
         ),

@@ -1,0 +1,9 @@
+# A gate run that does not fail states its decision and what it left out (#23260).
+[[extend]]
+id = "RIPR-SPEC-0435"
+tests = [
+  "crates/ripr/tests/gate_guidance_coverage_warnings.rs::preview_only_change_reads_advisory_and_baseline_create_says_why",
+  "crates/ripr/tests/gate_guidance_coverage_warnings.rs::rust_changes_keep_blocked_and_clean_pass",
+  "crates/ripr/src/output/gate/console/tests.rs::preview_files_come_from_the_warning_or_not_at_all",
+]
+code = ["crates/ripr/src/output/gate/console.rs::gate_decision_console_lines"]

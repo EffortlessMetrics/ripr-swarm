@@ -52,6 +52,12 @@ before evaluating, because an errored run never feeds the gate. A guidance docum
 incomplete, partial, bounded or refused producer run is a config_error through
 the gate's existing checks.
 
+A run that ends before it decides, on a usage error or because an output could
+not be cleared, leaves no older decision behind (#21223): the gate command
+removes the `gate-decision.json` and `.md` of an earlier run at the
+destinations its arguments name and says so on stderr. It removes only files
+that are gate reports, and only when this run did not write them.
+
 A root inside the Cargo project that the change's Rust files belong to is
 refused (#21182). The rule applies when the root (`--root <dir>`, or the
 invoking directory) holds no `Cargo.toml` and a directory above it, up to
@@ -83,6 +89,13 @@ it; and a change with no Rust file.
 
 When the guidance says it left changed preview-language files out, the decision
 carries that warning and is not `pass` (RIPR-SPEC-0014).
+
+A run that does not fail also states its decision on stderr, after the report
+paths: the status, the mode, and how many listed gaps are blocking,
+acknowledged, advisory, suppressed or not applicable. When the guidance left
+changed preview-language files out, one more line names them and says how to
+see their findings, whatever the decision. A failing run states its decision
+in the exit message only. `gate evaluate` prints the same lines.
 
 All arguments are validated before analysis starts, including that the
 guidance JSON, its `.md` companion and the two gate reports are four distinct

@@ -743,6 +743,17 @@ fn start_rust_repair(scratch: &Scratch, gap_id: &str) -> Result<RustRepairStart,
         "repair",
     )?;
 
+    // #20774: the literal is only what the code returns today. The start says
+    // so, and so does each file it writes for an agent.
+    let note = "if the change is not meant to give this value, stop and report it";
+    need(&started, note, "repair")?;
+    let workflow = root.join("target/ripr/workflow");
+    for file in ["agent-packet.json", "agent-brief.json", "commands.md"] {
+        let text = std::fs::read_to_string(workflow.join(file))
+            .map_err(|error| format!("read {file}: {error}"))?;
+        need(&text, note, file)?;
+    }
+
     // "add one new test function (suggested `NAME`) to tests/pricing.rs; ..."
     let edit = need_printed(&started, "add one new test function (suggested `", "repair")?;
     let (name, rest) = edit

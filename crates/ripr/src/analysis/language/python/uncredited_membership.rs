@@ -23,9 +23,9 @@
 use super::admission::dotted_name;
 use super::related_tests::{PythonRelatedCandidate, owner_module_callees};
 use super::{PythonOwner, PythonTest};
+use crate::analysis::language::python::rustpython_substrate::{Mode, parse};
 use crate::domain::{OracleStrength, OwnerKind};
 use rustpython_parser::ast::{self, Expr, Mod, Stmt};
-use rustpython_parser::{Mode, parse};
 
 /// The uncredited membership assertions whose member operand calls `owner`,
 /// the first of each test, with their test.

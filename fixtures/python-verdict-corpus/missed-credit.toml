@@ -34,11 +34,11 @@ reason = "RIPR-SPEC-0201 example 1: the test reaches the changed helper only thr
 
 [[entry]]
 case = "py-spec0201-ex05-post-with-local"
-reason = "RIPR-SPEC-0201 example 5 leaves the helper unresolved because the module function constructs the class internally. The public function test catches the edit."
+reason = "RIPR-SPEC-0201 example 5 names the test file but gives no credit, because the module function constructs the class internally. The public function test catches the edit."
 
 [[entry]]
 case = "py-spec0201-ex06-nine-hop-class-method"
-reason = "RIPR-SPEC-0201 example 6 stops the walk after eight hops. The test calls the entry class method and catches the ninth helper edit."
+reason = "RIPR-SPEC-0201 example 6 names the test file but gives no credit, because the reader that credits a caller stops after eight hops. The test calls the entry class method and catches the ninth helper edit."
 
 [[entry]]
 case = "py-spec0201-ex07-dunder-helper"

@@ -1,0 +1,7 @@
+diff --git a/src/calc.py b/src/calc.py
+--- a/src/calc.py
++++ b/src/calc.py
+@@ -1,2 +1,2 @@
+ def total(size):
+-    return size % 3
++    return size % 4
