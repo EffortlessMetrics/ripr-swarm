@@ -32,8 +32,8 @@ use super::module_constants::{
     module_literal_constants, module_table_binding_at,
 };
 use super::related_tests::{
-    import_source_module_matches_owner, owner_module_callees, owner_module_paths,
-    submodule_receivers,
+    import_source_module_matches_owner, module_name_identifies_owner_for, owner_module_callees,
+    owner_module_paths, submodule_receivers,
 };
 use super::source_facts::parse_module_result;
 use super::source_utils::{SourceText, is_test_file};
@@ -41,7 +41,7 @@ use super::table_reads::{
     LexedSource, dict_literal_names, dict_literal_names_lexed, unsafe_foreign_table_uses,
     unsafe_table_uses,
 };
-use super::{PythonAssertion, PythonOwner, PythonTest, expr_full_name};
+use super::{PythonAssertion, PythonImport, PythonOwner, PythonTest, expr_full_name};
 use crate::analysis::committed_source::{file_presence_at, is_dir_at, read_bytes_at, read_dir_at};
 use crate::analysis::disk_spelling::{is_dir_exactly, is_file_exactly};
 use crate::domain::{FlowSinkFact, FlowSinkKind, OwnerKind};
@@ -3961,7 +3961,8 @@ pub(super) fn constant_spellings(
     let mut spellings = Vec::new();
     for import in &test.imports {
         if import.imported == name
-            && import_source_module_matches_owner(import, module_owner, &test.file)
+            && (import_source_module_matches_owner(import, module_owner, &test.file)
+                || reexports_constant(import, module_owner, name, &test.file))
         {
             spellings.push(import.alias.clone());
         }
@@ -3972,6 +3973,23 @@ pub(super) fn constant_spellings(
         }
     }
     keep_unshadowed(test, spellings)
+}
+
+/// Whether `import` takes the module's constant `name` from a package or a
+/// module that imports it from the module under that name (#23643):
+/// `from pkg import LIMIT` with `from .m import LIMIT` in `pkg/__init__.py`.
+fn reexports_constant(
+    import: &PythonImport,
+    module_owner: &PythonOwner,
+    name: &str,
+    test_file: &Path,
+) -> bool {
+    !import.source_module.is_empty()
+        && module_owner
+            .constant_reexport_modules
+            .get(name)
+            .is_some_and(|modules| modules.contains(&import.source_module))
+        && module_name_identifies_owner_for(module_owner, &import.source_module, test_file)
 }
 
 pub(super) fn reader_spellings(

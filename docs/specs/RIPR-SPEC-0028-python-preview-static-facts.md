@@ -938,6 +938,18 @@ beside `setattr`). Test
 files are never followed. For packages and modules alike, a `:=`, a `case`
 capture or a `global` declaration of the name counts as another binding, and
 an alias that two imports of the test bind to different things names neither.
+
+A module constant follows the same paths when a test imports it by name
+(#23643): with `LIMIT = 5` in `pkg/limits.py` and `from .limits import LIMIT`
+in `pkg/__init__.py`, `from pkg import LIMIT` + `assert LIMIT == 5` reads the
+module's `LIMIT`, as `from pkg.limits import LIMIT` does. Only a name that
+some package or module imports explicitly from the constant's own module is
+followed, through at most three modules, under the rules above for the
+importing side. The constant's module must bind the name exactly once, and a
+name that any followed module stores as an attribute (`pkg.LIMIT = 9`) is not
+followed at all. The attribute form (`import pkg` + `pkg.LIMIT`), a star
+import as the first step, and a function that reads the constant are not
+covered and keep their existing reading.
 When the initializer also binds the name to something else (a second import
 under that name, a star import from another module that defines it, its own
 definition, an assignment, `del`, a loop or `with` target, or any binding

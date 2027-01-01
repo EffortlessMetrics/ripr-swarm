@@ -375,7 +375,127 @@ fn apply_with<'s>(
             .cloned()
             .collect();
     }
+    apply_constant_reexports(
+        owners,
+        &ExporterIndex {
+            exporters: &exporters,
+            by_imported: &by_imported,
+            stored: &stored,
+            initializers: &initializers,
+        },
+        definitions,
+        &mut star_exports,
+        project,
+    );
     apply_class_reexports(owners, &star_exports.source_of);
+}
+
+/// The exporters of one pass and what the owner loop worked out about them.
+#[derive(Clone, Copy)]
+struct ExporterIndex<'a, 'e> {
+    exporters: &'a [PackageExporter<'e>],
+    /// Imported name -> the exporters that import it, in order.
+    by_imported: &'a HashMap<&'a str, Vec<usize>>,
+    /// Names some exporter stores as an attribute.
+    stored: &'a HashSet<&'a str>,
+    /// Package directory -> its initializer.
+    initializers: &'a HashMap<&'a Path, &'a PackageExporter<'e>>,
+}
+
+/// Sets `constant_reexport_modules` on each module owner (#23643): for a
+/// top-level name of the module that is no function or class, the modules
+/// that import it from there by that name. Only a name some exporter imports
+/// explicitly from the module's own path is asked about, and only one the
+/// module binds exactly once; a star import is followed on a later hop under
+/// the rules a function has.
+fn apply_constant_reexports<'s, F: Fn(&Path) -> Option<&'s str>>(
+    owners: &mut [PythonOwner],
+    index: &ExporterIndex<'_, '_>,
+    definitions: &TopLevelDefinitions,
+    star_exports: &mut StarExports<'s, F>,
+    project: Option<&ProjectNameIndex>,
+) {
+    let ExporterIndex {
+        exporters,
+        by_imported,
+        stored,
+        initializers,
+    } = *index;
+    // Source module path -> the names some exporter imports from it as
+    // themselves.
+    let mut asked: HashMap<&str, Vec<&str>> = HashMap::new();
+    for exporter in exporters {
+        for import in exporter.imports {
+            if import.imported != "*" && import.alias == import.imported {
+                let names = asked.entry(import.source_module.as_str()).or_default();
+                if !names.contains(&import.imported.as_str()) {
+                    names.push(import.imported.as_str());
+                }
+            }
+        }
+    }
+    if asked.is_empty() {
+        return;
+    }
+    let defined: HashSet<(PathBuf, String)> = owners
+        .iter()
+        .filter(|owner| !owner.is_module_owner())
+        .map(|owner| (owner.file.clone(), owner.name.clone()))
+        .collect();
+    for owner in owners.iter_mut() {
+        if !owner.is_module_owner() || super::is_test_file(&owner.file) {
+            continue;
+        }
+        let mut names: Vec<&str> = owner_module_paths(&owner.file)
+            .iter()
+            .filter_map(|path| asked.get(path.as_str()))
+            .flatten()
+            .copied()
+            .collect();
+        names.sort_unstable();
+        names.dedup();
+        for name in names {
+            // A name some module stores as an attribute (`pkg.LIMIT = 9`)
+            // may be another value by the time a test reads it.
+            if stored.contains(name)
+                || defined.contains(&(owner.file.clone(), name.to_string()))
+                || !star_exports.binds_once(&owner.file, name)
+            {
+                continue;
+            }
+            let mut candidates: Vec<usize> = by_imported
+                .get(name)
+                .into_iter()
+                .flatten()
+                .copied()
+                .collect();
+            candidates.sort_unstable();
+            candidates.dedup();
+            let candidates: Vec<&PackageExporter<'_>> = candidates
+                .into_iter()
+                .map(|index| &exporters[index])
+                .filter(|exporter| {
+                    exporter.is_init
+                        || !*exporter
+                            .replaced
+                            .get_or_init(|| replaced_in_package(exporter, initializers))
+                })
+                .collect();
+            let modules = name_reexport_modules(
+                name,
+                &owner.file,
+                &candidates,
+                definitions,
+                star_exports,
+                project,
+            );
+            if !modules.is_empty() {
+                owner
+                    .constant_reexport_modules
+                    .insert(name.to_string(), modules);
+            }
+        }
+    }
 }
 
 /// Whether the initializer beside a plain module may bind the module's name to
@@ -654,15 +774,34 @@ fn package_reexport_modules<'s, F: Fn(&Path) -> Option<&'s str>>(
     {
         return Vec::new();
     }
-    let name = owner.name.as_str();
+    name_reexport_modules(
+        owner.name.as_str(),
+        &owner.file,
+        exporters,
+        definitions,
+        star_exports,
+        project,
+    )
+}
+
+/// The dotted module paths that import the top-level `name` of `file` under
+/// its own name, through at most [`MAX_REEXPORT_HOPS`] modules.
+fn name_reexport_modules<'s, F: Fn(&Path) -> Option<&'s str>>(
+    name: &str,
+    file: &Path,
+    exporters: &[&PackageExporter<'_>],
+    definitions: &TopLevelDefinitions,
+    star_exports: &mut StarExports<'s, F>,
+    project: Option<&ProjectNameIndex>,
+) -> Vec<String> {
     let mut frontier: Vec<(Vec<String>, PathBuf)> =
-        vec![(owner_module_paths(&owner.file), owner.file.clone())];
+        vec![(owner_module_paths(file), file.to_path_buf())];
     let mut visited: Vec<&Path> = Vec::new();
     let mut out: Vec<String> = Vec::new();
     for _ in 0..MAX_REEXPORT_HOPS {
         let mut next: Vec<(Vec<String>, PathBuf)> = Vec::new();
         for exporter in exporters {
-            if visited.contains(&exporter.file) || exporter.file == owner.file.as_path() {
+            if visited.contains(&exporter.file) || exporter.file == file {
                 continue;
             }
             let spelled = frontier_for(&frontier, exporter, project);

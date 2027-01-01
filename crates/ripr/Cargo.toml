@@ -480,6 +480,7 @@ test = [
   { name = "python_bom_source", path = "tests/python_bom_source.rs", test = false },
   { name = "python_caller_reach", path = "tests/python_caller_reach.rs", test = false },
   { name = "python_case_variant_sibling", path = "tests/python_case_variant_sibling.rs", test = false },
+  { name = "python_constant_reexport", path = "tests/python_constant_reexport.rs", test = false },
   { name = "python_cast_only_edit", path = "tests/python_cast_only_edit.rs", test = false },
   { name = "python_closure_argument", path = "tests/python_closure_argument.rs", test = false },
   { name = "python_collection_selection", path = "tests/python_collection_selection.rs", test = false },
