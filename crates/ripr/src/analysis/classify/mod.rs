@@ -337,6 +337,9 @@ pub(in crate::analysis) use owner_pin::float_tail::{
     FloatWidth, float_literal_value as float_literal,
 };
 pub(in crate::analysis) use owner_pin::nested_parallelism_allowed;
+#[cfg(test)]
+pub(in crate::analysis) use owner_pin::owner_macro_binding_sites_built;
+pub(in crate::analysis) use owner_pin::prime_owner_macro_binding_sites;
 pub(in crate::analysis) use owner_pin::written_imports_reach_owner;
 pub(in crate::analysis) use owner_pin::{
     AssertionRefusal, EditedFiles, OwnerPinSyntax, OwnerReturnPin, WithheldMacroBindings,

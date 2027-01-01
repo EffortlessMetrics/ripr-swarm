@@ -449,6 +449,59 @@ pub(crate) fn evidence_for_seams_reporting_failure_with_shared_context<'index>(
     Ok((evidence, limitations))
 }
 
+/// Runs `build`, the fill of one shared memo, ahead of the evidence pass
+/// that will read it, under the caller's cancellation token and
+/// committed-source overlay. A panic leaves the memo unset and is swallowed
+/// here: the pass that reads the memo then meets it as it would have without
+/// the head start (#11524).
+fn build_ahead_of_pass(
+    phase: &'static str,
+    token: Option<&cancellation::AnalysisCancellationToken>,
+    overlay: &Option<Arc<crate::analysis::committed_source::CommittedSourceOverlay>>,
+    build: impl FnOnce(),
+) {
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        cancellation::with_optional_token(token, || {
+            crate::analysis::committed_source::with_overlay(overlay.clone(), || {
+                if cancellation::checkpoint().is_err() {
+                    return;
+                }
+                let started = Instant::now();
+                build();
+                trace_latency_phase(phase, "primed", started.elapsed());
+            });
+        });
+    }));
+}
+
+/// Builds `context`'s trait-reach table ahead of the evidence pass. The
+/// table is a keyed memo of the index, so a seam's evidence does not depend
+/// on which thread built it.
+pub(crate) fn prime_type_mentions(
+    context: &CompactGripContext<'_>,
+    token: Option<&cancellation::AnalysisCancellationToken>,
+    overlay: &Option<Arc<crate::analysis::committed_source::CommittedSourceOverlay>>,
+) {
+    build_ahead_of_pass("evidence_type_mentions", token, overlay, || {
+        context.type_mentions();
+    });
+}
+
+/// Builds `index`'s owner-side macro binding sites ahead of the evidence
+/// pass. In a pass too small to warm its shared tables, the first seam to
+/// ask whether an owner's `vec!` or `format!` may be rebound would otherwise
+/// scan every candidate file in line while the other workers wait on the
+/// memo (#18222).
+pub(crate) fn prime_owner_macro_binding_sites(
+    index: &RustIndex,
+    token: Option<&cancellation::AnalysisCancellationToken>,
+    overlay: &Option<Arc<crate::analysis::committed_source::CommittedSourceOverlay>>,
+) {
+    build_ahead_of_pass("evidence_owner_macro_sites", token, overlay, || {
+        crate::analysis::classify::prime_owner_macro_binding_sites(index);
+    });
+}
+
 /// Whether `evidence` is the fail-closed stand-in of [`EvidencePass::incomplete_evidence`]
 /// (#11524): all five stages opaque with the `seam_evidence_incomplete` summary.
 /// Code before #13340 could store such a result; a loader treats an entry
