@@ -8,6 +8,9 @@ tests = [
   "crates/ripr/tests/owner_pin_execution/rebound_harness_repair.rs::an_ordinary_test_beside_a_rebound_one_keeps_the_ordinary_repair",
   "crates/ripr/tests/owner_pin_execution/rebound_harness_repair.rs::the_gate_blocks_the_real_harness_gap_and_not_the_rebound_one",
   "crates/ripr/tests/owner_pin_execution/rebound_harness_repair.rs::a_rebound_test_with_no_assertion_to_withhold_keeps_its_ordinary_row",
+  "crates/ripr/tests/owner_pin_execution/rebound_harness_repair.rs::a_rebound_test_supplies_no_boundary_input_beside_an_ordinary_one",
+  "crates/ripr/tests/owner_pin_execution/rebound_harness_repair.rs::a_rebound_boundary_call_does_not_expose_the_changed_comparison",
+  "crates/ripr/tests/owner_pin_execution/rebound_harness_repair.rs::a_rebound_test_selects_no_match_arm_for_an_ordinary_one",
   "crates/ripr/src/analysis/facts/drop_in/tests.rs::harness_rebinding_reads_renames_and_keeps_ordinary_declarations",
   "crates/ripr/src/analysis/facts/drop_in/tests.rs::harness_rebinding_is_kept_per_directory_for_one_analysis",
 ]
@@ -15,6 +18,7 @@ code = [
   "crates/ripr/src/analysis/facts/drop_in.rs::harness_rebinding",
   "crates/ripr/src/analysis/classify/owner_pin.rs::rebound_harness_refusal",
   "crates/ripr/src/analysis/test_grip_evidence/rebound_harness.rs::withhold",
+  "crates/ripr/src/analysis/test_grip_evidence/rebound_harness.rs::readable",
   "crates/ripr/src/analysis/test_grip_evidence/always_failing_pin.rs::settled_view",
 ]
 fixtures = [

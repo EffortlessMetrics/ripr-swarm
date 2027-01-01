@@ -13,10 +13,48 @@
 //! another test that reaches it keeps its ordinary reading. Fail-closed: this
 //! only withholds work, never admits it.
 
-use super::TestGripEvidence;
-use crate::analysis::classify::{OwnerPinSyntax, is_ignored};
+use super::{RelatedTestGrip, TestGripEvidence};
+use crate::analysis::classify::{AssertionRefusal, OwnerPinSyntax, is_ignored};
 use crate::analysis::rust_index::{RustIndex, TestSummary};
 use crate::domain::{Confidence, StageEvidence, StageState, StaticLimitKind};
+
+/// The start of a related row's summary when its assertions are not credited
+/// because of its harness. The row carries the refusal, so renderers can
+/// read it from a cached record too.
+const ROW_REFUSAL: &str = "oracle not credited: ";
+
+/// The summary of a related row refused for its harness.
+pub(super) fn row_refusal_summary(refusal: &AssertionRefusal) -> String {
+    format!("{ROW_REFUSAL}{}", refusal.describe())
+}
+
+impl RelatedTestGrip {
+    /// #5040: this row's own test is not credited because of its harness, so
+    /// no advice about its assertions is established.
+    pub(crate) fn harness_refused(&self) -> bool {
+        self.evidence_summary.starts_with(ROW_REFUSAL)
+    }
+}
+
+/// The tests whose bodies ripr can read. A test under a rebound harness
+/// supplies no activation value, drafted-call input or observed value: ripr
+/// cannot tell what it runs.
+pub(super) fn readable<'s, T: Copy>(
+    tests: &[T],
+    summary: impl Fn(T) -> &'s TestSummary,
+    index: &RustIndex,
+    pin_syntax: &OwnerPinSyntax,
+) -> Vec<T> {
+    tests
+        .iter()
+        .copied()
+        .filter(|test| {
+            pin_syntax
+                .rebound_harness_refusal(summary(*test), index)
+                .is_none()
+        })
+        .collect()
+}
 
 const LIMIT: StaticLimitKind = StaticLimitKind::RustAssertionContextUnresolved;
 

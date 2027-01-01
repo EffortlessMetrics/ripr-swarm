@@ -3028,7 +3028,7 @@ fn push_packet_json(
             ));
             // #2674: emit a strengthening recipe so consumers know how to
             // upgrade a weak oracle. The recipe mirrors missing_oracle_shape_for.
-            let recipe = if evidence.harness_rebound_withheld() {
+            let recipe = if evidence.harness_rebound_withheld() || grip.harness_refused() {
                 "none: ripr cannot tell what this test runs".to_string()
             } else {
                 oracle_strength_recipe(grip.oracle_kind.as_str(), grip.oracle_strength.as_str())
@@ -4051,6 +4051,7 @@ fn patterns_to_avoid_for(entry: &ClassifiedSeam) -> Vec<AvoidPattern> {
         .evidence
         .related_tests
         .iter()
+        .filter(|test| !test.harness_refused())
         .filter(|test| {
             matches!(
                 test.oracle_strength,

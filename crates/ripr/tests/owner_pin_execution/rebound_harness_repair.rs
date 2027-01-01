@@ -106,14 +106,20 @@ fn items<'a>(value: &'a Value, key: &str) -> Result<&'a Vec<Value>, String> {
         .ok_or_else(|| format!("no `{key}` array: {value}"))
 }
 
-/// The seam whose changed expression is `expression`, and its repair card.
-fn seam_and_card(root: &Path, expression: &str) -> Result<(Value, Value), String> {
+/// The seam whose changed expression is `expression`.
+fn seam(root: &Path, expression: &str) -> Result<Value, String> {
     let report = json(&render(root, "repo-exposure-json")?)?;
     let seam = items(&report, "seams")?
         .iter()
         .find(|seam| seam["expression"] == expression)
         .ok_or_else(|| format!("no `{expression}` seam: {report}"))?
         .clone();
+    Ok(seam)
+}
+
+/// [`seam`] and its repair card.
+fn seam_and_card(root: &Path, expression: &str) -> Result<(Value, Value), String> {
+    let seam = seam(root, expression)?;
     let id = seam["seam_id"].as_str().ok_or("seam id")?;
     let (code, stdout, stderr) = ripr(root, &["agent", "card", "--seam-id", id, "--json"])?;
     if code != Some(0) {
@@ -132,7 +138,9 @@ fn assert_no_advice(label: &str, text: &str) {
 /// Every seam is an unresolved `opaque` one, and neither the packets nor the
 /// SARIF results nor the Markdown report advise a test change.
 fn assert_withheld(label: &str, root: &Path) -> Result<(), String> {
-    let report = json(&render(root, "repo-exposure-json")?)?;
+    let rendered = render(root, "repo-exposure-json")?;
+    assert_no_advice(label, &rendered);
+    let report = json(&rendered)?;
     let seams = items(&report, "seams")?;
     assert!(!seams.is_empty(), "{label}: {report}");
     for seam in seams {
@@ -279,6 +287,131 @@ fn a_rebound_test_with_no_assertion_to_withhold_keeps_its_ordinary_row() -> Resu
     );
     let subject = workspace(RENAMED, BOUNDARY, &[&smoke])?;
     let report = render(&subject.0, "repo-exposure-json")?;
+    let parsed = json(&report)?;
+    let seam = items(&parsed, "seams")?.first().ok_or("no seam")?;
+    let row = row(seam, "above")?;
+    assert_eq!(row["oracle_strength"], "none", "{row}");
     assert!(!report.contains("oracle not credited"), "{report}");
+    Ok(())
+}
+
+/// The related-test row named `name` of a seam or packet.
+fn row<'a>(value: &'a Value, name: &str) -> Result<&'a Value, String> {
+    ["related_tests", "related_existing_tests"]
+        .iter()
+        .filter_map(|key| value[*key].as_array())
+        .flatten()
+        .find(|row| {
+            [&row["name"], &row["test_name"]]
+                .iter()
+                .any(|found| **found == name)
+        })
+        .ok_or_else(|| format!("no `{name}` row: {value}"))
+}
+
+const AT_BOUNDARY_TEST: &str = "use demo::*;\n\n#[tokio::test]\nasync fn at_boundary() {\n    assert_eq!(fetch_limit(50, 50), 40);\n}\n";
+const ABOVE_TEST: &str =
+    "use demo::*;\n\n#[test]\nfn plain_above() {\n    assert_eq!(fetch_limit(70, 50), 60);\n}\n";
+
+#[test]
+fn a_rebound_test_supplies_no_boundary_input_beside_an_ordinary_one() -> Result<(), String> {
+    let tests = [AT_BOUNDARY_TEST, ABOVE_TEST];
+    let real = workspace(REAL, BOUNDARY, &tests)?;
+    let control = seam(&real.0, "capacity >= threshold")?;
+    assert_eq!(control["grip_class"], "strongly_gripped", "{control}");
+
+    let renamed = workspace(RENAMED, BOUNDARY, &tests)?;
+    let (seam, card) = seam_and_card(&renamed.0, "capacity >= threshold")?;
+    assert_eq!(seam["grip_class"], "weakly_gripped", "{seam}");
+    assert!(
+        seam["missing_discriminators"]
+            .to_string()
+            .contains("equality boundary"),
+        "{seam}"
+    );
+    assert!(
+        !seam["observed_values"]
+            .to_string()
+            .contains("fetch_limit(50, 50)"),
+        "{seam}"
+    );
+    assert_eq!(card["readiness"]["repair_ready"], true, "{card}");
+    assert_eq!(card["selected_target"]["file"], "tests/t1.rs", "{card}");
+
+    // The rebound row carries no advice; the ordinary row keeps its own.
+    let refused = row(&seam["evidence_record"], "at_boundary")?;
+    assert!(
+        refused.to_string().contains("oracle not credited"),
+        "{refused}"
+    );
+    assert_eq!(
+        refused["oracle_semantics"]["missing"],
+        "not established: ripr cannot tell what this test runs",
+        "{refused}"
+    );
+    assert!(
+        refused["oracle_semantics"]["upgrade_suggestion"].is_null(),
+        "{refused}"
+    );
+    let packets = json(&render(&renamed.0, "agent-seam-packets-json")?)?;
+    let packet = items(&packets, "packets")?.first().ok_or("no packet")?;
+    let refused = row(packet, "at_boundary")?;
+    assert!(
+        refused["oracle_strength_recipe"]
+            .as_str()
+            .is_some_and(|recipe| recipe.starts_with("none:")),
+        "{refused}"
+    );
+    assert!(
+        !packet["patterns_to_avoid"]
+            .to_string()
+            .contains("at_boundary"),
+        "{packet}"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_rebound_boundary_call_does_not_expose_the_changed_comparison() -> Result<(), String> {
+    let old = BOUNDARY.replace("capacity >= threshold", "capacity > threshold");
+    for (dependency, exposed) in [(REAL, true), (RENAMED, false)] {
+        let subject = workspace(dependency, &old, &[AT_BOUNDARY_TEST, ABOVE_TEST])?;
+        std::fs::write(subject.0.join("src/lib.rs"), BOUNDARY)
+            .map_err(|error| error.to_string())?;
+        commit(&subject.0)?;
+        let (code, stdout, stderr) = ripr(
+            &subject.0,
+            &["check", "--base", "HEAD~1", "--format", "json"],
+        )?;
+        assert_eq!(code, Some(0), "{stderr}");
+        let report = json(&stdout)?;
+        let findings = items(&report, "findings")?;
+        assert!(!findings.is_empty(), "{report}");
+        for finding in findings {
+            assert_eq!(
+                finding["classification"] == "exposed",
+                exposed,
+                "{dependency}: {finding}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_rebound_test_selects_no_match_arm_for_an_ordinary_one() -> Result<(), String> {
+    let lib = "pub enum K { A, B }\npub fn f(k: K) -> i32 {\n    match k {\n        K::A => 2,\n        K::B => 3,\n    }\n}\n";
+    let harnessed =
+        "use demo::*;\n\n#[tokio::test]\nasync fn harnessed() {\n    let _ = f(K::A);\n}\n";
+    let plain = "use demo::*;\n\n#[test]\nfn plain() {\n    assert_eq!(f(K::B), 3);\n}\n";
+    for (dependency, strong) in [(REAL, true), (RENAMED, false)] {
+        let subject = workspace(dependency, lib, &[harnessed, plain])?;
+        let seam = seam(&subject.0, "K::A =>")?;
+        assert_eq!(
+            seam["grip_class"] == "strongly_gripped",
+            strong,
+            "{dependency}: {seam}"
+        );
+    }
     Ok(())
 }

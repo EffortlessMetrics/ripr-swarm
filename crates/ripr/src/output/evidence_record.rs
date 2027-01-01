@@ -1332,8 +1332,8 @@ fn related_test_record(
 ) -> EvidenceRecordRelatedTest {
     let mut semantics =
         oracle_semantics_record(&test.oracle_kind, &test.oracle_strength, &entry.seam);
-    // #5040: ripr cannot tell what these tests run, so it advises nothing.
-    if entry.evidence.harness_rebound_withheld() {
+    // #5040: ripr cannot tell what this test runs, so it advises nothing.
+    if entry.evidence.harness_rebound_withheld() || test.harness_refused() {
         semantics.missing = "not established: ripr cannot tell what this test runs".into();
         semantics.upgrade_suggestion = None;
     }
