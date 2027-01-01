@@ -204,10 +204,12 @@ fn the_repair_is_an_input_that_enters_the_guard_never_an_assertion() -> Result<(
 
 #[test]
 fn a_call_that_enters_the_guard_keeps_the_exposed_reading() -> Result<(), String> {
-    let tests = format!(
-        "{MISSING_TESTS}\n#[test]\nfn too_large() {{\n    assert_eq!(discount(2_000_000, 1), Err(PriceError::TooLarge));\n}}\n"
+    // The entering test names the new variant, so it is the one that confirms
+    // the changed line.
+    let updated = format!(
+        "{MISSING_TESTS}\n#[test]\nfn too_large() {{\n    assert_eq!(discount(2_000_000, 1), Err(PriceError::Negative));\n}}\n"
     );
-    let found = readings(&tests, 12)?;
+    let found = readings(&updated, 12)?;
     if found.is_empty()
         || found
             .iter()
@@ -215,28 +217,26 @@ fn a_call_that_enters_the_guard_keeps_the_exposed_reading() -> Result<(), String
     {
         return Err(format!("an entering call keeps `exposed`: {found:?}"));
     }
-    // #20277 review control: without the `discount(-1, 1)` pin, which
-    // leaves at the first guard, no assertion names the new `Negative`
-    // variant, so the reveal stage reads `observation_unverified` and the
-    // finding reads `weakly_exposed`. That reading comes before and apart
-    // from the earlier-exit withholding (it is the same with withholding
-    // turned off), so this control pins that the repair above, not a lost
-    // pin, is what keeps `exposed` when both tests are present.
-    let alone = tests.replace(
-        "#[test]\nfn negative() {\n    assert_eq!(discount(-1, 1), Err(PriceError::Negative));\n}\n",
-        "",
+    // #23808: with the entering test still pinning the old variant, the only
+    // assertion naming `Negative` is `discount(-1, 1)`, which leaves at the
+    // first guard and passes before and after the edit. Its shared name no
+    // longer confirms the line, though the stale pin would fail on the edit:
+    // a known loss.
+    let stale = updated.replace(
+        "assert_eq!(discount(2_000_000, 1), Err(PriceError::Negative));",
+        "assert_eq!(discount(2_000_000, 1), Err(PriceError::TooLarge));",
     );
-    if alone == tests {
-        return Err("the control must drop the negative() test".to_string());
+    if stale == updated {
+        return Err("the control must change the too_large() pin".to_string());
     }
-    let found = readings(&alone, 12)?;
+    let found = readings(&stale, 12)?;
     if found.is_empty()
         || found
             .iter()
             .any(|(class, named)| *named || *class != ExposureClass::WeaklyExposed)
     {
         return Err(format!(
-            "the entering call alone reads `weakly_exposed`: {found:?}"
+            "a pin of the old variant reads `weakly_exposed`: {found:?}"
         ));
     }
     Ok(())
@@ -252,19 +252,18 @@ fn a_changed_error_return_in_a_guard_the_tests_enter_names_nothing() -> Result<(
 }
 
 #[test]
-fn shared_refusals_keep_the_exposed_reading_for_error_returns() -> Result<(), String> {
+fn shared_refusals_name_no_guard_for_error_returns() -> Result<(), String> {
     type Tweak = fn(&str) -> String;
-    // #20277: with a compound guard the unentered-guard reading refuses, but
-    // every exact pin's call (`discount(-1, 1)`) leaves at the first guard,
-    // and no test enters `if price > 1_000_000 && qty > 0`, so no test
-    // catches the edit: `weakly_exposed` is the honest reading there. The
-    // mutable and rebound parameters keep `exposed` because the earlier-exit
-    // reader refuses them too.
+    // The unentered-guard reading refuses all three shapes, so none names a
+    // guard. Every exact pin's call (`discount(-1, 1)`) leaves at the first
+    // guard and no test enters `if price > 1_000_000`, so no test catches the
+    // edit: `weakly_exposed` (#20277, and #23808 for the mutable and rebound
+    // parameters, whose shared-name match is no longer counted).
     let rows: [(&str, Tweak, ExposureClass); 3] = [
         (
             "a mutable parameter",
             |source| source.replace("price: i64", "mut price: i64"),
-            ExposureClass::Exposed,
+            ExposureClass::WeaklyExposed,
         ),
         (
             "a compound guard",
@@ -284,7 +283,7 @@ fn shared_refusals_keep_the_exposed_reading_for_error_returns() -> Result<(), St
                     "    } let price = price + 0;\n    if price > 1_000_000 {",
                 )
             },
-            ExposureClass::Exposed,
+            ExposureClass::WeaklyExposed,
         ),
     ];
     for (label, tweak, expected) in rows {
