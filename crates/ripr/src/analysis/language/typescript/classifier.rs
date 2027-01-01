@@ -40,6 +40,7 @@ mod class_field;
 mod guarded_return_arm;
 mod never_reached;
 mod nullish_param_guard;
+mod owner_relation;
 mod projected_read;
 
 // ── Observation guard (RIPR-SPEC-0098) ───────────────────────────────────────
@@ -172,6 +173,9 @@ pub(crate) struct CreditFacts<'a> {
     /// into the returned array.
     pub(crate) returned_array_pins: &'a PinFacts,
     pub(crate) old_line_text: Option<&'a str>,
+    /// New-side position of every added and removed line of the owner file;
+    /// empty when the caller does not hold the diff (#20895).
+    pub(crate) changed_lines: &'a [usize],
     /// The one field of a single-line returned object literal whose value
     /// changed, when the old line is known (RIPR-SPEC-0243 rule 17).
     pub(crate) changed_field: Option<&'a TypeScriptChangedField>,
@@ -315,6 +319,7 @@ pub(crate) fn ts_candidate_changed_sink_observation(
         push_facts,
         returned_array_pins,
         old_line_text,
+        changed_lines,
         changed_field,
         changed_fields,
         unchanged_shorthand,
@@ -800,6 +805,33 @@ pub(crate) fn ts_candidate_changed_sink_observation(
         // effect observers (mock call expectation, snapshot, whole-object
         // equality capturing persisted state). This decision keys ONLY on
         // `oracle_kind`, which the live extractor always populates.
+        // #20895: a local the test fills only from its own callbacks records
+        // whether, in what order and how often they ran. A statement that
+        // decides none of that is not witnessed by it, by `toEqual` either.
+        if !value_family
+            && !matches!(
+                assertion.oracle_kind,
+                OracleKind::MockExpectation | OracleKind::Snapshot
+            )
+            && assertion
+                .observed_expression
+                .as_deref()
+                .is_some_and(|observed| {
+                    super::callback_written_local::change_cannot_reach_callback_record(
+                        observed,
+                        line_text,
+                        old_line_text,
+                        changed_lines,
+                        owner,
+                        candidate.test,
+                        alias_map,
+                        workspace_root,
+                    )
+                })
+        {
+            merged = merged.merge(TypeScriptChangedSinkObservation::AffirmativelyOtherSink);
+            continue;
+        }
         if matches!(
             assertion.oracle_kind,
             OracleKind::MockExpectation | OracleKind::Snapshot | OracleKind::WholeObjectEquality
@@ -7449,8 +7481,7 @@ pub(super) fn owner_module_names_owner_once_beside_properties(
 /// Read the analyzed snapshot (HEAD under a committed-history diff), the
 /// same text `owner.source_text` came from.
 pub(super) fn owner_module_source(owner: &TypeScriptOwner, root: &Path) -> Option<String> {
-    let bytes = crate::analysis::committed_source::read_source_bytes(root, &owner.file).ok()??;
-    super::decode_source_bytes(bytes).map(super::bounded_read::normalize_crlf)
+    super::read_judged_source(root, &owner.file).map(super::bounded_read::normalize_crlf)
 }
 
 /// Count of word-bounded occurrences of `name` in `text`.
@@ -8979,6 +9010,15 @@ pub(super) fn single_local_initializer(
     test: &TypeScriptTest,
     ident: &str,
 ) -> Option<SingleLocalInitializer> {
+    single_initializer(test, ident, false)
+}
+
+/// `reads_types` also takes a declaration with a type (`const xs: T[] = []`).
+fn single_initializer(
+    test: &TypeScriptTest,
+    ident: &str,
+    reads_types: bool,
+) -> Option<SingleLocalInitializer> {
     let body = test.body_text.as_str();
     let body_bytes = body.as_bytes();
     let mut declarations: Vec<SingleLocalInitializer> = Vec::new();
@@ -9016,6 +9056,9 @@ pub(super) fn single_local_initializer(
         while cursor < body.len() && body_bytes[cursor].is_ascii_whitespace() {
             cursor += 1;
         }
+        if reads_types && body_bytes.get(cursor) == Some(&b':') {
+            cursor += type_length(&body[cursor..]);
+        }
         // A single `=`: reject `==` / `=>` and compound assignments.
         if cursor >= body.len()
             || body_bytes[cursor] != b'='
@@ -9039,10 +9082,29 @@ pub(super) fn single_local_initializer(
     declarations.into_iter().next()
 }
 
-/// The text of [`single_local_initializer`]. The caller judges whether the
-/// local is written or handed on afterwards.
+/// The text of [`single_local_initializer`], and also of a declaration with a
+/// type. The caller judges whether the local is written or handed on
+/// afterwards.
 pub(super) fn ts_single_initializer(test: &TypeScriptTest, ident: &str) -> Option<String> {
-    single_local_initializer(test, ident).map(|declaration| declaration.initializer)
+    single_initializer(test, ident, true).map(|declaration| declaration.initializer)
+}
+
+/// The length of `: Type ` in front of the `=` of a declaration.
+fn type_length(text: &str) -> usize {
+    let mut depth = 0usize;
+    let mut previous = ' ';
+    for (at, ch) in text.char_indices() {
+        match ch {
+            '(' | '[' | '{' | '<' => depth += 1,
+            '>' if previous == '=' => {}
+            ')' | ']' | '}' | '>' => depth = depth.saturating_sub(1),
+            '=' if depth == 0 && !text[at..].starts_with("=>") => return at,
+            ';' if depth == 0 => return at,
+            _ => {}
+        }
+        previous = ch;
+    }
+    text.len()
 }
 
 /// Crude comment guard for declaration scans: `true` when the byte offset's
@@ -9773,7 +9835,8 @@ pub(crate) fn owner_namespace_receivers(
     // RIPR-SPEC-0243 rule 5: a default import of a module whose `export
     // default { owner }` object holds the owner is the receiver of
     // `local.owner(...)`, exactly as a namespace import is.
-    if owner.default_object_keys.contains(&owner.name) {
+    // So is `import { api }` of `export const api = { owner }` (#22827).
+    if owner.object_keys().any(|(_, key)| key == owner.name) {
         receivers.extend(
             test.imports_in_file
                 .iter()
@@ -11213,7 +11276,12 @@ fn expected_side_is_live_at_source(
     if matching.next().is_some() {
         return None;
     }
-    // A one-line or nested changed `if` has no branch pair this scan can read.
+    // #23388: `if (c) { return 1; }` is read as the same text over three lines.
+    let lines = match super::one_line_if_body::laid_out(lines[start]) {
+        Some(laid_out) => [&lines[..start], &laid_out, &lines[start + 1..]].concat(),
+        None => lines,
+    };
+    // A nested changed `if` has no branch pair this scan can read.
     // The witness above already credited the pin, and a pair that cannot be
     // read cannot show the pin is live, so withhold rather than let a dead pin
     // stand (#10776). Only a plain `if` statement that opens a brace is held to
@@ -13488,6 +13556,22 @@ fn classify_resolved_owner_once(
         text: line_text,
         old_text: old_line_text,
     };
+    // #23299: a field the changed line sets on an argument, read after the call.
+    let argument_field_pins = if context.single_line_replacement
+        && matches!(
+            probe_shape.family,
+            ProbeFamily::FieldConstruction | ProbeFamily::Predicate
+        ) {
+        unseen_change::ts_argument_field_pins(
+            &replaced_line,
+            owner,
+            related_candidates,
+            alias_map,
+            workspace_root,
+        )
+    } else {
+        PinFacts::default()
+    };
     let calls_run = std::cell::RefCell::new(std::collections::BTreeMap::new());
     let returns_expected = |arguments: &[String], expected: &str| {
         let call = (arguments.to_vec(), expected.to_string());
@@ -13546,6 +13630,7 @@ fn classify_resolved_owner_once(
         || field_update_witnessed
         || message_witnessed
         || separating_observer.is_some()
+        || (probe_shape.family == ProbeFamily::Predicate && !argument_field_pins.is_empty())
     {
         TypeScriptProbeShape::new(ProbeFamily::ReturnValue, DeltaKind::Value)
     } else {
@@ -13997,10 +14082,7 @@ fn classify_resolved_owner_once(
         });
     let error_facts = if matches_rejected_object {
         error_facts.with_moved_error_keys(&owner.file, line, old_line_text, line_text, || {
-            crate::analysis::committed_source::read_source_bytes(workspace_root?, &owner.file)
-                .ok()
-                .flatten()
-                .and_then(super::decode_source_bytes)
+            super::read_judged_source(workspace_root?, &owner.file)
         })
     } else {
         error_facts
@@ -14050,11 +14132,8 @@ fn classify_resolved_owner_once(
     // (committed history reads HEAD), so the file checks see the same text
     // as the test bodies.
     if let (true, Some(root)) = (reads_mock_payload, workspace_root) {
-        let module_source = crate::analysis::committed_source::read_source_bytes(root, &owner.file)
-            .ok()
-            .flatten()
-            .and_then(super::decode_source_bytes)
-            .map(super::bounded_read::normalize_crlf);
+        let module_source =
+            super::read_judged_source(root, &owner.file).map(super::bounded_read::normalize_crlf);
         mock_facts.read_module_object_calls(
             line_text,
             owner_body,
@@ -14144,10 +14223,7 @@ fn classify_resolved_owner_once(
         workspace_root,
     ));
     if probe_shape.family == ProbeFamily::ReturnValue
-        && owner
-            .default_object_keys
-            .iter()
-            .any(|key| key != &owner.name)
+        && owner.object_keys().any(|(_, key)| key != owner.name)
     {
         pin_facts.extend(ts_changed_return_separating_pins(
             &probe_shape.family,
@@ -14175,6 +14251,7 @@ fn classify_resolved_owner_once(
         alias_map,
         workspace_root,
     ));
+    pin_facts.extend(argument_field_pins);
     // #17571: a Testing Library screen query for rendered text the edit
     // adds or removes pins that text exactly.
     pin_facts.extend(super::rtl_screen_query::ts_rtl_screen_query_facts(
@@ -14936,6 +15013,7 @@ fn classify_resolved_owner_once(
                     push_facts: &push_facts,
                     returned_array_pins: &returned_array_pins,
                     old_line_text,
+                    changed_lines: &context.changed_lines,
                     changed_field: changed_field.as_ref(),
                     changed_fields: changed_fields.as_deref().unwrap_or(&[]),
                     unchanged_shorthand,
@@ -15000,6 +15078,7 @@ fn classify_resolved_owner_once(
         None
     };
     let mut alias_gap_ladder_arm = false;
+    let mut ladder_input_not_shown = false;
     let mut callback_runner_unknown = false;
     // #19531: the generic "strong oracle, cannot tie it" limitation, kept only
     // when no change-specific limitation named a concrete reason.
@@ -15290,6 +15369,14 @@ fn classify_resolved_owner_once(
         // Strong oracle exists but observation guard failed: downgrade to
         // WeaklyExposed with a named limitation (RIPR-SPEC-0098), or the
         // predicate boundary is not witnessed (RIPR-SPEC-0027).
+        // #20858: the readings below that ask for another input, because an
+        // assertion on a tested one passes on both versions. A changed
+        // comparison keeps its discriminator: `n == 100` is that input.
+        ladder_input_not_shown = unwitnessed_input_class.is_some()
+            || (lookup_change.is_some() && !lookup_witnessed)
+            || literal_arm_unpinned.is_some()
+            || (returned_expression_unexercised
+                && !matches!(probe_shape.family, ProbeFamily::Predicate));
         let named_limitation = if let Some(change) = &unwitnessed_input_class {
             change.limitation(&owner.name)
         } else if let Some(change) = lookup_change.as_ref().filter(|_| !lookup_witnessed) {
@@ -15498,7 +15585,8 @@ fn classify_resolved_owner_once(
         discriminate_state,
         missing,
         next_step: None,
-        input_not_shown: false,
+        input_not_shown: ladder_input_not_shown,
+        observed_call_suffices: false,
     };
     let ladder_exposed = matches!(verdict.class, ExposureClass::Exposed);
     // Only the module-entry and unresolved-callback arms yield `static_unknown`
@@ -15650,6 +15738,16 @@ fn classify_resolved_owner_once(
     // discriminator every assertion already checks.
     let still_exposed = matches!(verdict.class, ExposureClass::Exposed);
     let mut literal_already_expected = returned_literal_expected.is_some();
+    // #20858: a post-ladder rule lowers the finding because the assertions
+    // pass on both versions, so an assertion shape copied from an observed
+    // call would pass on both too. The exceptions ask for an independent
+    // expected value, or the body, on the same call; that notices the change.
+    if ladder_exposed
+        && matches!(verdict.class, ExposureClass::WeaklyExposed)
+        && !verdict.observed_call_suffices
+    {
+        verdict.input_not_shown = true;
+    }
     let mut returned_literal_expected =
         returned_literal_expected.filter(|_| !ladder_exposed || still_exposed);
     // A changed clause of the returned condition is read last: only when no
@@ -16342,6 +16440,7 @@ fn classify_resolved_owner_once(
         mut missing,
         next_step: post_ladder_next_step,
         input_not_shown,
+        observed_call_suffices: _,
     } = verdict;
     // #17571: a weak reading whose related test holds an assertion the adapter
     // does not read (an unknown matcher, a page query, a callback the page
@@ -16680,6 +16779,7 @@ fn classify_resolved_owner_once(
                 push_facts: &push_facts,
                 returned_array_pins: &returned_array_pins,
                 old_line_text,
+                changed_lines: &context.changed_lines,
                 changed_field: changed_field.as_ref(),
                 changed_fields: changed_fields.as_deref().unwrap_or(&[]),
                 unchanged_shorthand,
@@ -17631,6 +17731,14 @@ fn classify_resolved_owner_once(
     }
     if probe_shape.family == ProbeFamily::Predicate
         && context.single_line_replacement
+        && !missing_discriminators.is_empty()
+        && let Some(argument) =
+            old_line_text.and_then(|old| ts_boundary_throw_argument(owner, line_text, (line, old)))
+    {
+        evidence.push(format!("typescript_boundary_throws: toThrow({argument})"));
+    }
+    if probe_shape.family == ProbeFamily::Predicate
+        && context.single_line_replacement
         && let [missing] = missing_discriminators.as_slice()
         && let Some(old) = old_line_text
         && let Some(keyword) = ts_boundary_keyword_for_change(
@@ -17885,9 +17993,13 @@ struct TsLadderVerdict {
     /// A post-ladder rule's own next step, used when no static limit names
     /// one; `None` keeps the shared selection.
     next_step: Option<String>,
-    /// A post-ladder rule withdrew the credit because no tested input
-    /// activates the change (#17417); no changed-value target shape is safe.
+    /// The credit was withheld or withdrawn because the assertions on the
+    /// tested inputs pass on both versions (#17417, #20858); no changed-value
+    /// target shape is safe.
     input_not_shown: bool,
+    /// The rule's remedy is a stronger assertion on a call a test already
+    /// makes, so that call may be the target shape.
+    observed_call_suffices: bool,
 }
 
 /// Reads `verdict` as unknown and names the tested callers before its own
@@ -18130,6 +18242,7 @@ fn ts_apply_post_ladder_rules(
     // RIPR-SPEC-0243 rule 24a (#21917): a changed response body and tests that
     // compare only its status.
     if let Some(members) = context.body_free_members {
+        verdict.observed_call_suffices = true;
         verdict.class = ExposureClass::WeaklyExposed;
         verdict.discriminate_state = StageState::Weak;
         verdict.missing = vec![format!(
@@ -18410,8 +18523,9 @@ fn ts_apply_post_ladder_rules(
     if matches!(
         context.probe_shape.family,
         ProbeFamily::ReturnValue | ProbeFamily::FieldConstruction
-    ) && ts_assertions_only_relate_owner_calls(context)
+    ) && owner_relation::assertions_only_relate_owner_calls(context)
     {
+        verdict.observed_call_suffices = true;
         verdict.class = ExposureClass::WeaklyExposed;
         verdict.discriminate_state = StageState::Weak;
         verdict.missing = vec![format!(
@@ -22519,131 +22633,6 @@ fn ts_clone_hides_symbol_key(context: &TsPostLadderContext<'_>) -> Option<String
     observed_through_clone.then_some(key)
 }
 
-/// RIPR-SPEC-0248 rule 3: at least one value assertion observes the whole
-/// result of an owner call and compares it with another whole owner call
-/// (`normalize(normalize(text))` against `normalize(text)`), and every owner
-/// call of the related tests sits in such an assertion. Any other assertion
-/// naming the owner (a weak matcher included), or an owner call outside the
-/// assertions, keeps the credit. A constant return value satisfies the
-/// relation, so it cannot notice a changed return value.
-fn ts_assertions_only_relate_owner_calls(context: &TsPostLadderContext<'_>) -> bool {
-    let owner = context.owner;
-    let mut relational = false;
-    for candidate in context.candidates {
-        if !matches!(
-            candidate.relation,
-            TypeScriptRelationKind::DirectOwnerCall
-                | TypeScriptRelationKind::ImportAliasOwnerCall
-                | TypeScriptRelationKind::ImportedOwnerCall
-        ) || local_identifier_declared_in_test_body(&candidate.test.body_text, &owner.name)
-        {
-            return false;
-        }
-        let names =
-            ts_owner_call_names(candidate, owner, context.alias_map, context.workspace_root);
-        let receivers = unshadowed_owner_namespace_receivers(
-            candidate.test,
-            owner,
-            context.alias_map,
-            context.workspace_root,
-        );
-        let mut accounted = 0;
-        for assertion in &candidate.test.assertions {
-            if !ts_assertion_mentions_owner(assertion, &names, &receivers) {
-                continue;
-            }
-            let (Some(observed), Some(expected)) = (
-                assertion.observed_expression.as_deref(),
-                assertion.dynamic_expected_text.as_deref(),
-            ) else {
-                return false;
-            };
-            let observes_call = ts_observed_owner_call_arguments(
-                candidate.test,
-                assertion,
-                &names,
-                owner,
-                &receivers,
-            )
-            .is_some();
-            let expected_is_owner_call =
-                ts_whole_owner_call_arguments(expected, &names, owner, &receivers).is_some();
-            let one_hop_binding = ts_one_hop_owner_binding(
-                &candidate.test.body_text,
-                observed,
-                expected,
-                &names,
-                owner,
-                &receivers,
-            );
-            if !(ts_is_value_assertion(assertion)
-                && observes_call
-                && (expected_is_owner_call || one_hop_binding.is_some()))
-            {
-                return false;
-            }
-            // The expected side is either an owner call or a local bound to
-            // one; the binding's call is the one the declaration adds.
-            let expected_calls = one_hop_binding.unwrap_or(expected);
-            accounted += ts_owner_calls_in(observed, &names, &receivers)
-                + ts_owner_calls_in(expected_calls, &names, &receivers);
-            relational = true;
-        }
-        if ts_owner_calls_in(&candidate.test.body_text, &names, &receivers) != accounted
-            || ts_owner_mentions_in(
-                &ts_mask_literals_and_comments(&candidate.test.body_text),
-                &names,
-            ) != accounted
-        {
-            return false;
-        }
-    }
-    relational
-}
-
-/// RIPR-SPEC-0248 rule 3, one-hop spelling: the matcher argument `expected`
-/// is a plain local bound by exactly one single-line
-/// `const local = <whole owner call>;` and named nowhere else in the body
-/// except inside `observed`
-/// (`const once = normalize(t); expect(normalize(once)).toEqual(once)`).
-/// Returns the initializer so the caller accounts for the call it adds. A
-/// `let`, a reassignment, a second declaration, a type annotation, a
-/// multi-line initializer or any other mention of the local returns `None`,
-/// which keeps the credit.
-fn ts_one_hop_owner_binding<'a>(
-    body_text: &'a str,
-    observed: &str,
-    expected: &str,
-    names: &[&str],
-    owner: &TypeScriptOwner,
-    receivers: &[String],
-) -> Option<&'a str> {
-    let local = expected.trim();
-    if !is_plain_identifier(local) {
-        return None;
-    }
-    let mentions =
-        |text: &str| ts_owner_mentions_in(&ts_mask_literals_and_comments(text), &[local]);
-    // The declaration and the matcher argument each name the local once.
-    if mentions(body_text) != mentions(observed) + 2 {
-        return None;
-    }
-    let mut initializers = body_text.lines().filter_map(|line| {
-        let rest = line.trim().strip_prefix("const ")?.trim_start();
-        let rest = rest.strip_prefix(local)?;
-        let rest = rest.trim_start().strip_prefix('=')?;
-        (!rest.starts_with('=')).then(|| {
-            let init = rest.trim();
-            init.strip_suffix(';').unwrap_or(init).trim()
-        })
-    });
-    let init = initializers.next()?;
-    if initializers.next().is_some() {
-        return None;
-    }
-    ts_whole_owner_call_arguments(init, names, owner, receivers).map(|_| init)
-}
-
 /// The names a related test calls the owner by: its own name, plus the
 /// `import { owner as local }` locals behind an `ImportAliasOwnerCall`
 /// relation and the RIPR-SPEC-0251 default-import locals behind an
@@ -23089,6 +23078,7 @@ fn ts_rule8_mocked_changed_callee(
                     push_facts,
                     returned_array_pins,
                     old_line_text,
+                    changed_lines: &[],
                     changed_field,
                     changed_fields,
                     unchanged_shorthand,

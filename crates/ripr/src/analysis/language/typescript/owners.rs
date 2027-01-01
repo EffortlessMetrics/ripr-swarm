@@ -12,7 +12,11 @@ use oxc_ast::ast::{
     Argument, AssignmentOperator, AssignmentTarget, PropertyKind, StaticMemberExpression,
 };
 
+mod own_name_export;
 mod whole_export_const;
+
+mod named_default_class;
+pub(crate) use named_default_class::class_exported_as_default_too;
 
 #[cfg_attr(
     not(test),
@@ -121,7 +125,7 @@ pub(crate) fn owners_from_program(
     ));
     mark_default_exported_bindings(&program.body, &mut owners);
     mark_commonjs_default_binding(program, &mut owners);
-    mark_default_object_members(&program.body, &mut owners);
+    mark_exported_object_members(&program.body, &mut owners);
     // #7507: a `let`/function owner rebound before its `export default`
     // carries dead code at the declaration site — drop it so no finding
     // can credit a test with observing it.
@@ -1177,14 +1181,23 @@ fn mark_commonjs_default_binding(
             .filter(|(declared, _)| declared == name)
             .count()
     };
+    // `module.exports.name = name;` makes the function a property of itself:
+    // `require().name` is then the function too.
+    let own_name = own_name_export::own_name_writes(program, name, &code);
     // A `const` binding has no `function name` declaration to count, a
     // block-level one cannot rebind it, and nothing can assign it again. It
     // is read only where the file never hands the function on as a value and
     // gives the function no property of its own name.
+    let beside_own_name = |text: &str| {
+        super::tests_extract::blank_ranges(text, own_name.as_deref().unwrap_or_default())
+    };
     if const_bound
-        && (whole_export_const::has_property_of_its_own_name(&visible, name)
-            || !whole_export_const::named_only_as_callee_or_object(&code, name)
-            || !whole_export_const::named_only_as_callee_or_object(&division_code, name))
+        && (whole_export_const::has_property_of_its_own_name(&beside_own_name(&visible), name)
+            || !whole_export_const::named_only_as_callee_or_object(&beside_own_name(&code), name)
+            || !whole_export_const::named_only_as_callee_or_object(
+                &beside_own_name(&division_code),
+                name,
+            ))
     {
         return;
     }
@@ -1200,7 +1213,7 @@ fn mark_commonjs_default_binding(
         if is_declared_owner(owner, name) {
             owner.exported_as_default = true;
             owner.commonjs_default_export = true;
-            owner.commonjs_whole_function = true;
+            owner.commonjs_whole_function = own_name.is_none();
         } else if owner.owner_kind == OwnerKind::Method && owner.class_name.as_deref() == Some(name)
         {
             // A prototype method of the whole-export constructor (#17565):
@@ -1393,35 +1406,84 @@ fn commonjs_module_reach_gate(code: &str, module_writes: usize) -> bool {
     assignments == module_writes
 }
 
-/// Bind the default object's public keys to their actual top-level functions.
-fn mark_default_object_members<'a>(body: &'a [Statement<'a>], owners: &mut [TypeScriptOwner]) {
-    use oxc_ast::ast::{ObjectPropertyKind, PropertyKey, PropertyKind};
-    let Some(object) = default_object::exported_literal(body) else {
-        return;
-    };
-    let mut entries = std::collections::BTreeMap::new();
-    for property in &object.properties {
-        let ObjectPropertyKind::ObjectProperty(property) = property else {
-            return;
-        };
-        let (PropertyKind::Init, false, false) =
-            (property.kind, property.computed, property.method)
-        else {
-            return;
-        };
-        let (PropertyKey::StaticIdentifier(key), Expression::Identifier(value)) =
-            (&property.key, &property.value)
-        else {
-            return;
-        };
-        if (!property.shorthand && key.name == "__proto__")
-            || entries
-                .insert(key.name.as_str(), value.name.as_str())
-                .is_some()
-        {
-            return;
+/// Bind the public keys of the exported objects to their actual top-level
+/// functions: of the default object, and of `export const api = { run }`
+/// (#22827).
+fn mark_exported_object_members<'a>(body: &'a [Statement<'a>], owners: &mut [TypeScriptOwner]) {
+    if let Some(object) = default_object::exported_literal(body)
+        && let Some((entries, _)) = object_entries(object, false)
+    {
+        mark_object_members(body, owners, DEFAULT_OBJECT, &entries, &[]);
+    }
+    for (name, object) in default_object::named_literals(body) {
+        if let Some((entries, own_functions)) = object_entries(object, true) {
+            mark_object_members(body, owners, name, &entries, &own_functions);
         }
     }
+}
+
+/// The keys of an object that hold a binding of the module and, when `mixed`,
+/// those that hold a function written there. `None` when the object holds
+/// anything else, or a key twice: a constant is no obstacle in a `mixed` one.
+fn object_entries<'a>(
+    object: &'a oxc_ast::ast::ObjectExpression<'a>,
+    mixed: bool,
+) -> Option<(std::collections::BTreeMap<&'a str, &'a str>, Vec<&'a str>)> {
+    use oxc_ast::ast::{ObjectPropertyKind, PropertyKey, PropertyKind};
+    let mut entries = std::collections::BTreeMap::new();
+    let mut own_functions = Vec::new();
+    let mut constants = std::collections::BTreeSet::new();
+    for property in &object.properties {
+        let ObjectPropertyKind::ObjectProperty(property) = property else {
+            return None;
+        };
+        if property.kind != PropertyKind::Init || property.computed {
+            return None;
+        }
+        let PropertyKey::StaticIdentifier(key) = &property.key else {
+            return None;
+        };
+        let key = key.name.as_str();
+        if key == "__proto__" && !property.shorthand {
+            return None;
+        }
+        let repeated = match &property.value {
+            Expression::Identifier(value) if !property.method => {
+                entries.insert(key, value.name.as_str()).is_some()
+            }
+            Expression::FunctionExpression(_) | Expression::ArrowFunctionExpression(_) if mixed => {
+                own_functions.push(key);
+                own_functions.iter().filter(|own| **own == key).count() > 1
+            }
+            Expression::StringLiteral(_)
+            | Expression::NumericLiteral(_)
+            | Expression::BooleanLiteral(_)
+            | Expression::NullLiteral(_)
+                if mixed =>
+            {
+                !constants.insert(key)
+            }
+            _ => return None,
+        };
+        let kinds = [
+            entries.contains_key(key),
+            own_functions.contains(&key),
+            constants.contains(key),
+        ];
+        if repeated || kinds.into_iter().filter(|held| *held).count() > 1 {
+            return None;
+        }
+    }
+    Some((entries, own_functions))
+}
+
+fn mark_object_members(
+    body: &[Statement<'_>],
+    owners: &mut [TypeScriptOwner],
+    object: &str,
+    entries: &std::collections::BTreeMap<&str, &str>,
+    own_functions: &[&str],
+) {
     // An arrow owner qualifies only when its top-level binding is `const`:
     // a `let`/`var` arrow can be rebound inside a nested function or block,
     // which the top-level reassignment pass does not see.
@@ -1456,13 +1518,22 @@ fn mark_default_object_members<'a>(body: &'a [Statement<'a>], owners: &mut [Type
             _ => false,
         };
         if owner.class_name.is_none() && callable && members.contains(owner.name.as_str()) {
-            for (&key, &binding) in &entries {
+            let named = |key: &str| exported_key(object, key);
+            for (&key, &binding) in entries {
                 if binding == owner.name {
-                    owner.default_object_keys.push(key.to_owned());
+                    // A call through another name than the owner's is followed for
+                    // the default object alone (`{ publicKey: name }`, #17493).
+                    if key == binding || object == DEFAULT_OBJECT {
+                        owner.default_object_keys.push(named(key));
+                    }
                 } else if unsafe_names.contains(binding) {
-                    owner.default_object_unsafe_siblings.push(key.to_owned());
+                    owner.default_object_unsafe_siblings.push(named(key));
                 }
             }
+            // A function written in the object may write `this`.
+            owner
+                .default_object_unsafe_siblings
+                .extend(own_functions.iter().map(|key| named(key)));
         }
     }
 }

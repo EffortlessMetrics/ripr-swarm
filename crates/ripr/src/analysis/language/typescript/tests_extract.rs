@@ -9265,6 +9265,11 @@ fn find_conditional_assertion_credit_in_expression(
 /// definitions the scan cannot attribute to a name, so every name is replaced.
 pub(crate) const MEMBER_REPLACEMENT_ANY: &str = "*";
 
+/// Prefix in [`member_replacement_names`] of a name that the file assigns
+/// (`cart.total = 3`) and replaces in no other way (#23432). An assignment
+/// replaces a method, and leaves a getter in place.
+pub(crate) const MEMBER_ONLY_ASSIGNED: &str = "=";
+
 /// Names a test file may replace, for the factory-built getter relation
 /// (#10402). A closed, fail-closed rule over the raw text (whitespace before
 /// `(` is tolerated; comments, strings and templates are not skipped, which
@@ -9281,11 +9286,14 @@ pub(crate) const MEMBER_REPLACEMENT_ANY: &str = "*";
 ///   recorded; anything else replaces every name;
 /// - `mock`, `doMock` and `stubGlobal` calls record every identifier of their
 ///   arguments, and one that is not a call replaces every name;
+/// - a mention of one of these words in a comment, or in a string that is
+///   prose, replaces nothing (#23437);
 /// - every `.name =` target is recorded, and an index assignment
 ///   (`target[key] = ...`) replaces every name;
 /// - an argument list longer than the scan bound replaces every name.
 pub(crate) fn member_replacement_names(source: &str) -> Vec<String> {
-    let mut names = member_replacement_names_scan(source);
+    let scanned = member_replacement_names_scan(source);
+    let mut names = Vec::new();
     let prototype = super::prototype_write_guard::prototype_writes(source);
     // A literal key names the one member replaced (#18840 review).
     names.extend(prototype.named);
@@ -9305,6 +9313,14 @@ pub(crate) fn member_replacement_names(source: &str) -> Vec<String> {
         names.push(MEMBER_REPLACEMENT_PROTOTYPE.to_string());
         names.push(MEMBER_REPLACEMENT_ANY.to_string());
     }
+    // A name another reader found is more than assigned.
+    let assigned_only = |entry: &String| {
+        entry
+            .strip_prefix(MEMBER_ONLY_ASSIGNED)
+            .is_none_or(|name| !names.iter().any(|other| other == name))
+    };
+    let scanned: Vec<String> = scanned.into_iter().filter(assigned_only).collect();
+    names.extend(scanned);
     names.sort();
     names.dedup();
     names
@@ -9339,6 +9355,7 @@ fn member_replacement_names_scan(source: &str) -> Vec<String> {
     const CALL_ONLY: [&str; 4] = ["stub", "replace", "mockImplementation", "mockReturnValue"];
     const MAX_ARGUMENT_BYTES: usize = 8192;
     let mut names = std::collections::BTreeSet::new();
+    let mut assigned = std::collections::BTreeSet::new();
     if ANY_MENTION
         .iter()
         .chain(TOOL_MENTION.iter())
@@ -9375,8 +9392,12 @@ fn member_replacement_names_scan(source: &str) -> Vec<String> {
                 continue;
             }
             let rest = &source[idx + word.len()..];
-            // `import { spyOn } from "ubqtest"` calls nothing.
-            if word == "spyOn" && is_plain_import_specifier(rest) {
+            // `import { spyOn } from "ubqtest"` calls nothing, and neither does
+            // `import { mock } from "node:test"`: each use is read by itself.
+            // A `mock` of another module may be a helper that replaces a member.
+            if (word == "spyOn" && is_plain_import_specifier(rest))
+                || (word == "mock" && is_imported_from_node_test(rest))
+            {
                 continue;
             }
             if word == "mock" && mock_mention_replaces_nothing(source, idx, rest, local_mock) {
@@ -9389,7 +9410,9 @@ fn member_replacement_names_scan(source: &str) -> Vec<String> {
                 return refuse_all();
             }
             let Some(args) = rest.trim_start().strip_prefix('(') else {
-                if CALL_ONLY.contains(&word) {
+                if CALL_ONLY.contains(&word)
+                    || super::prose_mention::is_prose(source, idx..idx + word.len())
+                {
                     continue;
                 }
                 return refuse_all();
@@ -9434,7 +9457,12 @@ fn member_replacement_names_scan(source: &str) -> Vec<String> {
             continue;
         }
         if assignment_follows(&rest[len..]) {
-            add_tokens(&rest[..len]);
+            // A write to a prototype is a replacement for every reader.
+            if source[..idx].ends_with("prototype") {
+                add_tokens(&rest[..len]);
+            } else {
+                assigned.insert(&rest[..len]);
+            }
         }
     }
     for (idx, _) in source.match_indices(']') {
@@ -9469,6 +9497,11 @@ fn member_replacement_names_scan(source: &str) -> Vec<String> {
             return refuse_all();
         }
     }
+    for name in assigned {
+        if names.insert(name.to_string()) {
+            names.insert(format!("{MEMBER_ONLY_ASSIGNED}{name}"));
+        }
+    }
     names.into_iter().collect()
 }
 
@@ -9479,6 +9512,14 @@ fn is_plain_import_specifier(rest: &str) -> bool {
     rest.starts_with([',', '}'])
         && rest.split_once('}').is_some_and(|(list, after)| {
             !list.contains(['(', ')', '{', ';', '=', ':']) && after.trim_start().starts_with("from")
+        })
+}
+
+fn is_imported_from_node_test(rest: &str) -> bool {
+    is_plain_import_specifier(rest)
+        && rest.split_once('}').is_some_and(|(_, after)| {
+            let module = after.trim_start().trim_start_matches("from").trim_start();
+            module.starts_with("'node:test'") || module.starts_with("\"node:test\"")
         })
 }
 
@@ -9572,12 +9613,30 @@ fn declares_local_mock_binding(source: &str) -> bool {
     !imports_mock && !bare_member
 }
 
+/// Whether `rest`, the text after `mock`, calls node:test's fake timers
+/// (`t.mock.timers.tick(100)`, #23465). They stand in for the clock functions
+/// (`Date`, `setTimeout`) and for no member of a tested class.
+fn drives_the_fake_clock(rest: &str) -> bool {
+    rest.strip_prefix(".timers.").is_some_and(|call| {
+        ["enable", "tick", "runAll", "setTime", "reset"]
+            .iter()
+            .any(|name| {
+                call.strip_prefix(name)
+                    .is_some_and(|arguments| arguments.starts_with('('))
+            })
+    })
+}
+
 /// Whether the `mock` mention at `idx` (with `rest` after it) cannot replace
-/// a member: a mock-function state read (`fn.mock.calls`), or a non-call,
-/// non-member mention of the file's own local `mock` binding
+/// a member: a call of the fake clock ([`drives_the_fake_clock`]), a
+/// mock-function state read (`fn.mock.calls`), or a non-call, non-member
+/// mention of the file's own local `mock` binding
 /// ([`declares_local_mock_binding`]). A call (`mock(...)`) is scanned as
 /// before either way.
 fn mock_mention_replaces_nothing(source: &str, idx: usize, rest: &str, local_mock: bool) -> bool {
+    if drives_the_fake_clock(rest) {
+        return true;
+    }
     let member = source[..idx].ends_with('.');
     if member {
         return rest.strip_prefix('.').is_some_and(|after| {

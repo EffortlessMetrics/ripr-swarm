@@ -890,7 +890,21 @@ A test that imports a free-function owner's name from a workspace module that
 defines its own function of that name, when no import reaches the owner's module,
 is not related to the owner even if its call text matches the name (#8759). The
 evidence must be affirmative: the import's source module is exactly the module
-path of another workspace source file defining the same free function. A facade
+path of another workspace source file defining the same free function. A file
+named like a test (`pkg/names_end_in_test.py`, `tests/helpers.py`) counts only
+when its function does its own work (#20405): the function, and each definition
+of the file it uses, reads nothing but its own names, builtins that compute and
+standard library modules that start no other code, and calls no parameter, nor a
+method of one other than a text or collection method. A helper that wraps an
+operation under its own name (`return Client().post("/quote", total)`) may run
+the owner, so it rules nothing out. Nor does one whose names the file replaces
+with anything it does not read here (`K.go = base`, `setattr(os, "sep", base)`,
+a helper called for that while the file loads). Such a function rules the owner
+out only for a test that no fixture, hook or `conftest.py` replaces a name
+around and that has no workspace object to hand it: the test's file imports
+nothing but that name, pytest, `unittest` and self-contained standard library
+modules, and the test asks for no project fixture (`quote(Order(5))` runs the
+owner when `quote` reads `order.total` and that property calls it). A facade
 or package re-export, an unresolved or third-party source, a source the owner's
 path could also be spelled as under an import root the adapter cannot see, an
 ambiguous src-layout name, a test with no import of the name, a star import, and
@@ -1118,6 +1132,11 @@ relation to `Flags.is_`; it carries no graded oracle and never reaches
 unchanged: the same two bounds and limit, a caller in another module read as
 `cross_module_caller_call`. A method that bare-calls the function is not
 taken as a caller; it is left unfollowed like the method callers below.
+
+Files that ripr writes itself do not count (#23148): its cache quotes the changed
+line, and stands beside a module at the top of the project. There, `target`,
+`build`, `dist`, `venv`, `node_modules`, `site-packages` and `docs` directly in
+the project folder are left out as in the search of the whole project.
 
 Every condition withholds. The receiver is a positional or keyword-only
 parameter annotated with the class's bare name, quoted or not, and bound
@@ -2658,7 +2677,8 @@ table is named by a variable or whose rows name values), that call is
 not established to reach the changed boundary: the finding fails closed to
 `weakly_exposed`, says why no call reaches the boundary, and names no missing
 discriminator, because the unread input may already sit on the boundary
-(#15287). When the calls the reader recognizes pass only expressions it does
+(#15287). A comment after an `if`, `elif` or `while` header is no part of the
+condition read here (#23458). When the calls the reader recognizes pass only expressions it does
 not evaluate (a constructor call such as `td(seconds=0.12)`, a function call,
 a dict display), no input is placed at the boundary either: the finding fails
 closed the same way, and its reason quotes one such call (#18095; a related
@@ -3125,6 +3145,50 @@ row, the finding is `weakly_exposed` and the missing discriminator asks for
 inputs that give the predicates different results. A distinguishing call, an
 unresolved call path or a rebinding that could execute leaves the existing
 verdict in place (#18203).
+
+A strong call is a boundary witness only when it is not shown to stay away
+from the changed condition (#20271). The reader follows the `if` statements to
+the changed line of a function or method that has no decorator other than
+`staticmethod` or `classmethod` and does not run beyond the test calls. A call
+is excluded when an enclosing condition keeps it out, an earlier arm of the
+same chain takes it, or an earlier `if` arm that ends in `return` or `raise`
+takes it. A comparison between parameters the owner never binds again and
+literals is evaluated directly; any other condition goes to the guarded-arm
+condition reader, at most 64 times for one call. A condition neither can
+evaluate excludes nothing.
+
+A raise before the changed line excludes a call only when that call is shown to
+raise there, in one of two ways. Its arguments do not fit the signature. Or a
+step the call reaches, an assignment, augmented assignment or expression whose
+value is a binary operation between a parameter not yet bound again and a
+number literal, does arithmetic the argument's type rejects: any arithmetic on
+`None`, or on a string any operator other than `*` and `%` (`k += 1` with
+`f(5, 'a')`). What a test expects to raise, a `raise` elsewhere in the owner and
+a `try` in the test are not read, so a later `raise` of the same class does not
+restore such a call.
+
+With no other witness the finding is `weakly_exposed`, the reason names the
+excluded call and why, and the boundary value is not offered as a repair target
+when the path to the line already excludes it. A changed line under an `elif`
+arm that every strong call is kept off, at least one by an earlier arm, reads as
+an unreached arm (RIPR-SPEC-0260), only when every related test has such a call
+and every other use of the owner read in the tests is a direct call with one.
+An owner passed as a value, aliased, stored, partially applied, named by a
+string, or called under an assertion that is not counted leaves the previous
+verdict.
+The finding names the way in when it is only plain comparisons between
+parameters and literals. When such comparisons of one parameter with whole
+numbers, `==` and `!=` included, leave no number, it says that no input runs the
+line. When the way in is anything more, it names what kept the calls out and
+offers no input and no repair card, because part of the way in would name inputs
+that do not run the line.
+
+Not covered, so the previous verdict stands: a `return` inside `for`, `while`,
+`try`, `match` or `with` (the walk to a later raise stops there); nested
+`if a: if b: return`; a raise from a called helper, an explicit `raise`,
+division by zero or any other error type; decorated or recursive owners; the
+compound-atom and uncredited-boolean readers, which do not ask this question;
+and lines outside an `elif` chain for the unreached-arm reading.
 
 For a plain two-return function whose only edit widens `a == b` to
 `a <= b` or `a >= b`, equality takes the same path on both versions.
@@ -4328,6 +4392,9 @@ existing reading, since a test may hand its object to code of another module.
 Where only
 truth matters and an operand is not a bool, the advice asks for inputs where
 exactly one of the two operands is true.
+When both operands compare the same plain name with a whole number, the advice
+names a number at which they differ instead: `total > 100` to `total >= 100`
+asks for a `total` of 100 (#23265).
 The rule only withholds: a mixed chain, a conditional expression, an operand
 it cannot read on the way, or no resolved call at all, leaves the reading to
 the other rules.
@@ -4842,6 +4909,24 @@ outside a field, and a caller of the owner that the owner never reaches do not
 stop the rules. Such a caller is a helper, which the existing caller scans read
 through its own tests.
 
+A class in the owner's module and a test of another function in the same test
+file do not stop these rules by themselves (#23150). They do under the
+conditions given for a wrapped operand (#22099): the class or function leads
+back to the owner and a test names it, or a test of another file may reach the
+owner through it. A `raises` that is handed the function
+(`pytest.raises(TypeError, total, None)`) stops them, since its input is not
+among those read.
+
+These rules read the calls of the tests with a strong assertion. A related test
+with a weaker one (`assert not total(3)`) stops them, unless it is shown to pass
+on both versions: every input it passes gives the same answer on both, or each
+of its calls stands alone, stands in a check that any value passes
+(`is not None`, `isinstance`), in an `assert` that comes out alike for the old
+and the new result, or alone under a `raises` for `ValueError`, `TypeError` or
+`KeyError`. The checks of `unittest` (`self.assertLess(total(3), 9)`) are read
+as the `assert` they stand for. In a `for` loop or an `all(..)` over `range(..)`
+of numbers or a written list, each value is tried.
+
 Limit: a function of another module that the owner calls and that calls the
 owner back is not seen, nor is a call through a module fetched at run time
 (`sys.modules[__name__].owner(...)`, `importlib.import_module(...).owner(...)`),
@@ -5153,6 +5238,8 @@ unchanged. Rationale: hosted mutation runs on real Python repositories killed
 132 of 143 (cosmic-ray) and 1043 of 1219 (mutmut) mutants that ripr read as
 having no discriminating test, so an instruction to add a test the user
 usually already has was the wrong default.
+For a dunder method the line names its class (`Box`) in place of
+`__init__(`, which no test spells (#23374).
 
 When the workspace holds no Python test at all, there is nothing to check
 first (#20297). The Missing line then reads "ripr found no Python tests in the

@@ -128,6 +128,69 @@ pub(super) fn exported_literal<'a>(body: &'a [Statement<'a>]) -> Option<&'a Obje
     }
 }
 
+/// The literals of the constants that the module exports under one name, each
+/// with that name: `export const api = { .. }`, or `const api = { .. }` with
+/// `export { api as tools }` (#22827). No other use of the constant is allowed.
+pub(super) fn named_literals<'a>(
+    body: &'a [Statement<'a>],
+) -> Vec<(&'a str, &'a ObjectExpression<'a>)> {
+    let mut literals = Vec::new();
+    for stmt in body {
+        let (decl, exported) = match stmt {
+            Statement::VariableDeclaration(decl) => (decl, false),
+            Statement::ExportNamedDeclaration(export) => match &export.declaration {
+                Some(oxc_ast::ast::Declaration::VariableDeclaration(decl)) => (decl, true),
+                _ => continue,
+            },
+            _ => continue,
+        };
+        if decl.kind != VariableDeclarationKind::Const {
+            continue;
+        }
+        for variable in &decl.declarations {
+            let Some(local) = binding_identifier_name(&variable.id) else {
+                continue;
+            };
+            let Some(Expression::ObjectExpression(object)) =
+                variable.init.as_ref().map(Expression::get_inner_expression)
+            else {
+                continue;
+            };
+            let mut names = exported_as(body, local);
+            names.extend(exported.then_some(local));
+            let [name] = names.as_slice() else {
+                continue;
+            };
+            // The list `export { api }` reads the constant once.
+            let reads = usize::from(!exported);
+            if *name != "default" && used_only(body, local, 1, reads, false) {
+                literals.push((*name, &**object));
+            }
+        }
+    }
+    literals
+}
+
+/// The names under which `export { .. }` lists give out `local`.
+fn exported_as<'a>(body: &'a [Statement<'a>], local: &str) -> Vec<&'a str> {
+    let mut names = Vec::new();
+    for stmt in body {
+        let Statement::ExportNamedDeclaration(export) = stmt else {
+            continue;
+        };
+        for specifier in export.specifiers.iter().filter(|_| export.source.is_none()) {
+            if specifier
+                .local
+                .identifier_name()
+                .is_some_and(|name| name == local)
+            {
+                names.push(specifier.exported.name().as_str());
+            }
+        }
+    }
+    names
+}
+
 /// Check the decoded AST identifiers. Property writes, aliases, spreads and
 /// arguments all introduce another reference. A named export or direct eval
 /// can expose the binding without a regular identifier use.
@@ -142,6 +205,20 @@ fn exclusive_reference(
     fixed_uses: usize,
     allow_direct_calls: bool,
     allow_declaration_export: bool,
+) -> bool {
+    used_only(body, name, bindings, fixed_uses, allow_direct_calls)
+        && (!named_exported_locals(body).contains(&name)
+            || (allow_declaration_export && exported_only_by_function_declaration(body, name)))
+}
+
+/// Whether the module binds and reads `name` just so often, apart from the
+/// calls that `allow_direct_calls` admits.
+fn used_only(
+    body: &[Statement<'_>],
+    name: &str,
+    bindings: usize,
+    fixed_uses: usize,
+    allow_direct_calls: bool,
 ) -> bool {
     struct Uses<'a> {
         name: &'a str,
@@ -201,11 +278,7 @@ fn exclusive_reference(
     for stmt in body {
         uses.visit_statement(stmt);
     }
-    !uses.opaque
-        && uses.bindings == bindings
-        && uses.references == fixed_uses + uses.allowed_calls
-        && (!named_exported_locals(body).contains(&name)
-            || (allow_declaration_export && exported_only_by_function_declaration(body, name)))
+    !uses.opaque && uses.bindings == bindings && uses.references == fixed_uses + uses.allowed_calls
 }
 
 /// Whether every named export of `name` is its own function declaration

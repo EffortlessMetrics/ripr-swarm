@@ -223,3 +223,60 @@ fn shapes_that_may_not_run_the_body_credit_nothing() -> Result<(), String> {
     assert!(credited.is_empty(), "credited: {credited:?}");
     Ok(())
 }
+
+/// `use test_log::test;`, the form its documentation shows first (#23339).
+#[test]
+fn an_imported_test_attribute_reads_like_its_path() -> Result<(), String> {
+    const SYNC: &str = "#[test]\n    fn subject()";
+    const ASYNC: &str = "#[test]\n    async fn subject()";
+    let mut mismatched = Vec::new();
+    for (import, header) in [
+        ("    use test_log::test;", SYNC),
+        ("    use ::test_log::test;", SYNC),
+        ("    use std::{fmt, str};\n    use test_log::{test};", SYNC),
+        ("    use tokio::test;", ASYNC),
+        ("    use actix_web::{App, test};", ASYNC),
+    ] {
+        let reading = readings(&source(OWNER, import, header, PINS), DIFF)?;
+        if reading != exposed_by_subject() {
+            mismatched.push((import, reading));
+        }
+    }
+    assert!(mismatched.is_empty(), "not exposed: {mismatched:?}");
+    let mut credited = Vec::new();
+    for (import, header) in [
+        ("    use skipper::test;", SYNC),
+        ("    use skipper::skip as test;", SYNC),
+        ("    use test_log::skip as test;", SYNC),
+        ("    use serial_test::serial as test;", SYNC),
+        ("    use crate::test_log::test;", SYNC),
+        (
+            "    #[cfg(feature = \"log\")]\n    use test_log::test;",
+            SYNC,
+        ),
+        (
+            "    #[cfg(unix)]\n    use test_log::test;\n    #[cfg(windows)]\n    use skipper::test;",
+            SYNC,
+        ),
+        // The crate may be this module instead.
+        ("    mod test_log {}\n    use test_log::test;", SYNC),
+        (
+            "    extern crate skipper as test_log;\n    use test_log::test;",
+            SYNC,
+        ),
+        // The attribute does not run this function, or not as written.
+        ("    use tokio::test;", SYNC),
+        ("    use test_log::test;", ASYNC),
+        (
+            "    use tokio::test;",
+            "#[test(crate = \"skipper\")]\n    async fn subject()",
+        ),
+    ] {
+        let [predicate, _] = readings(&source(OWNER, import, header, PINS), DIFF)?;
+        if predicate.0 == "exposed" {
+            credited.push((import, header));
+        }
+    }
+    assert!(credited.is_empty(), "credited: {credited:?}");
+    Ok(())
+}

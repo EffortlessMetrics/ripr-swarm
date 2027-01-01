@@ -227,6 +227,15 @@ can only hint that a caller "may lead here" without changing anything.
   stays out of scope: its effect is observed through state
   (`!v.spilled()`), which needs a state-observation rule this slice does not
   add (`helper_transfer::diverging_handlers`).
+- A function passed by its name (#22144): `v.iter().map(price)`,
+  `v.sort_by(by_len)` and `r.map_err(Self::wrap)` call the function there, for
+  a test and for a function between the test and the owner. The method must be
+  one of the standard ones that run their last argument (of `Iterator`,
+  `Option`, `Result`, slices, `Vec` and map entries; both arguments of
+  `map_or_else`), and the argument a plain path on the line of the method's
+  name. A name that the calling function binds itself, a type or variant
+  (`map(Some)`) and any other method (`registry.register(price)`) add nothing.
+  The call carries no argument, so it relates a test and lends no input.
 - The chain relation outranks any file-path, test-name or token
   proximity reason (#6694, #6672): a test that calls a resolved hop's
   caller relates as `HelperOwnerCall`, not `same_test_file`,
@@ -1120,8 +1129,10 @@ itself and for a private function the walk reaches below it. All of:
   chain or `?` on it, is the body's tail expression or a `return` statement of
   the body itself. A call under a branch, loop, closure, nested block or macro,
   one bound to a `let` or passed as an argument, one after a `return`, `?` or
-  macro, and a body holding an attribute all decline. The method's layout does
-  not matter;
+  macro, and a body holding an attribute all decline. So does a call whose own
+  arguments hold a `return` or `?` (`eval::min_version(self.guard()?)`) outside
+  a closure, nested `fn` or `async` block: the argument can leave the method
+  before the function runs (#23032). The method's layout does not matter;
 - the call resolves to the function by the module-qualified hop rules above.
 
 **Read only when nothing else reaches.** The edge is added only when no test

@@ -843,8 +843,8 @@ pub(in crate::analysis::classify) const RECEIVER_CONSTRUCTOR_MARKER: &str =
 /// integer value (#9637), or one of the owner's integer parameters, whose
 /// argument every call gives as a plain integer. The stored value is read only
 /// by the shared receiver-value authority: a tuple field from a same-crate tuple
-/// struct declared once or its unique `const fn` constructor, a named field
-/// through [`super::helper_transfer::RecordType`]. The receiver is written in the
+/// struct declared once or its unique `const fn` constructor, a field of a struct
+/// of the owner's file through [`super::helper_transfer::RecordType`]. The receiver is written in the
 /// call or bound by one immutable `let`. The comparison (`==`, or since #9637 any
 /// of `!=`, `<`, `<=`, `>`, `>=` whose pre-edit form answers differently at
 /// equality) must be the owner's whole body, because the generic diversion rule
@@ -931,14 +931,10 @@ fn receiver_constructor_boundary_facts(
     else {
         return Vec::new();
     };
-    let record = if tuple_field {
-        None
-    } else {
-        match super::helper_transfer::RecordType::read(index, &owner.file, self_ty, field) {
-            Some(record) => Some(record),
-            None => return Vec::new(),
-        }
-    };
+    let record = super::helper_transfer::RecordType::read(index, &owner.file, self_ty, field);
+    if record.is_none() && !tuple_field {
+        return Vec::new();
+    }
     let mut facts = Vec::new();
     for test in related_tests {
         let let_bound = |name: &str| {
@@ -950,7 +946,10 @@ fn receiver_constructor_boundary_facts(
             if call.name != owner.name {
                 continue;
             }
-            if super::helper_transfer::test_call_is_shadowed(index, test, &owner.name, call.line) {
+            // The type of the receiver is read below, so another type's method
+            // of the same name is no rival (#23400).
+            if super::helper_transfer::typed_method_call_is_shadowed(index, test, owner, call.line)
+            {
                 continue;
             }
             let owner_calls_on_line =
@@ -963,12 +962,16 @@ fn receiver_constructor_boundary_facts(
             ) else {
                 continue;
             };
-            let stored = match &record {
-                Some(record) => record.stored_value(&receiver, &binding),
-                None => super::helper_transfer::receiver_tuple_field(
-                    index, test, &receiver, field, &binding,
-                ),
-            };
+            // A tuple struct built in another file is read by the older reader.
+            let stored = record
+                .as_ref()
+                .and_then(|record| record.stored_value(&receiver, &binding))
+                .or_else(|| {
+                    tuple_field.then_some(())?;
+                    super::helper_transfer::receiver_tuple_field(
+                        index, test, &receiver, field, &binding,
+                    )
+                });
             let Some(boundary_value) = boundary.value_at(&arguments, &binding) else {
                 continue;
             };
@@ -3153,6 +3156,7 @@ pub(super) fn initializer_constants(
         })
         .filter_map(|name| {
             let constant = crate::analysis::value_resolution::owner_scoped_constant(
+                &owner.file,
                 &facts.source,
                 &name,
                 owner.start_line,
@@ -5284,9 +5288,17 @@ pub(in crate::analysis) fn moved_threshold_boundary_probe(
     }
     let before = probe.before.as_deref()?;
     let (old_comparison, new_comparison) = (before.trim(), probe.expression.trim());
-    if old_comparison.is_empty()
-        || old_line.matches(old_comparison).count() != 1
-        || old_line.replacen(old_comparison, new_comparison, 1) != new_line
+    let only_comparison_changed = !old_comparison.is_empty()
+        && old_line.matches(old_comparison).count() == 1
+        && old_line.replacen(old_comparison, new_comparison, 1) == new_line;
+    // #22578: a returned `10 <= v` reaches here as `v >= 10`, which the line
+    // does not spell. The line is then compared as a whole.
+    let returns_only = |line: &str, comparison: &str| {
+        let (returned, _) = strip_explicit_return(line);
+        mirrored_comparison::literal_on_the_right(returned.trim()) == comparison
+    };
+    if !only_comparison_changed
+        && !(returns_only(old_line, old_comparison) && returns_only(new_line, new_comparison))
     {
         return None;
     }
@@ -13974,6 +13986,18 @@ pub(in crate::analysis) fn returned_comparison_view(probe: &Probe) -> Option<Pro
     Some(view)
 }
 
+/// Whether a `return_value` seam's expression is one bare ordering comparison
+/// (`s.len() >= 8`, `return total > LIMIT;`). Its result is the same for every
+/// input on one side of the limit, so an exact check of it at any input says
+/// nothing about the limit itself (#23030). `==` and `!=`, a compound
+/// condition and a comparison nested in a call are not one.
+pub(in crate::analysis) fn returns_ordering_comparison(expression: &str) -> bool {
+    let (expression, _) = strip_explicit_return(expression);
+    is_top_level_comparison(&expression)
+        && single_comparison(&expression)
+            .is_some_and(|(operator, _, _)| !matches!(operator, "==" | "!="))
+}
+
 /// `return x > 1;` -> (`x > 1`, true); a text without a leading `return`
 /// keyword comes back unchanged and `false`. The keyword must be followed by
 /// whitespace (space, tab, newline), so `returnx > 1`, `return_x > 1` and
@@ -14622,6 +14646,7 @@ fn boundary_constant(
         crate::analysis::value_resolution::NamedConstant::Undeclared,
         |facts| {
             crate::analysis::value_resolution::owner_scoped_constant(
+                &owner.file,
                 &facts.source,
                 name,
                 owner.start_line,
@@ -14649,20 +14674,22 @@ pub(super) fn constant_boundary_literals(
     [left, right]
         .iter()
         .filter_map(|operand| {
-            let constant = boundary_constant(owner, operand, index);
-            let own = constant.as_ref().is_none_or(|constant| {
-                index.files().get(&owner.file).is_some_and(|file| {
-                    super::argument_fold::declared_beside(
-                        &file.data().source,
-                        owner,
-                        &constant.name,
-                    )
-                })
-            });
-            visible_operand(operand, constant.as_ref()).filter(|_| own)
+            constant_operand_literal(operand, owner, index).or_else(|| {
+                visible_operand(operand, None).map(|operand| operand.value.replace('_', ""))
+            })
         })
-        .map(|operand| operand.value.replace('_', ""))
         .collect()
+}
+
+/// The integer of the constant that one compared operand names, when the
+/// owner's own module or `impl` declares it.
+pub(super) fn constant_operand_literal(
+    operand: &str,
+    owner: &FunctionSummary,
+    index: &crate::analysis::rust_index::RustIndex,
+) -> Option<String> {
+    let constant = boundary_constant(owner, operand, index)?;
+    visible_operand(operand, Some(&constant)).map(|operand| operand.value.replace('_', ""))
 }
 
 /// The statically visible value of the right-hand boundary operand: its

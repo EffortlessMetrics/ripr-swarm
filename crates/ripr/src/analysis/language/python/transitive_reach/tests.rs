@@ -547,10 +547,9 @@ fn returned_closure_names_the_enclosing_factory_limitation() -> Result<(), Strin
             .any(|line| line.ends_with("analysis/python-enclosing-factory-reach"))
     );
     assert!(
-        finding
-            .missing
-            .iter()
-            .all(|line| !line.contains("No Python test references")),
+        finding.missing.iter().all(|line| !line.starts_with(
+            crate::analysis::language::python::classify::NO_PYTHON_TEST_REFERENCE_PREFIX
+        )),
         "{:?}",
         finding.missing
     );
@@ -992,10 +991,9 @@ fn assert_value_reference_limitation(finding: &Finding, referrer: &str) {
         finding.evidence
     );
     assert!(
-        finding
-            .missing
-            .iter()
-            .all(|line| !line.contains("No Python test references")),
+        finding.missing.iter().all(|line| !line.starts_with(
+            crate::analysis::language::python::classify::NO_PYTHON_TEST_REFERENCE_PREFIX
+        )),
         "{:?}",
         finding.missing
     );

@@ -2213,3 +2213,18 @@ mod assertion_macros;
 mod cloned_callbacks;
 mod opaque_parameters;
 mod prefetch;
+
+#[test]
+fn a_local_in_an_ended_scope_does_not_shadow_a_later_helper_call() -> Result<(), Box<dyn Error>> {
+    let index = index_for(
+        "#[cfg(test)]\nmod tests {\n    #[test]\n    fn t() {\n        for check in [f] { check(1); }\n        check(2);\n    }\n}\n",
+    )?;
+    let test = test_named(&index, "t")?;
+    assert!(
+        test.let_bindings
+            .iter()
+            .any(|binding| binding.name == "check")
+    );
+    assert!(!test_shadows(test, "check"));
+    Ok(())
+}

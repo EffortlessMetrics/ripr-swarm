@@ -32,6 +32,8 @@ mod python_compound_statement_exit;
 mod python_config_fifos;
 #[path = "python_conftest_guarded_collect_ignore.rs"]
 mod python_conftest_guarded_collect_ignore;
+#[path = "python_constructor_raise_runs_first_card.rs"]
+mod python_constructor_raise_runs_first_card;
 #[path = "python_decorator_families.rs"]
 mod python_decorator_families;
 #[path = "python_deleted_decorator.rs"]
@@ -44,10 +46,14 @@ mod python_diff_parse_failure;
 mod python_django_manage_test_route;
 #[path = "python_django_unittest.rs"]
 mod python_django_unittest;
+#[path = "python_docstring_over_code.rs"]
+mod python_docstring_over_code;
 #[path = "python_effect_only_edit_result_credit.rs"]
 mod python_effect_only_edit_result_credit;
 #[path = "python_environment_default_cli.rs"]
 mod python_environment_default_cli;
+#[path = "python_every_dunder_names_class.rs"]
+mod python_every_dunder_names_class;
 #[path = "python_example_files.rs"]
 mod python_example_files;
 #[path = "python_export_list.rs"]
@@ -64,6 +70,8 @@ mod python_hypothesis_state_machine_registration;
 mod python_if_condition_added;
 #[path = "python_imported_raise_class_sole_site.rs"]
 mod python_imported_raise_class_sole_site;
+#[path = "python_inserted_guard.rs"]
+mod python_inserted_guard;
 #[path = "python_installed_package_cross_project.rs"]
 mod python_installed_package_cross_project;
 #[path = "python_installed_package_path_rival.rs"]
@@ -72,6 +80,8 @@ mod python_installed_package_path_rival;
 mod python_length_repair_loop;
 #[path = "python_missing_branch_input.rs"]
 mod python_missing_branch_input;
+#[path = "python_module_stand_in.rs"]
+mod python_module_stand_in;
 #[path = "python_moved_bound.rs"]
 mod python_moved_bound;
 #[path = "python_multiline_def_boundary.rs"]
@@ -112,6 +122,8 @@ mod python_raising_call_api;
 mod python_rebound_operand_20310;
 #[path = "python_receiver_rebound_targets.rs"]
 mod python_receiver_rebound_targets;
+#[path = "python_reindented_lines.rs"]
+mod python_reindented_lines;
 #[path = "python_repair_attempt.rs"]
 mod python_repair_attempt;
 #[path = "python_repair_route_format_parity.rs"]
@@ -120,13 +132,19 @@ mod python_repair_route_format_parity;
 mod python_result_other_member_credit;
 #[path = "python_runpy_module_entry.rs"]
 mod python_runpy_module_entry;
+#[path = "python_saved_expected.rs"]
+mod python_saved_expected;
 #[path = "python_src_layout_verify_confidence.rs"]
 mod python_src_layout_verify_confidence;
 #[path = "python_stale_raised_type_closure.rs"]
 mod python_stale_raised_type_closure;
+#[path = "python_unevaluated_expression.rs"]
+mod python_unevaluated_expression;
 #[path = "python_unread_boundary_input.rs"]
 mod python_unread_boundary_input;
 #[path = "python_unread_owner_result_field_repair_start.rs"]
 mod python_unread_owner_result_field_repair_start;
 #[path = "python_wrapped_guard.rs"]
 mod python_wrapped_guard;
+#[path = "python_wrapped_statement.rs"]
+mod python_wrapped_statement;

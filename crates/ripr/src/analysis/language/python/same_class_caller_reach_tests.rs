@@ -1295,6 +1295,71 @@ fn given_name_local_or_same_receiver_fallback_when_the_method_changes_then_relat
 /// #21643: a name local or a lookup local that may hold something else when
 /// the lookup or the call runs stays unread.
 #[test]
+fn given_a_lookup_bound_by_a_branch_test_walrus_when_the_method_changes_then_related()
+-> Result<(), String> {
+    for body in [
+        "        if (led := getattr(self, '_led_' + text, None)) is not None:\n            return led(text)\n        return text\n",
+        "        if led := getattr(self, '_led_' + text, None):\n            return led(text)\n        return text\n",
+        // A direct lookup beside an unrelated walrus in the method.
+        "        if (size := len(text)) > 3:\n            return text[:size]\n        return getattr(self, '_led_' + text)(text)\n",
+        "        if (led := getattr(self, '_led_' + text, None)) is None:\n            return text\n        return led(text)\n",
+        "        if text:\n            return text\n        elif (led := getattr(self, '_led_' + text, None)) is not None:\n            return led(text)\n        return text\n",
+    ] {
+        let finding = dispatched_finding(&dispatch_source(body))?;
+        assert_related_through(&finding, "Parser.parse");
+    }
+    Ok(())
+}
+
+#[test]
+fn given_a_walrus_lookup_outside_the_branch_test_shape_then_unrelated() -> Result<(), String> {
+    for body in [
+        // The name is bound again: an assignment, a second walrus, a loop.
+        "        if (led := getattr(self, '_led_' + text, None)) is not None:\n            led = str.upper\n            return led(text)\n        return text\n",
+        "        led = str.upper\n        if (led := getattr(self, '_led_' + text, None)) is not None:\n            pass\n        return led(text)\n",
+        "        if (led := getattr(self, '_led_' + text, None)) is not None:\n            return [led(text) for item in text if (led := str.upper)]\n        return text\n",
+        "        if (led := getattr(self, '_led_' + text, None)) is not None:\n            return (led := str.upper)(text)\n        return text\n",
+        "        if (led := getattr(self, '_led_' + text, None)) is not None:\n            for led in [str.upper]:\n                return led(text)\n        return text\n",
+        "        if (led := getattr(self, '_led_' + text, None)) is not None:\n            return text\n        elif (led := getattr(self, 'gen' + text, None)) is not None:\n            return led(text)\n        return text\n",
+        // The walrus is not the test, or binds a parameter.
+        "        if text and (led := getattr(self, '_led_' + text, None)):\n            return led(text)\n        return text\n",
+        "        if ((led := getattr(self, '_led_' + text, None)), str.upper)[1]:\n            return text\n        return text\n",
+        "        while (led := getattr(self, '_led_' + text, None)) is not None:\n            return led(text)\n        return text\n",
+        "        if (text := getattr(self, '_led_' + text, None)) is not None:\n            return text('dot')\n        return text\n",
+        "        if (led := getattr(self, '_led_' + text, None)) == text:\n            return led(text)\n        return text\n",
+        // The call is written before the walrus, or the result is not called.
+        "        out = led(text) if text else None\n        if (led := getattr(self, '_led_' + text, None)) is not None:\n            return out\n        return text\n",
+        "        if (led := getattr(self, '_led_' + text, None)) is not None:\n            return led\n        return text\n",
+        // A walrus in the method rebinds `getattr` itself.
+        "        if (getattr := text.startswith) is not None:\n            return text\n        if (led := getattr(self, '_led_' + text, None)) is not None:\n            return led(text)\n        return text\n",
+        "        if (led := getattr(self, '_led_' + text, None)) is not None:\n            return led(text)\n        return [text for item in text if (getattr := item)]\n",
+        "        if (getattr\n                := text.startswith):\n            return text\n        return getattr(self, '_led_' + text)(text)\n",
+        // A walrus rebinds the receiver.
+        "        if (self := text) is not None:\n            pass\n        return getattr(self, '_led_' + text)(text)\n",
+        // A second walrus of the name hides in an `except` type.
+        "        if (led := getattr(self, '_led_' + text, None)) is not None:\n            try:\n                raise ValueError\n            except (led := Exception):\n                return led(text)\n        return text\n",
+        // Compared with something other than `None`, or chained.
+        "        if (led := getattr(self, '_led_' + text, None)) == None:\n            return text\n        return led(text)\n",
+        "        if (led := getattr(self, '_led_' + text, None)) is not None is not True:\n            return led(text)\n        return text\n",
+        // A `match` may bind the name.
+        "        if (led := getattr(self, '_led_' + text, None)) is not None:\n            match text:\n                case led:\n                    pass\n            return led(text)\n        return text\n",
+        // The walrus sits in a nested function.
+        "        def inner():\n            if (led := getattr(self, '_led_' + text, None)) is not None:\n                return led\n        led = inner()\n        return text\n",
+        // The walrus binds a plain method, not a lookup; a second walrus of the name rebinds it.
+        "        if (led := getattr(self, '_led_' + text, None)) is not None:\n            return text\n        if (led := self.generic) is not None:\n            return led(text)\n        return text\n",
+    ] {
+        let finding = dispatched_finding(&dispatch_source(body))?;
+        assert_eq!(
+            finding.class,
+            ExposureClass::NoStaticPath,
+            "{body}: {finding:?}"
+        );
+        assert!(finding.related_tests.is_empty(), "{body}: {finding:?}");
+    }
+    Ok(())
+}
+
+#[test]
 fn given_name_local_or_fallback_outside_the_read_shapes_then_unrelated() -> Result<(), String> {
     for body in [
         // The name local is bound twice, after the lookup, by a loop, is a
@@ -1371,6 +1436,87 @@ fn given_getattr_rebound_by_the_module_or_a_parameter_then_no_dispatch_edge() ->
             "def parse(self, text, getattr=None):",
         ),
     ] {
+        assert_unrelated(&dispatched_finding(&source)?);
+    }
+    Ok(())
+}
+
+#[test]
+fn given_writes_on_the_method_receiver_then_the_dispatch_edge_stays() -> Result<(), String> {
+    let base = dispatch_source(CALLED_DISPATCH);
+    for method in [
+        "    def configure(self, **options):\n        for key, value in options.items():\n            setattr(self, key, value)\n",
+        "    def configure(self, **options):\n        self.__dict__.update(options)\n",
+        "    def configure(self, **options):\n        vars(self).update(options)\n",
+        "    def forget(self, name):\n        delattr(self, name)\n",
+        "    def store(self, key, value):\n        self.__dict__[key] = value\n        del self.__dict__[key]\n",
+        "    def describe(self, text):\n        return '{text}'.format(**locals())\n",
+        "    async def configure(this, key, value):\n        if key:\n            setattr(this, key, value)\n        return this.__dict__\n",
+    ] {
+        let source = format!("{base}\n{method}");
+        assert_related_through(&dispatched_finding(&source)?, "Parser.parse");
+    }
+    Ok(())
+}
+
+#[test]
+fn given_a_dynamic_write_off_the_method_receiver_then_no_dispatch_edge() -> Result<(), String> {
+    let base = dispatch_source(CALLED_DISPATCH);
+    let mut sources = vec![
+        // Writers that can reach the module or the builtins.
+        format!(
+            "import builtins\n\n{base}\n\ndef install():\n    setattr(builtins, 'get' + 'attr', str)\n"
+        ),
+        format!("{base}\n\ndef install(name):\n    globals()[name] = str\n"),
+        format!("{base}\n\ndef fill(target, name):\n    setattr(target, name, 3)\n"),
+        format!("{base}\n\ndef lookup(name):\n    return vars()[name]\n"),
+        format!("import sys\n\n{base}\n\ndef loaded(name):\n    return name in sys.modules\n"),
+        format!("import builtins\n\n{base}\n\ndef install():\n    builtins.getattr = str\n"),
+        // The method can be handed a module in place of an instance.
+        format!(
+            "import builtins\n\n{base}\n    def configure(self, key, value):\n        setattr(self, key, value)\n\n\nParser.configure(builtins, 'size', 3)\n"
+        ),
+        format!(
+            "import importlib\n\n{base}\n    def configure(self, key, value):\n        setattr(self, key, value)\n\n\nParser.configure(importlib.import_module('os'), 'size', 3)\n"
+        ),
+        format!(
+            "{base}\n    def configure(self, key, value):\n        setattr(self, key, value)\n\n\nNAMES = ['getattr']\n"
+        ),
+        // The receiver form with a writer name the module rebinds.
+        format!(
+            "from pkg.compat import setattr\n\n{base}\n    def configure(self, key, value):\n        setattr(self, key, value)\n"
+        ),
+        format!(
+            "vars = globals\n\n{base}\n    def configure(self, options):\n        vars(self).update(options)\n"
+        ),
+    ];
+    for method in [
+        // Not the receiver, or no longer the parameter.
+        "    def configure(self, other, key):\n        setattr(other, key, 1)\n",
+        "    def configure(self, other):\n        other.__dict__.update(a=1)\n",
+        "    def configure(self, other):\n        vars(other).update(a=1)\n",
+        "    def configure(self):\n        vars().update(a=1)\n",
+        "    def configure(self, key):\n        import builtins as self\n        setattr(self, key, str)\n",
+        "    def configure(self, key, table):\n        for self in table:\n            setattr(self, key, str)\n",
+        "    def configure(self, key, table):\n        return [setattr(self, key, str) for self in table]\n",
+        "    def configure(self, key, table):\n        return (lambda self: setattr(self, key, str))(table)\n",
+        "    def configure(self, key, table):\n        if (self := table):\n            setattr(self, key, str)\n",
+        "    def configure(self, key):\n        def swap(target):\n            nonlocal self\n            self = target\n        swap(key)\n        setattr(self, key, str)\n",
+        "    def configure(self, key, table):\n        self.__dict__ = table\n        setattr(self, key, str)\n",
+        "    def configure(self, key, table):\n        self.__dict__, key = table, None\n        setattr(self, key, str)\n",
+        "    def configure(self, key, table):\n        self.__dict__ |= table\n        setattr(self, key, str)\n",
+        // A writer name bound inside a function is not the builtin.
+        "    def configure(self, key):\n        from pkg.compat import setattr\n        setattr(self, key, str)\n",
+        "    def configure(self, key):\n        def delattr(target, name):\n            return None\n        delattr(self, key)\n",
+        // A nested scope, a decorated method and a keyword call are not read.
+        "    def configure(self, key):\n        def inner(self):\n            setattr(self, key, str)\n        return inner\n",
+        "    @staticmethod\n    def configure(target, key):\n        setattr(target, key, str)\n",
+        "    def configure(self, key):\n        setattr(self, key, value=str)\n",
+        "    def configure(*self):\n        setattr(self, 'key', str)\n",
+    ] {
+        sources.push(format!("{base}\n{method}"));
+    }
+    for source in sources {
         assert_unrelated(&dispatched_finding(&source)?);
     }
     Ok(())

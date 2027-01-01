@@ -181,6 +181,11 @@ pub(in crate::analysis::language::python) struct PythonClassFacts {
     /// when unknown, which keeps the repair card.
     #[serde(default)]
     pub(in crate::analysis::language::python) repair_blocked_by_runtime_rewrite: bool,
+    /// For a method of a changed file: the production line that calls a method
+    /// of its name on a value of unknown class (`handed_object`, #23478).
+    /// Filled per run.
+    #[serde(skip)]
+    pub(in crate::analysis::language::python) called_on_a_value: Option<String>,
     /// For a method owner in a changed file: its method, its class export or
     /// a dunder is replaced by an attribute write, or may be by a dynamic
     /// writer, in its own module or a package `__init__.py` above it

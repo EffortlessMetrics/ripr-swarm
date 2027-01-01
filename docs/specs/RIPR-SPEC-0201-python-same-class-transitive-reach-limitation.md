@@ -398,12 +398,35 @@ every method of its class that the name can spell. All of these hold:
   and `led = getattr(self, .., None) or self.method`, read in written order
   up to the first operand that always binds (any `self.name`, or a lookup
   whose default is not the literal `None`), and not at all when another kind of operand is present.
-  Any other binding of the local, anywhere in the method, keeps the lookup
-  unread;
+  A lookup bound by a walrus is read in one place (#21643): as the whole
+  test of an `if` or `elif` of the method's own statements, or compared
+  there with `is None` / `is not None`
+  (`if (led := getattr(self, .., None)) is not None:`), when that walrus is
+  the only binding of the name in the method and the only walrus that names
+  it. Any other binding of the local, anywhere in the method, keeps the
+  lookup unread. An unrelated walrus elsewhere in the method
+  (`if (size := len(items)) > 3:`) no longer leaves the method's dispatch
+  unread; a walrus that binds `getattr` or the receiver does;
 - `getattr` is the builtin: the module does not bind or assign the name and
   writes no namespace dynamically (`setattr`, `globals`, `patch` and the rest
   of the module-binding reading), and the method has no parameter or local of
-  that name;
+  that name. A write on a method's own object is set aside before that
+  reading (#21643): `setattr(self, ..)`, `delattr(self, ..)`,
+  `self.__dict__`, `vars(self)` and `locals()`, written in the own
+  statements of an undecorated method of a class, where `self` is its first
+  parameter and nothing in the method binds that name again (a `nonlocal`
+  declaration included). The module must not bind `setattr`, `delattr`,
+  `vars` or `locals` at any depth, replace a whole `__dict__`
+  (`x.__dict__ = ..`; a write into one, `self.__dict__[key] = value`, is
+  fine), spell `getattr` as data, or name `builtins`, `__builtins__`,
+  `__import__`, `import_module`, `modules` or `__self__`. Those names are
+  the plain ways to hold a module as a value, since a method can be handed
+  one in place of an instance; a module reached another way (through
+  another file's attribute, say) with a computed name is not seen.
+  Any other dynamic
+  write in the file (on another object, in a module function, a nested
+  function or a decorated method, `globals()`, `sys.modules`) keeps every
+  dispatch in the file unread;
 - no `__getattribute__` is defined in the owner's file.
 
 A method name fits when it starts with the prefix, ends with the suffix, is
@@ -413,9 +436,8 @@ The other guards of this relation are unchanged, so a subclass override in the
 file, a test that replaces the method and a test that does not call an entry
 method on the class still relate nothing. Which values the slot takes at run
 time is not read: a fitting method that no input selects is still related,
-which is why the reading stays weak. A dispatch table, a lookup bound by a
-walrus (`if (led := getattr(..)) is not None:`) and a lookup inside a nested
-function or lambda are not read.
+which is why the reading stays weak. A dispatch table and a lookup inside a
+nested function or lambda are not read.
 
 Known limits: the edge list over-approximates (a recorded `self.` call under a
 dead branch or after a `return` still counts); the class reference is read
@@ -617,3 +639,11 @@ Slice 2 (#18332) relates method-to-method tests as `helper_owner_call`.
 A `getattr` whose name has no literal part, a name built in a local before the
 lookup, a base-class visitor whose handlers live in a subclass, and functions
 passed as values (#18171) remain unrelated.
+
+A method that production code calls on a value of unknown class
+(`spec.agg(value)`, `getattr(spec, "agg")`, #23478) relates no test either.
+When a test hands an object of the class, or the class, to a call
+(`run(First(), 1)`), the finding reads `static_unknown` with a
+`dynamic_dispatch` limit that names the production line, instead of
+`no_static_path`. For an everyday name (`get`, `add`, `close`) that line must
+stand in the file of the class.

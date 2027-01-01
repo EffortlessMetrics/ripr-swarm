@@ -2779,7 +2779,10 @@ a call whose text holds a comment marker, or `Object.assign` read without a
 call may
 replace any method, so no instance or static method of the file keeps its
 tier-1 relation. `Object.assign({}, ...)` builds a fresh object and replaces
-nothing.
+nothing, and so does a target that is an arrow function, `vi.fn()`,
+`jest.fn()` or `new X()` of a built-in class (`Error`, `Map`, `EventEmitter`
+of `node:events`, ...) whose name the file does not declare, import or assign
+itself (#23421).
 
 Replaced object-literal method (#17990): an owner whose initializer is an
 object literal (`export const api = { rate(region) { ... } }`) is related on
@@ -2981,6 +2984,24 @@ resolves to the changed module, this is a possible test path for `subscribe`
 supply a related row with an unknown oracle. An unindexed template title
 supplies the file and line of its source. The check establishes neither
 runtime registration nor whether a callback assertion observes the edit.
+
+Amended 2026-12-30 (#22827): a direct call `api.run(..)` through a named import
+of such an object relates to `run` like a call through the default object
+(decision 15 below), under the same conditions on the module's functions, the
+siblings and the test file. The object is one literal in a `const` that the
+module exports under one name (`export const api = { run }`, or
+`export { api as tools }`) and uses nowhere else. Beside its functions it may
+hold plain constants, and functions written in the object: those count as
+siblings that could replace a member. A namespace import, a `require()` or a
+dynamic load of the module in the same test file withholds the relation, since
+each reaches the object under another name. An object that comes through a
+re-export, one that is the default export too, one wrapped in a call such as
+`Object.freeze(..)`, and a key that differs from the function's name
+(`{ go: run }`) keep the reading above.
+A file that the test file loads, directly or through others, may replace the
+member (rule 29). For a named object and for a default object the relation is
+withheld when such a file writes, deletes or spies on the member, or uses the
+imported object for anything but `api.member`.
 
 Amended 2026-10-19 (decision 15): a default import is also the receiver of
 `local.name(...)` when the owner module's one `export default { ... }`
@@ -4001,6 +4022,10 @@ plain form in seven places:
    by `^` and `$`, no top-level `|` and no flag but `u` pins the whole
    message, like rule 10's `node:assert` regex. Jest and Vitest test the
    regex against `error.message`, so `/^blank$/` matches `blank`.
+   A pattern with no anchor, no flag but `u` and no sign but escaped ones
+   (`/bad/`, `/v1\.2/`) searches the message for that text, so it separates
+   the versions as the string payload `toThrow('bad')` does (#23515). A
+   class such as `\d`, an alternative or the flag `i` stays broad.
 4. A moved threshold of an unchanged returned conditional
    (`weightKg > 5 ? 900 : 400` becoming `> 25`: same parameter, same
    comparison, one number differing, arms distinct constants) is a
@@ -4852,9 +4877,9 @@ other top-level declaration, import or binding pattern that spells the name:
 a `const` cannot be assigned again, so the binding is that function wherever
 it is read. The file must spell that name only as the declaration, the
 exported value, a callee or the object of a member access; a file that
-hands the function on as a value (`module.exports.name = name`, `name.name =
-name`, an argument, an alias), or gives the exported function a property of
-its own name (`name.name = name.bind(null)`, `name['name'] = ...`,
+hands the function on as a value (an argument, an alias), or gives the
+exported function another value under its own name
+(`name.name = name.bind(null)`, `name['name'] = ...`,
 `Object.defineProperty(module.exports, 'name', ...)`), keeps the
 reading it had before, where its named bindings relate and the whole-module one does not. A `let` or `var`,
 and a `const` whose initializer is a call, a conditional, a parenthesized or
@@ -4868,7 +4893,7 @@ another way are refused on purpose: `require.main === module`, UMD
 `arguments`, a `require` that is not called directly (`const r = require`,
 `require['main']`), bracket access on `process` and the string `'module'`.
 Three reads are not routes to the module object and are read as blank by the
-gate, by their parsed spans (#20506). The first is text that is only text: the
+gate, by their parsed spans (#20506), and so is a regular expression (#23409). The first is text that is only text: the
 string and template literals of an error's or `console`'s arguments, of an
 equality comparison, of a `case` and of a returned value (`throw new
 TypeError('wrong number of arguments')`, `return 'arguments'`). A key
@@ -4901,6 +4926,8 @@ The gate must hold on two masks, the regex-aware one and a division-only one,
 so a `/` the regex heuristic misreads (`t! / 2`, `a = {} / 2`) cannot hide a
 write. A named import or member of a function export (`const { triple } =
 require(...)`, `k.triple`) is a property of the function, not the owner.
+One that the file sets to the function itself is the owner, see
+[a whole export under its own name](RIPR-SPEC-0243.d/23409-own-name-export.md).
 The gate text keeps other strings, templates and regex literals visible beside
 the two masks, so a string spelling `module.exports = x` refuses the file (fail
 closed). Known limits: a default binding of a function export (`const { default: f } = require(...)`, and an ES `import f from` of the same module, which the adapter cannot tell apart) is refused rather than credited; overload-style repeated `function name` declarations and any `require.resolve` use refuse the file.
@@ -7681,7 +7708,7 @@ keys); do not take the next number.
   instead of a semicolon. The reader starts the guard's segment at the last
   line that begins with `if`, `else`, `for`, `while` or `switch` when the
   text before that line is a complete statement: it ends in a name or a
-  number that is not an open keyword (`return`, `else`, `typeof`, `in` and
+  number that is not an open keyword (`else`, `typeof`, `in` and
   the like, unless it is a member name after `.`), in `]`, in a string or
   template, or in the `)` of a call. A line that ends in an operator, a
   comma, `=>`, a regex literal, a parenthesized expression or the head of
@@ -7703,6 +7730,21 @@ keys); do not take the next number.
   production-path positive with entered, computed and rebound controls, and
   the honesty-corpus fixture `typescript_guard_skipped_without_semicolons`
   refuses promotion independently.
+- #21961. A line that ends in the bare keyword `return` ends its statement,
+  since JavaScript allows no line break between `return` and its value. This
+  holds whatever the next line starts with, including `(`, `[` or a
+  template, and across a block comment that holds a line break. A member
+  name (`a.return`) or a longer identifier is not the keyword. So
+  `if (c) return` above a line that starts a control head is the same early
+  exit as `if (c) return;`, and a braced arm that holds an own-level
+  `return` among its last statements exits whatever text follows. Limit: a
+  line that starts `try`, a labelled head (`out: if`) or a declaration that
+  opens a brace (`const o = {`) is not split from the statement above it
+  without a semicolon (after `return undefined` too), so that guard is not
+  read and the verdict stands. `a_bare_return_ends_its_statement_at_the_line_break` holds the
+  shapes, `a_guard_after_a_bare_return_is_read` is the production-path case
+  with entered and sibling-test controls, and the honesty-corpus fixture
+  `typescript_guard_skipped_after_bare_return` refuses promotion.
 - #17972, #17777. A standalone `'use strict'` or `"use strict"` on the
   first nonblank line of the test file leaves the set of observed inputs
   unchanged. Without a semicolon, the next line of code must start with
@@ -8496,6 +8538,12 @@ keys); do not take the next number.
   (`ts_added_guard_observer_index`), over both versions of the changed file;
   `added_guard_witness/exits.rs` reads what each exit can give and
   `added_guard_witness/test_run.rs` whether the assertion always runs.
+- #20858: `classifier.rs` also marks `input_not_shown` after any other
+  post-ladder rule lowers a finding, and for a ladder reading that asks for
+  another input, because a target shape copied from a tested call would pass
+  on both versions. A rule whose remedy is a stronger assertion on the same
+  call sets `observed_call_suffices` and keeps its shape, and a changed
+  predicate comparison keeps its boundary input (`n == 100`).
 - #17417: `crates/ripr/src/analysis/language/typescript/added_alternative_guard.rs`
   reads the added alternative (`ts_added_alternative`) and its witness
   (`ts_added_alternative_witnessed`); `ts_apply_post_ladder_rules` in

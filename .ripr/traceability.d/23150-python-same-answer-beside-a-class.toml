@@ -1,0 +1,11 @@
+# A class or another tested function beside a changed number (#23150).
+[[extend]]
+id = "RIPR-SPEC-0028"
+tests = [
+  "crates/ripr/src/analysis/language/python/apart_definitions_tests.rs::a_changed_number_is_judged_beside_a_class_and_other_tests",
+  "crates/ripr/src/analysis/language/python/apart_definitions_tests.rs::a_second_test_that_may_notice_keeps_the_credit",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/constant_arithmetic.rs::rows_show_every_call",
+  "crates/ripr/src/analysis/language/python/weaker_checks.rs::may_notice",
+]

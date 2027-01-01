@@ -40,6 +40,12 @@ const ORIGINAL_CASES: &[&str] = &[
     "traced_test_attribute::the_fixture_pins_the_owner_without_the_attribute",
 ];
 
+/// Cases written after that baseline.
+const ADDED_CASES: &[&str] = &[
+    // #23339
+    "test_log_test_attribute::an_imported_test_attribute_reads_like_its_path",
+];
+
 fn native_cases(ignored_only: bool) -> Result<Vec<String>, Box<dyn std::error::Error>> {
     let mut command = Command::new(std::env::current_exe()?);
     command.args(["--list", "--format=terse"]);
@@ -65,6 +71,7 @@ fn native_cases(ignored_only: bool) -> Result<Vec<String>, Box<dyn std::error::E
 #[test]
 fn native_inventory_matches_baseline() -> Result<(), Box<dyn std::error::Error>> {
     let mut expected = ORIGINAL_CASES.to_vec();
+    expected.extend(ADDED_CASES);
     expected.push("inventory::native_inventory_matches_baseline");
     expected.sort_unstable();
     let actual = native_cases(false)?;

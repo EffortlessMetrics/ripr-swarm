@@ -13,6 +13,7 @@ mod pool_relation;
 mod predicate_boundary_pairing;
 mod rebound_assertion_macro;
 mod shared_execution_context;
+mod small_stage;
 mod unread_owner_result_field;
 mod unselected_arm;
 mod warm_entrypoint;
@@ -20904,7 +20905,7 @@ fn trait_impl_for_a_primitive_is_opaque_when_test_reached_code_names_the_trait()
              impl Encode for u32 {\n\
                  fn encode(&self) -> u8 { let amount = *self; if amount > 100 { 1 } else { 0 } }\n\
              }\n\
-             pub fn encode_all<T: Encode>(items: &[T]) -> Vec<u8> { items.iter().map(Encode::encode).collect() }\n",
+             pub fn encode_all<T: Encode>(items: &[T]) -> Vec<u8> { items.iter().map(|item| writer::run(item)).collect() }\n",
         ),
         (
             "tests/encode.rs",
@@ -20919,6 +20920,41 @@ fn trait_impl_for_a_primitive_is_opaque_when_test_reached_code_names_the_trait()
     );
     assert!(
         evidence.reach.summary.contains("trait method of `u32`"),
+        "{}",
+        evidence.reach.summary
+    );
+    assert_eq!(class, SeamGripClass::Opaque);
+    Ok(())
+}
+
+/// #22144: `map(Encode::encode)` runs the method, so the path is named.
+#[test]
+fn trait_method_passed_by_name_is_opaque_through_the_function_that_runs_it() -> Result<(), String> {
+    let (evidence, class) = unresolved_reach_case(&[
+        (
+            "src/lib.rs",
+            "pub trait Encode { fn encode(&self) -> u8; }\n\
+             impl Encode for u32 {\n\
+                 fn encode(&self) -> u8 { let amount = *self; if amount > 100 { 1 } else { 0 } }\n\
+             }\n\
+             pub fn encode_all<T: Encode>(items: &[T]) -> Vec<u8> { items.iter().map(Encode::encode).collect() }\n",
+        ),
+        (
+            "tests/encode.rs",
+            "#[test] fn bulk() { let items: [u32; 1] = [150]; assert_eq!(ripr_fixture::encode_all(&items), vec![1]); }\n",
+        ),
+    ])?;
+    assert_eq!(
+        evidence.reach.state,
+        StageState::Opaque,
+        "{:?}",
+        evidence.reach
+    );
+    assert!(
+        evidence
+            .reach
+            .summary
+            .contains("calls `encode_all`, which may lead to `encode`"),
         "{}",
         evidence.reach.summary
     );

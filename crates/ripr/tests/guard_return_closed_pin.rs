@@ -208,6 +208,35 @@ fn a_pin_that_cannot_tell_the_versions_apart_stays_below_exposed() -> Result<(),
     Ok(())
 }
 
+/// A comment behind the changed `return` is not part of the statement, so the
+/// line reads like the same line without it, for a good and for a bad pin.
+#[test]
+fn a_comment_behind_the_changed_guard_return_leaves_the_reading_alone() -> Result<(), String> {
+    for comment in ["// a fifth; not a tenth", "/* a fifth */"] {
+        for (assertions, credited) in [
+            ("assert_eq!(discount(200), 40);", true),
+            ("assert_eq!(discount(200), 20);", true),
+            ("assert_eq!(discount(200), 99);", false),
+            ("assert_eq!(discount(50), 0);", false),
+        ] {
+            let after = AFTER.replace("total / 5;", &format!("total / 5; {comment}"));
+            let before = BEFORE.replace("total / 10;", &format!("total / 10; {comment}"));
+            for before in [before.as_str(), BEFORE] {
+                let findings =
+                    TempRepo::create(&lib(&after, assertions), &fn_diff(before, &after))?
+                        .findings()?;
+                let changed = finding_on_line(&findings, 6, "total / 5")?;
+                assert_eq!(
+                    changed.class == ExposureClass::Exposed,
+                    credited,
+                    "{comment} {assertions}: {changed:?}"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
 /// The diff also moves the guard condition, so the old owner is not the new
 /// one with only the return line swapped back: `rate(300)` is 60 on both real
 /// versions (the old tail, the new guard), and the pin cannot notice the

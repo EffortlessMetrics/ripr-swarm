@@ -10,6 +10,8 @@
 
 #[path = "macro_argument_item_shadow.rs"]
 mod macro_argument_item_shadow;
+#[path = "macro_argument_let_shadow.rs"]
+mod macro_argument_let_shadow;
 #[path = "macro_emitted_owner_name.rs"]
 mod macro_emitted_owner_name;
 #[path = "macro_generated_tests.rs"]
@@ -18,8 +20,12 @@ mod macro_generated_tests;
 mod macro_held_owner_call;
 #[path = "macro_imported_tests.rs"]
 mod macro_imported_tests;
+#[path = "macro_use_workspace_crate.rs"]
+mod macro_use_workspace_crate;
 #[path = "main_rs_harness_less_credit.rs"]
 mod main_rs_harness_less_credit;
+#[path = "masked_return_unpaired_22257.rs"]
+mod masked_return_unpaired_22257;
 #[path = "masked_wrapper_operand.rs"]
 mod masked_wrapper_operand;
 #[path = "match_arm_after_guard_22773.rs"]
@@ -40,6 +46,8 @@ mod match_arm_method_call_forms;
 mod match_arm_pattern_identity;
 #[path = "match_arm_proximity_flip.rs"]
 mod match_arm_proximity_flip;
+#[path = "match_arm_renamed_assertion_crate.rs"]
+mod match_arm_renamed_assertion_crate;
 #[path = "match_arm_table_selection.rs"]
 mod match_arm_table_selection;
 #[path = "match_arm_tuple_derived_local.rs"]
@@ -58,6 +66,10 @@ mod match_arm_uncased_variant;
 mod match_arm_unselected_identity;
 #[path = "match_arm_unselected_next_step.rs"]
 mod match_arm_unselected_next_step;
+#[path = "match_arm_value.rs"]
+mod match_arm_value;
+#[path = "match_arm_wrapped_result_selection.rs"]
+mod match_arm_wrapped_result_selection;
 #[path = "match_guard_edit.rs"]
 mod match_guard_edit;
 #[path = "matches_eligibility.rs"]
@@ -72,12 +84,16 @@ mod mcp_sdk;
 mod mcp_stdio;
 #[path = "mcp_workspace_config.rs"]
 mod mcp_workspace_config;
+#[path = "member_glob_beside_file.rs"]
+mod member_glob_beside_file;
 #[path = "member_reexport_owner_call.rs"]
 mod member_reexport_owner_call;
 #[path = "member_relative_reexport.rs"]
 mod member_relative_reexport;
 #[path = "metamorphic_relations.rs"]
 mod metamorphic_relations;
+#[path = "method_constant_boundary.rs"]
+mod method_constant_boundary;
 #[path = "method_entry_shared_name_reach.rs"]
 mod method_entry_shared_name_reach;
 #[path = "method_field_assignment_read.rs"]
@@ -86,6 +102,8 @@ mod method_field_assignment_read;
 mod method_hop_field_read_activation;
 #[path = "method_hop_relations.rs"]
 mod method_hop_relations;
+#[path = "mirrored_moved_limit.rs"]
+mod mirrored_moved_limit;
 #[path = "mixed_macro_reach.rs"]
 mod mixed_macro_reach;
 #[path = "module_qualified_hop_forwarding.rs"]

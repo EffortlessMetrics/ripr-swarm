@@ -1,0 +1,10 @@
+diff --git a/app/svc.py b/app/svc.py
+index 1111111..2222222 100644
+--- a/app/svc.py
++++ b/app/svc.py
+@@ -1,4 +1,4 @@
+ def put(cache, count):
+     if count > 0:
+-        cache["last"] = count
++        cache["last"] = count + 1
+     return count
