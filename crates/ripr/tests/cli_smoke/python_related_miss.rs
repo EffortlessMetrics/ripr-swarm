@@ -430,7 +430,10 @@ fn python_membership_check_on_the_owner_result_withholds_the_repair_card() -> Re
                 .contains("already checks the result of `typedkey` against a collection")),
             "{assertion}: {finding}"
         );
-        assert!(human.contains("has no repair card"), "{assertion}: {human}");
+        assert!(
+            human.contains("No repair is started for this finding ("),
+            "{assertion}: {human}"
+        );
         assert!(
             !human.contains("ripr agent repair --gap-id"),
             "{assertion}: {human}"

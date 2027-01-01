@@ -30,10 +30,13 @@
 //!   prefers is not built here; the composed single-identity result stays
 //!   conservative in the meantime.
 
+mod module_reach;
+
 use super::FunctionSourceRole;
 use super::invisible_owners::InvisibleOwners;
 use super::model::{
-    ModuleDeclarationFact, ModulePathTarget, ResolvedIncludeParent, RustIndex, SourceRoleProvenance,
+    ModuleDeclarationFact, ModulePathTarget, ResolvedIncludeParent, RustIndex,
+    SourceRoleProvenance, TestFact,
 };
 use super::stray_files;
 use super::{SourceRoleProvenanceEdge, SourceRoleProvenanceEdgeKind};
@@ -112,6 +115,7 @@ impl Context {
 /// ordered, so grants and provenance are byte-identical across runs.
 pub(super) fn compose_index_source_roles(index: &mut RustIndex, workspace_root: &Path) {
     index.workspace_root = Some(workspace_root.to_path_buf());
+    index.relative_imports_memo = Default::default();
     let mut execution_parents = BTreeMap::new();
     let mut unresolved_declaration = false;
     let module_edges = resolved_module_edges(
@@ -221,6 +225,61 @@ fn withhold_tests_outside_module_tree(index: &mut RustIndex, outside: &BTreeSet<
         .retain(|&id| !outside.contains(&test_facts[id].file));
 }
 
+/// Drops, from a built index, the tests a default `cargo test` does not run
+/// (#6979): those of the `unreached` files, except the trybuild pass files'
+/// registered `main` tests, which run when a runner selecting them does. A
+/// registered test whose every runner is unreached is dropped too. `keep`
+/// keeps all its tests when none of them would survive, so the caller can
+/// refuse the file by name; the result says whether that happened.
+pub(in crate::analysis) fn withhold_unrun_tests(
+    index: &mut RustIndex,
+    unreached: &BTreeSet<PathBuf>,
+    keep: Option<&Path>,
+) -> bool {
+    // Whether the file is a registered pass file and some runner of it runs.
+    let live_runner = |file: &Path| {
+        index
+            .trybuild_pass_runners
+            .get(file)
+            .map(|runners| runners.iter().any(|runner| !unreached.contains(runner)))
+    };
+    let is_unrun = |test: &TestFact| match live_runner(&test.file) {
+        Some(live) if test.name == super::trybuild_pass::SYNTHETIC_PASS_TEST_NAME => !live,
+        _ => unreached.contains(&test.file),
+    };
+    let keep = keep.map(crate::analysis::workspace::normalize_path);
+    let is_kept = |file: &Path| Some(crate::analysis::workspace::normalize_path(file)) == keep;
+    // A pass file can also be a compiled module with tests of its own, which
+    // survive a dead runner, so ask each of the file's tests.
+    let refused = index
+        .files
+        .iter()
+        .find(|(file, _)| is_kept(file))
+        .is_some_and(|(_, facts)| {
+            !facts.tests.is_empty()
+                && facts
+                    .tests
+                    .iter()
+                    .all(|&id| is_unrun(&index.test_facts[id]))
+        });
+    let dropped = index
+        .test_order
+        .iter()
+        .copied()
+        .filter(|&id| {
+            let test = &index.test_facts[id];
+            !(refused && is_kept(&test.file)) && is_unrun(test)
+        })
+        .collect::<BTreeSet<_>>();
+    if !dropped.is_empty() {
+        for facts in index.files.values_mut() {
+            facts.tests.retain(|id| !dropped.contains(id));
+        }
+        index.test_order.retain(|id| !dropped.contains(id));
+    }
+    refused
+}
+
 /// The test-holding files whose every execution root is a crate root that
 /// `cargo test` does not build as a libtest binary (#14962): `[lib] test =
 /// false`, `[[bin]] test = false`, or a bin's unmet default-feature
@@ -250,7 +309,7 @@ fn withhold_tests_outside_module_tree(index: &mut RustIndex, outside: &BTreeSet<
 /// less, and a build-script `include!` never enters it. So a skip also needs
 /// [`WorkspaceMountScan`] over every workspace source on disk: no source
 /// outside the file's own skipped ancestry may spell its file name or
-/// declare a `mod` of its stem, no source may build a `mod`/`include!`
+/// declare a `mod` of its stem that could reach it, no source may build a `mod`/`include!`
 /// operand dynamically, and cargo metadata may list the file as no live or
 /// unmodeled target (#14962 review). The scan asks about every ancestry
 /// member except a lib or bin root metadata lists as skipped: an
@@ -546,7 +605,7 @@ fn macro_body_may_mount(tokens: &[MountToken], from: usize, first_group_only: bo
 /// One Rust token as the mount check needs it: comments and whitespace are
 /// dropped, and a string literal keeps its raw contents.
 #[derive(Debug, PartialEq)]
-enum MountToken {
+pub(super) enum MountToken {
     Ident(String),
     Str(String),
     Punct(char),
@@ -557,7 +616,7 @@ enum MountToken {
 /// with any `#` count), char and byte literals, lifetimes, numbers, nested
 /// block comments and line comments. An unterminated literal or comment runs
 /// to the end of the text.
-fn mount_tokens(source: &str) -> Vec<MountToken> {
+pub(super) fn mount_tokens(source: &str) -> Vec<MountToken> {
     let chars: Vec<char> = source.chars().collect();
     let len = chars.len();
     let at_is = |at: usize, mark: char| chars.get(at) == Some(&mark);
@@ -596,7 +655,7 @@ fn mount_tokens(source: &str) -> Vec<MountToken> {
             tokens.push(MountToken::Other);
         } else if ch.is_alphabetic() || ch == '_' {
             let start = i;
-            while i < len && (chars[i].is_alphanumeric() || chars[i] == '_') {
+            while i < len && (crate::analysis::is_name_letter(chars[i]) || chars[i] == '_') {
                 i += 1;
             }
             let word: String = chars[start..i].iter().collect();
@@ -616,7 +675,7 @@ fn mount_tokens(source: &str) -> Vec<MountToken> {
                 tokens.push(MountToken::Ident(word));
             }
         } else if ch.is_ascii_digit() {
-            while i < len && (chars[i].is_alphanumeric() || chars[i] == '_') {
+            while i < len && (crate::analysis::is_name_letter(chars[i]) || chars[i] == '_') {
                 i += 1;
             }
             tokens.push(MountToken::Other);
@@ -797,10 +856,20 @@ const MOUNT_SCAN_FILE_LIMIT: usize = 20_000;
 /// what `HEAD` holds: an uncommitted file is not in the scan, an edited one
 /// contributes its committed text, and a deleted one still counts.
 struct WorkspaceMountScan {
-    /// Workspace-relative path (when the file sits under the root), its
-    /// lowercased text, and the module names it declares.
-    sources: Vec<(Option<PathBuf>, String, BTreeSet<String>)>,
+    sources: Vec<MountSource>,
     forwarding_sources: Vec<Option<PathBuf>>,
+    spelled: module_reach::SpelledFiles,
+}
+
+struct MountSource {
+    /// Workspace-relative path, when the file sits under the root.
+    path: Option<PathBuf>,
+    /// The text in ASCII lowercase.
+    text: String,
+    /// The module names the file declares, in ASCII lowercase.
+    declared: BTreeSet<String>,
+    /// A `path` attribute may move where its modules are looked up.
+    remaps_modules: bool,
 }
 
 impl WorkspaceMountScan {
@@ -890,6 +959,7 @@ impl WorkspaceMountScan {
         }
         let mut lowered = Vec::with_capacity(sources.len());
         let mut forwarding_sources = Vec::new();
+        let mut spelled = module_reach::SpelledFiles::default();
         for (path, text, manifest) in sources {
             if stray_files::spells_a_path_with_escapes(&text) {
                 return None;
@@ -898,6 +968,7 @@ impl WorkspaceMountScan {
                 // A manifest names a file only as a target `path` or a
                 // `build` script, and cargo metadata already lists every
                 // target's `src_path`: `crate_root_may_run` asks it.
+                spelled.read_manifest(&text);
                 continue;
             }
             match mount_operand_doubt(&text) {
@@ -907,11 +978,20 @@ impl WorkspaceMountScan {
             }
             let mut declared = BTreeSet::new();
             stray_files::collect_declared_modules(&text, &mut declared);
-            lowered.push((path, text.to_ascii_lowercase(), declared));
+            let remaps_modules = module_reach::remaps_module_paths(&text);
+            let text = text.to_ascii_lowercase();
+            spelled.read_source(&text);
+            lowered.push(MountSource {
+                path,
+                text,
+                declared,
+                remaps_modules,
+            });
         }
         Some(Self {
             sources: lowered,
             forwarding_sources,
+            spelled,
         })
     }
 
@@ -927,7 +1007,9 @@ impl WorkspaceMountScan {
     /// True when a source outside `chain` (the file and its own skipped
     /// ancestry) may compile `file` into another target: it spells the file
     /// name anywhere (a `#[path]`, an `include!`, a manifest `path`, a build
-    /// script that writes a mount) or declares a `mod` of the file's stem. A
+    /// script that writes a mount) or declares a `mod` of the file's stem
+    /// where rustc would look for this file: a plain `mod tests;` reaches only
+    /// below its own module directory (#22076). A
     /// `.../<dir>/mod.rs` is keyed on its directory (#14962 review): its stem
     /// is `<dir>`, and any spelling of `mod.rs` outside the chain counts as
     /// naming it, since a relative operand (`#[path = "../mod.rs"]`,
@@ -947,9 +1029,13 @@ impl WorkspaceMountScan {
         };
         let name = name.to_ascii_lowercase();
         let stem = stem.to_ascii_lowercase();
-        self.sources.iter().any(|(path, text, declared)| {
-            !path.as_deref().is_some_and(|path| chain.contains(path))
-                && (text.contains(name.as_str()) || declared.contains(&stem))
+        self.sources.iter().any(|source| {
+            let path = source.path.as_deref();
+            !path.is_some_and(|path| chain.contains(path))
+                && (source.text.contains(name.as_str())
+                    || (source.declared.contains(&stem)
+                        && (source.remaps_modules
+                            || module_reach::plain_module_may_reach(path, file, &self.spelled))))
         })
     }
 }
@@ -1202,7 +1288,9 @@ fn module_may_be_declared_invisibly(
                         !text[at + declaration.len()..]
                             .chars()
                             .next()
-                            .is_some_and(|next| next.is_alphanumeric() || next == '_')
+                            .is_some_and(|next| {
+                                crate::analysis::is_name_letter(next) || next == '_'
+                            })
                     })
             }
             Err(_) => source != &package_dir.join("build.rs"),

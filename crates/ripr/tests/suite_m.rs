@@ -18,10 +18,14 @@ mod macro_generated_tests;
 mod macro_held_owner_call;
 #[path = "macro_imported_tests.rs"]
 mod macro_imported_tests;
+#[path = "macro_use_workspace_crate.rs"]
+mod macro_use_workspace_crate;
 #[path = "main_rs_harness_less_credit.rs"]
 mod main_rs_harness_less_credit;
 #[path = "masked_wrapper_operand.rs"]
 mod masked_wrapper_operand;
+#[path = "match_arm_after_guard_22773.rs"]
+mod match_arm_after_guard_22773;
 #[path = "match_arm_assert_admission.rs"]
 mod match_arm_assert_admission;
 #[path = "match_arm_bare_input_constant.rs"]
@@ -76,6 +80,8 @@ mod member_reexport_owner_call;
 mod member_relative_reexport;
 #[path = "metamorphic_relations.rs"]
 mod metamorphic_relations;
+#[path = "method_constant_boundary.rs"]
+mod method_constant_boundary;
 #[path = "method_entry_shared_name_reach.rs"]
 mod method_entry_shared_name_reach;
 #[path = "method_field_assignment_read.rs"]
@@ -88,6 +94,8 @@ mod method_hop_relations;
 mod mixed_macro_reach;
 #[path = "module_qualified_hop_forwarding.rs"]
 mod module_qualified_hop_forwarding;
+#[path = "moved_card_commands_20561.rs"]
+mod moved_card_commands_20561;
 #[path = "multi_file_integration_crate.rs"]
 mod multi_file_integration_crate;
 #[path = "multi_line_use_entry_probe.rs"]

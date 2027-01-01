@@ -180,8 +180,8 @@ when absent from explicit `enabled`. When no `enabled` list is configured
 (no `ripr.toml`, or a `ripr.toml` that tunes only other settings), a
 language-specific project detector may add a preview adapter for a recognized
 project root. Python project detection is the first such exception; it also
-selects Python at a Python monorepo root, where no other language claims the
-root and the packages sit below it (RIPR-SPEC-0082, #20828);
+selects Python when Python packages sit below the root (RIPR-SPEC-0082, #20828,
+#22769);
 TypeScript project detection follows it, selecting the TypeScript adapter
 from a root project marker in `TYPESCRIPT_PROJECT_MARKERS`
 (`crates/ripr-contract/src/config/typescript.rs`), or from detectable
@@ -208,6 +208,12 @@ that could have held these inputs, ask for the same reload. Beside a `Cargo.toml
 Rust `tests/` hold integration tests and fixtures (#11418). A binary built without
 `lang-typescript` ignores the detector silently. A
 `--languages rust,typescript` CLI flag overrides config when needed.
+
+The same reload runs when a marker file of a nested Python package that turns
+Python on (`pyproject.toml`, `setup.py`, `setup.cfg` or `pytest.ini`) appears or
+disappears, or when a folder that could have held one is deleted (#22083).
+`is_nested_python_detection_input`, beside the detector, names those paths. An
+edit to such a file is not a detection input, because only its presence is read.
 
 The VS Code extension uses `tsconfig.json`, `jsconfig.json`, `deno.json`, and
 `deno.jsonc` as workspace activation markers. See

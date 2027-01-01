@@ -278,8 +278,14 @@ fn pilot_explicit_subdirectory_root_reports_incomplete_instead_of_clean() -> Res
     let implicit_out = repo.root.join("implicit-out");
     let implicit = pilot(&repo, &src, &[], Some(&implicit_out), &implicit_out)?;
     assert_complete_gap(&implicit, "implicit subdirectory");
+    // The implicit root is canonical; the explicit one keeps its spelling.
+    let folder = |run: &PilotRun| {
+        std::fs::canonicalize(run.summary["root"].as_str().unwrap_or_default())
+            .map_err(|error| error.to_string())
+    };
     assert_eq!(
-        implicit.summary["root"], correct.summary["root"],
+        folder(&implicit)?,
+        folder(&correct)?,
         "implicit invocation must resolve to the same root as the correct-root control: {:#}",
         implicit.summary
     );
@@ -982,6 +988,10 @@ fn pilot_build_script_change_points_to_the_check_that_reports_it() -> Result<(),
         assert!(text.contains("If this is the wrong directory"), "{text}");
     }
 
+    // Another language can only be switched on where the build has one (#20634).
+    if !cfg!(feature = "lang-python") {
+        return Ok(());
+    }
     repo.write("ripr.toml", "[languages]\nenabled = [\"python\"]\n")?;
     let disabled = run()?;
     for text in [&disabled.stdout, &disabled.md] {
@@ -1153,6 +1163,15 @@ fn pilot_that_analyzed_no_code_is_not_a_clean_result() -> Result<(), String> {
         clean,
     } in cases
     {
+        // The Rust-only build has no other language to read (#20634).
+        let is_read = match name {
+            "stray-and-typescript" => cfg!(feature = "lang-typescript"),
+            "rust-disabled" => cfg!(feature = "lang-python"),
+            _ => true,
+        };
+        if !is_read {
+            continue;
+        }
         let root = base.root.join(name);
         for (path, bytes) in &files {
             let path = root.join(path);
@@ -1284,6 +1303,8 @@ fn pilot_that_analyzed_no_code_is_not_a_clean_result() -> Result<(), String> {
 /// #21095: a blocked `ripr check` route must not hide pilot's other reasons.
 /// With Rust left out of `[languages]` and no Git repository, status gives
 /// both steps; inside a repository only the language step is left of the two.
+/// Another language can only be the one listed where the build has one (#20634).
+#[cfg(feature = "lang-python")]
 #[test]
 fn status_outside_git_still_says_rust_is_switched_off() -> Result<(), String> {
     let repo = Repo {

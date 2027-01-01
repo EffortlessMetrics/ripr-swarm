@@ -340,6 +340,34 @@ fn undeclared_docs_glob_does_not_exempt_static_language() -> TestResult {
 }
 
 #[test]
+fn scoped_changelog_checks_references_across_wrapped_bullets() -> TestResult {
+    let path = "changelog.d/22519-wrapped-entry.md";
+    let root = fixture(&[(
+        path,
+        "<!-- section: Fixed -->\n- A wrapped entry\n  with its reference (#22511).\n",
+    )])?;
+    let paths = changed(&[path]);
+    let report = run_docs_gate(&root, &paths)?;
+    assert!(report.plan.gates.contains(&"check-changelog-fragments"));
+    assert!(report.violations.is_empty(), "{}", report.render());
+
+    fs::write(
+        root.join(path),
+        "<!-- section: Fixed -->\n- A color #1f2937 and /issues/later are not issue references.\n",
+    )?;
+    let report = run_docs_gate(&root, &paths)?;
+    assert!(
+        report
+            .violations
+            .iter()
+            .any(|message| { message.contains(path) && message.contains("names no issue or PR") }),
+        "{}",
+        report.render()
+    );
+    Ok(())
+}
+
+#[test]
 fn bookkeeping_fragment_entries_require_internal_ci_section() -> TestResult {
     let labeled = fixture(&[(
         "changelog.d/14644-labeled-corpus.md",

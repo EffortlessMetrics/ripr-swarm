@@ -1,0 +1,7 @@
+# Registers the tests of the first gap's order by kind of change under RIPR-SPEC-0122.
+[[extend]]
+id = "RIPR-SPEC-0122"
+tests = [
+  "crates/ripr/src/output/human/triage/change_kind/tests.rs",
+  "crates/ripr/tests/first_gap_order.rs",
+]

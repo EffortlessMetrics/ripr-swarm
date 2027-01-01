@@ -188,7 +188,7 @@ fn integer_parameters(owner_text: &str) -> Option<IntegerParameters> {
 /// identifier.
 fn owner_calls(body: &str, owner_name: &str) -> Option<Vec<Vec<String>>> {
     let masked = mask_comments_and_strings(body);
-    let is_ident = |ch: char| ch.is_ascii_alphanumeric() || ch == '_';
+    let is_ident = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
     let mut calls = Vec::new();
     let mut from = 0usize;
     while let Some(found) = masked.get(from..).and_then(|rest| rest.find(owner_name)) {

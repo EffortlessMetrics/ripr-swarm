@@ -1,8 +1,17 @@
-//! Command-payload production for the LSP `workspace/executeCommand` surface:
-//! gap-record context packets, receipt status, repair packets and evidence
-//! context packets (#3021). Behavior-preserving move out of `backend.rs`.
+//! Handle command and actionable-item requests against one backend session.
+//! The session retains the protocol entry points and tracing. This module
+//! builds command payloads and its children select the corresponding inputs.
 
 use super::*;
+
+mod actionable_items;
+mod context;
+mod dispatch;
+mod workspace_status;
+
+pub(super) struct CommandHandler<'a> {
+    pub(super) backend: &'a Backend,
+}
 
 /// Extract the String payload from rejection variants that carry one.
 /// Unit and `&str`-reason variants emit an empty list.
@@ -992,6 +1001,7 @@ pub(super) fn evidence_context_packet(
             }),
         "agent_packet_command": commands.packet,
         "agent_brief_command": commands.brief,
+        "before_snapshot_command": commands.before_snapshot,
         "after_snapshot_command": commands.after_snapshot,
         "verify_command": commands.verify,
         "receipt_command": commands.receipt,

@@ -37,6 +37,8 @@ pub(crate) struct GuardCondition {
     /// How a reader sees the block when `text` is a derived test: the
     /// `for (const x of xs)` head behind `xs.length > 0`.
     shown: Option<String>,
+    /// See [`GuardCondition::counting_new_sets`]; off for every other reader.
+    counts_new_sets: bool,
 }
 
 impl GuardCondition {
@@ -45,6 +47,17 @@ impl GuardCondition {
         Self {
             text,
             want: true,
+            ..Self::default()
+        }
+    }
+
+    /// The guard that opens a function body: `entry_at` is where the body
+    /// starts in the owner source, so no statement runs before it.
+    pub(super) fn entry(text: String, want: bool, entry_at: usize) -> Self {
+        Self {
+            text,
+            want,
+            entry_prefix: Some(entry_at..entry_at),
             ..Self::default()
         }
     }
@@ -58,6 +71,13 @@ impl GuardCondition {
         }
     }
 
+    /// Lets this condition read `param.size` from a `new Set(..)` argument.
+    /// Only for a caller that checked the test file does not bind `Set`.
+    pub(super) fn counting_new_sets(mut self) -> Self {
+        self.counts_new_sets = true;
+        self
+    }
+
     /// The condition as a reader would write the arm's guard.
     pub(crate) fn display(&self) -> String {
         let text = self.shown.as_ref().unwrap_or(&self.text);
@@ -66,6 +86,13 @@ impl GuardCondition {
         } else {
             format!("!({text})")
         }
+    }
+
+    /// Replace the text with one that names only parameters and literals.
+    /// It no longer reads what the statements before the guard bind.
+    pub(crate) fn write_out(&mut self, text: String) {
+        self.text = text;
+        self.entry_prefix = None;
     }
 }
 
@@ -141,6 +168,7 @@ pub(crate) fn isolated_throw_after_return(
         entry_prefix: None,
         early_exit: false,
         shown: None,
+        counts_new_sets: false,
     })
 }
 
@@ -425,6 +453,7 @@ pub(crate) fn enclosing_conditions(
                 entry_prefix: None,
                 early_exit: false,
                 shown: None,
+                counts_new_sets: false,
             });
             block.conditions.into_iter().chain(case)
         })
@@ -780,6 +809,7 @@ impl PriorExits {
                 entry_prefix: None,
                 early_exit: true,
                 shown: None,
+                counts_new_sets: false,
             });
         }
     }
@@ -1062,6 +1092,7 @@ fn block_conditions(
             entry_prefix,
             early_exit: false,
             shown: Some(strip_comments(o).trim().to_string()),
+            counts_new_sets: false,
         };
         return (vec![head], Vec::new());
     }
@@ -1126,6 +1157,7 @@ fn block_conditions(
         entry_prefix: entry_prefix.clone(),
         early_exit: false,
         shown: None,
+        counts_new_sets: false,
     });
     next.push(GuardCondition {
         text: condition,
@@ -1133,6 +1165,7 @@ fn block_conditions(
         entry_prefix: entry_prefix.clone(),
         early_exit: false,
         shown: None,
+        counts_new_sets: false,
     });
     if let Some((iterated, shown)) = loop_head {
         needs.push(GuardCondition {
@@ -1141,6 +1174,7 @@ fn block_conditions(
             entry_prefix,
             early_exit: false,
             shown: Some(shown),
+            counts_new_sets: false,
         });
     }
     (needs, next)
@@ -1427,8 +1461,10 @@ fn parameter_texts(owner_source: &str, params: &[String]) -> Option<Vec<(String,
     }
     let mut texts = Vec::new();
     for ((part, start), name) in parts.into_iter().zip(params) {
-        let at = open + 1 + start + (part.len() - part.trim_start().len());
-        let part = part.trim();
+        // `private readonly n: number` of a constructor declares `n: number`.
+        let declared = without_parameter_modifiers(part);
+        let at = open + 1 + start + (part.len() - declared.len());
+        let part = declared.trim_end();
         let ident: String = part
             .chars()
             .take_while(|c| is_identifier_char(*c))
@@ -1439,6 +1475,22 @@ fn parameter_texts(owner_source: &str, params: &[String]) -> Option<Vec<(String,
         texts.push((part.to_string(), at));
     }
     Some(texts)
+}
+
+/// A written parameter from its name on.
+fn without_parameter_modifiers(part: &str) -> &str {
+    let mut rest = part.trim_start();
+    while let Some(next) = ["public", "private", "protected", "readonly", "override"]
+        .iter()
+        .find_map(|modifier| rest.strip_prefix(modifier))
+        .filter(|next| {
+            next.starts_with(char::is_whitespace)
+                && next.trim_start().starts_with(is_identifier_char)
+        })
+    {
+        rest = next.trim_start();
+    }
+    rest
 }
 
 /// How a destructured property gets its value when the call omits it.
@@ -1907,6 +1959,8 @@ struct EntryScope {
     derived: Vec<(String, String, String)>,
     /// Every other name the statements declare.
     other: Vec<String>,
+    /// From [`GuardCondition::counting_new_sets`].
+    counts_new_sets: bool,
 }
 
 impl EntryScope {
@@ -2121,7 +2175,9 @@ impl CallInputs<'_> {
                 return None;
             }
         }
-        EntryScope::read(prefix, self.params)
+        let mut scope = EntryScope::read(prefix, self.params)?;
+        scope.counts_new_sets = condition.counts_new_sets;
+        Some(scope)
     }
 
     /// The shape `text` (a parameter, a derived local or `param.key`) holds
@@ -2326,6 +2382,45 @@ impl CallInputs<'_> {
         Some(Lit::Str(char::from_u32(u32::from(unit))?.to_string()))
     }
 
+    /// #21649: `param.size` for a `new Set(..)` argument of primitive
+    /// literals (or none), at an entry guard. A `Set` counts each distinct
+    /// value once. Reached only for a condition marked
+    /// [`GuardCondition::counting_new_sets`], whose caller checked that the
+    /// test file neither binds nor changes `Set`; other readers make no such check.
+    fn set_size_of(&self, text: &str, entry: Option<&EntryScope>) -> Option<Lit> {
+        entry.filter(|scope| scope.counts_new_sets)?;
+        let receiver = text.strip_suffix(".size")?.trim();
+        let index = self.params.iter().position(|param| param == receiver)?;
+        let inner = self.arguments.get(index)?.trim().strip_prefix("new Set")?;
+        let inner = after_simple_type_arguments(inner)?
+            .strip_prefix('(')?
+            .strip_suffix(')')?
+            .trim();
+        if inner.is_empty() {
+            return Some(Lit::Num(0.0));
+        }
+        let elements = inner.strip_prefix('[')?.strip_suffix(']')?.trim();
+        if !elements.is_empty() && !commas_separate_elements(elements) {
+            return None;
+        }
+        // Keyed by the literal's debug text, which keeps `1` and `'1'` apart.
+        let mut distinct = std::collections::HashSet::new();
+        let parts = split_top_level(elements, ",").unwrap_or_else(|| vec![elements]);
+        for (at, part) in parts.iter().enumerate() {
+            // An empty list, or a trailing comma, adds no element.
+            if part.trim().is_empty() && at + 1 == parts.len() {
+                continue;
+            }
+            let literal = parse_literal(part)?;
+            distinct.insert(match literal {
+                // `-0 + 0` is `0`: a `Set` holds one zero.
+                Lit::Num(number) => format!("{:?}", Lit::Num(number + 0.0)),
+                other => format!("{other:?}"),
+            });
+        }
+        Some(Lit::Num(distinct.len() as f64))
+    }
+
     /// #17978: `param.length` for a text literal argument, or for an array
     /// literal argument at an entry guard (before the body can grow or
     /// shrink the array). Text of other than ASCII characters, an array with
@@ -2444,6 +2539,9 @@ impl CallInputs<'_> {
             let kind = self.operand_shape(name, entry)?.typeof_name();
             return Some(Lit::Str(kind.to_string()));
         }
+        if let Some(size) = self.set_size_of(text, entry) {
+            return Some(size);
+        }
         if let Some(value) = self
             .length_of(text, entry)
             .or_else(|| self.string_index(text))
@@ -2464,6 +2562,29 @@ impl CallInputs<'_> {
         }
         None
     }
+}
+
+/// `text` past a leading `<..>` of plain type names (`<number>`,
+/// `<string | Item[]>`), or `text` itself when it opens none.
+fn after_simple_type_arguments(text: &str) -> Option<&str> {
+    if !text.starts_with('<') {
+        return Some(text);
+    }
+    let mut depth = 0usize;
+    for (at, c) in text.char_indices() {
+        match c {
+            '<' => depth += 1,
+            '>' => {
+                depth = depth.checked_sub(1)?;
+                if depth == 0 {
+                    return text.get(at + 1..);
+                }
+            }
+            _ if is_identifier_char(c) || " |.,[]".contains(c) => {}
+            _ => return None,
+        }
+    }
+    None
 }
 
 /// #18637: whether `split_top_level` can be trusted with the commas in an

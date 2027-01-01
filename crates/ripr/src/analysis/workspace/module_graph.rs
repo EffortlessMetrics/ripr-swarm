@@ -51,7 +51,7 @@
 //! packages the diff never touched.
 
 use crate::analysis::committed_source::{is_dir_at, is_file_at, read_dir_at};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
@@ -86,6 +86,10 @@ const READ_AHEAD_FILES: usize = 16;
 /// `MAX_WALK_FILES + MAX_PENDING_READ_AHEAD` files however many siblings it
 /// queues and never reaches.
 const MAX_PENDING_READ_AHEAD: usize = 512;
+
+/// Files a library walk reads before it parses them together. Bounds the
+/// source text one round holds.
+const LIBRARY_WAVE_FILES: usize = 512;
 
 /// How a reached file anchors its own default `mod name;` children.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -2618,6 +2622,22 @@ impl PackageWalk {
     }
 }
 
+/// Every file that a target of the package in `package_dir` (library, binary,
+/// test, bench, example, build script) loads in some build: through `mod`
+/// lines of any `cfg`, `#[path]`, and `include!`. Empty without a readable
+/// package manifest.
+pub(super) fn files_targets_may_load(
+    workspace_root: &Path,
+    package_dir: &Path,
+) -> BTreeSet<PathBuf> {
+    let Ok(mut walk) = PackageWalk::new(workspace_root, package_dir) else {
+        return BTreeSet::new();
+    };
+    walk.follow_unresolved_paths = true;
+    while walk.step(workspace_root, package_dir) {}
+    walk.reached.into_keys().collect()
+}
+
 /// Positive module reach for the requested files of a manifest-side library.
 /// Only an unambiguous declaration grants a repair spot. The orphan walk
 /// also has to consider possible routes before it can rule a file out.
@@ -2627,65 +2647,87 @@ pub(super) fn declared_library_modules(
     requested: Option<&BTreeSet<PathBuf>>,
     eligible: impl Fn(&Path) -> bool,
 ) -> BTreeSet<PathBuf> {
-    use crate::analysis::syntax::{LibraryModulePath, library_module_paths};
+    use crate::analysis::syntax::{LibraryFile, library_module_paths};
     let mut reached = BTreeSet::new();
     let Some(package) = lib.parent() else {
         return reached;
     };
     let mut visited = BTreeSet::new();
-    let mut pending = vec![(lib.to_path_buf(), ChildAnchor::Directory)];
-    while let Some((file, anchor)) = pending.pop() {
-        if visited.len() >= MAX_WALK_FILES {
-            break;
-        }
-        if !visited.insert((file.clone(), anchor)) || !eligible(&file) {
-            continue;
-        }
-        let SourceRead::Text(source) = read_source(workspace_root, &file) else {
-            continue;
-        };
-        let Some(directory) = file.parent() else {
-            continue;
-        };
-        let default_directory = if anchor == ChildAnchor::Stem {
-            file.with_extension("")
-        } else {
-            directory.to_path_buf()
-        };
-        let Some(paths) = library_module_paths(&source, directory, &default_directory) else {
-            continue;
-        };
-        if requested.is_none_or(|files| files.contains(&file)) {
-            reached.insert(file.clone());
-            if requested.is_some_and(|files| reached.len() == files.len()) {
+    let mut pending = VecDeque::from([(lib.to_path_buf(), ChildAnchor::Directory)]);
+    while !pending.is_empty() {
+        // Files are chosen and read here; only their parses, most of a walk's
+        // time, go to the workers.
+        let (mut names, mut files) = (Vec::new(), Vec::new());
+        while files.len() < LIBRARY_WAVE_FILES
+            && let Some((file, anchor)) = pending.pop_front()
+        {
+            if visited.len() >= MAX_WALK_FILES {
+                pending.clear();
                 break;
             }
+            if !visited.insert((file.clone(), anchor)) || !eligible(&file) {
+                continue;
+            }
+            let SourceRead::Text(source) = read_source(workspace_root, &file) else {
+                continue;
+            };
+            let Some(directory) = file.parent().map(Path::to_path_buf) else {
+                continue;
+            };
+            let default_directory = if anchor == ChildAnchor::Stem {
+                file.with_extension("")
+            } else {
+                directory.clone()
+            };
+            files.push(LibraryFile {
+                source,
+                directory,
+                default_directory,
+            });
+            names.push(file);
         }
-        for path in paths {
-            match path {
-                LibraryModulePath::Default(stem) => {
-                    let Some(stem) = library_child_path(package, &stem) else {
-                        continue;
-                    };
-                    let flat = stem.with_extension("rs");
-                    let nested = stem.join("mod.rs");
-                    match (is_file_at(&flat), is_file_at(&nested)) {
-                        (true, false) => pending.push((flat, ChildAnchor::Stem)),
-                        (false, true) => pending.push((nested, ChildAnchor::Directory)),
-                        _ => {}
-                    }
-                }
-                LibraryModulePath::Literal(file) => {
-                    if let Some(resolved) = library_child_path(package, &file)
-                        && is_file_at(&file)
-                    {
-                        pending.push((resolved, ChildAnchor::Directory));
-                    }
+        for (file, paths) in names.into_iter().zip(library_module_paths(&files)) {
+            let Some(paths) = paths else {
+                continue;
+            };
+            if requested.is_none_or(|files| files.contains(&file)) {
+                reached.insert(file);
+                if requested.is_some_and(|files| reached.len() == files.len()) {
+                    return reached;
                 }
             }
+            pending.extend(
+                paths
+                    .iter()
+                    .filter_map(|path| declared_module_file(package, path)),
+            );
         }
     }
     reached
+}
+
+/// The one file a declaration names, and how its own children are anchored.
+fn declared_module_file(
+    package: &Path,
+    path: &crate::analysis::syntax::LibraryModulePath,
+) -> Option<(PathBuf, ChildAnchor)> {
+    use crate::analysis::syntax::LibraryModulePath;
+    match path {
+        LibraryModulePath::Default(stem) => {
+            let stem = library_child_path(package, stem)?;
+            let flat = stem.with_extension("rs");
+            let nested = stem.join("mod.rs");
+            match (is_file_at(&flat), is_file_at(&nested)) {
+                (true, false) => Some((flat, ChildAnchor::Stem)),
+                (false, true) => Some((nested, ChildAnchor::Directory)),
+                _ => None,
+            }
+        }
+        LibraryModulePath::Literal(file) => {
+            let resolved = library_child_path(package, file)?;
+            is_file_at(file).then_some((resolved, ChildAnchor::Directory))
+        }
+    }
 }
 
 /// Validate the spelling before collapsing `..`. A missing directory or a

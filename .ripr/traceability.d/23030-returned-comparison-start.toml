@@ -1,0 +1,13 @@
+# Registers the withheld start of a returned ordering comparison (#23030)
+# under RIPR-SPEC-0237.
+[[extend]]
+id = "RIPR-SPEC-0237"
+tests = [
+  "crates/ripr/tests/returned_comparison_start.rs::pilot_starts_no_repair_that_a_test_far_from_the_limit_closes",
+  "crates/ripr/tests/returned_comparison_start.rs::a_limit_ripr_can_name_and_other_returned_values_keep_their_start",
+  "crates/ripr/src/analysis/repair_route/tests.rs::a_reached_returned_ordering_comparison_is_no_repair_start",
+  "crates/ripr/src/analysis/repair_route/tests.rs::other_returned_values_keep_their_repair_start",
+]
+code = [
+  "crates/ripr/src/analysis/repair_route.rs",
+]

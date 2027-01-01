@@ -469,13 +469,35 @@ impl MemberCrates {
             .map(|line| (exports.0.clone(), *line))
     }
 
-    fn local_library_macro_exports(
+    /// The root file of the library this consumer imports as `krate`, absolute
+    /// and below the workspace root, when it
+    /// is a package of this repository (#23184).
+    pub(crate) fn imported_library_root(
+        &self,
+        consumer: &Path,
+        krate: &str,
+    ) -> Option<(PathBuf, PathBuf)> {
+        let read_root = self.root.as_deref()?;
+        let root = snapshot_root(read_root)?;
+        let consumer = lexical(&root.join(consumer));
+        let library = self.selected_local_library(
+            read_root,
+            &root,
+            consumer.parent()?,
+            krate.trim_start_matches("r#"),
+        )?;
+        Some((root.join(&library), library))
+    }
+
+    /// The root-relative library root that a file in `consumer_directory`
+    /// imports as `krate`, when exactly one package of this repository fits.
+    fn selected_local_library(
         &self,
         read_root: &Path,
         root: &Path,
         consumer_directory: &Path,
         krate: &str,
-    ) -> Option<LibraryMacroExports> {
+    ) -> Option<PathBuf> {
         let listed_root = lexical(read_root);
         let libraries = self
             .library_roots
@@ -510,7 +532,17 @@ impl MemberCrates {
                 selected = Some(relative.to_path_buf());
             }
         }
-        let relative = selected?;
+        selected
+    }
+
+    fn local_library_macro_exports(
+        &self,
+        read_root: &Path,
+        root: &Path,
+        consumer_directory: &Path,
+        krate: &str,
+    ) -> Option<LibraryMacroExports> {
+        let relative = self.selected_local_library(read_root, root, consumer_directory, krate)?;
         let bytes =
             crate::analysis::committed_source::read_source_bytes(root, &relative).ok()??;
         // Bound the auxiliary syntax query, not a dependency source index.
@@ -1696,6 +1728,98 @@ impl MemberCrates {
         Some(features)
     }
 
+    /// Cargo features enabled on the library that owns `provider` when a plain
+    /// `cargo test` at the analysis root compiles the crate of `consumer`
+    /// (root-relative) and links that library. Both files must belong to a
+    /// readable package under the root. When they share a package, this is
+    /// [`Self::default_test_features`] of `provider`. Otherwise every
+    /// test-visible dependency edge from the consumer's package whose `path`
+    /// names the provider's directory is read (renames and workspace-inherited
+    /// entries included); an optional edge counts only when the consumer's own
+    /// default features activate it. The seeds from those edges expand through
+    /// the provider's `[features]` table. `None` without manifest authority,
+    /// when no such edge exists, or when a seed or feature entry cannot be
+    /// read.
+    pub(crate) fn library_features_for_test_consumer(
+        &self,
+        consumer: &Path,
+        provider: &Path,
+    ) -> Option<BTreeSet<String>> {
+        let root = lexical(self.root.as_ref()?);
+        let consumer = lexical(&root.join(consumer));
+        let provider = lexical(&root.join(provider));
+        let (consumer_pkg, consumer_chain) =
+            nearest_owning_package_snapshot(&root, consumer.parent()?, true)?;
+        let (provider_pkg, _) = nearest_owning_package_snapshot(&root, provider.parent()?, true)?;
+        if consumer_pkg.directory == provider_pkg.directory {
+            return self.default_test_features(&provider);
+        }
+        let manifests = ancestor_manifests_snapshot(&root, &consumer_chain, true)?;
+        if manifests
+            .iter()
+            .any(|(_, manifest)| manifest.contains_key("patch") || manifest.contains_key("replace"))
+        {
+            return None;
+        }
+        let workspace = nearest_workspace(&manifests);
+        let consumer_defaults = self.package_default_features(&consumer_pkg)?;
+        let native_host_test_build = *self.native_host_test_build.get_or_init(|| {
+            !crate::analysis::workspace::cargo_configuration_may_select_a_target(&root)
+        });
+        let mut seeds = Vec::new();
+        let mut saw_edge = false;
+        for table in test_dependency_tables_for_plain_host_test(
+            &consumer_pkg.manifest,
+            false,
+            &consumer_defaults,
+            native_host_test_build,
+        ) {
+            for (key, spec) in table {
+                let Some(resolved) = resolved_path_dependency_spec(
+                    key,
+                    spec,
+                    &consumer_pkg.directory,
+                    workspace,
+                    &provider_pkg,
+                ) else {
+                    continue;
+                };
+                saw_edge = true;
+                if resolved.optional
+                    && !optional_dependency_active(key, &consumer_defaults, &consumer_pkg.manifest)
+                {
+                    continue;
+                }
+                if resolved.uses_default_features {
+                    seeds.push("default".to_string());
+                }
+                seeds.extend(resolved.features);
+                for entry in consumer_defaults.iter() {
+                    if let Some(feature) = consumer_pkg
+                        .manifest
+                        .get("features")
+                        .and_then(|features| features.as_table())
+                        .and_then(|table| table.get(entry))
+                        .and_then(|entry| entry.as_array())
+                    {
+                        for member in feature {
+                            let member = member.as_str()?;
+                            if let Some((dependency, feature)) = member.split_once('/')
+                                && dependency.trim_end_matches('?') == key
+                            {
+                                seeds.push(feature.to_string());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if !saw_edge {
+            return None;
+        }
+        self.package_features_from_seeds(&provider_pkg, seeds)
+    }
+
     /// Every feature of the package owning `file` (root-relative) that a
     /// plain `cargo test` anywhere in the analyzed tree may enable (#17464):
     /// a superset, so a feature outside it is provably off in that build and
@@ -1885,6 +2009,14 @@ impl MemberCrates {
         &self,
         package: &Package,
     ) -> Option<std::collections::BTreeSet<String>> {
+        self.package_features_from_seeds(package, vec!["default".to_string()])
+    }
+
+    fn package_features_from_seeds(
+        &self,
+        package: &Package,
+        seeds: Vec<String>,
+    ) -> Option<std::collections::BTreeSet<String>> {
         // Read the feature table where the analyzed sources are read, so a dirty
         // manifest cannot add a default feature the analyzed commit lacks (#12368).
         let manifest = self.analyzed_manifest(package)?;
@@ -1898,7 +2030,7 @@ impl MemberCrates {
         let implicit = implicit_dependency_features(&manifest, table);
         let mut enabled = std::collections::BTreeSet::new();
         let mut visited = std::collections::BTreeSet::new();
-        let mut pending = vec!["default".to_string()];
+        let mut pending = seeds;
         while let Some(name) = pending.pop() {
             if !visited.insert(name.clone()) {
                 continue;
@@ -2901,6 +3033,132 @@ fn is_library_root(package: &Package, owner_root: &Path) -> bool {
     stays_inside && owner_root == package.directory.join(relative)
 }
 
+struct ResolvedPathDependency {
+    uses_default_features: bool,
+    features: Vec<String>,
+    optional: bool,
+}
+
+fn dependency_default_features(table: &toml::Table) -> Option<bool> {
+    match table
+        .get("default-features")
+        .or_else(|| table.get("default_features"))?
+    {
+        toml::Value::Boolean(value) => Some(*value),
+        _ => None,
+    }
+}
+
+fn dependency_feature_list(value: Option<&toml::Value>) -> Option<Vec<String>> {
+    match value {
+        None => Some(Vec::new()),
+        Some(toml::Value::Array(items)) => items
+            .iter()
+            .map(|item| item.as_str().map(str::to_string))
+            .collect::<Option<_>>(),
+        _ => None,
+    }
+}
+
+fn resolved_path_dependency_spec(
+    key: &str,
+    spec: &toml::Value,
+    consumer_directory: &Path,
+    workspace: Option<(&Path, &toml::Table)>,
+    provider: &Package,
+) -> Option<ResolvedPathDependency> {
+    let spec = spec.as_table()?;
+    let owner_name = provider.name()?;
+    let inherits_workspace = spec.get("workspace").and_then(toml::Value::as_bool) == Some(true);
+    let (source, base) = if inherits_workspace {
+        if spec.contains_key("package") || spec.contains_key("path") {
+            return None;
+        }
+        let (directory, workspace) = workspace?;
+        let inherited = workspace
+            .get("dependencies")
+            .and_then(toml::Value::as_table)?
+            .get(key)?
+            .as_table()?;
+        (inherited, directory)
+    } else {
+        (spec, consumer_directory)
+    };
+    if source.contains_key("git") || source.contains_key("registry") {
+        return None;
+    }
+    let path = source.get("path")?.as_str()?;
+    if lexical(&base.join(path)) != provider.directory {
+        return None;
+    }
+    match source.get("package").map(toml::Value::as_str) {
+        Some(Some(package)) if normalized(package) == normalized(owner_name) => {}
+        Some(_) => return None,
+        None if normalized(key) == normalized(owner_name) => {}
+        None => return None,
+    }
+    let uses_default_features = match (
+        dependency_default_features(spec),
+        inherits_workspace
+            .then(|| dependency_default_features(source))
+            .flatten(),
+    ) {
+        (Some(false), _) | (None, Some(false)) => false,
+        (Some(true), _) | (None, Some(true)) => true,
+        (None, None) => true,
+    };
+    let optional = spec.get("optional").and_then(toml::Value::as_bool) == Some(true);
+    let mut features = dependency_feature_list(source.get("features"))?;
+    if inherits_workspace {
+        for feature in dependency_feature_list(spec.get("features"))? {
+            if !features.contains(&feature) {
+                features.push(feature);
+            }
+        }
+    }
+    Some(ResolvedPathDependency {
+        uses_default_features,
+        features,
+        optional,
+    })
+}
+
+fn optional_dependency_active(
+    key: &str,
+    consumer_defaults: &BTreeSet<String>,
+    consumer_manifest: &toml::Table,
+) -> bool {
+    let key = normalized(key);
+    if consumer_defaults.contains(&key) {
+        return true;
+    }
+    let Some(features) = consumer_manifest
+        .get("features")
+        .and_then(toml::Value::as_table)
+    else {
+        return false;
+    };
+    consumer_defaults.iter().any(|feature| {
+        features
+            .get(feature)
+            .and_then(toml::Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(toml::Value::as_str)
+            .any(|entry| {
+                if let Some((dependency, _)) = entry.split_once('/')
+                    && !dependency.ends_with('?')
+                    && normalized(dependency) == key
+                {
+                    return true;
+                }
+                entry
+                    .strip_prefix("dep:")
+                    .is_some_and(|dependency| normalized(dependency) == key)
+            })
+    })
+}
+
 fn test_dependency_tables(manifest: &toml::Table, library_edge: bool) -> Vec<&toml::Table> {
     let tables = if library_edge {
         LIBRARY_DEPENDENCY_TABLES
@@ -2922,6 +3180,99 @@ fn test_dependency_tables(manifest: &toml::Table, library_edge: bool) -> Vec<&to
                 .filter_map(|name| target.get(*name).and_then(toml::Value::as_table))
         });
     direct.chain(targets).collect()
+}
+
+/// Like [`test_dependency_tables`], but `[target.*]` dependency tables are
+/// included only when their key is active for a plain host `cargo test`
+/// (#21894).
+fn test_dependency_tables_for_plain_host_test<'a>(
+    manifest: &'a toml::Table,
+    library_edge: bool,
+    consumer_defaults: &BTreeSet<String>,
+    native_host_test_build: bool,
+) -> Vec<&'a toml::Table> {
+    let tables = if library_edge {
+        LIBRARY_DEPENDENCY_TABLES
+    } else {
+        TEST_DEPENDENCY_TABLES
+    };
+    let mut out: Vec<&toml::Table> = tables
+        .iter()
+        .filter_map(|name| manifest.get(*name).and_then(toml::Value::as_table))
+        .collect();
+    let Some(target_section) = manifest.get("target").and_then(toml::Value::as_table) else {
+        return out;
+    };
+    for (key, target) in target_section {
+        let Some(target) = target.as_table() else {
+            continue;
+        };
+        if !manifest_target_key_active_for_plain_host_test(
+            key,
+            consumer_defaults,
+            native_host_test_build,
+        ) {
+            continue;
+        }
+        for name in tables {
+            if let Some(table) = target.get(*name).and_then(toml::Value::as_table) {
+                out.push(table);
+            }
+        }
+    }
+    out
+}
+
+fn manifest_target_key_active_for_plain_host_test(
+    key: &str,
+    consumer_defaults: &BTreeSet<String>,
+    native_host_test_build: bool,
+) -> bool {
+    if let Some(predicate) = key
+        .strip_prefix("cfg(")
+        .and_then(|rest| rest.strip_suffix(')'))
+    {
+        return super::doctests::cargo_target_cfg_predicate_is_active(
+            predicate,
+            consumer_defaults,
+            native_host_test_build,
+        );
+    }
+    native_host_test_build && host_target_triple_key_matches(key)
+}
+
+fn host_target_triple_key_matches(key: &str) -> bool {
+    if cfg!(all(
+        target_arch = "x86_64",
+        target_os = "linux",
+        target_env = "gnu"
+    )) {
+        return key == "x86_64-unknown-linux-gnu";
+    }
+    if cfg!(all(
+        target_arch = "x86_64",
+        target_os = "linux",
+        target_env = "musl"
+    )) {
+        return key == "x86_64-unknown-linux-musl";
+    }
+    if cfg!(all(target_arch = "aarch64", target_os = "linux")) {
+        return key == "aarch64-unknown-linux-gnu" || key == "aarch64-unknown-linux-musl";
+    }
+    if cfg!(all(
+        target_arch = "x86_64",
+        target_os = "windows",
+        target_env = "msvc"
+    )) {
+        return key == "x86_64-pc-windows-msvc";
+    }
+    if cfg!(all(target_arch = "aarch64", target_os = "macos")) {
+        return key == "aarch64-apple-darwin";
+    }
+    if cfg!(all(target_arch = "x86_64", target_os = "macos")) {
+        return key == "x86_64-apple-darwin";
+    }
+    false
 }
 
 /// `path` relative to `root` when it lies at or below it with only named

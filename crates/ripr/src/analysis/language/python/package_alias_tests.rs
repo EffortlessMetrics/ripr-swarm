@@ -4,8 +4,10 @@
 //! workspaces: `tests/__init__.py` binds `import tomli as tomllib` and the
 //! test module writes `from . import tomllib`.
 
+use super::owners_tests::extract_tests;
 use super::reexport_tests::analyze_one_line;
 use super::*;
+use std::collections::HashMap;
 
 const PARSER_PY: &str =
     "def loads(text):\n    if text == \"\":\n        return {}\n    return {\"key\": text}\n";
@@ -588,4 +590,54 @@ fn an_ancestor_package_outside_a_broken_package_chain_is_not_followed() -> Resul
         ],
     )?;
     expect_unlinked("ancestor outside the package chain", &finding)
+}
+
+/// Reading every module for a writer of the name is the dear question, so an
+/// initializer that is refused by its own text never asks it, and no path is
+/// looked up twice (#20592).
+#[test]
+fn a_refused_initializer_reads_no_other_module() {
+    let resolve = |init: &str| {
+        let sources: HashMap<PathBuf, String> = [
+            ("tests/__init__.py", init),
+            ("tests/test_misc.py", "from . import tomllib, one, two\n"),
+            ("tests/test_more.py", "from . import tomllib\n"),
+        ]
+        .into_iter()
+        .map(|(file, source)| (PathBuf::from(file), source.to_string()))
+        .collect();
+        let mut tests: Vec<PythonTest> = ["tests/test_misc.py", "tests/test_more.py"]
+            .iter()
+            .flat_map(|file| {
+                let source = format!(
+                    "{}\n\ndef test_a():\n    assert tomllib.loads(\"\") == {{}}\n\n\ndef test_b():\n    assert one\n",
+                    sources[Path::new(file)]
+                );
+                extract_tests(Path::new(file), &source)
+            })
+            .collect();
+        let asked = std::cell::RefCell::new(Vec::new());
+        let before = package_aliases::WORKSPACE_SCANS.with(std::cell::Cell::get);
+        package_aliases::apply_package_import_aliases(&mut tests, &sources, |path| {
+            asked.borrow_mut().push(path.to_path_buf());
+            sources.contains_key(path)
+        });
+        let scans = package_aliases::WORKSPACE_SCANS.with(std::cell::Cell::get) - before;
+        let asked = asked.into_inner();
+        let distinct: BTreeSet<&PathBuf> = asked.iter().collect();
+        assert_eq!(asked.len(), distinct.len(), "a path was looked up twice");
+        let bound = tests
+            .iter()
+            .flat_map(|test| &test.imports)
+            .filter(|import| import.imported == "tomli")
+            .count();
+        (tests.len(), scans, bound)
+    };
+    // `tomllib` alone is bound, and its one scan serves both files.
+    assert_eq!(resolve("import tomli as tomllib\n"), (4, 1, 4));
+    // Its own `def` refuses this initializer for every name.
+    assert_eq!(
+        resolve("import tomli as tomllib\n\n\ndef setup():\n    pass\n"),
+        (4, 0, 0)
+    );
 }

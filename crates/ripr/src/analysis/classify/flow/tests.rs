@@ -1652,6 +1652,34 @@ fn tail_if_sink_fails_closed_when_the_if_is_not_the_tail_or_branches_are_not_val
 }
 
 #[test]
+fn strip_trailing_line_comment_from_a_probe_expression() {
+    let text = "\"--depth=2\".to_string(), // shallow";
+    assert_eq!(
+        super::strip_trailing_line_comments(text).trim(),
+        "\"--depth=2\".to_string(),"
+    );
+}
+
+#[test]
+fn trailing_vec_comment_keeps_propagation_witness() -> Result<(), String> {
+    let body = "pub fn f(path: &str) -> Vec<String> {\n    vec![\n        \"--quiet\".to_string(),\n        \"--depth=2\".to_string(), // shallow\n        path.to_string(),\n    ]\n}\n";
+    let owner = tail_owner(body);
+    let mut probe = probe(
+        ProbeFamily::ReturnValue,
+        "\"--depth=2\".to_string(), // shallow",
+        3,
+    );
+    probe.owner = Some(owner.id.clone());
+    let sinks = local_flow_sinks(&probe, Some(&owner));
+    let Some(witness) = super::super::propagation_witness::current_path_witness(&probe, &sinks)
+    else {
+        return Err(format!("no witness for sinks: {sinks:?}"));
+    };
+    assert_eq!(witness.completeness, PathCompleteness::Complete);
+    Ok(())
+}
+
+#[test]
 fn predicate_tail_with_a_trailing_comment_still_flows_to_the_returned_value() {
     let owner = tail_owner(
         "pub fn ships_free(items: u32) -> bool {\n    items >= 10 // free-shipping line\n}",
@@ -2748,7 +2776,7 @@ fn outer_condition_with_a_nested_dead_let_keeps_its_own_flow() {
     assert_eq!(inner.as_deref(), Some("unused"));
 }
 
-fn tail_owner(body: &str) -> FunctionSummary {
+pub(super) fn tail_owner(body: &str) -> FunctionSummary {
     let mut owner = FunctionSummary {
         returns: Vec::new(),
         ..function(body)
@@ -3004,7 +3032,7 @@ fn cache_insert_call_deletion_keeps_legacy_syntax_propagation() {
     );
 }
 
-fn probe(family: ProbeFamily, expression: &str, line: usize) -> Probe {
+pub(super) fn probe(family: ProbeFamily, expression: &str, line: usize) -> Probe {
     Probe {
         before_condition: None,
         id: ProbeId("probe:test".to_string()),

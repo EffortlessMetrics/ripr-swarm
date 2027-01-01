@@ -1,0 +1,13 @@
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "fixtures/typescript_registration_loop_row_cell_written",
+  "fixtures/typescript_registration_loop_rows_as_written",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+tests = [
+  "fixtures/typescript_registration_loop_row_cell_written",
+  "fixtures/typescript_registration_loop_rows_as_written",
+]

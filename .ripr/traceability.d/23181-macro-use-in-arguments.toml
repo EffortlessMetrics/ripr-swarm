@@ -1,0 +1,7 @@
+# A `#[macro_use]` in a macro's arguments (#23181), RIPR-SPEC-0197.
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/tests/glob_inside_macro.rs::a_macro_use_in_macro_arguments_reaches_its_own_file_alone",
+]
+code = ["crates/ripr/src/analysis/classify/owner_pin.rs", "crates/ripr/src/analysis/syntax/owner_pin.rs"]

@@ -1428,8 +1428,9 @@ fn parallel_declaring_read_matches_serial_read() -> Result<(), String> {
     };
     let changed_files = || [(&touched, Some("mod plain;\nmod added;\n"))];
     let omitted = OmittedGateSources::default();
-    let serial = ModuleDeclarations::read_with(declaring(), changed_files(), &omitted, false);
-    let parallel = ModuleDeclarations::read_with(declaring(), changed_files(), &omitted, true);
+    let serial = ModuleDeclarations::read_with(declaring(), changed_files(), &omitted, false, None);
+    let parallel =
+        ModuleDeclarations::read_with(declaring(), changed_files(), &omitted, true, None);
     assert!(
         serial.unreadable,
         "fixture premise: the broken file is read"
@@ -1465,7 +1466,7 @@ fn parallel_declaring_read_matches_serial_read() -> Result<(), String> {
     // Reordering the inputs does not change the reading either.
     let reversed: Vec<(&Path, &str)> = declaring().rev().collect();
     assert_eq!(
-        ModuleDeclarations::read_with(reversed, changed_files(), &omitted, true),
+        ModuleDeclarations::read_with(reversed, changed_files(), &omitted, true, None),
         serial
     );
     Ok(())
@@ -1763,4 +1764,24 @@ fn a_line_extent_holds_exactly_the_offsets_numbered_as_that_line() {
         }
         assert_eq!(line_extent(source, last + 1), None, "{source:?}");
     }
+}
+
+#[test]
+fn cfg_attr_with_only_inline_does_not_clear_owner_pin_gates_by_default() {
+    let source = "impl Gauge {\n    #[cfg_attr(feature = \"inherent\", inline)]\n    pub fn reading() -> u32 {\n        42\n    }\n}\n";
+    assert!(
+        !function_gates_hold_by_default(source, "reading", 3, None, None),
+        "off-by-default feature hints must not clear nesting cfg_gated"
+    );
+}
+
+#[test]
+fn cfg_attr_test_hint_clears_owner_pin_gates_when_predicate_holds() {
+    use crate::analysis::facts::NATIVE_HOST_TEST_BUILD;
+    let defaults = std::collections::BTreeSet::from([NATIVE_HOST_TEST_BUILD.to_string()]);
+    let source = "#[cfg_attr(test, inline(never))]\npub fn ready() -> i32 {\n    2\n}\n";
+    assert!(
+        function_gates_hold_by_default(source, "ready", 3, None, Some(&defaults)),
+        "cfg_attr(test, ..) hints should clear when the test predicate holds"
+    );
 }

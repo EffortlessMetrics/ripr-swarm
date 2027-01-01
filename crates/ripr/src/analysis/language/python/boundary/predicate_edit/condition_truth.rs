@@ -22,7 +22,7 @@
 //! An edit from one comparison to one comparison (`x > 5` to `x >= 5`) is
 //! not read here: the boundary rules own it.
 
-use super::{CallRow, Comparison, PythonOwner, literal_value};
+use super::{CallRow, Comparison, literal_value};
 use crate::analysis::language::python::{connective_swap, guard_atoms, static_limits};
 
 /// One test of a condition.
@@ -154,7 +154,7 @@ impl<'a> Condition<'a> {
 pub(super) fn rows_agree(
     old_condition: &str,
     new_condition: &str,
-    owner: &PythonOwner,
+    holds_call_value: impl Fn(&str) -> bool,
     rows: &[CallRow],
 ) -> Option<()> {
     let old = Condition::parse(old_condition)?;
@@ -162,11 +162,7 @@ pub(super) fn rows_agree(
     if old.is_one_comparison() && new.is_one_comparison() {
         return None;
     }
-    if !old
-        .names()
-        .chain(new.names())
-        .all(|name| owner.term_facts.is_stable_parameter(name))
-    {
+    if !old.names().chain(new.names()).all(holds_call_value) {
         return None;
     }
     rows.iter()

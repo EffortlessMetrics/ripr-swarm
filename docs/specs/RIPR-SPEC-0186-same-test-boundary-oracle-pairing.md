@@ -32,6 +32,8 @@ Linked issues:
   associated owner)
 - #19647 (a method call on another type supplies no boundary input of a
   method owner)
+- #22672 (a method's named constant pairs like its number; a binding of another
+  type pairs with nothing)
 
 Linked PRs:
 
@@ -121,6 +123,33 @@ never reassigned or lent `&mut`: the pin can observe only that call. Only a
 `write!(f, "{:{<3}F", self.0)` keeps its return-value reading.
 Compound (`&&`/`||`) returns keep the RIPR-SPEC-0197 short-circuit reading.
 
+A related test also pairs when it panics on the wrong boundary result
+(#20216): `if !gate(10) { panic!("old") }` is that comparison's own check,
+although RIPR-SPEC-0154 extracts no oracle from it. It counts only when all of
+these hold, for the `return_value` finding and the `predicate` finding on the
+same line:
+
+- the comparison is the owner's one exit and its one changed line;
+- the condition is one whole owner call, plain, negated, or compared with a
+  boolean literal, whose literal input separates the old and new comparison;
+- the `if` has no `else` and no attribute, and its body is exactly one
+  `panic!`, `unreachable!`, `todo!` or `unimplemented!` that no item of the
+  file shadows;
+- the panic's arguments hold no bracketed group but the tested call's own;
+- the guard passes the same execution admission as an owner pin
+  (RIPR-SPEC-0197), and the call settles on the owner;
+- the test names no process exit and no indexed function that reaches one,
+  under its own name or one a `use`, `const` or `static` item gives it, and it
+  invokes no macro but the standard expression macros. The owner counts too,
+  and so does any indexed `drop`, `fmt` or `deref`, which runs unnamed. An exit
+  inside a crate the index does not hold is not seen.
+
+The discriminate summary then names the guarded call and its line instead of
+the exact assertion beside it. A guard read any other way (a bound result, an
+`else` arm, a body that does more than panic, a method owner, a file-local
+helper) keeps `same_test_pairing_missing`, and so does a changed `Drop` or
+`Not` body the call may run.
+
 Pairing also retains the individual call's definition identity. A test that
 discards `a::gate(10)`, asserts `a::gate(11)` and asserts `b::gate(10)` does
 not establish a discriminator for `a::gate`. The same restriction applies
@@ -176,6 +205,30 @@ own `self` method of that name (`L.check(10)` beside a test-file `impl L` or
 type's method and supplies no boundary input (#19647); a receiver the line does
 not name (a binding, a call result) still settles by syntax. Free-function owners keep
 their own bare and module-path identity rules above.
+
+A binding does not lend its boundary either when the test builds it as another
+type: an assertion whose every call of the owner's name runs another workspace
+type's own inherent method (RIPR-SPEC-0197, #17875) pairs with nothing.
+`let other = Other { m: 1 }; assert_eq!(other.over(10), false);` beside
+`assert_eq!(limits.over(9), false);` leaves `Limits::over` unpaired (#22672).
+A receiver the test writes as a value is typed through a borrow, a `Box::new`, a
+module path and a unit struct's name. One whose type is not established keeps
+the syntax reading.
+Calls in one assertion or one binding are read the same way, each for its own
+receiver: `assert_eq!((other.over(10), limits.over(50)), (false, true))` feeds
+`Limits::over` only 50 and pairs with nothing, while
+`(other.over(10), limits.over(10))` pairs (#22672).
+Beside such a call, the owner's own input is also read through a one-parameter
+closure (`let run = |x| limits.over(x);`, then `run(10)`). A local declared
+without a value (`let got;`) is bound by the `got = limits.over(10);` that
+follows in the same block.
+
+A comparison operand that names a constant of the owner's own module or `impl`
+is read as that constant's number, with a bounded offset: `x > Self::LIMIT` and
+`x > LIMIT - 2` pair with the same calls as `x > 10` and `x > 8`, for methods
+as for free functions (#22672). An argument that names the constant
+(`limits.over(Limits::LIMIT)`) pairs when the asserted operand is that one
+method call and nothing around it. Underscores in a number do not matter.
 
 An owner-call argument is a boundary input only when it is the literal itself
 (including a type suffix such as `10u32`), a named local bound to that literal,
@@ -383,6 +436,29 @@ rather than credited. Rows come only from direct calls of the owner, so a
 separating input that reaches it through a wrapper function is not counted
 either.
 
+An equality-boundary input also credits nothing when both sides of the
+comparison give the same result there (#21839). A clamp does:
+`if min > 20 { return 20; } min` returns 20 for 20 with the guard, without it
+and with `>=`. The boundary reads unresolved, no equality input is asked for,
+and the repo seam grip withholds the same credit and the same request. The
+`if` must have the comparison as its whole condition, and its two sides must
+give values that read the same once one compared operand is written as the
+other. A bare `n = top;` is the same clamp. A call, other than `Some`, `Ok` or
+`Err` around such a value, keeps the reading, and so does any other shape.
+An owner that spells the comparison anywhere else (`let over = min > 20;`)
+keeps it too, because the changed line may be that one.
+
+When the diff has the old comparison, the clamp's boundary is read past the
+limit instead: at any other input for which the old and the new comparison
+disagree. `min > 10` to `min > 20` is observed by a test at 15, and
+`min < 20` to `min > 20` by a test at 25. With no such test input, two integer
+literal limits name one to ask for, and a limit that is a parameter or a
+constant leaves the reading unresolved. `min > 20` to `min >= 20` disagrees at
+the limit alone, so it stays `infection_unknown`. An edit that only turns the
+comparison round (`v < 10` to `v > 10`) or respells it (`v > cap` to
+`cap < v`) keeps its reading when tests pass inputs past the limit on both
+sides.
+
 One diff can move the constant a comparison names and change the comparison
 with it (`CAP` from 10 to 20 beside `n > CAP` to `n >= CAP`, #20541). The
 source on hand holds only the new value, so reading both versions with it
@@ -401,8 +477,17 @@ constant in another file, a second declaration of the name in the owner's file,
 a constant declared in another module of the file or on another type than the
 owner's `Self`, a `use` in the owner's body and a receiver field keep the reading they had. The
 rule only withholds credit; the same edit written with number literals is a
-separate reading and does not change. Proof:
-`crates/ripr/tests/moved_constant_boundary_20541.rs`.
+separate reading and does not change.
+
+When the two comparisons differ somewhere but not on every integer, a related
+test row that separates them still earns `exposed` only when that row is read
+and asserted in the same test: each version is evaluated with its own constant
+value at the row's input (`CAP` from 10 to 12 beside `n > CAP` to `n >= CAP`;
+`assert!(!over(11))` fails on the old source and passes on the new, while
+`assert!(over(12))` alone passes on both and does not read `exposed`). Rows are
+not merged across tests, ignored tests, or unread calls. Proof:
+`crates/ripr/tests/moved_constant_boundary_20541.rs`,
+`crates/ripr/tests/moved_constant_boundary_20914.rs`.
 
 An assertion RIPR-SPEC-0197 rule 7 borrows from a test-local check helper
 (#6482, including a top-level helper in a crate-root `tests/<name>.rs`
@@ -551,12 +636,15 @@ boundary credit.
 - `crates/ripr/tests/owner_pin_execution/boundary_call_identity.rs`
 - `crates/ripr/tests/rival_name_boundary_input.rs` (#19638)
 - `crates/ripr/tests/trait_owner_rival_receiver.rs` (#19647)
+- `crates/ripr/tests/method_constant_boundary.rs` (#22672)
 - `fixtures/boundary_pairing_sibling_owner`
 - `fixtures/boundary_pairing_sibling_element`
 - `crates/ripr/src/analysis/classify/boundary_pairing.rs`
 - `crates/ripr/src/analysis/classify/owner_pin/tests/helper_pins.rs::the_loan_maps_only_plain_parameters_and_lone_eager_calls`
 - `fixtures/split_test_boundary_oracle` (the `return_value` probe too, #16114)
 - `fixtures/returned_comparison_same_test_boundary_pin`
+- `fixtures/returned_comparison_panic_guard`
+- `fixtures/returned_comparison_panic_guard_control`
 - `fixtures/rust_moved_threshold_returned_comparison_at_new_bound` (#19799)
 - `fixtures/rust_moved_threshold_returned_comparison_separating_control` (#19799)
 - `crates/ripr/tests/returned_comparison_boundary.rs`

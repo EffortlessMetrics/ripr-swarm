@@ -18,9 +18,9 @@ that unrelated callable at 101.
 
 ## Then
 
-The rival's argument supplies no owner equality observation. Both comparison
-findings withhold the boundary claim as `infection_unknown`; the return-value
-finding never invents a missing equality-boundary discriminator.
+The rival's argument supplies no owner equality observation. The
+comparison finding withholds the boundary claim as `infection_unknown`; the
+return-value finding never invents a missing equality-boundary discriminator.
 
 ## Must Not
 

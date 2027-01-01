@@ -205,7 +205,6 @@ fn a_broad_throw_or_unmatched_snapshot_does_not_distinguish_two_errors()
         INTEGER_GUARD.replace("!Number", "Number"),
         INTEGER_GUARD.replace("||", "&&"),
         INTEGER_GUARD.replace("isInteger", "isNaN"),
-        INTEGER_GUARD.replace("<= 0", "/* <= */ < 0"),
         INTEGER_GUARD.replace("'bad'", "message"),
         INTEGER_GUARD.replace("new Error", "new TypeError"),
         INTEGER_GUARD.replace("throw", "prepare(); throw"),
@@ -214,6 +213,15 @@ fn a_broad_throw_or_unmatched_snapshot_does_not_distinguish_two_errors()
         let row = finding(&guard, PIN, "vitest")?;
         assert_ne!(row["classification"], "exposed", "{guard}");
     }
+    // Only the comment is edited, so no line changed what it runs (#22971).
+    let edited_note = INTEGER_GUARD.replace("<= 0", "/* <= */ < 0");
+    let report = finding(&edited_note, PIN, "vitest").map_err(|error| error.to_string());
+    assert!(
+        report
+            .as_ref()
+            .is_err_and(|error| error.contains("\"findings\":0,")),
+        "{report:?}"
+    );
     for runner in ["@jest/globals", "./helpers"] {
         assert_ne!(
             finding(INTEGER_GUARD, PIN, runner)?["classification"],

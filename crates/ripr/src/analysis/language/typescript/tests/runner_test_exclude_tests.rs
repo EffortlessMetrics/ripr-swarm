@@ -291,6 +291,11 @@ fn a_dashed_cli_override_is_refused_too() -> Result<(), String> {
         "jest --test-regex='js$'",
         "jest --root-dir src",
         "jest --root-dir=src",
+        "jest --testPathIgnorePatterns /unit/",
+        "jest --test-path-ignore-patterns=/unit/",
+        "jest --modulePathIgnorePatterns /unit/",
+        "jest --module-path-ignore-patterns=/unit/",
+        "jest --preset ts-jest",
     ] {
         let manifest = format!(r#"{{"scripts":{{"test":"{script}"}}}}"#);
         let out = excluded(&[

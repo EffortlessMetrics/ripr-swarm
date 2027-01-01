@@ -1,0 +1,2 @@
+crates/ripr/tests/match_arm_after_guard_22773.rs|Command::new|1|cli-tests|Runs the built ripr binary (`check --format repo-exposure-json`) against an isolated temp package to prove a value in a match arm after a guarded arm needs a call that selects it. No shell, network, or user-repository mutation.
+crates/ripr/tests/match_arm_after_guard_22773.rs|use std::process::Command|1|cli-tests|Import for the exact-binary spawn site described above.

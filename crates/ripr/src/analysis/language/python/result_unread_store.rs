@@ -7,9 +7,9 @@
 //! some other way ([`UnreadStore::may_be_read_by`]). A test that may see it
 //! keeps the credit it had.
 //!
-//! The store is one plain statement written directly in the owner's body, on
-//! one line, whose old line stored to the same target (or to another string
-//! key of the same dict), into:
+//! The store is one plain statement of the owner's body, or of an `if`, `try`
+//! or `with` block in it, on one line, whose old line stored to the same target
+//! (or to another string key of the same dict), into:
 //!
 //! - an item or attribute of a parameter (`d["a"]`, `d.a`, `d["a"]["b"]`);
 //! - an item or attribute of a module-level object, or a name the owner
@@ -146,10 +146,10 @@ impl UnreadStore {
         };
         let wrapped = format!("{head}\n{span}");
         let body = owner_body(&wrapped)?;
-        let line_of = |offset: usize| {
-            owner.start_line + wrapped[..offset.min(wrapped.len())].matches('\n').count() - 1
-        };
-        let changed = body.iter().find(|statement| {
+        // `wrapped` has one line before the owner's first.
+        let text = super::source_utils::SourceText::new(&wrapped);
+        let line_of = |offset: usize| owner.start_line + text.line_for_offset(offset) - 2;
+        let changed = statement_run_once(&body, &|statement| {
             line_of(usize::from(statement.range().start())) == line
                 && line_of(usize::from(statement.range().end())) == line
         })?;
@@ -775,6 +775,28 @@ fn owner_body(wrapped: &str) -> Option<Vec<Stmt>> {
         Stmt::AsyncFunctionDef(function) => Some(function.body),
         _ => None,
     }
+}
+
+/// The statement `is_changed` picks, when it runs at most once per call: it
+/// stands in the body or in an `if`, `try` or `with` block, not in a loop or a
+/// nested function.
+fn statement_run_once<'a>(
+    body: &'a [Stmt],
+    is_changed: &impl Fn(&Stmt) -> bool,
+) -> Option<&'a Stmt> {
+    body.iter().find_map(|statement| {
+        let within = |blocks: &[&'a [Stmt]]| {
+            blocks
+                .iter()
+                .find_map(|block| statement_run_once(block, is_changed))
+        };
+        match statement {
+            Stmt::If(branch) => within(&[&branch.body, &branch.orelse]),
+            Stmt::With(with) => within(&[&with.body]),
+            Stmt::Try(guarded) => within(&[&guarded.body, &guarded.orelse, &guarded.finalbody]),
+            statement => is_changed(statement).then_some(statement),
+        }
+    })
 }
 
 /// The owner's body around the changed statement.
@@ -1666,6 +1688,10 @@ fn needs_number(expr: &Expr, numeric: &mut Vec<String>) -> Option<()> {
         {
             needs_number(&operation.left, numeric)?;
             needs_number(&operation.right, numeric)
+        }
+        // `-n` raises for a string and for no number.
+        Expr::UnaryOp(unary) if matches!(unary.op, ast::UnaryOp::USub) => {
+            needs_number(&unary.operand, numeric)
         }
         _ => is_number(expr).then_some(()),
     }

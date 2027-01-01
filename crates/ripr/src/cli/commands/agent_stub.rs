@@ -24,7 +24,7 @@ use crate::output::gap_vocabulary::exposure_counterpart;
 use crate::terminal_text::single_line;
 
 /// Schema version of the `rust_test_stub` JSON document.
-const RUST_TEST_STUB_SCHEMA_VERSION: &str = "0.4";
+const RUST_TEST_STUB_SCHEMA_VERSION: &str = "0.5";
 
 pub(super) fn run_agent_stub(mut options: AgentStubOptions) -> Result<(), CommandError> {
     // #8767: same implicit root `ripr check` uses; `--root .` opts out.
@@ -39,7 +39,7 @@ pub(super) fn run_agent_stub(mut options: AgentStubOptions) -> Result<(), Comman
     }
     ensure_command_root_noted(&options.root, "agent stub")?;
     let config = load_for_root(&options.root).map_err(CommandError::Failure)?;
-    let mut resolution = match resolve_test_stub_replacing(
+    let resolution = match resolve_test_stub_replacing(
         &options.root,
         &config,
         &options.selector,
@@ -71,6 +71,10 @@ pub(super) fn run_agent_stub(mut options: AgentStubOptions) -> Result<(), Comman
                 // A JSON document, not report text: keep it parseable (#6309).
                 write_stdout_refusal_json(rendered).map_err(CommandError::Failure)?;
             }
+            // The refusal echoes the typed selector and names files; the
+            // printed sentence keeps them on its one line. The JSON document
+            // above carries the message as produced.
+            let message = crate::terminal_text::prose_path_text(&message);
             let message = if list_selectors {
                 let root = shell_arg(&bound_root(&options.root.to_string_lossy()));
                 format!(
@@ -88,25 +92,14 @@ pub(super) fn run_agent_stub(mut options: AgentStubOptions) -> Result<(), Comman
     // the skip: a stub that vanished falls through to the normal guarded
     // write, and a workspace that no longer resolves the seam refuses with
     // the rerun message instead of reporting success from stale bytes.
-    if options.write
-        && resolution
-            .outcome
-            .as_ref()
-            .is_ok_and(|stub| stub.already_present)
-    {
-        match revalidate_already_present_stub(
+    let (resolution, at_target) = revalidate_then_gate(&options, resolution, || {
+        revalidate_already_present_stub(
             &options.root,
             &config,
             &options.selector,
             options.was.as_deref(),
-        ) {
-            Ok(AlreadyPresentRevalidation::Current(fresh))
-            | Ok(AlreadyPresentRevalidation::Rewrite(fresh)) => {
-                resolution = *fresh;
-            }
-            Err(message) => return Err(CommandError::Failure(message)),
-        }
-    }
+        )
+    })?;
     let mut disclosure = stub_grip_disclosure(&resolution.seam_id, resolution.grip_class, &config);
     // #15278: the inventory judges the whole seam; `ripr check` judges the
     // changed line. When check reads a gap there, the stub is for that gap.
@@ -138,7 +131,7 @@ pub(super) fn run_agent_stub(mut options: AgentStubOptions) -> Result<(), Comman
         };
     if let Some((kind, reason)) = refusal {
         if options.json {
-            let document = serde_json::json!({
+            let mut document = serde_json::json!({
                 "schema_version": RUST_TEST_STUB_SCHEMA_VERSION,
                 "kind": "rust_test_stub",
                 "seam_id": resolution.seam_id,
@@ -153,6 +146,9 @@ pub(super) fn run_agent_stub(mut options: AgentStubOptions) -> Result<(), Comman
                 "classification": disclosure.classification,
                 "warnings": disclosure.warnings,
             });
+            if let Some(at_target) = &at_target {
+                document["at_target"] = at_target.clone();
+            }
             // A JSON document, not report text: keep it parseable (#6309).
             write_stdout_refusal_json(render(&document)?).map_err(CommandError::Failure)?;
         }
@@ -253,6 +249,17 @@ pub(super) fn run_agent_stub(mut options: AgentStubOptions) -> Result<(), Comman
     // already there. No start is named then.
     let in_file = written.is_some() || stub.already_present;
     let next_repair = resolution.next_repair.as_ref().filter(|_| !in_file);
+    // The start also refuses changes that were not committed before the stub,
+    // so they are named beside it. A state git cannot tell names nothing.
+    let to_commit = next_repair
+        .and_then(|next| {
+            crate::app::repair_attempt::start_files_to_commit(
+                &options.root,
+                &next.allowed_edit_surface,
+            )
+            .ok()
+        })
+        .unwrap_or_default();
 
     if options.json {
         let mut document = serde_json::json!({
@@ -282,7 +289,10 @@ pub(super) fn run_agent_stub(mut options: AgentStubOptions) -> Result<(), Comman
         // only when the classified seam also establishes the repair route;
         // otherwise the key stays absent rather than inventing a route.
         if let Some(next_repair) = next_repair {
-            document["next_repair"] = next_repair_json(next_repair);
+            document["next_repair"] = next_repair_json(next_repair, &to_commit);
+        }
+        if let Some(at_target) = &at_target {
+            document["at_target"] = at_target.clone();
         }
         println!("{}", render(&document)?);
         return Ok(());
@@ -322,7 +332,15 @@ pub(super) fn run_agent_stub(mut options: AgentStubOptions) -> Result<(), Comman
         println!("{detail}");
     }
     if written.is_none() && !stub.already_present {
-        println!("Write it: {}", single_line(&write_command(&options)));
+        let nearest = if at_target.is_some() {
+            " --nearest"
+        } else {
+            ""
+        };
+        println!(
+            "Write it: {}{nearest}",
+            single_line(&write_command(&options))
+        );
     }
     println!(
         "{}",
@@ -345,6 +363,9 @@ pub(super) fn run_agent_stub(mut options: AgentStubOptions) -> Result<(), Comman
         );
     }
     if let Some(next_repair) = next_repair {
+        if !to_commit.is_empty() {
+            println!("{}", single_line(&commit_first_line(&to_commit)));
+        }
         println!("Next repair: {}", single_line(&next_repair.start_command));
         if let Some(divergence) = &next_repair.placement_divergence {
             println!("{}", single_line(&divergence_warning_line(divergence)));
@@ -427,7 +448,8 @@ fn run_line(
 /// `placement_divergence` is inserted only when the placements disagree:
 /// absence, not a JSON null — consumers branch on field presence, and an
 /// agreeing stub must not read as divergent.
-fn next_repair_json(next_repair: &StubNextRepair) -> serde_json::Value {
+/// `uncommitted_files` is present only when the start would refuse them.
+fn next_repair_json(next_repair: &StubNextRepair, to_commit: &[String]) -> serde_json::Value {
     let mut block = serde_json::json!({
         "start_command": next_repair.start_command,
         "allowed_edit_surface": next_repair.allowed_edit_surface,
@@ -438,7 +460,28 @@ fn next_repair_json(next_repair: &StubNextRepair) -> serde_json::Value {
             "packet_file": divergence.packet_file,
         });
     }
+    if !to_commit.is_empty() {
+        block["uncommitted_files"] = serde_json::json!(to_commit);
+    }
     block
+}
+
+/// The commit the named repair start needs (#20912).
+fn commit_first_line(files: &[String]) -> String {
+    const SHOWN: usize = 3;
+    let named: Vec<String> = files
+        .iter()
+        .take(SHOWN)
+        .map(|file| format!("`{file}`"))
+        .collect();
+    let more = match files.len().saturating_sub(SHOWN) {
+        0 => String::new(),
+        more => format!(" and {more} more"),
+    };
+    format!(
+        "Commit {}{more} first: the repair starts only from committed files.",
+        named.join(", ")
+    )
 }
 
 /// The plain-language divergence warning: both files named, and the
@@ -507,6 +550,106 @@ fn old_condition_note(resolution: &TestStubResolution, was: Option<&str>) -> Opt
     }
     (was.is_some() && stub.replaced_condition.is_none())
         .then(|| "note: --was did not change the suggested input: that input already tells the two conditions apart, the stub writes no input for this condition, or this gap is not a condition".to_string())
+}
+
+/// The last word on which resolution is disclosed or written: revalidate an
+/// `already_present` skip before `--write` trusts it, then apply the
+/// off-target gate to whatever remains, so a re-resolution cannot swap in
+/// another line's gap past the refusal (#11978).
+fn revalidate_then_gate(
+    options: &AgentStubOptions,
+    mut resolution: TestStubResolution,
+    revalidate: impl FnOnce() -> Result<AlreadyPresentRevalidation, String>,
+) -> Result<(TestStubResolution, Option<serde_json::Value>), CommandError> {
+    if options.write
+        && resolution
+            .outcome
+            .as_ref()
+            .is_ok_and(|stub| stub.already_present)
+    {
+        match revalidate() {
+            Ok(AlreadyPresentRevalidation::Current(fresh))
+            | Ok(AlreadyPresentRevalidation::Rewrite(fresh)) => {
+                resolution = *fresh;
+            }
+            Err(message) => return Err(CommandError::Failure(message)),
+        }
+    }
+    // #11978: a stub for a gap elsewhere must not be taken for the one the
+    // caller named. Refuse before any disclosure or write.
+    let at_target = off_target_json(&options.selector, &resolution);
+    if let Some(at_target) = &at_target
+        && !options.nearest
+    {
+        let message = off_target_message(options, &resolution);
+        if options.json {
+            let rendered =
+                render_selector_refusal_document(&options.selector, "no_gap_at_line", &message)?;
+            let mut document: serde_json::Value =
+                serde_json::from_str(&rendered).map_err(|error| {
+                    CommandError::Failure(format!(
+                        "reread agent stub refusal failed: {error}; rerun without --json"
+                    ))
+                })?;
+            document["at_target"] = at_target.clone();
+            write_stdout_refusal_json(render(&document)?).map_err(CommandError::Failure)?;
+        }
+        return Err(CommandError::Decision(format!("agent stub: {message}")));
+    }
+    Ok((resolution, at_target))
+}
+
+/// The `at_target` block: the `--at` line asked for and the other gap the
+/// resolver found instead (#11978). `None` when the stub is for the line.
+fn off_target_json(
+    selector: &TestStubSelector,
+    resolution: &TestStubResolution,
+) -> Option<serde_json::Value> {
+    let TestStubSelector::At { file, line, .. } = selector else {
+        return None;
+    };
+    resolution.at_off_target.then(|| {
+        serde_json::json!({
+            "file": file,
+            "requested_line": line,
+            "nearest_line": resolution.seam_line,
+            "nearest_seam_id": resolution.seam_id,
+        })
+    })
+}
+
+fn off_target_message(options: &AgentStubOptions, resolution: &TestStubResolution) -> String {
+    let TestStubSelector::At { file, line, kind } = &options.selector else {
+        return "no_gap_at_line".to_string();
+    };
+    // With `--kind` the candidates are every seam of that kind, reported gap
+    // or not, so the nearest one is only called a seam.
+    let nearest = if kind.is_some() { "seam" } else { "gap" };
+    // `--nearest` is offered only when it yields a stub; a next step that
+    // would itself refuse is no next step.
+    let root = shell_arg(&bound_root(&options.root.to_string_lossy()));
+    let refresh = format!("run `ripr check --root {root}` to refresh the finding");
+    let next = match (&resolution.weak_oracle_guidance, &resolution.outcome) {
+        (None, Ok(_)) => {
+            // `write_command` ends in ` --write`; the offered rerun previews
+            // first.
+            let command = write_command(options);
+            let command = command.strip_suffix(" --write").unwrap_or(&command);
+            format!("To stub that one instead, run `{command} --nearest`")
+        }
+        (Some(guidance), _) => format!(
+            "`--nearest` would write no stub there, because a test already reaches it: {guidance}. Strengthen that test, then {refresh}"
+        ),
+        (None, Err(refusal)) => format!(
+            "`--nearest` would be refused there too ({}: {}). Add the test by hand, then {refresh}",
+            refusal.as_str(),
+            refusal.reason()
+        ),
+    };
+    format!(
+        "no_gap_at_line: {file}:{line} has no stubbable gap, so no stub was produced or written. The nearest {nearest} is in `{}` at {file}:{} (seam {}). {next}",
+        resolution.owner, resolution.seam_line, resolution.seam_id
+    )
 }
 
 fn render(document: &serde_json::Value) -> Result<String, CommandError> {

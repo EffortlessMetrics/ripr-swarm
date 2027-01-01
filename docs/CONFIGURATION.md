@@ -241,13 +241,13 @@ Optional. Writes a repo-local `ripr.toml` at the selected workspace root that
 materializes the built-in defaults as repo policy so a team can review, commit,
 and tune them. `ripr.toml` is not required — missing config uses the same
 defaults. `[languages] enabled` lists the languages `ripr init` detects: `rust` first
-when the repository has Rust, then each Python or TypeScript project found. A
+when the repository has Rust source at any depth, then each Python or TypeScript project found. A
 repository with no Rust gets only what was detected (for example
 `["typescript"]`), and one where nothing is detected keeps `["rust"]`. Detection
 includes TypeScript source
-directly inside a child directory such as `web/`, and Python packages beside
-nested Rust crates when the root itself is neither (for example
-`packages/billing/pyproject.toml` with `crates/core/Cargo.toml`). In a repository with no Rust,
+directly inside a child directory such as `web/`, and Python packages below the
+root (for example `packages/billing/pyproject.toml` with `Cargo.toml` or
+`crates/core/Cargo.toml`), the same ones a check with no config file reads. In a repository with no Rust,
 `init` also lists the preview languages whose source files are present in layouts
 the project markers miss (for example `mypkg/price.py` with no
 `pyproject.toml`); a root with Python project markers gains nothing this way.
@@ -397,7 +397,7 @@ that needs the tuning.
 
 | Variable | Default | Effect |
 | --- | --- | --- |
-| `RIPR_CACHE_DIR` | (none) | Relocate the entire cache base directory (the cache is disposable; see below). When set to a non-empty path, all cache reads and writes use that path instead of `{workspace_root}/target/ripr/cache`. Useful for read-only or immutable source checkouts and for redirecting the cache to a faster or larger volume. When unset or empty, default behaviour is unchanged, except that `ripr check` refuses to run when `target`, `target/ripr`, `target/ripr/cache` or `target/ripr/reports` under the workspace is a symlink resolving outside it (a checked-in link could otherwise redirect where ripr writes); set `RIPR_CACHE_DIR` to choose the location explicitly (#7781). `ripr doctor` reports whether `RIPR_CACHE_DIR` is active and shows the resolved location and total size. |
+| `RIPR_CACHE_DIR` | (none) | Relocate the entire cache base directory (the cache is disposable; see below). When set to a non-empty path, all cache reads and writes use that path instead of `{workspace_root}/target/ripr/cache`. Useful for read-only or immutable source checkouts and for redirecting the cache to a faster or larger volume. When unset or empty, default behaviour is unchanged, except that `ripr check` refuses to run when `target`, `target/ripr`, `target/ripr/cache` or `target/ripr/reports` under the workspace is a symlink resolving outside it (a checked-in link could otherwise redirect where ripr writes); set `RIPR_CACHE_DIR` to choose the location explicitly (#7781). The variable moves only the cache: it does not waive `ripr pilot`'s check of a report directory under `target/ripr`, so pass an `--out` outside `target/` as well (#9365). `ripr doctor` reports whether `RIPR_CACHE_DIR` is active and shows the resolved location and total size. |
 | `RIPR_MAX_DIFF_CHANGED_LINES` | `100000` | Maximum added plus removed diff lines recorded while parsing a unified diff before `ripr check` fails closed with `diff_scope_oversized`. This is a language-neutral streaming guard: context, quarantined conflict lines, and scope-dropped sections do not count. Per-language adapter limits (`RIPR_MAX_DIFF_CHANGED_RUST_LINES`, Python, TypeScript) may still refuse earlier or with a tighter bound. With `--json`, the command still exits non-zero but emits a limited artifact with `analysis_scope.run_status = "diff_scope_oversized"` and `downstream_consumable = false`. Raise only for a single command on a machine with enough memory, or split the extraction PR. Must be a positive integer. Invalid values fail with a diagnostic naming the variable. |
 | `RIPR_MAX_DIFF_CHANGED_RUST_LINES` | `2000` | Maximum added plus removed Rust diff lines that `ripr check` will expand into probes. Applied to the files the run actually analyzes: a larger diff degrades into a bounded `limited_partial_scope` partition (`RIPR_PARTIAL_DIFF_LINE_BUDGET`, clamped to the smallest limit among the enabled languages the diff contains) instead of refusing (#13641). A file that alone exceeds its own language's limit is never split or analyzed: it is left out of the partition, listed in `analysis_scope.over_limit_files`, counted as uninspected and disclosed with the limit it exceeds, and the files that fit are still analyzed (stop reason `file_exceeds_analysis_limit` when nothing else stopped selection). It fails closed with `diff_scope_oversized` only when no changed file fits its language's limit. The variable is read only when the Rust (or Perl) adapter is enabled. With `--json`, that refusal still exits non-zero but emits a limited artifact with `analysis_scope.run_status = "diff_scope_oversized"` and `downstream_consumable = false`. This protects constrained runners from large code-motion diffs that touch few files but produce thousands of probes. Raise only for a single command on a machine with enough memory, or split the extraction PR. Must be a positive integer. Invalid values fail with a diagnostic naming the variable. |
 | `RIPR_MAX_DIFF_CHANGED_PYTHON_LINES` | `2000` | Maximum added plus removed Python diff lines that `ripr check` will hand to the Python adapter. Measured over the files the run analyzes, before any preview adapter runs and only when the Python adapter is enabled: a larger diff (for example a 167-file django extraction) degrades into a bounded `limited_partial_scope` partition instead of burning minutes or the whole timeout (#13641), a file over the limit on its own is left out of the partition, and only a diff in which no file fits still fails closed with `diff_scope_oversized`. With `--json`, the command still exits non-zero but emits a limited artifact. Must be a positive integer. Invalid values fail with a diagnostic naming the variable. |
@@ -932,6 +932,7 @@ from the command palette; see the note after the table):
 | `ripr.copyAgentRepairCommand` | ripr: Start Repair - Copy Repair Command |
 | `ripr.copyAgentPacketCommand` | ripr: Agent Handoff - Copy Packet Command |
 | `ripr.copyAgentBriefCommand` | ripr: Agent Handoff - Copy Brief Command |
+| `ripr.copyBeforeSnapshotCommand` | ripr: Verify After Test - Copy Before Snapshot Command |
 | `ripr.copyAfterSnapshotCommand` | ripr: Verify After Test - Copy After Snapshot Command |
 | `ripr.copyAgentVerifyCommand` | ripr: Verify After Test - Copy Verify Command |
 | `ripr.copyAgentReceiptCommand` | ripr: Review Result - Copy Result Record Command |
@@ -1179,7 +1180,8 @@ pass it the `ripr check --format json` output produced with the same policy as
 Finding ids hash the parsed expression, so editing a suppressed function
 changes its id and silently drops an id-keyed entry. To keep suppressing a
 function across edits, select it by owner with an exact `path` plus `function`
-(a Rust owner name such as `retry_allowed` or `impl Retry::allowed`):
+(the owner ripr prints: `retry_allowed` or `impl Retry::allowed` in Rust,
+`shipping` or `Cart.total` in Python and TypeScript):
 
 ```toml
 [[suppressions]]
@@ -1201,7 +1203,7 @@ When `ripr check --suppression-policy` finds an id-keyed entry that matches
 no current finding and is not a known ripr 0.10 id (those get the id that now
 selects the same finding instead), its warning names this `path` + `function`
 form as the selector that survives edits. Run `ripr check --format json` on
-the same diff. In `findings[]`, locate the current Rust finding for the
+the same diff. In `findings[]`, locate the current finding for the
 intended function. When it has a canonical gap and an unambiguous owner,
 copy `canonical_gap.file` into `path` and `canonical_gap.owner` into
 `function`. Use the literal repository-relative filename if the report
@@ -1624,10 +1626,13 @@ layout of a Laravel app, selects `typescript` in the same way as one beside
 | --- | --- | --- | --- |
 | `enabled` | array of strings | `["rust"]`, plus detected preview languages whenever no `enabled` list is set: with no `ripr.toml` (at the root or any ancestor up to the repository boundary), or a `ripr.toml` that does not set `enabled` (for example one that only tunes severities), `["rust", "python"]` when Python project markers (`pyproject.toml`, `setup.py`, `setup.cfg`, `requirements.txt`, `pytest.ini`, `tox.ini`, `noxfile.py`) or detectable non-generated `.py` files under root `src/`, `tests/` or `test/` are found, plus `typescript` when a `tsconfig.json`, `jsconfig.json`, `deno.json` or `deno.jsonc` (a Deno project, with or without a `package.json`), or detectable non-generated, non-declaration `.ts`, `.tsx`, `.mts` or `.cts` files under `src/` or `tests/`, are found at the root, in a directory one level below it, or in a `packages/*`, `apps/*`, `libs/*` or `libraries/*` package (vendored and excluded directories never count; below the root, hidden directories do not count either; `package.json` alone, or tooling config files such as `eslint.config.js`, does not select it; a root with a `package.json` and JavaScript or TypeScript source at the root or under `src/`, `lib/`, `test/`, `tests/` or `__tests__/` does, including beside a Python project, and so does a `packages/*`, `apps/*`, `libs/*` or `libraries/*` package shaped that way, which is how a JavaScript-only workspace is selected; beside a `Cargo.toml`, only the root and `src/` count, because Rust `tests/` hold integration tests and fixtures). Set `enabled = ["rust"]` in `ripr.toml` to keep Python preview off, and TypeScript preview off too; an explicit `enabled` list replaces detection. | Language adapters the analysis pipeline will dispatch to. Valid values: `rust`, `typescript`, `javascript` (alias for `typescript`; listing both is a duplicate), `python`, `perl`. Unknown values and duplicate entries are rejected. An empty list is accepted and turns every adapter off: `ripr doctor` reports each language as not enabled and `ripr check` lists each changed source file as not analyzed; `ripr config validate` and `ripr doctor` warn about it and name the fix. TypeScript covers `.ts`, `.tsx`, `.mts`, `.cts`, `.js`, `.jsx`, `.mjs`, and `.cjs`; Python covers `.py`. Perl consumes externally-produced `ripr-perl-facts-v1` packets and does not parse Perl source directly. Supply one with `--perl-facts <path>`, or configure a managed exporter under `[perl]`; without a packet or available exporter, Perl analysis is unavailable. `perl` is accepted only by a ripr built with Cargo feature `lang-perl`; default builds reject it at config load. Rust remains the reference adapter and the only adapter that may be `stable` per [RIPR-SPEC-0026](specs/RIPR-SPEC-0026-language-adapter-contract.md); TypeScript, Python, and Perl remain preview adapters. See [Support Tiers](status/SUPPORT_TIERS.md) and Campaign 31, #1379. |
 
-Detection also turns Python on at a root that no Rust, TypeScript or JavaScript
-project claims when Python packages (`pyproject.toml`, `setup.py`, `setup.cfg`
-or `pytest.ini`) sit up to three directories below it, as in
-`libs/core/pyproject.toml`.
+Detection also turns Python on when Python packages (`pyproject.toml`,
+`setup.py`, `setup.cfg` or `pytest.ini`) sit up to three directories below the
+root, as in `libs/core/pyproject.toml`. Below a Rust, TypeScript or JavaScript
+root, such as `Cargo.toml` with `python/pyproject.toml`, a package inside a
+test, fixture, example, benchmark, template, documentation or `third_party`
+directory does not count. A change that touches no Python file does not run the
+Python analysis.
 
 `[languages.rust]` configures the stable Rust adapter:
 
