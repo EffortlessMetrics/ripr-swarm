@@ -2291,7 +2291,8 @@ pub(crate) fn typescript_gap_record_for(finding: &Finding) -> Option<GapRecord> 
         && proof_ref
             .and_then(|reference| proof_row(finding, reference))
             .is_some_and(|row| row.file == related_test.file);
-    if target_ineligibility.is_none()
+    // A borrowed name does not excuse the missing declaration proof.
+    if (target_ineligibility.is_none() || borrowed_names)
         && !witnessed
         && !(is_plain_identifier(original)
             && finding.probe.family != ProbeFamily::ErrorPath
