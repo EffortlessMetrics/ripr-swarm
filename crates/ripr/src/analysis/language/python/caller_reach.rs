@@ -255,6 +255,9 @@ struct Lane {
     /// The test files that lead to a class or to a caller of a method's name,
     /// with what they use.
     class_tests: RefCell<HashMap<ClassKey, ClassTests>>,
+    /// The files this reading has asked for, at most [`MAX_MODULES`]: what
+    /// the other reading reads takes nothing from this one's bound.
+    admitted: RefCell<HashSet<PathBuf>>,
 }
 
 /// The places that use one, each with whether the same object runs both.
@@ -362,11 +365,17 @@ impl<'a> CallerReachIndex<'a> {
     }
 
     fn module(&self, file: &Path) -> Option<Rc<ModuleNames>> {
+        {
+            let mut admitted = self.lane().admitted.borrow_mut();
+            if !admitted.contains(file) {
+                if admitted.len() >= MAX_MODULES {
+                    return None;
+                }
+                admitted.insert(file.to_path_buf());
+            }
+        }
         if let Some(known) = self.read.borrow().get(file) {
             return Some(Rc::clone(known));
-        }
-        if self.read.borrow().len() >= MAX_MODULES {
-            return None;
         }
         let names = self
             .sources
@@ -2007,6 +2016,14 @@ impl Uses {
             {
                 looked_up.push((target.id.to_string(), lookup));
             }
+            // `run: Callable = getattr(self, name)`.
+            if let Stmt::AnnAssign(assign) = statement
+                && let Expr::Name(target) = assign.target.as_ref()
+                && let Some(Expr::Call(lookup)) = assign.value.as_deref()
+                && let Some(lookup) = by_text_lookup(lookup)
+            {
+                looked_up.push((target.id.to_string(), lookup));
+            }
         });
         visit_exprs_in_statements(statements, &mut |expression| {
             uses.note(expression, &mut loads);
@@ -2137,3 +2154,7 @@ impl Uses {
         self.fixtures.extend(other.fixtures.iter().cloned());
     }
 }
+
+#[cfg(test)]
+#[path = "caller_reach_tests.rs"]
+mod tests;

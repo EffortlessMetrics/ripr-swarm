@@ -329,7 +329,8 @@ method, it is asked once more with one reading added: a call of what
 `getattr(self, name)` or `getattr(cls, name)` gives, with a name that is not a
 string literal, is a possible use of every method of the class that is not a
 dunder, and of what those call. The call is `getattr(self, name)(..)` or a
-call of a local that the same function assigns from such a lookup; a lookup
+call of a local that the same function assigns from such a lookup, with or
+without a type written on the assignment (`run: Handler = getattr(..)`); a lookup
 whose result is returned, stored or passed on (a data attribute read by name)
 counts for nothing, and so does a lookup by a string literal (left as it
 was).
@@ -351,7 +352,8 @@ base class does not reach the methods a subclass adds, and one on another
 object (`getattr(other, name)`) reaches none. As above, no test is related
 and no credit follows.
 
-The second reading has its own bounds and remembers its own dead ends, and is
+The second reading has its own bounds, the count of files it may read among
+them, and remembers its own dead ends, and is
 asked only where the first finds nothing, so a finding the first reading
 settles is the same with or without lookups in the workspace. It answers
 only where the way from the test to the changed method has a step that such a

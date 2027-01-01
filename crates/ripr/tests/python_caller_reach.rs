@@ -1164,6 +1164,10 @@ fn given_a_method_run_through_a_lookup_by_name_then_cannot_tell() -> Result<(), 
         lookup,
         "run = getattr(self, \"_on_\" + type(text).__name__)\n        return run(text)",
     );
+    let kept_with_a_type = LOOKUP_STEPS.replace(
+        lookup,
+        "run: object = getattr(self, \"_on_\" + type(text).__name__)\n        return run(text)",
+    );
     let on_class = LOOKUP_STEPS.replace(
         &format!("    def process(self, text):\n        {lookup}"),
         "    @classmethod\n    def process(cls, text):\n        return getattr(cls, \"_on_\" + type(text).__name__)(cls(), text)",
@@ -1182,6 +1186,11 @@ fn given_a_method_run_through_a_lookup_by_name_then_cannot_tell() -> Result<(), 
     let cases: &[(&str, &str, bool)] = &[
         ("the name is worked out at run time", LOOKUP_STEPS, true),
         ("the method is kept under a name first", &kept, true),
+        (
+            "the method is kept under a name with a type first",
+            &kept_with_a_type,
+            true,
+        ),
         ("the lookup is on `cls`", &on_class, true),
         ("nothing stands in the slot", &empty_slot, true),
         ("the name has two slots", &two_slots, true),
@@ -1228,6 +1237,10 @@ fn given_a_lookup_that_does_not_lead_to_the_method_then_no_test_path() -> Result
     // What the lookup gives is handed on or kept, never called: a plain read
     // of a data attribute by name.
     let not_called = LOOKUP_STEPS.replace(lookup, "getattr(self, \"_opt_\" + text, text)");
+    let kept_not_called = LOOKUP_STEPS.replace(
+        &format!("return {lookup}"),
+        "kept: object = getattr(self, \"_opt_\" + text, text)\n        return kept",
+    );
     let unused_method = LOOKUP_STEPS.replace(
         "    def process(self, text):",
         "    def process(self, text):\n        return text\n\n    def spare(self, text):",
@@ -1237,6 +1250,11 @@ fn given_a_lookup_that_does_not_lead_to_the_method_then_no_test_path() -> Result
         ("the lookup names another method", &other_name, RUN_TEST),
         ("the lookup is in another class", &other_class, RUN_TEST),
         ("what the lookup gives is not called", &not_called, RUN_TEST),
+        (
+            "what the lookup gives is kept under a typed name and not called",
+            &kept_not_called,
+            RUN_TEST,
+        ),
         (
             "the name starts another way than the method's",
             &other_start,
