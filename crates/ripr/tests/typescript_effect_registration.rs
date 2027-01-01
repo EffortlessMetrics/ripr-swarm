@@ -352,3 +352,121 @@ fn a_plain_test_from_the_adapter_keeps_credit_beside_an_effect_test() -> Result<
     );
     Ok(())
 }
+
+/// Writes `src/value.ts` as `new` and a one-line diff from `old` on `line`.
+fn change_value(workspace: &Workspace, new: &str, line: usize, old: &str) -> Result<(), String> {
+    write(&workspace.0, "src/value.ts", new)?;
+    let mut body = String::new();
+    for (index, text) in new.lines().enumerate() {
+        if index + 1 == line {
+            body.push_str(&format!("-{old}\n+{text}\n"));
+        } else {
+            body.push_str(&format!(" {text}\n"));
+        }
+    }
+    let count = new.lines().count();
+    write(
+        &workspace.0,
+        "change.diff",
+        &format!(
+            "diff --git a/src/value.ts b/src/value.ts\n--- a/src/value.ts\n+++ b/src/value.ts\n@@ -1,{count} +1,{count} @@\n{body}"
+        ),
+    )
+}
+
+fn names_effect_execution(finding: &Value) -> bool {
+    finding
+        .to_string()
+        .contains("typescript_effect_execution_unresolved")
+}
+
+const ENHANCED_AND_PLAIN: &str = "import { it as enhanced } from '@effect/vitest';\nimport { it, expect } from 'vitest';\nimport { Effect } from 'effect';\n";
+
+#[test]
+fn another_static_limit_is_kept_beside_an_enhanced_test() -> Result<(), String> {
+    let workspace = Workspace::new(
+        "import { it } from '@effect/vitest';\nimport { Effect } from 'effect';\nit.effect('program', () => Effect.succeed(value('a', 1)));",
+    )?;
+    change_value(
+        &workspace,
+        "const table: Record<string, (n: number) => number> = { a: (n) => n };\nexport function value(key: string, n: number): number {\n  return table[key](n + 1);\n}\n",
+        3,
+        "  return table[key](n);",
+    )?;
+    let finding = workspace.finding()?;
+    assert_eq!(
+        finding["static_limit_kind"], "dynamic_dispatch",
+        "{finding}"
+    );
+    assert!(!names_effect_execution(&finding), "{finding}");
+    Ok(())
+}
+
+/// The default-parameter witness credits the ordinary test after the ladder, so
+/// the Effect reading has to come after it.
+#[test]
+fn a_late_ordinary_witness_survives_an_enhanced_test() -> Result<(), String> {
+    for enhanced in [
+        "",
+        "enhanced.effect('program', () => Effect.succeed(value(2)));\n",
+    ] {
+        let workspace = Workspace::new(&format!(
+            "{ENHANCED_AND_PLAIN}{enhanced}it('omits', () => expect(value(2)).toBe(8));"
+        ))?;
+        change_value(
+            &workspace,
+            "export function value(x: number, n: number = 4): number {\n  return x * n;\n}\n",
+            1,
+            "export function value(x: number, n: number = 3): number {",
+        )?;
+        let finding = workspace.finding()?;
+        assert_eq!(
+            finding["classification"], "exposed",
+            "{enhanced}: {finding}"
+        );
+        assert!(!names_effect_execution(&finding), "{finding}");
+    }
+    Ok(())
+}
+
+/// An enhanced test that reaches a private owner only through its exported
+/// caller is not a trusted owner call, so it says nothing about that owner.
+#[test]
+fn an_enhanced_test_of_a_caller_is_not_read_as_a_test_of_the_owner() -> Result<(), String> {
+    let workspace = Workspace::new(
+        "import { it } from '@effect/vitest';\nimport { Effect } from 'effect';\nit.effect('program', () => Effect.succeed(value(1)));",
+    )?;
+    change_value(
+        &workspace,
+        "function helper(n: number): number {\n  return n + 2;\n}\nexport function value(n: number): number {\n  return helper(n);\n}\n",
+        2,
+        "  return n + 1;",
+    )?;
+    let finding = workspace.finding()?;
+    assert_eq!(
+        finding["related_tests"][0]["relation_reason"], "helper_owner_call",
+        "{finding}"
+    );
+    assert!(!names_effect_execution(&finding), "{finding}");
+    Ok(())
+}
+
+/// RIPR-SPEC-0243: a trusted enhanced test turns a weaker ordinary reading into
+/// `static_unknown`.
+#[test]
+fn a_weak_ordinary_witness_reads_unknown_beside_an_enhanced_test() -> Result<(), String> {
+    for (enhanced, expected) in [
+        ("", "weakly_exposed"),
+        (
+            "enhanced.effect('program', () => Effect.succeed(value(1)));\n",
+            "static_unknown",
+        ),
+    ] {
+        let workspace = Workspace::new(&format!(
+            "{ENHANCED_AND_PLAIN}{enhanced}it('weak', () => expect(value(1)).toBeDefined());"
+        ))?;
+        let finding = workspace.finding()?;
+        assert_eq!(finding["classification"], expected, "{enhanced}: {finding}");
+    }
+    Ok(())
+}

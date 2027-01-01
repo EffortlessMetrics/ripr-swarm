@@ -786,7 +786,11 @@ as a nested call, and its recovery does not ask for another test shape
 is `export * from 'vitest'`, and `@effect/vitest` re-exports the same names and
 adds methods to `it`. A top-level import or re-export declaration from exactly
 one of these paths reads as one from `vitest`, so its tests, assertions and mocks follow every
-Vitest rule. `it.effect(..)` and the other added methods stay unread. A
+Vitest rule. `it.effect(..)` and the other added methods stay unread. Their
+tests are still named (RIPR-SPEC-0027): when one of them calls the changed
+owner, no other static limit applies and no ordinary assertion reads the change
+as `exposed`, the finding reads `static_unknown` and claims no gap, even where
+the ordinary tests alone would read `weakly_exposed`. A
 subpath (`vite-plus/test/browser`) and a mention that is not an import keep
 their own name, so an import line that a program returns as text stays that
 text. A package with `vite-plus` and no other runner in its
