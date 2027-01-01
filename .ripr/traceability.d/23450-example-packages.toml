@@ -1,0 +1,12 @@
+# Demo programs that are packages under examples/ are example code (#23450), RIPR-SPEC-0153.
+[[extend]]
+id = "RIPR-SPEC-0153"
+tests = [
+  "crates/ripr/tests/example_packages.rs",
+  "crates/ripr/src/analysis/workspace/example_packages/tests.rs",
+]
+code = [
+  "crates/ripr/src/analysis/workspace/example_packages.rs",
+  "crates/ripr/src/analysis/workspace/cargo_targets.rs",
+  "crates/ripr/src/analysis/workspace/source_role.rs",
+]

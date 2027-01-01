@@ -138,6 +138,8 @@ mod everyday_shape_credit;
 mod evidence_only_change;
 #[path = "evidence_refusal_next_step.rs"]
 mod evidence_refusal_next_step;
+#[path = "example_packages.rs"]
+mod example_packages;
 #[path = "expect_test_owner_pins.rs"]
 mod expect_test_owner_pins;
 #[path = "explain_assertions_not_observing.rs"]

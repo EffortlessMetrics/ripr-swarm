@@ -66,15 +66,25 @@ Role is derived from authoritative context in priority order:
    must be complete and must not reach the module from a library or binary
    root, no other package may reach it through a `#[path]` or `include!`
    edge ripr can resolve, and the package must have no build script and no
-   `[[test]]` root in that directory. Anything else keeps the layout rule;
+   `[[test]]` root in that directory. Anything else keeps the layout rule.
+   A file that a package below an `examples/` folder owns (or a package in
+   that folder itself, `examples/src/bin/client.rs`) is `example_evidence`
+   too, in place of a production or declared-root role (#23450). The package
+   must hold no `tests/` folder, no `[[test]]` target, no test attribute or
+   macro and no doc example; no manifest outside the folder and no demo with
+   a test may name a path into it, also not through further demos; no source
+   outside the package may name one of its files (`#[path]`, `include!`);
+   and some package must stand outside the folder. A link in the package to a
+   folder or to Rust code, or a manifest or source ripr cannot read, keeps
+   the layout rule;
 3. package layout: `tests/` anywhere and a `tests.rs` stem (matching
    the pre-existing contracts); `xtask/`, non-source directories, and
    files without a `src` component (the full pre-#3283 repo production
    contract — routing the repo set through the role cannot widen it);
    `benches/` and `examples/` only in Cargo-autodiscovery shapes
    (`<dir>/<name>.rs`, `<dir>/<name>/main.rs`) — nested src layouts like
-   `examples/sample/src/lib.rs` are NOT discoverable targets and stay
-   production subjects;
+   `examples/sample/src/lib.rs` are NOT discoverable targets, and their
+   place alone leaves them production subjects (rule 2 reads the package);
    a cargo-fuzz harness (`fuzz/fuzz_targets/**`, consecutive `fuzz` then
    `fuzz_targets` components) is `test_evidence` even when its package
    declares it as a `[[bin]]` root, so it seeds no production findings
