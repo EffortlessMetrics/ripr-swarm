@@ -31,6 +31,7 @@ Start here:
   Static exposure: weak (severity: warning, confidence 0.40)
   Why capped: preview adapter: infection/propagation not modeled (TypeScript); syntax-first, no type or import resolution; related tests hold no exact-value oracle (weak or smoke assertion). Preview score, not on the same scale as Rust confidence.
   Why weak: a related test reaches this change but does not observe the exact changed value
+  Gap ID (for scripts): gap:typescript:typescript_preview:6350ffa5
   Changed behavior: return x + 4;
   Missing check (1 of 3): Related test reaches `fee` but the strongest extracted oracle is
     `relational_check`; upgrade by adding an exact-value (`toBe` / `toEqual` / `toStrictEqual`)
@@ -38,7 +39,8 @@ Start here:
   Related test: src/m.test.ts:4 adds the base fee (assertion too weak to tell the old behavior from the new)
   Next step — TypeScript preview advisory: add or strengthen a focused assertion for the missing
     check `return value == x + 4`; the repair packet is complete (advisory: `ripr context --at
-    <finding-id>` prints it; `ripr repair` covers Rust files only)
+    <finding-id>` prints it; when `ripr check` prints a `ripr agent repair` start, that start runs
+    it; `ripr repair` covers Rust files only)
   Evidence: reach yes · infection unknown · propagation unknown · observation weak · assertion weak
     - reach yes: 1 related test(s) found for owner `fee`
     - infection unknown: TypeScript preview adapter does not yet model infection
