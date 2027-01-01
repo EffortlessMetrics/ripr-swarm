@@ -94,6 +94,14 @@ impl SourceRole {
     }
 }
 
+/// What an admitted file's directory can change about its normal layout.
+#[derive(Clone, Debug)]
+struct DirectoryLayout {
+    path: PathBuf,
+    evidence: Option<SourceRole>,
+    in_test: bool,
+}
+
 /// Authoritative context beyond package layout: declared Cargo targets,
 /// the repository's explicit production-like opt-in, and registered
 /// test-harness targets.
@@ -108,10 +116,7 @@ pub(crate) struct SourceRoleContext {
     pub(crate) declared_bench_targets: BTreeSet<PathBuf>,
     /// Workspace decisions for files whose directory names alone are
     /// ambiguous. A missing layout means the walk skips the file.
-    pub(crate) directory_layouts: BTreeMap<PathBuf, Option<PathBuf>>,
-    /// A test-only route can recover a witness, never a production subject.
-    /// A declared example keeps its role even when also used as a module.
-    pub(crate) directory_evidence: BTreeMap<PathBuf, SourceRole>,
+    directory_layouts: BTreeMap<PathBuf, Option<DirectoryLayout>>,
     /// Relative paths opted in via `[analysis] production_like_targets`.
     pub(crate) production_like_targets: BTreeSet<PathBuf>,
     /// Relative paths registered via `[analysis.test_harnesses]` (#3532):
@@ -172,6 +177,8 @@ impl SourceRoleContext {
             let mut layout = PathBuf::new();
             let mut prefix = PathBuf::new();
             let mut changed = false;
+            let mut evidence = None;
+            let mut in_test = false;
             for part in file.components() {
                 prefix.push(part);
                 if !special(&prefix) {
@@ -190,12 +197,14 @@ impl SourceRoleContext {
                     continue;
                 }
                 let members = super::module_graph::directory_modules(workspace_root, &prefix);
-                if let Some(member) = members.get(&file)
-                    && !member.role.seeds_production_findings()
-                {
-                    self.directory_evidence.insert(file.clone(), member.role);
+                let member = members.get(&file);
+                if let Some(member) = member {
+                    in_test |= member.ordinary_test_route();
+                    if !member.role.seeds_production_findings() {
+                        evidence = Some(member.role);
+                    }
                 }
-                if target || members.contains_key(&file) {
+                if target || member.is_some() {
                     changed = true;
                     layout.push("module_sources");
                 } else {
@@ -204,31 +213,49 @@ impl SourceRoleContext {
             }
             if changed {
                 let entered = super::discover::walk_enters(workspace_root, &file);
-                self.directory_layouts
-                    .insert(file, entered.then_some(layout));
+                self.directory_layouts.insert(
+                    file,
+                    entered.then_some(DirectoryLayout {
+                        path: layout,
+                        evidence,
+                        in_test,
+                    }),
+                );
             }
         }
     }
 
     /// A declared qa/examples/mod.rs does not imply a package named qa.
-    /// When only the module name supplied a layout root, use the nearest
-    /// manifest, just as for the same module named goal (#23710). Never
-    /// return a synthetic layout prefix as a package identity.
+    /// Use the nearest manifest if neutralizing the name removes or moves
+    /// the boundary. A spelling change alone (crates/target/) must keep
+    /// the actual package identity.
     pub(crate) fn selection_package(&self, file: &Path) -> Option<String> {
         let package = super::classify::package_root(file)?;
         if let Some(Some(layout)) = self.directory_layouts.get(file)
-            && super::classify::package_root(layout).is_none()
+            && super::classify::package_root(&layout.path).is_none_or(|prefix| {
+                Path::new(&prefix).components().count() != Path::new(&package).components().count()
+            })
         {
             return None;
         }
         Some(package)
     }
 
-    fn layout_path(&self, path: &Path) -> Option<PathBuf> {
-        self.directory_layouts
-            .get(path)
-            .cloned()
-            .unwrap_or_else(|| Some(path.to_path_buf()))
+    /// A changed production module needs its package's integration tests
+    /// even when its unit tests are switched off. For an unchanged file,
+    /// expand selection only if the test build reaches the module.
+    pub(super) fn unchanged_package(&self, file: &Path) -> Option<String> {
+        match self.directory_layouts.get(file) {
+            Some(Some(layout)) if layout.in_test => self.selection_package(file),
+            _ => super::classify::package_root(file),
+        }
+    }
+
+    fn layout_path<'a>(&'a self, path: &'a Path) -> Option<&'a Path> {
+        match self.directory_layouts.get(path) {
+            Some(layout) => layout.as_ref().map(|layout| layout.path.as_path()),
+            None => Some(path),
+        }
     }
 }
 
@@ -248,14 +275,11 @@ pub(crate) fn classify_with(path: &Path, context: &SourceRoleContext) -> SourceR
     if context.declared_bench_targets.contains(&normalized) {
         return SourceRole::BenchEvidence;
     }
-    if let Some(role) = context.directory_evidence.get(&normalized) {
-        return *role;
+    match context.directory_layouts.get(&normalized) {
+        Some(Some(layout)) => layout.evidence.unwrap_or_else(|| classify(&layout.path)),
+        Some(None) => SourceRole::FixtureOrReceiptEvidence,
+        None => classify(&normalized),
     }
-    context
-        .layout_path(&normalized)
-        .map_or(SourceRole::FixtureOrReceiptEvidence, |layout| {
-            classify(&layout)
-        })
 }
 
 /// Bounded positive test-surface recognition over a portable repo-relative
@@ -581,7 +605,8 @@ fn diff_only_candidate(path: &Path, context: &SourceRoleContext) -> Option<DiffO
     if is_repo_automation_subject(path, role) {
         return Some(DiffOnlyCandidate::Automation);
     }
-    let layout = context.layout_path(&normalize(path))?;
+    let normalized = normalize(path);
+    let layout = context.layout_path(&normalized)?;
     let components = layout.components().collect::<Vec<_>>();
     (!in_registered_directory(&components)).then_some(DiffOnlyCandidate::Declarable)
 }

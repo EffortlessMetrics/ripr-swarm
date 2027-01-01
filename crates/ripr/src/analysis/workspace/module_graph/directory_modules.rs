@@ -12,12 +12,25 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
-/// Keep a production declaration separate from whether the test build
-/// compiles the file. A module behind cfg(not(test)) cannot host a witness.
+/// A test-only path to an existing member may preserve a registered test.
+/// Only an ordinary declaration lets us select the file or propose a test.
+#[derive(Clone, Copy, PartialEq)]
+enum TestRoute {
+    Absent,
+    ExistingOnly,
+    Ordinary,
+}
+
 #[derive(Clone, Copy)]
 pub(in crate::analysis::workspace) struct Member {
     pub(in crate::analysis::workspace) role: SourceRole,
-    in_test: bool,
+    test: TestRoute,
+}
+
+impl Member {
+    pub(in crate::analysis::workspace) fn ordinary_test_route(&self) -> bool {
+        self.test == TestRoute::Ordinary
+    }
 }
 
 /// Directory components that can mask a Rust source role. Ordinary Cargo
@@ -29,9 +42,17 @@ pub(in crate::analysis::workspace) fn is_directory_layout(dir: &Path) -> bool {
     ) || crate::analysis::language::is_generated_directory(dir)
 }
 
-/// Do not turn a newly recovered production file into executable evidence or
-/// recommend putting a test there without a route in the test build.
-pub(crate) fn module_excluded_from_tests(root: &Path, file: &Path) -> bool {
+pub(crate) fn excludes_new_tests(root: &Path, file: &Path) -> bool {
+    directory_restricts(root, file, |member| !member.ordinary_test_route())
+}
+
+pub(crate) fn excludes_existing_tests(root: &Path, file: &Path) -> bool {
+    directory_restricts(root, file, |member| member.test == TestRoute::Absent)
+}
+
+/// Each exclusion must be crossed separately. A test in an examples/
+/// directory cannot authorize a surrounding fixtures/ directory.
+fn directory_restricts(root: &Path, file: &Path, excludes: impl Fn(&Member) -> bool) -> bool {
     file.ancestors().skip(1).any(|dir| {
         let excluded = match dir.file_name().and_then(|name| name.to_str()) {
             Some("target") => {
@@ -50,7 +71,7 @@ pub(crate) fn module_excluded_from_tests(root: &Path, file: &Path) -> bool {
         excluded
             && directory_modules(root, dir)
                 .get(file)
-                .is_some_and(|member| !member.in_test)
+                .is_some_and(&excludes)
     })
 }
 
@@ -213,6 +234,7 @@ fn collect(root: &Path, relative: &Path) -> BTreeMap<PathBuf, Member> {
     let Ok((text, manifest)) = read_manifest(root, &package) else {
         return files;
     };
+    let mut test_roots = BTreeSet::new();
     let mut extend = |entry: &Path, build| {
         let entry = lexical(entry);
         if !entry.starts_with(&package)
@@ -223,18 +245,23 @@ fn collect(root: &Path, relative: &Path) -> BTreeMap<PathBuf, Member> {
             return;
         }
         let reached = declared_modules(root, &entry, None, regular, Some(&dir), build);
+        // Only a root whose test attributes and entry point passed the
+        // ordinary walk can confirm an existing test below.
+        if matches!(build, ModuleBuild::Test) && reached.contains(&entry) {
+            test_roots.insert(entry);
+        }
         for file in reached.iter().filter(|file| file.starts_with(&dir)) {
             let Ok(relative) = file.strip_prefix(&floor) else {
                 continue;
             };
             let member = files.entry(relative.to_path_buf()).or_insert(Member {
                 role: SourceRole::TestEvidence,
-                in_test: false,
+                test: TestRoute::Absent,
             });
             if matches!(build, ModuleBuild::Production) {
                 member.role = SourceRole::ProductionSubject;
             } else {
-                member.in_test = true;
+                member.test = TestRoute::Ordinary;
             }
         }
     };
@@ -299,6 +326,7 @@ fn collect(root: &Path, relative: &Path) -> BTreeMap<PathBuf, Member> {
             extend(&entry, ModuleBuild::Test);
         }
     }
+    preserve_existing_tests(root, &floor, &dir, test_roots, &mut files);
     // Explicit tests and benches already win in classify_with. A layout
     // exception must not turn an explicit example into a production target.
     let mut examples = BTreeSet::new();
@@ -311,4 +339,57 @@ fn collect(root: &Path, relative: &Path) -> BTreeMap<PathBuf, Member> {
         }
     }
     files
+}
+
+/// Example and bench files already participated as evidence before the
+/// directory exception. A production-only mod declaration can share a file
+/// with a test-only path override. Confirm only previously visible endpoints
+/// from the ordinary production walk. No path override can add a file here.
+fn preserve_existing_tests(
+    root: &Path,
+    floor: &Path,
+    dir: &Path,
+    roots: BTreeSet<PathBuf>,
+    files: &mut BTreeMap<PathBuf, Member>,
+) {
+    let Some(name @ ("examples" | "benches")) = dir.file_name().and_then(|n| n.to_str()) else {
+        return;
+    };
+    let known: BTreeSet<_> = files
+        .iter()
+        .filter(|(file, member)| {
+            member.test == TestRoute::Absent
+                && member.role.seeds_production_findings()
+                && super::super::source_role::cargo_discoverable_under(
+                    &file.components().collect::<Vec<_>>(),
+                    name,
+                )
+        })
+        .map(|(file, _)| floor.join(file))
+        .collect();
+    if known.is_empty() {
+        return;
+    }
+    for entry in roots {
+        let confirmed = declared_modules(
+            root,
+            &entry,
+            Some(&known),
+            |file| {
+                (!file.starts_with(dir) || known.contains(file))
+                    && file
+                        .strip_prefix(floor)
+                        .is_ok_and(|path| is_regular_source_below_root(root, path))
+            },
+            Some(dir),
+            ModuleBuild::ExistingTest,
+        );
+        for path in confirmed {
+            if let Ok(relative) = path.strip_prefix(floor)
+                && let Some(member) = files.get_mut(relative)
+            {
+                member.test = TestRoute::ExistingOnly;
+            }
+        }
+    }
 }

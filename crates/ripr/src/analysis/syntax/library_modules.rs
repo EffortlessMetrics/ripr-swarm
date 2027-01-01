@@ -27,6 +27,9 @@ pub(crate) enum ModuleBuild {
     Production,
     Test,
     TestRoot,
+    /// Check a second route to a finite set of already discovered files.
+    /// This never provides directory membership or an edit location.
+    ExistingTest,
 }
 
 /// One library file and the directories its declarations resolve from.
@@ -124,8 +127,10 @@ fn active_attributes(
         .map(|attr| {
             // Inner attributes of a module guard its items just like outer ones.
             let attribute = format!("#[{}]", attr.meta()?.syntax().text());
-            (attribute_build_availability(&attribute, matches!(build, ModuleBuild::Test))
-                == Some(true))
+            (attribute_build_availability(
+                &attribute,
+                matches!(build, ModuleBuild::Test | ModuleBuild::ExistingTest),
+            ) == Some(true))
             .then_some(attribute)
         })
         .collect()
@@ -150,7 +155,12 @@ fn collect(
             ModulePathTarget::Default => LibraryModulePath::Default(
                 default_directory.join(name.text().trim_start_matches("r#")),
             ),
-            ModulePathTarget::Literal(target) if matches!(build, ModuleBuild::ManifestLibrary) => {
+            ModulePathTarget::Literal(target)
+                if matches!(
+                    build,
+                    ModuleBuild::ManifestLibrary | ModuleBuild::ExistingTest
+                ) =>
+            {
                 LibraryModulePath::Literal(directory.join(target))
             }
             ModulePathTarget::Literal(_) | ModulePathTarget::Unknown => continue,

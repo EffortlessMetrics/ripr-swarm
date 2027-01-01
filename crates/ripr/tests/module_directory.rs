@@ -87,7 +87,17 @@ impl Fixture {
     }
 
     fn related(&self, file: &str, evidence: &str, classification: &str) -> Result<(), String> {
-        let report = self.check(file)?;
+        self.related_in(file, evidence, classification, Mode::Ready)
+    }
+
+    fn related_in(
+        &self,
+        file: &str,
+        evidence: &str,
+        classification: &str,
+        mode: Mode,
+    ) -> Result<(), String> {
+        let report = self.check_in(file, mode)?;
         let findings = report["findings"].as_array().ok_or("missing findings")?;
         assert_eq!(findings.len(), 1, "{file}: {}", report["analysis_outcome"]);
         let f = &findings[0];
@@ -267,16 +277,90 @@ fn package_narrowing_keeps_declared_tests_under_custom_roots() -> Result<(), Str
             };
             let file = format!("{tree}/{name}/mod.rs");
             f.write(&file, &test(call))?;
-            f.related(change, &file, expected)?;
-            let ready = f.check(change)?;
-            for mode in [Mode::Draft, Mode::Fast] {
-                let report = f.check_in(change, mode)?;
-                assert_eq!(report["findings"][0]["classification"], expected, "{file}");
-                assert_eq!(
-                    report["findings"][0]["related_tests"], ready["findings"][0]["related_tests"],
-                    "{file}"
-                );
+            for mode in [Mode::Ready, Mode::Draft, Mode::Fast] {
+                f.related_in(change, &file, expected, mode)?;
             }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_repeated_target_name_cannot_move_a_member_boundary() -> Result<(), String> {
+    for dir in ["examples", "benches"] {
+        let f = Fixture::new()?;
+        f.write(
+            "Cargo.toml",
+            "[workspace]\nmembers=['crate_a']\nresolver='2'\n",
+        )?;
+        f.write(
+            "crate_a/Cargo.toml",
+            &MANIFEST.replace(
+                "[workspace]",
+                &format!("auto{dir}=false\n[[test]]\nname='it'\npath='{dir}/it.rs'"),
+            ),
+        )?;
+        f.write("crate_a/src/lib.rs", AFTER)?;
+        f.write(&format!("crate_a/{dir}/it.rs"), "pub mod examples;\n")?;
+        let file = format!("crate_a/{dir}/examples/mod.rs");
+        f.write(&file, &test("demo::rate"))?;
+        for mode in [Mode::Draft, Mode::Fast, Mode::Ready] {
+            f.related_in("crate_a/src/lib.rs", &file, "exposed", mode)?;
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_changed_production_module_still_uses_the_packages_integration_tests() -> Result<(), String> {
+    let f = Fixture::new()?;
+    f.write(
+        "Cargo.toml",
+        &format!("{MANIFEST}[lib]\npath='my_src/lib.rs'\ntest=false\n"),
+    )?;
+    f.write("my_src/lib.rs", "pub mod examples;\n")?;
+    f.write("my_src/examples/mod.rs", AFTER)?;
+    f.write("tests/it.rs", &test("demo::examples::rate"))?;
+    for mode in [Mode::Draft, Mode::Fast, Mode::Ready] {
+        f.related_in("my_src/examples/mod.rs", "tests/it.rs", "exposed", mode)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn package_narrowing_cannot_add_an_inactive_unchanged_helper() -> Result<(), String> {
+    for name in ["examples", "benches"] {
+        let f = Fixture::new()?;
+        f.write(
+            "Cargo.toml",
+            &format!("{MANIFEST}[lib]\npath='my_src/lib.rs'\n"),
+        )?;
+        f.write(
+            "my_src/lib.rs",
+            &format!(
+                "{AFTER}\n#[test]\nfn unrelated() {{ assert_eq!(1+2,3); }}\n\
+                 #[cfg(not(test))]\npub mod {name};\n"
+            ),
+        )?;
+        f.write(&format!("my_src/{name}.rs"), "pub mod checks;\n")?;
+        f.write(
+            &format!("my_src/{name}/checks/mod.rs"),
+            &test("crate::rate"),
+        )?;
+        for mode in [Mode::Draft, Mode::Fast] {
+            let report = f.check_in("my_src/lib.rs", mode)?;
+            let findings = report["findings"].as_array().ok_or("missing findings")?;
+            assert_eq!(findings.len(), 1);
+            assert_eq!(findings[0]["classification"], "static_unknown");
+            let rows = findings[0]["related_tests"]
+                .as_array()
+                .ok_or("missing test rows")?;
+            assert_eq!(rows.len(), 1, "{name}: {rows:?}");
+            assert_eq!(rows[0]["file"], "my_src/lib.rs");
+            assert_eq!(rows[0]["name"], "unrelated");
+            assert_eq!(rows[0]["line"], 3);
+            assert_eq!(rows[0]["oracle_kind"], "unknown");
+            assert_eq!(rows[0]["relation_reason"], "same_test_file");
         }
     }
     Ok(())
@@ -618,6 +702,108 @@ fn a_tool_directory_keeps_existing_routes_outside_its_exclusion() -> Result<(), 
         assert_eq!(finding["classification"], "infection_unknown", "{file}");
         assert_eq!(finding["related_tests"][0]["file"], file);
         assert_eq!(finding["related_tests"][0]["name"], "pins");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_second_test_route_preserves_existing_evidence_only() -> Result<(), String> {
+    for name in ["examples", "benches"] {
+        let f = Fixture::new()?;
+        let file = format!("src/{name}/mod.rs");
+        let declaration = format!(
+            "#[cfg(not(test))]\nmod {name};\n#[cfg(test)]\n#[path=\"{name}/mod.rs\"]\nmod checks;\n"
+        );
+        f.write("src/lib.rs", &format!("{AFTER}\n{declaration}"))?;
+        f.write(&file, &test("crate::rate"))?;
+        for mode in [Mode::Draft, Mode::Fast, Mode::Ready] {
+            let report = f.check_in("src/lib.rs", mode)?;
+            let finding = &report["findings"][0];
+            assert_eq!(finding["classification"], "infection_unknown");
+            let rows = finding["related_tests"].as_array().ok_or("missing tests")?;
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0]["file"], file);
+            assert_eq!(rows[0]["name"], "pins");
+            assert_eq!(rows[0]["line"], 2);
+            assert_eq!(rows[0]["oracle_kind"], "unknown");
+            assert_eq!(rows[0]["relation_reason"], "direct_owner_call");
+        }
+        assert_eq!(f.inventory()?, json!([file, "src/lib.rs"]));
+
+        // A test-only alias is insufficient authority to place a new test.
+        f.write("src/lib.rs", &declaration)?;
+        f.write(
+            &file,
+            &format!(
+                "{}\n\n#[cfg(test)]\nmod tests {{\n    use super::*;\n}}\n",
+                AFTER.trim_start_matches("pub ")
+            ),
+        )?;
+        let repo = f.repo()?;
+        let seam = &repo["seams"][0];
+        assert_eq!(seam["file"], file);
+        assert!(seam["evidence_record"]["recommendation"]["recommended_test"].is_null());
+    }
+    Ok(())
+}
+
+#[test]
+fn a_second_test_route_checks_the_leaf_and_every_directory() -> Result<(), String> {
+    let f = Fixture::new()?;
+    let file = "src/examples/mod.rs";
+    let mounted =
+        "#[cfg(not(test))]\nmod examples;\n#[cfg(test)]\n#[path=\"examples/mod.rs\"]\nmod checks;";
+    f.write("src/lib.rs", &format!("{AFTER}\n{mounted}\n"))?;
+    f.write(
+        file,
+        &format!("#![cfg(not(test))]\n{}", test("crate::rate")),
+    )?;
+    assert_eq!(
+        f.check("src/lib.rs")?["findings"][0]["related_tests"],
+        json!([])
+    );
+
+    let f = Fixture::new()?;
+    f.write(
+        "src/lib.rs",
+        &format!(
+            "{AFTER}\n#[cfg(not(test))]\nmod fixtures;\n#[cfg(test)]\n\
+         #[path=\"fixtures/examples/mod.rs\"]\nmod checks;\n"
+        ),
+    )?;
+    f.write("src/fixtures/mod.rs", "pub mod examples;\n")?;
+    f.write("src/fixtures/examples/mod.rs", &test("crate::rate"))?;
+    assert_eq!(
+        f.check("src/lib.rs")?["findings"][0]["related_tests"],
+        json!([])
+    );
+    Ok(())
+}
+
+#[test]
+fn a_test_path_cannot_add_its_children_to_the_production_walk() -> Result<(), String> {
+    for declaration in ["mod checks;", "mod checks { mod child; }"] {
+        let f = Fixture::new()?;
+        let path = if declaration.ends_with(';') {
+            "examples/mod.rs"
+        } else {
+            "examples"
+        };
+        let test_route = format!("#[cfg(test)]\n#[path=\"{path}\"]\n{declaration}\n");
+        let production = "#[cfg(not(test))]\nmod examples;\n";
+        f.write("src/lib.rs", &format!("{AFTER}\n{production}{test_route}"))?;
+        f.write("src/examples/mod.rs", "pub mod child;\n")?;
+        f.write("src/examples/child.rs", &test("crate::rate"))?;
+        let report = f.check("src/lib.rs")?;
+        let witness = &report["findings"][0]["related_tests"][0];
+        assert_eq!(witness["file"], "src/examples/child.rs");
+        assert_eq!(witness["name"], "pins");
+        assert_eq!(
+            f.inventory()?,
+            json!(["src/examples/child.rs", "src/examples/mod.rs", "src/lib.rs"])
+        );
+        f.write("src/lib.rs", &format!("{AFTER}\n{test_route}"))?;
+        assert_eq!(f.inventory()?, json!(["src/lib.rs"]));
     }
     Ok(())
 }

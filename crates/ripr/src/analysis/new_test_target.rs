@@ -525,7 +525,7 @@ fn try_admit_new_inline_unit_test(
         return Err(NewTestProposalBlocker::GeneratedOrVendor);
     }
     if index.workspace_authority.as_ref().is_some_and(|authority| {
-        crate::analysis::workspace::module_excluded_from_tests(&authority.root, seam.file())
+        crate::analysis::workspace::excludes_new_tests(&authority.root, seam.file())
     }) {
         return Err(NewTestProposalBlocker::InlineUnitOutOfScope);
     }

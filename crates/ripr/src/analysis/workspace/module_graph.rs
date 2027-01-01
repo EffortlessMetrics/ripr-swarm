@@ -2682,7 +2682,9 @@ pub(super) fn files_targets_may_load(
 
 mod directory_modules;
 pub(super) use directory_modules::{directory_modules, is_directory_layout};
-pub(crate) use directory_modules::{is_declared_directory_module, module_excluded_from_tests};
+pub(crate) use directory_modules::{
+    excludes_existing_tests, excludes_new_tests, is_declared_directory_module,
+};
 
 /// Positive module reach for the requested files of a manifest-side library.
 /// Only an unambiguous declaration grants a repair spot. The orphan walk
@@ -2784,8 +2786,17 @@ fn declared_modules(
                     // and the ordinary children declared below it.
                     .filter(|path| {
                         directory.is_none_or(|dir| {
-                            matches!(path, LibraryModulePath::Default(stem)
-                            if dir.starts_with(stem) || stem.starts_with(dir))
+                            match path {
+                                LibraryModulePath::Default(stem) => {
+                                    dir.starts_with(stem) || stem.starts_with(dir)
+                                }
+                                // The existing-test pass can follow a literal only to
+                                // an independently admitted production file.
+                                LibraryModulePath::Literal(file) => {
+                                    matches!(build, ModuleBuild::ExistingTest)
+                                        && requested.is_some_and(|known| known.contains(file))
+                                }
+                            }
                         })
                     })
                     .filter_map(|path| declared_module_file(package, path)),

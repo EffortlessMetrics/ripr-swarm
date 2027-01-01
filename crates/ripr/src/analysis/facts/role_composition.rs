@@ -369,7 +369,7 @@ fn files_in_skipped_unit_test_targets(
     let mut mounts: Option<Option<WorkspaceMountScan>> = None;
     let _scope = crate::analysis::syntax::run_memo::enter();
     for file in holders {
-        if crate::analysis::workspace::module_excluded_from_tests(workspace_root, file) {
+        if crate::analysis::workspace::excludes_existing_tests(workspace_root, file) {
             skipped.insert(file.clone());
             continue;
         }

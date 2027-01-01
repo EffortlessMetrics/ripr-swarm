@@ -152,10 +152,18 @@ still refused (#14307).
    filenames, generator headers, configured patterns and vendor markers still
    apply.
 
+   A module that was already indexed as example or bench evidence can
+   keep its existing tests through a second test-only path. The ordinary
+   production route must independently reach the file. The second route
+   can neither add files to the walk nor authorize a new test proposal.
+
    When Draft or Fast narrows the index to the changed packages, a declared
    module name alone cannot create a package boundary. For example, a running
    `[[test]]` at `qa/it.rs` can declare `qa/examples/mod.rs` in its own package.
-   A nested package keeps its own files.
+   A repeated module name cannot move the package boundary either. A changed
+   production module keeps its package's integration tests even if Cargo skips
+   the library's unit tests. Expanding the index to include an unchanged module
+   requires a route in the test build. A nested package keeps its own files.
 7. A scoped `ripr check` prints its `--path`/`--exclude` flags (shell-quoted)
    on the explain, context, and `check --json` drill-in commands. `ripr explain`
    and `ripr context` accept the same flags and apply the same intake filter,

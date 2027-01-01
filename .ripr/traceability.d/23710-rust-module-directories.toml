@@ -11,6 +11,10 @@ tests = [
   "crates/ripr/tests/module_directory.rs::the_legacy_binary_fallback_keeps_the_declared_target_flags",
   "crates/ripr/tests/module_directory.rs::a_disabled_binary_cannot_hide_the_library_that_shares_its_file",
   "crates/ripr/tests/module_directory.rs::package_narrowing_keeps_declared_tests_under_custom_roots",
+  "crates/ripr/tests/module_directory.rs::package_narrowing_cannot_add_an_inactive_unchanged_helper",
+  "crates/ripr/tests/module_directory.rs::a_repeated_target_name_cannot_move_a_member_boundary",
+  "crates/ripr/tests/module_directory.rs::a_changed_production_module_still_uses_the_packages_integration_tests",
+  "crates/ripr/src/analysis/workspace/discover/tests.rs::legacy_binary_presence_uses_the_default_roots_committed_view",
 ]
 code = [
   "crates/ripr/src/analysis/workspace/discover.rs",
@@ -28,6 +32,9 @@ tests = [
   "crates/ripr/tests/module_directory.rs::a_custom_main_does_not_run_the_modules_tests",
   "crates/ripr/src/analysis/syntax/library_modules/tests.rs::only_the_test_root_can_replace_the_harness",
   "crates/ripr/tests/module_directory.rs::a_tool_directory_keeps_existing_routes_outside_its_exclusion",
+  "crates/ripr/tests/module_directory.rs::a_second_test_route_preserves_existing_evidence_only",
+  "crates/ripr/tests/module_directory.rs::a_second_test_route_checks_the_leaf_and_every_directory",
+  "crates/ripr/tests/module_directory.rs::a_test_path_cannot_add_its_children_to_the_production_walk",
   "crates/ripr/tests/module_directory.rs::a_production_only_module_cannot_supply_or_host_a_test",
 ]
 code = [

@@ -98,7 +98,7 @@ pub(crate) fn select_rust_files_for_mode_with_dependent_packages(
     }
 
     let package_files = all_files.iter().filter(|file| {
-        if let Some(root) = roles.selection_package(file) {
+        if let Some(root) = roles.unchanged_package(file) {
             package_roots.iter().any(|changed| changed == &root)
                 || dependent_package_roots.contains(&root)
         } else {
