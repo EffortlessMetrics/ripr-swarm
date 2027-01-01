@@ -409,6 +409,18 @@ jobs:
           RUSTUP_AUTO_INSTALL: "0"
         run: cargo clippy -p ripr --lib --locked --no-default-features --features lang-rust -- -D warnings
 
+      - name: Strict Rust and Python ripr library Clippy
+        if: ${{ !cancelled() }}
+        env:
+          RUSTUP_AUTO_INSTALL: "0"
+        run: cargo clippy -p ripr --lib --locked --no-default-features --features lang-rust,lang-python -- -D warnings
+
+      - name: Strict Rust and TypeScript ripr library Clippy
+        if: ${{ !cancelled() }}
+        env:
+          RUSTUP_AUTO_INSTALL: "0"
+        run: cargo clippy -p ripr --lib --locked --no-default-features --features lang-rust,lang-typescript -- -D warnings
+
       - name: Select the contracts the branch touches
         id: touched
         if: ${{ !cancelled() }}
