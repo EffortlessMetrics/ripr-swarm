@@ -7,7 +7,8 @@
 //! module-parent file on the way to it, and an editor save asks again for the
 //! same unchanged files: about a quarter of the classification time of a
 //! save in this repository. `ripr lsp` keeps each reading in memory and
-//! serves it to a later save.
+//! serves it to a later save; `ripr mcp` serves it to a later refresh
+//! (#21685).
 //!
 //! A stale reading is impossible by construction. The reading is a pure
 //! function of its five arguments: it takes no path, reads no index, file or
@@ -23,8 +24,9 @@
 //! be a function of its arguments alone. Only the reading itself enters
 //! them, and it never asks for a whole-file reading through this memo.
 //!
-//! The memo is off unless the process enables it: `ripr lsp` does, one-shot
-//! commands and tests do not, so they read every file as before.
+//! The memo is off unless the process enables it: `ripr lsp` and `ripr mcp`
+//! do, one-shot commands and tests do not, so they read every file as
+//! before.
 
 use super::OwnerPinAssertions;
 use std::collections::{BTreeSet, HashMap};
@@ -165,6 +167,7 @@ impl ProcessReadings {
             return Arc::new(read());
         };
         if let Some(entry) = answering(candidates) {
+            crate::analysis::work_counts::record_process_reading_hit();
             return Arc::clone(&entry.reading);
         }
         let reading = Arc::new(read());
@@ -231,7 +234,7 @@ static PROCESS_READINGS: std::sync::LazyLock<ProcessReadings> =
 static ENABLED: AtomicBool = AtomicBool::new(false);
 
 /// Turn on the process memo for the rest of this process. Called once by
-/// `ripr lsp` before it serves.
+/// `ripr lsp` and by `ripr mcp` before they serve.
 pub(crate) fn enable_process_assertion_readings() {
     ENABLED.store(true, Ordering::Release);
 }

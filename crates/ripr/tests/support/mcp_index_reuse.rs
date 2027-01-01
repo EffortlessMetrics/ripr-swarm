@@ -204,3 +204,207 @@ fn edited_refresh_reuses_unchanged_inventory_inputs_and_matches_cold() -> TestRe
     assert!((8..=280).contains(&parses), "{counts}");
     Ok(())
 }
+
+const MEMO_PRICING: &str = "pub fn is_adult(age: i32) -> bool {
+    age > 18
+}
+pub fn free_shipping(total: i32) -> bool {
+    total > 100
+}
+pub fn is_long(len: usize) -> bool {
+    len > 5
+}
+pub fn is_minor(age: i32) -> bool {
+    age < 13
+}
+";
+const MEMO_RENAMED: &str = "use crate::pricing::is_adult as check;
+#[test]
+fn boundary() {
+    assert!(check(18));
+}
+";
+const MEMO_ALIASED: &str = "#[crate::test]
+fn ships_at_the_boundary() {
+    assert!(crate::pricing::free_shipping(100));
+}
+";
+const MEMO_GATED: &str = "#[cfg(feature = \"extra\")]
+#[test]
+fn long_at_the_boundary() {
+    assert!(crate::pricing::is_long(5));
+}
+";
+const MEMO_ROOT: &str = "use macros::wrapped as test;
+pub mod pricing;
+#[cfg(test)]
+mod renamed;
+#[cfg(test)]
+mod aliased;
+#[cfg(test)]
+mod gated;
+";
+const MEMO_MANIFEST: &str = "[package]
+name = 'example'
+version = '0.1.0'
+edition = '2024'
+[dependencies]
+macros = { path = 'macros' }
+[features]
+default = ['extra']
+extra = []
+[workspace]
+members = ['macros']
+";
+
+/// What a server that never saw an earlier text answers for the worktree.
+fn new_server_answer(root: &Path, scratch: &Path, step: &str) -> TestResult<(Value, Value)> {
+    let mut session = start(root, &scratch.join(format!("cache-{step}")))?;
+    read_refresh(&mut session, step)
+}
+
+/// The gaps one refresh lists, in order: each canonical id and its class.
+fn listed(answer: &(Value, Value)) -> Vec<String> {
+    answer.1["items"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|item| {
+            let text = |key: &str| item[key].as_str().unwrap_or("?").to_string();
+            format!("{} {}", text("canonical_id"), text("class"))
+        })
+        .collect()
+}
+
+/// #21685: the server keeps, between refreshes, the per-file answers of the
+/// index passes (the name scopes around a test that renames an import, a
+/// file's `use .. as test`) and each test file's assertion reading. One
+/// session walks an edit, its undo, an added, a deleted and a renamed test
+/// file, a feature default and the crate root's test alias. After each step
+/// it must answer what a server started on that worktree answers.
+#[test]
+fn a_long_session_answers_each_worktree_like_a_new_server() -> TestResult {
+    let scratch = tempfile::tempdir()?;
+    let root = scratch.path().join("repo");
+    fs::create_dir_all(root.join("src"))?;
+    fs::create_dir_all(root.join("macros/src"))?;
+    fs::write(root.join("Cargo.toml"), MEMO_MANIFEST)?;
+    fs::write(
+        root.join("macros/Cargo.toml"),
+        "[package]\nname = 'macros'\nversion = '0.1.0'\nedition = '2024'\n[lib]\nproc-macro = true\n",
+    )?;
+    fs::write(
+        root.join("macros/src/lib.rs"),
+        "use proc_macro::TokenStream;\n#[proc_macro_attribute]\n\
+         pub fn wrapped(_args: TokenStream, item: TokenStream) -> TokenStream {\n    item\n}\n\
+         #[cfg(test)]\nmod tests {\n    #[test]\n    fn runs() {}\n}\n",
+    )?;
+    let file = |name: &str| root.join("src").join(name);
+    fs::write(file("lib.rs"), MEMO_ROOT)?;
+    fs::write(file("pricing.rs"), MEMO_PRICING)?;
+    fs::write(file("renamed.rs"), MEMO_RENAMED)?;
+    fs::write(file("aliased.rs"), MEMO_ALIASED)?;
+    fs::write(file("gated.rs"), MEMO_GATED)?;
+    fixture_git_ok(&root, &["init", "-q", "-b", "main"])?;
+    fixture_git_ok(&root, &["config", "core.autocrlf", "false"])?;
+    commit_fixture(&root, "base")?;
+    fs::write(
+        file("pricing.rs"),
+        MEMO_PRICING
+            .replace("> 18", ">= 18")
+            .replace("> 100", ">= 100")
+            .replace("> 5", ">= 5"),
+    )?;
+    // The check indexes the changed packages and their dependents, so the
+    // macro package changes too: the root's alias is judged with it in view.
+    let macros = fs::read_to_string(root.join("macros/src/lib.rs"))?;
+    fs::write(
+        root.join("macros/src/lib.rs"),
+        macros.replace(
+            "fn runs() {}",
+            "fn runs() {\n        assert_eq!(1 + 1, 2);\n    }",
+        ),
+    )?;
+    commit_fixture(&root, "widen three boundaries")?;
+
+    let mut session = start(&root, &scratch.path().join("cache"))?;
+    let step = |name: &str, session: &mut SequentialStdio| -> TestResult<Vec<String>> {
+        let kept = read_refresh(session, name)?;
+        let fresh = new_server_answer(&root, scratch.path(), name)?;
+        assert_eq!(kept, fresh, "step {name}");
+        let ids = listed(&kept);
+        eprintln!("step {name}: {ids:?}");
+        Ok(ids)
+    };
+
+    let base = step("base", &mut session)?;
+
+    // The renamed import now names another function: same test, same lines.
+    fs::write(
+        file("renamed.rs"),
+        MEMO_RENAMED.replace("is_adult as check", "is_minor as check"),
+    )?;
+    let retargeted = step("retargeted", &mut session)?;
+    assert_ne!(base, retargeted);
+
+    // The earlier text again: its kept answers are the ones to serve.
+    fs::write(file("renamed.rs"), MEMO_RENAMED)?;
+    assert_eq!(base, step("undone", &mut session)?);
+
+    // The same text under another name, and the old file gone.
+    fs::rename(file("renamed.rs"), file("moved.rs"))?;
+    fs::write(
+        file("lib.rs"),
+        MEMO_ROOT.replace("mod renamed;", "mod moved;"),
+    )?;
+    step("renamed", &mut session)?;
+
+    // A deleted test file, still declared.
+    fs::remove_file(file("moved.rs"))?;
+    let deleted = step("deleted", &mut session)?;
+    assert_ne!(base, deleted);
+
+    // A new file holding the retargeted text the session read before.
+    fs::write(
+        file("moved.rs"),
+        MEMO_RENAMED.replace("is_adult as check", "is_minor as check"),
+    )?;
+    step("added", &mut session)?;
+    fs::write(file("moved.rs"), MEMO_RENAMED)?;
+    fs::rename(file("moved.rs"), file("renamed.rs"))?;
+    fs::write(file("lib.rs"), MEMO_ROOT)?;
+    assert_eq!(base, step("restored", &mut session)?);
+
+    // The gated test file keeps its text; the package's defaults change.
+    fs::write(
+        root.join("Cargo.toml"),
+        MEMO_MANIFEST.replace("default = ['extra']", "default = []"),
+    )?;
+    let ungated = step("feature-off", &mut session)?;
+    assert_ne!(base, ungated);
+    fs::write(root.join("Cargo.toml"), MEMO_MANIFEST)?;
+    assert_eq!(base, step("feature-on", &mut session)?);
+
+    // The crate root stops binding `test`; `aliased.rs` keeps its text.
+    fs::write(
+        file("lib.rs"),
+        MEMO_ROOT.replace("use macros::wrapped as test;\n", ""),
+    )?;
+    let unaliased = step("alias-removed", &mut session)?;
+    assert_ne!(base, unaliased);
+    fs::write(file("lib.rs"), MEMO_ROOT)?;
+    assert_eq!(base, step("alias-restored", &mut session)?);
+
+    // The session did answer from what it kept: a server that kept nothing
+    // passes every comparison above and counts no hit here.
+    let phases = trace(session)?;
+    let mut receipts = phases
+        .lines()
+        .filter_map(|line| line.strip_prefix("ripr_work_counts "));
+    let counts: Value = serde_json::from_str(receipts.next().ok_or("no work counts")?)?;
+    assert!(receipts.next().is_none());
+    let hits = counts["process_reading_hits"].as_u64();
+    eprintln!("readings answered from memory across the session: {hits:?}");
+    assert!(hits.is_some_and(|hits| hits > 0), "{counts}");
+    Ok(())
+}

@@ -7,6 +7,7 @@ fn counts_only_grow_and_serialize_every_field() -> Result<(), serde_json::Error>
     record_evidence_seams_evaluated(3);
     record_compact_evidence_seam_evaluated();
     record_repo_seam_limit_fact(12, true);
+    record_process_reading_hit();
     record_rust_syntax_parse();
     record_rust_text_read(7);
     #[cfg(feature = "lang-typescript")]
@@ -24,6 +25,7 @@ fn counts_only_grow_and_serialize_every_field() -> Result<(), serde_json::Error>
     assert!(after.compact_evidence_seams_evaluated > before.compact_evidence_seams_evaluated);
     assert!(after.repo_seam_cuts_lifted > before.repo_seam_cuts_lifted);
     assert!(after.repo_seam_total_max >= 12);
+    assert!(after.process_reading_hits > before.process_reading_hits);
     // Other tests may parse concurrently, so each count grew by at least one.
     assert!(after.rust_file_parses > before.rust_file_parses);
     assert!(after.rust_syntax_parses > before.rust_syntax_parses);
@@ -51,6 +53,7 @@ fn counts_only_grow_and_serialize_every_field() -> Result<(), serde_json::Error>
         "compact_evidence_seams_evaluated",
         "repo_seam_cuts_lifted",
         "repo_seam_total_max",
+        "process_reading_hits",
     ] {
         assert!(body[key].is_u64(), "{key} missing from {body}");
     }

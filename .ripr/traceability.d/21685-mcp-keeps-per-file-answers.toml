@@ -1,0 +1,12 @@
+# MCP keeps per-file index answers between refreshes; a long session answers
+# each worktree like a new server (#21685).
+[[extend]]
+id = "RIPR-SPEC-0211"
+tests = [
+  "crates/ripr/tests/support/mcp_index_reuse.rs::a_long_session_answers_each_worktree_like_a_new_server",
+]
+code = [
+  "crates/ripr/src/mcp/mod.rs",
+  "crates/ripr/src/analysis/process_text_memo.rs",
+  "crates/ripr/src/analysis/syntax/owner_pin/process_readings.rs",
+]
