@@ -7842,3 +7842,107 @@ fn mentions_of_a_fanned_out_set_equal_the_union_of_single_file_mentions() {
     );
     assert!(whole.mentions(&None, "child_1"));
 }
+
+/// #21685: the stepping search answers what the search at every offset did.
+#[test]
+fn contains_bytes_agrees_with_a_search_at_every_offset() {
+    let at_every_offset = |haystack: &[u8], needle: &[u8]| {
+        needle.is_empty()
+            || haystack
+                .windows(needle.len())
+                .any(|window| window == needle)
+    };
+    // Every text of up to six bytes over a two-letter alphabet, against
+    // every needle of up to three: repeats, overlaps, ends and the empty text.
+    let texts = |longest: usize| -> Vec<Vec<u8>> {
+        let mut all = vec![Vec::new()];
+        let mut last = vec![Vec::new()];
+        for _ in 0..longest {
+            last = last
+                .iter()
+                .flat_map(|text: &Vec<u8>| {
+                    (*b"ab").map(|byte| {
+                        let mut longer = text.clone();
+                        longer.push(byte);
+                        longer
+                    })
+                })
+                .collect();
+            all.extend(last.iter().cloned());
+        }
+        all
+    };
+    let mut hits = 0;
+    let mut misses = 0;
+    for haystack in texts(6) {
+        for needle in texts(3) {
+            let expected = at_every_offset(&haystack, &needle);
+            assert_eq!(
+                contains_bytes(&haystack, &needle),
+                expected,
+                "{haystack:?} {needle:?}"
+            );
+            if expected {
+                hits += 1;
+            } else {
+                misses += 1;
+            }
+        }
+    }
+    assert!(hits > 100 && misses > 100, "{hits} {misses}");
+    assert!(contains_bytes(b"#[tokio::test]", b"test"));
+    assert!(contains_bytes(b"tes test", b"test"));
+    assert!(!contains_bytes(b"tes tes t", b"test"));
+    assert!(!contains_bytes(b"tes", b"test"));
+}
+
+/// #21685: dropping a repeated marker, or one that contains another, leaves
+/// "holds any marker" unchanged for every text.
+#[test]
+fn the_shortened_marker_list_marks_the_same_texts() {
+    use super::needles_no_other_implies;
+
+    let markers: Vec<&[u8]> = [
+        "test",
+        "test",
+        "rstest",
+        "quickcheck",
+        "test_case",
+        "spec",
+        "quickcheck",
+        "kani",
+        "bench",
+        "proptest",
+    ]
+    .map(str::as_bytes)
+    .to_vec();
+    let kept = needles_no_other_implies(markers.clone());
+    assert_eq!(
+        kept,
+        ["test", "quickcheck", "spec", "kani", "bench"].map(str::as_bytes),
+        "first spelling kept, in order; `rstest`, `test_case` and `proptest` hold `test`"
+    );
+    let texts: [&[u8]; 9] = [
+        b"#[rstest]",
+        b"#[test_case(1)]",
+        b"proptest! {}",
+        b"#[quickcheck]",
+        b"#[myco::spec]",
+        b"#[kani::proof]",
+        b"fn tes() { let t = 1; }",
+        b"rstes quickchec",
+        b"",
+    ];
+    let any =
+        |needles: &[&[u8]], text: &[u8]| needles.iter().any(|needle| contains_bytes(text, needle));
+    let marked = texts.map(|text| any(&markers, text));
+    assert_eq!(marked, texts.map(|text| any(&kept, text)));
+    assert_eq!(
+        marked,
+        [true, true, true, true, true, true, false, false, false]
+    );
+    // An empty marker is held by every text and by every other marker.
+    let with_empty = needles_no_other_implies(vec![b"test".as_slice(), b"".as_slice()]);
+    assert_eq!(with_empty, [b"".as_slice()]);
+    assert!(any(&with_empty, b"fn plain() {}"));
+}
