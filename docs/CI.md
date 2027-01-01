@@ -893,7 +893,12 @@ and single-platform CI was the root cause enabling both.
   institutionalize the #2337 drift it exists to catch. There is one required
   `cargo xtask` step, `windows-advisory-summary`, which validates the two run
   logs and their captured exit statuses; it is evidence validation, not a test
-  gate, and it fails the job when the evidence is missing or unusable.
+  gate, and it fails the job when the evidence is missing or unusable. It also
+  compares the failures with `policy/windows-known-failures.txt` (#19665): a
+  test that failed in both runs and is not on the list fails the job, and so
+  does a listed test that passed in both or that neither run started. The job
+  still gates no merge. Run a new failure down first; list it only with the
+  issue that owns the repair.
 - **Case-insensitive host controls (#18027).** Linux CI runs on a
   case-sensitive filesystem. There the Python control
   `python_case_variant_sibling` still passes if the analyzer probes the disk
@@ -1016,8 +1021,8 @@ and single-platform CI was the root cause enabling both.
   `cargo xtask windows-advisory-run`, which owns the cargo process tree (a Job
   Object on Windows). It streams output to the job log as it arrives and into
   the log file, ends the whole tree at its own deadline (40 minutes for the
-  `--no-default-features` unit targets and for each integration part, 15 for
-  its doctests, 70 for each workspace run), and on a timeout
+  `--no-default-features` unit targets, 60 for each of its integration parts,
+  15 for its doctests, 70 for each workspace run), and on a timeout
   names every test libtest reported as running for over 60 seconds with no
   result, so a stuck run points at a test. It records cargo's exit code in the
   status file (124 when it enforced the deadline, 127 when the command could
@@ -1793,15 +1798,24 @@ The legacy workflow's `Rust-only feature lane` job (#4252) runs the Rust-only
 feature set (#2400, #3128) on Linux:
 
 ```bash
-cargo test -p ripr --locked --no-default-features --features lang-rust --no-fail-fast
+cargo nextest run -p ripr --locked --no-default-features --features lang-rust --no-fail-fast --profile ci
+cargo test -p ripr --locked --no-default-features --features lang-rust --no-fail-fast --doc
 ```
+
+The doctest step runs even when a test failed, because nextest runs no
+doctests. The job's limit is 60 minutes (#20634): with one test binary at a
+time, run 51703902944 needed 11m49s to build, 5.6 minutes of library tests and
+about 27 minutes of integration targets, and the former 45-minute limit
+cancelled it before the doctests finished. Under nextest, run 51725777519 took
+30.5 minutes; the `ci` profile ends a hung test only after 20 minutes, so the
+limit leaves room for that named diagnostic.
 
 It runs on manual dispatch or a validated frozen-subject call selecting
 `run_rust_only`. It is not a required check. The required run lints the
 Rust-only library with warnings denied (#14263, see
 [Clippy policy](CLIPPY_POLICY.md#required-feature-coverage)); it does not
 run the Rust-only tests. The Windows advisory lane runs the
-same command on Windows. The retained PR diff selector is legacy handling,
+same feature set on Windows with `cargo test`. The retained PR diff selector is legacy handling,
 not an active subscription: callable selection comes from explicit admitted
 inputs, and manual dispatch runs the lane unconditionally.
 The CI workflow also has an explicit MSRV job that sets

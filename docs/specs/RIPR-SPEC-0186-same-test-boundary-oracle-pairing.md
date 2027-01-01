@@ -410,6 +410,29 @@ rather than credited. Rows come only from direct calls of the owner, so a
 separating input that reaches it through a wrapper function is not counted
 either.
 
+An equality-boundary input also credits nothing when both sides of the
+comparison give the same result there (#21839). A clamp does:
+`if min > 20 { return 20; } min` returns 20 for 20 with the guard, without it
+and with `>=`. The boundary reads unresolved, no equality input is asked for,
+and the repo seam grip withholds the same credit and the same request. The
+`if` must have the comparison as its whole condition, and its two sides must
+give values that read the same once one compared operand is written as the
+other. A bare `n = top;` is the same clamp. A call, other than `Some`, `Ok` or
+`Err` around such a value, keeps the reading, and so does any other shape.
+An owner that spells the comparison anywhere else (`let over = min > 20;`)
+keeps it too, because the changed line may be that one.
+
+When the diff has the old comparison, the clamp's boundary is read past the
+limit instead: at any other input for which the old and the new comparison
+disagree. `min > 10` to `min > 20` is observed by a test at 15, and
+`min < 20` to `min > 20` by a test at 25. With no such test input, two integer
+literal limits name one to ask for, and a limit that is a parameter or a
+constant leaves the reading unresolved. `min > 20` to `min >= 20` disagrees at
+the limit alone, so it stays `infection_unknown`. An edit that only turns the
+comparison round (`v < 10` to `v > 10`) or respells it (`v > cap` to
+`cap < v`) keeps its reading when tests pass inputs past the limit on both
+sides.
+
 One diff can move the constant a comparison names and change the comparison
 with it (`CAP` from 10 to 20 beside `n > CAP` to `n >= CAP`, #20541). The
 source on hand holds only the new value, so reading both versions with it

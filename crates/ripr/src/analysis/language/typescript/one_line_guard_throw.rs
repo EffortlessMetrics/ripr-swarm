@@ -24,15 +24,17 @@ use super::error_payload_guard::{
 use super::*;
 use oxc_allocator::Allocator;
 use oxc_ast::ast::{
-    BinaryOperator, BindingPattern, BlockStatement, CallExpression, Expression, FormalParameters,
-    FunctionBody, IfStatement, ImportSpecifier, LogicalOperator, ObjectPropertyKind, PropertyKey,
-    PropertyKind, SimpleAssignmentTarget, StaticMemberExpression, UnaryOperator,
-    VariableDeclaration, VariableDeclarationKind,
+    BinaryOperator, BindingPattern, BlockStatement, CallExpression, ClassElement, Expression,
+    FormalParameters, FunctionBody, IfStatement, ImportSpecifier, LogicalOperator,
+    MethodDefinitionKind, ObjectPropertyKind, PropertyKey, PropertyKind, SimpleAssignmentTarget,
+    StaticMemberExpression, UnaryOperator, VariableDeclaration, VariableDeclarationKind,
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_span::GetSpan;
 use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
+
+mod member_call;
 
 /// The braced reading of one changed one-line guarded throw.
 pub(crate) struct BracedGuardThrow {
@@ -143,24 +145,25 @@ pub(crate) fn entry_is_witnessed(
         CallInputs, call_enters_arm, call_excludes_arm, early_exits_before, enclosing_conditions,
         parameter_defaults, parameter_shapes,
     };
-    let (Some(old), Some(new)) = (
-        literal_throw(&original.file, &view.old_statement),
-        literal_throw(&original.file, &view.statement),
-    ) else {
+    let Some(root) = workspace_root else {
+        return false;
+    };
+    let Some((old, new)) = witnessed_throws(root, &original.file, view) else {
         return false;
     };
     // One observable change, between classes whose first argument is the
     // message and whose `name` is the class name.
     let builtin = |class: &str| BUILTIN_ERROR_CLASSES.contains(&class);
-    if !builtin(&old.class)
-        || !builtin(&new.class)
+    if !(old.own && new.own || builtin(&old.class) && builtin(&new.class))
         || (old.class == new.class) == (old.message_value == new.message_value)
     {
         return false;
     }
-    let classes = [old.class.clone(), new.class.clone()];
-    let Some(root) = workspace_root else {
-        return false;
+    // An own class is bound where it is declared; its reader checked that.
+    let classes = if new.own {
+        Vec::new()
+    } else {
+        vec![old.class.clone(), new.class.clone()]
     };
     // A CommonJS export or an `eval` in the owner's module can replace the
     // owner itself.
@@ -172,7 +175,7 @@ pub(crate) fn entry_is_witnessed(
     ) {
         return false;
     }
-    let Some(needs) = original.source_text.as_deref().and_then(|source| {
+    let Some((path, needs)) = original.source_text.as_deref().and_then(|source| {
         line.checked_sub(original.source_start_line())
             .and_then(|offset| guard_runs_first(&original.file, source, offset))
     }) else {
@@ -204,18 +207,23 @@ pub(crate) fn entry_is_witnessed(
     let Some((params, defaults, options)) = shapes else {
         return false;
     };
+    let member = member_call::OwnerClass::read(root, original);
     // One read and parse of each test file, however many assertions it has.
     let mut files: HashMap<PathBuf, Option<FileRuns>> = HashMap::new();
     let mut rebinding: HashMap<PathBuf, bool> = HashMap::new();
     let mut runners: HashMap<PathBuf, bool> = HashMap::new();
     candidates.iter().any(|candidate| {
-        if !matches!(
-            candidate.relation,
+        let related = match candidate.relation {
             TypeScriptRelationKind::DirectOwnerCall
-                | TypeScriptRelationKind::ImportAliasOwnerCall
-                | TypeScriptRelationKind::ImportedOwnerCall
-                | TypeScriptRelationKind::ReExportChainFollowed
-        ) {
+            | TypeScriptRelationKind::ImportAliasOwnerCall
+            | TypeScriptRelationKind::ImportedOwnerCall
+            | TypeScriptRelationKind::ReExportChainFollowed => owner.class_name.is_none(),
+            TypeScriptRelationKind::ReceiverOwnerCall | TypeScriptRelationKind::ClassMethodCall => {
+                member.is_some()
+            }
+            _ => false,
+        };
+        if !related {
             return false;
         }
         let test = candidate.test;
@@ -246,6 +254,16 @@ pub(crate) fn entry_is_witnessed(
                 jest,
             ))
         };
+        let member = member
+            .as_ref()
+            .and_then(|class| member_call::MemberCalls::of(class, test, owner, alias_map, root));
+        if owner.class_name.is_some() && member.is_none() {
+            return false;
+        }
+        // A module mock can replace an own class.
+        if new.own && !test.mocks_in_file.is_empty() {
+            return false;
+        }
         test.assertions
             .iter()
             .filter(|assertion| {
@@ -259,45 +277,49 @@ pub(crate) fn entry_is_witnessed(
                     assertion.observed_expression.as_deref()?,
                 ))
             })
-            .filter(|(_, payload, observed)| wrapped(payload.kind, observed))
+            .filter(|(_, payload, observed)| wrapped(path, payload.kind, observed))
             .filter(|(_, payload, _)| {
                 matches!(passes(payload), Some((old, new)) if old != new)
             })
             .any(|(assertion, payload, observed)| {
-                names.iter().any(|name| {
-                    if local_identifier_declared_in_test_body(&test.body_text, name) {
-                        return false;
-                    }
-                    // The literal arguments of the one owner call in `call`.
-                    let literal_call = |call: &str| {
-                        sole_owner_call(call, name, &receivers).filter(|arguments| {
-                            arguments
-                                .iter()
-                                .all(|argument| is_literal_argument(&original.file, argument))
+                // The arguments of each owner call `observed` may be, with the
+                // name that must still mean the owner at the assertion. A
+                // member's replacements are refused where its calls are read
+                // ([`member_call::MemberCalls`]), so it needs no name here.
+                let calls: Vec<(Vec<String>, Option<&str>)> = match &member {
+                    Some(member) => member
+                        .arguments(observed)
+                        .map(|arguments| (arguments, None))
+                        .into_iter()
+                        .collect(),
+                    None => names
+                        .iter()
+                        .filter(|name| {
+                            !local_identifier_declared_in_test_body(&test.body_text, name)
                         })
-                    };
-                    let template = CallInputs {
+                        .filter_map(|name| {
+                            let arguments = sole_owner_call(observed, name, &receivers)?;
+                            Some((arguments, Some(*name)))
+                        })
+                        .collect(),
+                };
+                calls.iter().any(|(arguments, owner_name)| {
+                    let inputs = CallInputs {
                         owner_source: source,
                         params: &params,
                         defaults: &defaults,
                         options: &options,
-                        arguments: &[],
+                        arguments,
                         test_file: &test.file,
                     };
-                    let enters = |call: &str| {
-                        literal_call(call).is_some_and(|arguments| {
-                            let inputs = CallInputs {
-                                arguments: &arguments,
-                                ..template
-                            };
-                            needs
-                                .iter()
-                                .all(|need| need.holds(&original.file, &arguments))
-                                && call_enters_arm(&inputs, &conditions)
-                                && exits.iter().all(|exit| call_excludes_arm(&inputs, exit))
-                        })
-                    };
-                    enters(observed)
+                    arguments
+                        .iter()
+                        .all(|argument| is_literal_argument(&original.file, argument))
+                        && needs
+                            .iter()
+                            .all(|need| need.holds(&original.file, arguments))
+                        && call_enters_arm(&inputs, &conditions)
+                        && exits.iter().all(|exit| call_excludes_arm(&inputs, exit))
                         // Last, because the first use parses the whole test file.
                         && assertion.observed_start.is_some_and(|start| {
                             files
@@ -305,7 +327,9 @@ pub(crate) fn entry_is_witnessed(
                                 .or_insert_with(|| FileRuns::read(root, &test.file))
                                 .as_ref()
                                 .and_then(|file| file.assertion_runs(test.line, start, payload.kind))
-                                .is_some_and(|rebound| rebound.iter().all(|other| other != name))
+                                .is_some_and(|rebound| {
+                                    rebound.iter().all(|other| Some(other.as_str()) != *owner_name)
+                                })
                         })
                 })
             })
@@ -316,15 +340,16 @@ pub(crate) fn entry_is_witnessed(
     })
 }
 
-/// Whether `observed` is a function the matcher runs itself: a call that is
-/// not wrapped throws before the matcher runs, and an `async` one only
-/// rejects.
-fn wrapped(kind: TypeScriptErrorPayloadKind, observed: &str) -> bool {
+/// Whether `observed` gives the matcher the error: a call that is not wrapped
+/// in a function throws before the matcher runs, and an `async` one only
+/// rejects. An `async` owner rejects, so only a rejection matcher that is
+/// handed its promise sees the error.
+fn wrapped(path: ErrorPath, kind: TypeScriptErrorPayloadKind, observed: &str) -> bool {
     let observed = observed.trim_start();
-    if expects_rejection(kind) {
-        observed.starts_with("async")
-    } else {
-        observed.starts_with("()")
+    match (path, expects_rejection(kind)) {
+        (ErrorPath::Throws, true) => observed.starts_with("async"),
+        (ErrorPath::Throws, false) => observed.starts_with("()"),
+        (ErrorPath::Rejects, rejection) => rejection && hands_promise_on(observed),
     }
 }
 
@@ -357,8 +382,7 @@ fn assertion_passes(
     let message = thrown.message_value.as_str();
     // `instanceof`: every built-in error is also an `Error`.
     let instance_of = |class: &str| {
-        BUILTIN_ERROR_CLASSES
-            .contains(&class)
+        (class == "Error" || !thrown.own && BUILTIN_ERROR_CLASSES.contains(&class))
             .then(|| class == "Error" || class == thrown.class)
     };
     // `String(err)`, what `node:assert` tests a regex against.
@@ -369,6 +393,18 @@ fn assertion_passes(
             format!("{}: {message}", thrown.class)
         }
     };
+    // `String(err)` starts with a name that an own class may set.
+    if thrown.own
+        && matches!(
+            payload.kind,
+            Kind::AssertThrowsRegex
+                | Kind::AssertRejectsRegex
+                | Kind::AssertThrowsContainsRegex
+                | Kind::AssertRejectsContainsRegex
+        )
+    {
+        return None;
+    }
     match payload.kind {
         Kind::ThrowsLiteral | Kind::RejectsThrowLiteral | Kind::ChaiThrowLiteral => {
             Some(message.contains(&literal_string(file, expected)?))
@@ -396,7 +432,8 @@ fn assertion_passes(
                 return None;
             }
             let pinned = PinnedObject::read(file, expected)?;
-            if pinned.name.is_some() || pinned.instance_of.is_some() {
+            // An own class stays unread, as under Vitest (#23134).
+            if thrown.own || pinned.name.is_some() || pinned.instance_of.is_some() {
                 return None;
             }
             Some(message == pinned.message?)
@@ -407,6 +444,9 @@ fn assertion_passes(
         | Kind::AvaThrowsObject
         | Kind::AvaThrowsAsyncObject => {
             let pinned = PinnedObject::read(file, expected)?;
+            if thrown.own && pinned.name.is_some() {
+                return None;
+            }
             let class = match &pinned.instance_of {
                 Some(class) => instance_of(class)?,
                 None => true,
@@ -1309,6 +1349,35 @@ fn test_run(params: &FormalParameters<'_>, body: &FunctionBody<'_>) -> Option<Te
 struct LiteralThrow {
     class: String,
     message_value: String,
+    /// The class is the project's own, and its reader gave the message.
+    own: bool,
+}
+
+/// The errors both versions of the changed `throw` construct: a built-in
+/// class with one string literal, or the project's own class when it can be
+/// followed to its message (#23134).
+fn witnessed_throws(
+    root: &Path,
+    file: &Path,
+    view: &BracedGuardThrow,
+) -> Option<(LiteralThrow, LiteralThrow)> {
+    if let Some((old, new)) = super::error_payload_guard::own_error_messages(
+        root,
+        file,
+        &view.old_statement,
+        &view.statement,
+    ) {
+        let own = |message_value| LiteralThrow {
+            class: String::new(),
+            message_value,
+            own: true,
+        };
+        return Some((own(old), own(new)));
+    }
+    Some((
+        literal_throw(file, &view.old_statement)?,
+        literal_throw(file, &view.statement)?,
+    ))
 }
 
 fn literal_throw(file: &Path, statement: &str) -> Option<LiteralThrow> {
@@ -1341,6 +1410,7 @@ fn literal_throw(file: &Path, statement: &str) -> Option<LiteralThrow> {
     Some(LiteralThrow {
         class: class.name.to_string(),
         message_value: message.value.to_string(),
+        own: false,
     })
 }
 
@@ -1525,21 +1595,47 @@ fn total_condition(
     }
 }
 
+/// How the error of the owner reaches the test.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ErrorPath {
+    /// The call throws.
+    Throws,
+    /// The owner is `async`: the call gives a promise that rejects.
+    Rejects,
+}
+
 /// Whether the `if` on line `offset` of the owner is a direct statement of its
 /// body that nothing runs before except inert declarations and `if` exits
-/// whose conditions cannot throw, returning what the call's arguments must be
-/// for that. The owner must be a plain function or a `const` bound to one, not
-/// `async` and not a generator, with plain identifier parameters: a helper
-/// that throws first, a `try` around the guard, a member read of `null` or a
+/// whose conditions cannot throw, returning whether the owner is `async` and
+/// what the call's arguments must be for that. The owner must be a plain
+/// function, a `const` bound to one, or a method or constructor of a class,
+/// not a generator, with plain identifier parameters: a helper that throws
+/// first, a `try` around the guard, a member read of `null` or a
 /// generator that never starts would each let a pinned error pass or fail on
 /// both versions.
-fn guard_runs_first(file: &Path, source: &str, offset: usize) -> Option<Vec<ArgumentNeed>> {
+fn guard_runs_first(
+    file: &Path,
+    source: &str,
+    offset: usize,
+) -> Option<(ErrorPath, Vec<ArgumentNeed>)> {
+    // A method parses only inside a class; the lines keep their numbers.
+    let in_class = format!("class __ripr {{ {source}\n}}");
+    [source, in_class.as_str()]
+        .into_iter()
+        .find_map(|source| function_guard_runs_first(file, source, offset))
+}
+
+fn function_guard_runs_first(
+    file: &Path,
+    source: &str,
+    offset: usize,
+) -> Option<(ErrorPath, Vec<ArgumentNeed>)> {
     parse_on_worker(file, source, move |file, source, allocator| {
         let parsed = Parser::new(allocator, source, source_type_for(file)).parse();
         if !parsed.errors.is_empty() || parsed.panicked {
             return None;
         }
-        let (params, body) = parsed.program.body.first().and_then(plain_function)?;
+        let (kind, params, body) = parsed.program.body.first().and_then(plain_function)?;
         let params = plain_parameters(params)?;
         // A hoisted `function id() {}` replaces the argument `id`.
         let replaced = body.statements.iter().any(|statement| {
@@ -1566,7 +1662,7 @@ fn guard_runs_first(file: &Path, source: &str, offset: usize) -> Option<Vec<Argu
                         return None;
                     }
                     if line == Some(offset) {
-                        return Some(needs);
+                        return Some((kind, needs));
                     }
                     if !exits_at_once(&branch.consequent) {
                         return None;
@@ -1590,19 +1686,44 @@ fn guard_runs_first(file: &Path, source: &str, offset: usize) -> Option<Vec<Argu
 /// The parameters and body of the owner's one plain function.
 fn plain_function<'p, 'a>(
     statement: &'p Statement<'a>,
-) -> Option<(&'p FormalParameters<'a>, &'p FunctionBody<'a>)> {
+) -> Option<(ErrorPath, &'p FormalParameters<'a>, &'p FunctionBody<'a>)> {
+    let kind = |is_async| {
+        if is_async {
+            ErrorPath::Rejects
+        } else {
+            ErrorPath::Throws
+        }
+    };
     let function = |function: &'p oxc_ast::ast::Function<'a>| {
-        (!function.r#async && !function.generator && function.this_param.is_none())
-            .then(|| Some((&*function.params, &**function.body.as_ref()?)))
+        (!function.generator && function.this_param.is_none())
+            .then(|| {
+                Some((
+                    kind(function.r#async),
+                    &*function.params,
+                    &**function.body.as_ref()?,
+                ))
+            })
             .flatten()
     };
     // The owner source of a `const` arrow is the arrow expression alone; a
     // declared function's is the declaration without its `export`.
     match statement {
         Statement::FunctionDeclaration(declared) => function(declared),
+        Statement::ClassDeclaration(class) => match class.body.body.as_slice() {
+            [ClassElement::MethodDefinition(method)]
+                if method.decorators.is_empty()
+                    && matches!(
+                        method.kind,
+                        MethodDefinitionKind::Method | MethodDefinitionKind::Constructor
+                    ) =>
+            {
+                function(&method.value)
+            }
+            _ => None,
+        },
         Statement::ExpressionStatement(expression) => match &expression.expression {
             Expression::ArrowFunctionExpression(arrow) => {
-                (!arrow.r#async && !arrow.expression).then_some((&*arrow.params, &*arrow.body))
+                (!arrow.expression).then_some((kind(arrow.r#async), &*arrow.params, &*arrow.body))
             }
             _ => None,
         },
@@ -1659,6 +1780,16 @@ fn exits_at_once(arm: &Statement<'_>) -> bool {
         ),
         _ => false,
     }
+}
+
+/// Whether the checked value is the promise of the call itself:
+/// `load(-1)` or `() => load(-1)`. A block body can drop it, and an awaited
+/// one throws before the check.
+fn hands_promise_on(observed: &str) -> bool {
+    !observed.starts_with("await")
+        && observed
+            .split_once("=>")
+            .is_none_or(|(_, body)| !body.trim_start().starts_with('{'))
 }
 
 /// The arguments of `observed` when it is nothing but one call of the owner,

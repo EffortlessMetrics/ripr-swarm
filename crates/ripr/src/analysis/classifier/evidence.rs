@@ -1,3 +1,4 @@
+use crate::analysis::classify::written_imports_reach_owner;
 use crate::analysis::classify::{
     ASSERTION_CONTEXT_UNESTABLISHED, ASSERTION_CONTEXT_UNESTABLISHED_DISCRIMINATE_SUMMARY,
     ASSERTIONS_NOT_OBSERVING_DISCRIMINATE_SUMMARY, ArmSelector, AssertionRefusal,
@@ -24,9 +25,9 @@ use crate::analysis::classify::{
     propagation_evidence_with_witness, pushed_collection_compared_whole, pushed_literal_path,
     removed_exit_guard, returned_array_construction_plain, returned_comparison_view,
     returned_tuple_holding_predicate, reveal_outcome, same_test_pairing_missing_summary,
-    setter_plainly_writes, signature_parameters, threshold_move_oracle_pairs,
-    unconditional_owner_insert_field, unexercised_mask_bits, use_may_rebind_owner,
-    wrapper_return_boundary_pinned,
+    setter_plainly_writes, signature_parameters, test_calls_the_owner_in_its_dependency,
+    threshold_move_oracle_pairs, unconditional_owner_insert_field, unexercised_mask_bits,
+    use_may_rebind_owner, wrapper_return_boundary_pinned,
 };
 use crate::analysis::extract::{
     PlaceholderScope, assertion_reads_placeholder, mask_comments_and_strings,
@@ -483,7 +484,7 @@ impl ClassifiedProbeEvidence {
             &context.related_tests,
             context.owner_fn,
             context.diff_touched,
-            crate::analysis::classify::ProximityMacros(&rebound),
+            crate::analysis::classify::ProximityMacros(&rebound, Some(context.index)),
             || {
                 context
                     .owner_fn
@@ -963,7 +964,9 @@ impl ClassifiedProbeEvidence {
                                     == Some(test_package.as_str())
                         })
                 });
-                imports_foreign || package_defines
+                imports_foreign
+                    || (package_defines
+                        && !test_calls_the_owner_in_its_dependency(context.index, test, owner))
             })
         {
             activation
@@ -1233,9 +1236,20 @@ impl ClassifiedProbeEvidence {
                             crate::analysis::classify::OwnerBaseline::EquivalentRangeCount
                         )))
                     || (!assertion_rebinding.after_module_resolution
-                        && crate::analysis::classify::is_operator_edit_agreeing_at_equality(
+                        && (crate::analysis::classify::is_operator_edit_agreeing_at_equality(
                             &infect,
-                        )) =>
+                        ) || (infect.state == StageState::Unknown
+                            // #21839: the exact reading says more than that
+                            // the limit is no useful input. Tests at which the
+                            // two conditions agree say less: they leave an
+                            // input to look for.
+                            && !matches!(
+                                baseline,
+                                crate::analysis::classify::OwnerBaseline::AgreeingCondition(_)
+                            )
+                            && infect
+                                .summary
+                                .contains(crate::analysis::classify::SIDES_AGREE_AT_THE_LIMIT)))) =>
             {
                 // An identical range is independent of how a related test
                 // spells its assertion. Input-based agreement still reads it.
@@ -2170,6 +2184,12 @@ impl ClassifiedProbeEvidence {
         let import_defeats = |test: &TestSummary, callee: &str| {
             context.index.files().get(&test.file).is_some_and(|facts| {
                 context.test_file_imports_foreign_callee_name(&test.file, &facts.source, callee)
+                    // #22716: `use facade::owner;` names the owner when the
+                    // workspace crate `facade` re-exports it.
+                    && !context.owner_fn.is_some_and(|owner| {
+                        owner.name == callee
+                            && written_imports_reach_owner(test, owner, context.index, pin_syntax)
+                    })
             })
         };
         // #3731 review (G1): the test's OWN package defining a same-named
@@ -2203,6 +2223,15 @@ impl ClassifiedProbeEvidence {
         // is evaluated per test and never enters the file memo.
         let cross_package_defeats = |test: &TestSummary, callee: &str| {
             if !cross_package_name_defeats(test, callee) {
+                return false;
+            }
+            // #22638: the test's scopes may bind every such call to the
+            // owner's crate (`use dependency::owner;`), whatever its own
+            // package names the same.
+            if context.owner_fn.is_some_and(|owner| {
+                owner.name == callee
+                    && test_calls_the_owner_in_its_dependency(context.index, test, owner)
+            }) {
                 return false;
             }
             // #8116 (review 5783736897): the defeat lifts only when every

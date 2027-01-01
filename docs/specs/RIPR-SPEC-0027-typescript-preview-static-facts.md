@@ -1344,7 +1344,8 @@ boundary without changing the guards (#4104 E):
   when all of these hold, and otherwise the line keeps its previous reading.
   - Both throws are `throw new X("...")` or `throw X("...")` with exactly one
     string literal and no other argument.
-  - `X` on both sides is one of `Error`, `TypeError`, `RangeError`,
+  - `X` on both sides is the project's own class whose message ripr can work
+    out (RIPR-SPEC-0243, #23134), or one of `Error`, `TypeError`, `RangeError`,
     `SyntaxError`, `ReferenceError`, `EvalError`, `URIError`, the built-ins
     whose first argument is the message. Neither the owner's module nor the
     test file declares, imports or assigns that name anywhere, and the owner's
@@ -1353,8 +1354,9 @@ boundary without changing the guards (#4104 E):
     semicolon, spacing, parenthesis, escape or `new`-only respelling, a
     `cause` or other argument edit, and an edit of both message and class give
     no credit.
-  - The owner is a declared function or a block-bodied arrow function, neither
-    `async` nor a generator, every parameter is a plain identifier (no
+  - The owner is a declared function, a block-bodied arrow function, or a
+    method or constructor of a top-level class (#23159), not a
+    generator, every parameter is a plain identifier (no
     destructuring, default, rest or `this`), and no function declaration in
     the body reuses a parameter name.
   - The `if` is a direct statement of the body. Before it there are only
@@ -1370,7 +1372,10 @@ boundary without changing the guards (#4104 E):
   - One related exact error assertion calls the owner, and nothing else, with
     literal arguments that provably make the changed condition hold and take
     no earlier exit. The call is wrapped in `() => ...`, or in an `async`
-    arrow for a rejection matcher.
+    arrow for a rejection matcher. An `async` owner rejects and never throws at
+    the call, so only a rejection matcher counts for it, on the call itself or
+    on an arrow that returns it (`expect(load(-1)).rejects`,
+    `assert.rejects(() => load(-1), ...)`), not on a block body.
   - That assertion is one the runner reaches and reads with its own matcher
     (#23033). It is a direct statement (bare, awaited or returned) of a `test`
     or `it` callback, registered at the top level or in a `describe` with no
@@ -1387,7 +1392,8 @@ boundary without changing the guards (#4104 E):
     `exit`; no `this`, computed call or computed assignment; no `await` of
     anything but an assertion; no `spyOn` of anything but `console`,
     `process`, `Math` or `Date`; no local or assignment named `expect`,
-    `assert` or like the owner; of an AVA context, only its assertions; no
+    `assert` or like a function owner (a replaced member or class is refused
+    as for any member call); of an AVA context, only its assertions; no
     assertion of literals alone that fails as written; and each
     `expect.assertions(n)` names the number of `expect(..)` calls written in
     the callback. The failing literal assertions read are `assert(x)` and
@@ -1431,7 +1437,8 @@ boundary without changing the guards (#4104 E):
       `instanceOf` keys.
 
   In both spellings, a `toThrow` object earns no credit for a change that
-  constructs a built-in error on both sides when the test file imports from
+  constructs a built-in error on both sides, or a project error class ripr
+  follows to one (RIPR-SPEC-0243, #23134), when the test file imports from
   `vitest` (#23033). A project that takes Vitest's globals without an import
   keeps the braced reading.
 
@@ -1441,8 +1448,16 @@ boundary without changing the guards (#4104 E):
   refuses, and neither `typescript_error_message_pin` nor
   `typescript_error_class_pin`. A line that keeps its previous reading carries
   no such fact and gets no packet, as before.
-  Receiver calls, methods, `const` function expressions and variable arguments
-  are not read. A comment naming the owner does not count as a second use in
+  A method is called on an object the test builds from the class, in the check
+  or before it, or on the class when it is `static`. Three things refuse it:
+  the class is decorated or assigns the method itself (`this.add = ..`); the
+  test hands the object to a function other than `expect`; or the object is
+  built inside the checked call and that could throw too, because of a base
+  class, a field or constructor that does more than store values, a setter, or
+  an argument that is no literal. A changed constructor is called as
+  `new C(..)`, and the fields of its class only store values.
+  Object-literal methods, getters, setters, `const` function expressions and
+  variable arguments are not read. A comment naming the owner does not count as a second use in
   the guard-entry rule, for either spelling.
   `crates/ripr/tests/typescript_inline_guard_throw.rs` checks these rules.
 - **Unreadable changed `if` withholds** (#10776): the dead-expectation check

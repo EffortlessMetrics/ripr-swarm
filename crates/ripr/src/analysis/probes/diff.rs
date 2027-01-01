@@ -4104,7 +4104,7 @@ fn represented_short_replacements(
         let Some(removed) = counterparts.get(&probe.location.line) else {
             continue;
         };
-        if !extract_identifier_tokens(&removed.text).is_empty() {
+        if holds_long_name(&removed.text) {
             continue;
         }
         let Some(added) = added_at.get(&probe.location.line) else {
@@ -4123,6 +4123,16 @@ fn represented_short_replacements(
         }
     }
     represented
+}
+
+/// Whether [`has_matching_added_line`] could pair `text` by a name. A number of
+/// three or more digits is no name: `n >= 100` moved to `n >= 200` shares no
+/// token, and would otherwise count as one removed and one added condition
+/// (#23132).
+fn holds_long_name(text: &str) -> bool {
+    extract_identifier_tokens(text)
+        .iter()
+        .any(|token| !token.starts_with(|first: char| first.is_ascii_digit()))
 }
 
 /// #6675: a removed line whose adjacent added replacement holds exactly the
