@@ -41,6 +41,7 @@ mod tuple_return;
 pub(super) use raise_arguments::same_class_raise_argument_edit;
 mod route_json;
 use route_json::{ResponseRead, json_equivalent_keys, reads_response_json};
+mod stranger_method;
 /// The visible read-out of the sink-alignment decision. `ripr`'s value over
 /// coverage is that a strong oracle credits `exposed` only when it *observes the
 /// changed sink*, not merely reaches the owner. This carries which token
@@ -1135,6 +1136,9 @@ pub(in crate::analysis::language::python) struct ChangedLineFacts {
     /// Every strong related call provably enters the guards around the line
     /// (#9833), so a guarded write is read as run.
     pub(in crate::analysis::language::python) guard_entered: bool,
+    /// The changed line returns the same elements in another order (#23231).
+    pub(in crate::analysis::language::python) order_only:
+        Option<super::coarse_projection::OrderOnly>,
     /// The owner's result cannot carry the changed effect (#17962,
     /// [`super::effect_alignment::result_cannot_read_effect`]).
     pub(in crate::analysis::language::python) result_unread_effect: bool,
@@ -1173,11 +1177,17 @@ pub(super) struct AlignmentSite<'a> {
     /// carries them (#19495 item 2); empty otherwise. A bound-receiver
     /// assertion observes the store only when it reads one of them.
     pub(super) self_returned_fields: &'a [String],
+    /// The owner's file, where the caller has it.
+    pub(super) owner_source: Option<&'a str>,
     /// The result fields a changed constructor argument leaves alone (#21283).
     pub(super) fields_apart: Option<&'a FieldsApart>,
     /// The changed line stores a value that the owner's result cannot carry
     /// and no test reads another way (#17962, [`super::result_unread_store`]).
     pub(super) unread_store: bool,
+    /// Members of the object the owner builds and returns that cannot read
+    /// the changed constructor argument (#20390); empty when not known. An
+    /// assertion that reads the result only through them observes nothing.
+    pub(super) unread_members: &'a [String],
 }
 
 /// Changed-line text and the membership checks that pin its message.
@@ -1616,6 +1626,7 @@ pub(super) fn sink_alignment_and_rows(
     let ChangedLineFacts {
         equality_blind,
         guard_entered,
+        order_only,
         result_unread_effect,
         changed_local_unread,
         chosen_lists,
@@ -1638,8 +1649,10 @@ pub(super) fn sink_alignment_and_rows(
         feeds_return,
         unreturned_field_store,
         self_returned_fields,
+        owner_source,
         fields_apart,
         unread_store,
+        unread_members,
     } = site;
     let changed_line_is_control_flow = is_control_flow_change_line(line_text);
     // `changed_sink` describes the changed line; deduped, joined for display.
@@ -2321,6 +2334,7 @@ pub(super) fn sink_alignment_and_rows(
                     && !owner.term_facts.may_yield()))
     };
     let edit_shape = EditShape {
+        order_only,
         chosen_lists,
         ..EditShape::of(old_line_text, line_text)
     };
@@ -2356,8 +2370,10 @@ pub(super) fn sink_alignment_and_rows(
             && helper_owner_supported(unit)
             && fstring_credit_ok(unit)
             && !fields_apart.is_some_and(|apart| {
-                unit.test
-                    .is_some_and(|test| apart.is_all_read_by(&unit.text, &test.body_text))
+                unit.test.is_some_and(|test| {
+                    apart.is_all_read_by(&unit.text, &test.body_text)
+                        && apart.holds_for(test, owner)
+                })
             })
             && !expected_computed_through_owner(&unit.text, &owner_reference_tokens)
             && !owner_call_only_inside_opaque_wrapper(&unit.text, &owner_reference_tokens)
@@ -2367,6 +2383,15 @@ pub(super) fn sink_alignment_and_rows(
                 edit_shape,
             )
             && !assertion_calls_stand_in(unit, owner)
+            && !(!unread_members.is_empty()
+                && unit.test.is_some_and(|test| {
+                    super::built_object_member::reads_only_members(
+                        &unit.text,
+                        test,
+                        &coarse_owner_names(unit),
+                        unread_members,
+                    )
+                }))
             && !(equality_blind
                 && equality_blind::compares_whole_objects(
                     &unit.text,
@@ -2646,6 +2671,12 @@ pub(super) fn sink_alignment_and_rows(
                     && change_only_credit_ok(unit)
                     // A stand-in can return the changed text too (#22176).
                     && !replaced_in_setup(unit)
+                    // The same-named method of another class made the value (#23094).
+                    && !(is_method_owner
+                        && !unit.helper_origin.is_helper()
+                        && unit.test.zip(owner_source).is_some_and(|(test, source)| {
+                            stranger_method::reads_only_a_stranger(test, owner, source, &unit.text)
+                        }))
                     // A changed token in an assertion reads the channel only
                     // through the effect branch below (#17962).
                     && !unread_by_test(unit)
@@ -3210,6 +3241,9 @@ mod list_subscript_tests;
 
 #[cfg(test)]
 mod row_sink_alignment_tests;
+
+#[cfg(test)]
+mod stranger_method_tests;
 
 #[cfg(test)]
 mod tuple_return_tests;

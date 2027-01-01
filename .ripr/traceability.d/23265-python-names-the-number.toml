@@ -1,0 +1,8 @@
+# The advice for an edited limit names the number that separates the versions (#23265).
+[[extend]]
+id = "RIPR-SPEC-0028"
+tests = [
+  "crates/ripr/tests/python_operand_activation.rs::an_edited_limit_names_the_number_that_separates_the_versions",
+  "crates/ripr/src/analysis/language/python/operand_activation/separating_value/tests.rs::a_separating_number_is_one_where_the_two_comparisons_differ",
+]
+code = ["crates/ripr/src/analysis/language/python/operand_activation/separating_value.rs::separating_number"]

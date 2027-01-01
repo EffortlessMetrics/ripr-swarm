@@ -1481,7 +1481,7 @@ fn bind_targets(target: &Expr, bound: &mut BTreeMap<String, usize>) {
 /// are all plain ASCII names. Re-run the original guard on the remaining
 /// source, including encoding declarations, identifiers and line endings.
 fn only_fstring_text(source: &str) -> bool {
-    use rustpython_parser::{Mode, Tok, lexer::lex};
+    use crate::analysis::language::python::rustpython_substrate::{Mode, Tok, lexer::lex};
     let mut masked = source.as_bytes().to_vec();
     for token in lex(source, Mode::Module) {
         let Ok((token, range)) = token else {

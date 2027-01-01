@@ -70,6 +70,16 @@ credit):
   callable from the test's package through a captured callable edge (a
   competing candidate), and an unattributable same-named definition is
   never refutable;
+- one of the first two rivals does not defeat the admit when the owner is a
+  free function and the test's scopes settle the call on the dependency
+  (#22638): the call resolves to the owner's module, is written
+  `dependency::owner(..)` with no scope giving `dependency` another meaning,
+  or is a bare call whose nearest binding is an unconditional
+  `use dependency::..::owner;`. A nearer item, block item, local binding,
+  function-body glob, macro that may bind the name or module that does not
+  inherit the import keeps refusing. When every call of the name in the test
+  is settled so, the same-named definition in the test's package does not
+  withhold what its assertion observes either;
 - exactly one direct forward declaration from the test's manifest to the
   owner's manifest participates, in a callable section: normal or dev
   dependencies (dev dependencies are callable from the declaring
@@ -266,7 +276,21 @@ not the other alternative's, and is not related to a change there through a
 direct call; the changed file's own test keeps its credit. Any other
 `#[path]` in the package (a third remap, a `cfg_attr` path, an inline or
 nested declaration, a non-complementary pair, a `cfg(test)` pair, a parse
-error) keeps the rule off and the earlier behavior. Macro-generated items are
+error) keeps the rule off and the earlier behavior, unless every one of them
+settles (#21838). A plain `#[path = "file.rs"]` with no `..`, on a top-level
+out-of-line `mod name;` that its file declares once, moves the file it names
+from the module path its place spells to the declaring file's path plus
+`name`, and moves nothing else. It settles when the named file is an indexed
+`src/` file of the package that declares no out-of-line module or `#[path]` of
+its own, no other declaration names it, by `#[path]` or by its place, and no
+other file sits at the default place of `name`. The owner's identity is then
+read with the moved files at their declared paths, so `super::limit(10)` in
+`#[path = "x_tests.rs"] mod tests;` names the module that declares it. A bare
+`limit(10)` behind `use super::*` in such a file does so only while no other
+function of the package is named `limit`. The file name is read with its
+escapes. If one
+`#[path]` does not settle, the rule stays off for the package. The readings
+below that name a `#[path]` remap keep refusing every one. Macro-generated items are
 a residual that reads unsettled. A
 same-named `fn` in another crate of the package (an integration test's or a
 binary's root) or an `extern` declaration is no settled rival and keeps
@@ -712,10 +736,17 @@ function, or a call spelled through the library, keeps its relation. A private
 function of a module the test is not nested in is not reachable by a glob and
 withholds nothing.
 
-Limit (missed credit, never a wrong one): a test body that glob-imports the
-library (`use mylib::*;`) beside a file-root function of the same name does
-call the library, but the call stays unresolved. So does a call beside a
-same-named function that a `cfg` disables.
+A test at the file root whose body holds a single glob import rooted at the
+owner's dependency (`use mylib::*;`) reaches the library function even when
+the file also declares a file-root function of the same name; the glob binds
+inside the test body and shadows the outer decoy (#22064). The reading stays
+unsettled when the glob cannot be read as that dependency (for example two
+body globs, a nested-block glob, or a glob of a module that does not export
+the name): the test is then neither credited nor set aside. An explicit import
+of the name in the body binds it, whatever a glob beside it brings in.
+A call beside a same-named function that a `cfg` disables stays
+unresolved too. A nested test module that reaches a file-root rival through
+`use super::*;` is unchanged (#20795, #10855).
 
 ## A call spelled through another crate is not a call of the workspace function (#16078)
 

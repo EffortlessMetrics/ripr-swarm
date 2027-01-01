@@ -109,6 +109,9 @@ pub(crate) struct GateDecisionReport {
     /// actually evaluated (issue #9301 F2). `None` when the source carried
     /// no scope disclosure; consumers then fail closed.
     pub(super) analysis_scope: Option<serde_json::Value>,
+    /// Entries added to the baseline since the base revision, or why that
+    /// could not be checked (#21193). `None` when there is nothing to say.
+    pub(super) baseline_change: Option<super::baseline_change::BaselineChange>,
 }
 
 /// Canonical downstream-thresholding receipt field.
@@ -263,6 +266,9 @@ pub(super) struct GateDecision {
     /// canonical identity matches and for baseline-new candidates. Rendered
     /// only when `Some`, so non-fallback decisions stay byte-identical.
     pub(super) baseline_match_kind: Option<String>,
+    /// The baseline entry's own gap id when the gap's function moved here from
+    /// another file (#20369). Rendered only when `Some`.
+    pub(super) moved_from_gap_id: Option<String>,
     pub(super) delta_attribution: Option<DeltaAttribution>,
     pub(super) causal_delta: Option<CanonicalDelta>,
 }
@@ -423,6 +429,9 @@ pub(super) struct GateRouteFacts {
     pub(super) verify_command: Option<String>,
     pub(super) receipt_command: Option<String>,
     pub(super) inspection_command: Option<String>,
+    /// The review card's boundary was read against its diff (#20561), so it
+    /// names a verify command that reads the diff and no receipt command.
+    pub(super) read_against_diff: bool,
 }
 
 #[derive(Clone, Copy, Debug)]

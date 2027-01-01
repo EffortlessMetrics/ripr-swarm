@@ -296,8 +296,10 @@ a child runs with `CARGO_BUILD_JOBS` set to the CPU count, at most 4 (the
 widest count measured). The decision is made from the host's memory and the
 child's arguments, and keeps the one-job cap unless all of these hold:
 
-- the host has at least 12 GiB of memory (the exception was measured on a
-  15 GB host, and the four-job build peaked 1.2 GB above the one-job build);
+- the host has at least 15 GiB of memory (the exception was measured on a
+  host reporting 15.7 GiB, where the four-job build peaked at 12.9 GB in
+  use, 1.7 GB above the one-job build). A host below that keeps the one-job
+  build, which is the same check at the lower job count, not a skipped one;
 - the arguments are `test`, exactly one `-p`/`--package` naming `ripr`, one
   or more `--test NAME`, and otherwise only `--no-run`, `--locked`,
   `--offline` and test-name filters before `--`;
@@ -337,7 +339,27 @@ another unit ran beside it. That is also where the time goes: at one job the
 same rebuild with `mcp_stdio` as the only target took 249 s, so the nine test
 programs cost seconds and the saving is the library's own. The container
 figure includes page cache. A build with a cold `target/`, where dependencies
-also compile side by side, was not measured. One run per row; the saving is about a quarter of
+also compile side by side, was not measured.
+
+The library grows, and the peak grows with it. Measured again on 2026-12-31
+on the same kind of host (4 cores, `MemTotal` 16,473,216 kB), for the build
+precommit then selected, `cargo test --no-run -p ripr --test …` (`suite_c`,
+`suite_j_l`, `suite_m`, `suite_n_p`, `suite_q_r`, `suite_s_z`,
+`suite_typescript`, `typescript_new_default_mock`), after a comment-only edit
+to the library:
+
+| Build | Jobs | Wall | Largest process | Memory in use, peak |
+| --- | --- | --- | --- | --- |
+| `CARGO_INCREMENTAL=0` | 1 | 561 s | 11.09 GB | 11.2 GB |
+| `CARGO_INCREMENTAL=0` | 4 | 406 s | 12.70 GB | 12.9 GB |
+
+The four-job peak is 12.0 GiB in use on that 15.7 GiB host, which leaves a
+12 GiB host, the first floor, no room. Neither build was tried on a smaller
+host, and the incremental rows were not measured again. The floor is 15 GiB:
+the measured host keeps the exception, and anything reporting less, where
+four jobs has not been measured, keeps one job. A machine sold as 16 GB that
+reports under 15 GiB (memory reserved for graphics or firmware) is one of
+those. One run per row; the saving is about a quarter of
 a full rebuild and little for an incremental one. The preparation key of each
 child carries the job count that child is started with.
 
@@ -731,13 +753,13 @@ succeeds, the existing enumeration mode and packet acceptance checks apply.
    selector is resolved in source and its row says `not_listed`; the other
    selectors are built and listed. If the named module were renamed, the
    selector would go to the build-and-list path and fail there.
-11. Local `precommit` on a 4-core host with 16 GB: Cargo children run with
-   `CARGO_BUILD_JOBS=1`. With `CARGO_BUILD_JOBS=4` set, or on a 32 GB host,
-   nothing is imposed. On the 16 GB host the combined build
+11. Local `precommit` on a 4-core host with 16 GiB: Cargo children run with
+   `CARGO_BUILD_JOBS=1`. With `CARGO_BUILD_JOBS=4` set, or on a 32 GiB host,
+   nothing is imposed. On the 16 GiB host the combined build
    `cargo test --no-run -p ripr --test mcp_stdio --test npm_consumer` and
    the listings of those two selectors run with `CARGO_BUILD_JOBS=4`;
    adding `--lib` to the selection, or a test whose source with its
-   mounted files is over 2 MiB, puts it back to 1. On an 8 GB host all of them run with 1.
+   mounted files is over 2 MiB, puts it back to 1. On an 8 GiB or 14 GiB host all of them run with 1.
 12. Local `precommit` with only `crates/ripr/src/analysis/sort.rs` changed:
    the `xtask` and `repo-policy` selectors are not built and their rows say
    `package_unreached_by_local_change`; the `ripr` selectors are built and

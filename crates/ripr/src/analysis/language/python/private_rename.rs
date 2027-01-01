@@ -33,9 +33,9 @@ use super::bounded_read::{CappedWorkspaceSources, read_source_capped};
 use super::module_constants::{visit_exprs_in_statements, visit_statements, walk_expr};
 use super::source_facts::parse_module_result;
 use crate::analysis::diff::{ChangedFile, ChangedLine};
+use crate::analysis::language::python::rustpython_substrate::lexer::lex;
+use crate::analysis::language::python::rustpython_substrate::{Mode, Parse, Tok};
 use rustpython_parser::ast::{Constant, Expr, Mod, Ranged, Stmt};
-use rustpython_parser::lexer::lex;
-use rustpython_parser::{Mode, Parse, Tok};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 

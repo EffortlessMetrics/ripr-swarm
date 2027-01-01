@@ -24,7 +24,7 @@ fn drafted_concrete_assertion_keeps_the_shape_label_and_the_drafted_note() {
     push_drafted_terminal_assertion(&mut out, "  ", "assert_eq!(total(100), 90)", true);
     assert_eq!(
         out,
-        "  assertion shape: assert_eq!(total(100), 90)\n    (drafted from the current behavior; ripr has not run or verified anything, and the developer confirms the expected value before relying on this test)\n"
+        "  assertion shape: assert_eq!(total(100), 90)\n    (drafted from the current behavior; ripr has not run or verified anything; if the change is not meant to give this value, stop and report it)\n"
     );
 }
 

@@ -36,6 +36,8 @@ mod typescript_added_term_early_exit;
 mod typescript_alias_scan_nesting_budget;
 #[path = "typescript_argument_boundary.rs"]
 mod typescript_argument_boundary;
+#[path = "typescript_argument_field.rs"]
+mod typescript_argument_field;
 #[path = "typescript_argument_shape_guard.rs"]
 mod typescript_argument_shape_guard;
 #[path = "typescript_asserted_binding.rs"]
@@ -50,6 +52,8 @@ mod typescript_block_comment_line_structure;
 mod typescript_bom_source;
 #[path = "typescript_boolean_projection.rs"]
 mod typescript_boolean_projection;
+#[path = "typescript_boundary_throw_repair.rs"]
+mod typescript_boundary_throw_repair;
 #[path = "typescript_callback_argument.rs"]
 mod typescript_callback_argument;
 #[path = "typescript_callers_with_tests.rs"]
@@ -66,6 +70,8 @@ mod typescript_collapsed_condition;
 mod typescript_collapsed_observation;
 #[path = "typescript_collapsed_ternary.rs"]
 mod typescript_collapsed_ternary;
+#[path = "typescript_conditional_test_skip_21705.rs"]
+mod typescript_conditional_test_skip_21705;
 #[path = "typescript_default_applied.rs"]
 mod typescript_default_applied;
 #[path = "typescript_default_export_factory.rs"]
@@ -88,6 +94,8 @@ mod typescript_effect_literal_pair;
 mod typescript_effect_owner_result_alias;
 #[path = "typescript_effect_unrelated_state_assertion.rs"]
 mod typescript_effect_unrelated_state_assertion;
+#[path = "typescript_entry_differential.rs"]
+mod typescript_entry_differential;
 #[path = "typescript_environment_conditional_assertion.rs"]
 mod typescript_environment_conditional_assertion;
 #[path = "typescript_equal_partial_expected.rs"]
@@ -100,6 +108,8 @@ mod typescript_error_class_only_change;
 mod typescript_exact_lossy_actual;
 #[path = "typescript_expected_value_shape_wording.rs"]
 mod typescript_expected_value_shape_wording;
+#[path = "typescript_extend_plugin.rs"]
+mod typescript_extend_plugin;
 #[path = "typescript_fact_cache_root_spelling.rs"]
 mod typescript_fact_cache_root_spelling;
 #[path = "typescript_focused_registration.rs"]
@@ -158,6 +168,8 @@ mod typescript_object_method_replacement;
 mod typescript_offpath_mocks;
 #[path = "typescript_one_line_method.rs"]
 mod typescript_one_line_method;
+#[path = "typescript_one_line_return.rs"]
+mod typescript_one_line_return;
 #[path = "typescript_operand_comparison_far_input.rs"]
 mod typescript_operand_comparison_far_input;
 #[path = "typescript_other_package_import.rs"]
@@ -172,6 +184,8 @@ mod typescript_paths_case_variant;
 mod typescript_paths_directory_target;
 #[path = "typescript_preview_refusal_circle.rs"]
 mod typescript_preview_refusal_circle;
+#[path = "typescript_projected_read.rs"]
+mod typescript_projected_read;
 #[path = "typescript_prototype_replacement.rs"]
 mod typescript_prototype_replacement;
 #[path = "typescript_push_argument_observation.rs"]
@@ -214,6 +228,8 @@ mod typescript_same_module_safe_action;
 mod typescript_script_dispatch_verify_command;
 #[path = "typescript_setup_file_mocks.rs"]
 mod typescript_setup_file_mocks;
+#[path = "typescript_single_value_check.rs"]
+mod typescript_single_value_check;
 #[path = "typescript_spy_count_forms.rs"]
 mod typescript_spy_count_forms;
 #[path = "typescript_spy_other_method.rs"]
@@ -240,8 +256,12 @@ mod typescript_tsc_outdir_ignored_emit;
 mod typescript_tsconfig_alias_default;
 #[path = "typescript_type_test_stems.rs"]
 mod typescript_type_test_stems;
+#[path = "typescript_unawaited_async_owner.rs"]
+mod typescript_unawaited_async_owner;
 #[path = "typescript_uninvoked_expect.rs"]
 mod typescript_uninvoked_expect;
+#[path = "typescript_unread_component_route.rs"]
+mod typescript_unread_component_route;
 #[path = "typescript_unrecognized_runner.rs"]
 mod typescript_unrecognized_runner;
 #[path = "typescript_unseen_change.rs"]
@@ -254,6 +274,8 @@ mod typescript_uvu_suites;
 mod typescript_vitest_config_selection;
 #[path = "typescript_vitest_match_object.rs"]
 mod typescript_vitest_match_object;
+#[path = "typescript_vitest_reexport.rs"]
+mod typescript_vitest_reexport;
 #[path = "typescript_wait_for.rs"]
 mod typescript_wait_for;
 #[path = "typescript_wrapped_callee.rs"]

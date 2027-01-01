@@ -136,7 +136,7 @@ fn trusted_names(source: &str) -> BTreeSet<String> {
 // and direct attribute access keep custody; dynamic namespace access is
 // separately rejected by ModuleBindingFacts and the namespace guard above.
 fn builtins_escapes(source: &str) -> bool {
-    use rustpython_parser::{Mode, Tok, lexer::lex};
+    use crate::analysis::language::python::rustpython_substrate::{Mode, Tok, lexer::lex};
     let Ok(tokens) = lex(source, Mode::Module).collect::<Result<Vec<_>, _>>() else {
         return true;
     };

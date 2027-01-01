@@ -18,6 +18,7 @@ fn manifest() -> AgentWorkflowManifest {
             why: Some("changed owner function".to_string()),
             missing_discriminator: Some("amount == discount_threshold".to_string()),
             assertion_shape: Some("assert_eq!(...)".to_string()),
+            assertion_note: None,
             recommended_test_file: Some("tests/pricing.rs".to_string()),
             recommended_test_name: Some(
                 "discount_threshold_equality_boundary_is_asserted".to_string(),

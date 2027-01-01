@@ -821,17 +821,54 @@ fn unicode_name_may_alias(text: &str, name: &str) -> bool {
 /// Whether the text holds an f-string literal (`f"`, `rf'`, `Fr"`).
 fn has_fstring(text: &str) -> bool {
     let bytes = text.as_bytes();
-    bytes.iter().enumerate().any(|(index, byte)| {
-        if !matches!(byte, b'"' | b'\'') {
-            return false;
+    let mut index = 0;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'#' => {
+                while index < bytes.len() && bytes[index] != b'\n' {
+                    index += 1;
+                }
+            }
+            quote @ (b'"' | b'\'') => {
+                let mut start = index;
+                while start > 0
+                    && matches!(
+                        bytes[start - 1],
+                        b'r' | b'R' | b'f' | b'F' | b'b' | b'B' | b'u' | b'U'
+                    )
+                {
+                    start -= 1;
+                }
+                let standalone = start == 0 || !is_ident_byte(bytes[start - 1]);
+                if standalone && bytes[start..index].iter().any(|p| matches!(p, b'f' | b'F')) {
+                    return true;
+                }
+                // The closing quote of `"f"` opens nothing (#23015).
+                index = string_end(bytes, index, quote);
+            }
+            _ => index += 1,
         }
-        let mut start = index;
-        while start > 0 && matches!(bytes[start - 1], b'r' | b'R' | b'f' | b'F' | b'b' | b'B') {
-            start -= 1;
+    }
+    false
+}
+
+/// The index after the string literal that `quote` opens at `start`. A plain
+/// string left open ends with its line.
+fn string_end(bytes: &[u8], start: usize, quote: u8) -> usize {
+    let triple = bytes.get(start..start + 3) == Some(&[quote; 3][..]);
+    let mut index = start + if triple { 3 } else { 1 };
+    while index < bytes.len() {
+        if bytes[index] == b'\\' {
+            index += 2;
+        } else if triple && bytes.get(index..index + 3) == Some(&[quote; 3][..]) {
+            return index + 3;
+        } else if !triple && (bytes[index] == b'\n' || bytes[index] == quote) {
+            return index + 1;
+        } else {
+            index += 1;
         }
-        let standalone = start == 0 || !is_ident_byte(bytes[start - 1]);
-        standalone && bytes[start..index].iter().any(|p| matches!(p, b'f' | b'F'))
-    })
+    }
+    bytes.len()
 }
 
 /// Calls that read or write the local scope by name.
@@ -904,23 +941,35 @@ pub(super) fn owner_reached_indirectly(
     related_candidates: &[PythonRelatedCandidate<'_>],
     extra_callees: &[&str],
 ) -> bool {
+    reached_indirectly_by(
+        owner,
+        related_candidates
+            .iter()
+            .filter(|candidate| candidate.relation.uses_oracle()),
+        extra_callees,
+    )
+}
+
+/// [`owner_reached_indirectly`] for the tests a caller picks.
+pub(super) fn reached_indirectly_by<'a, 'b: 'a>(
+    owner: &PythonOwner,
+    mut candidates: impl Iterator<Item = &'a PythonRelatedCandidate<'b>>,
+    extra_callees: &[&str],
+) -> bool {
     let method_call = matches!(
         owner.owner_kind,
         Some(OwnerKind::Method | OwnerKind::ClassMethod)
     );
-    related_candidates
-        .iter()
-        .filter(|candidate| candidate.relation.uses_oracle())
-        .any(|candidate| {
-            let text = candidate.test.body_text.as_str();
-            let names = owner_call_names(owner, candidate.test, method_call);
-            names.iter().any(|name| unicode_name_may_alias(text, name))
-                || has_fstring(text)
-                || calls_through_a_result(text)
-                || owner_call_nested_in_owner_call(text, &names, method_call)
-                || names.iter().any(|name| mentions_without_call(text, name))
-                || calls_unrecognized_callee(text, &names, method_call, extra_callees)
-        })
+    candidates.any(|candidate| {
+        let text = candidate.test.body_text.as_str();
+        let names = owner_call_names(owner, candidate.test, method_call);
+        names.iter().any(|name| unicode_name_may_alias(text, name))
+            || has_fstring(text)
+            || calls_through_a_result(text)
+            || owner_call_nested_in_owner_call(text, &names, method_call)
+            || names.iter().any(|name| mentions_without_call(text, name))
+            || calls_unrecognized_callee(text, &names, method_call, extra_callees)
+    })
 }
 
 /// Whether an owner call appears inside another owner call's argument list

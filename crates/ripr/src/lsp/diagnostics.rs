@@ -10,8 +10,8 @@ use super::state::{
     HarnessFactsOnSnapshot, RefreshMetadata,
 };
 use super::uri::{
-    CappedArtifactRead, absolute_join, display_path, file_uri_for_path, path_from_file_uri,
-    path_is_within_root, read_artifact_capped,
+    CappedArtifactRead, TRACKED_REPORT_RECOVERY, absolute_join, display_path, file_uri_for_path,
+    path_from_file_uri, path_is_within_root, read_artifact_capped,
 };
 use crate::agent::command_specs::{command_display_is_nonblank, command_displays_are_complete};
 use crate::analysis::ClassifiedSeam;
@@ -1394,8 +1394,9 @@ pub(super) enum AnalysisPendingRecovery {
     /// analysis would be wrong while one is already under way.
     AnalysisRunning,
     /// Configuration invalid: `refresh_diagnostics` returns before
-    /// analysis until the configuration is repaired.
-    FixConfiguration,
+    /// analysis until the configuration is repaired. `detail` is the recorded
+    /// source-free load error, bounded and path-redacted (#21100).
+    FixConfiguration { detail: Option<String> },
     /// The root authority blocks analysis; carries the authority's own
     /// recovery route (`refresh` or `use_single_workspace_root_and_restart`).
     RootBlocked(&'static str),
@@ -1416,7 +1417,7 @@ impl AnalysisPendingRecovery {
         match self {
             Self::SaveOrRefresh => "save_or_refresh",
             Self::AnalysisRunning => "analysis_running",
-            Self::FixConfiguration => "fix_configuration",
+            Self::FixConfiguration { .. } => "fix_configuration",
             Self::RootBlocked(route) => route,
             Self::AnalysisFailed { .. } => "fix_failure_then_refresh",
         }
@@ -1443,6 +1444,14 @@ impl AnalysisPendingRecovery {
                     ]
                 )
             ),
+            // Another load error is another notice, so it must re-render.
+            Self::FixConfiguration {
+                detail: Some(detail),
+            } => format!(
+                "{}:{}",
+                self.recovery_id(),
+                stable_diagnostic_id("ripr-configuration-failed-marker-v1", [detail.as_str()])
+            ),
             _ => self.recovery_id().to_string(),
         }
     }
@@ -1453,7 +1462,19 @@ impl AnalysisPendingRecovery {
                 "Save a file or run `ripr: Refresh Full Analysis` (`ripr.refresh`) to start analysis."
             }
             Self::AnalysisRunning => "Results replace this marker when it finishes.",
-            Self::FixConfiguration => {
+            Self::FixConfiguration {
+                detail: Some(detail),
+            } => {
+                let end = if detail.ends_with(['.', '!', '?', '…']) {
+                    ""
+                } else {
+                    "."
+                };
+                return format!(
+                    "Fix the workspace configuration and save the file. The error is: {detail}{end} `ripr doctor` prints it in full. Analysis is paused until the configuration is valid. If this notice stays after the save, run `ripr: Refresh Full Analysis` (`ripr.refresh`)."
+                );
+            }
+            Self::FixConfiguration { detail: None } => {
                 "Fix the workspace configuration, usually `ripr.toml`, and save it; `ripr doctor` names the error. Analysis is paused until the configuration is valid. If this notice stays after the save, run `ripr: Refresh Full Analysis` (`ripr.refresh`)."
             }
             Self::RootBlocked("refresh") => {
@@ -3651,6 +3672,14 @@ fn cache_component_outcome(rejections: &[GapArtifactRejection]) -> ComponentOutc
             true,
             SOURCE_SUBJECT_RECOVERY,
         )
+    } else if rejections.contains(&GapArtifactRejection::TrackedByGit) {
+        ComponentOutcome::limited(
+            AnalysisComponent::Cache,
+            "tracked_by_git",
+            format!("gap artifact rejections: {kinds}"),
+            true,
+            TRACKED_REPORT_RECOVERY,
+        )
     } else if rejections.contains(&GapArtifactRejection::StaleCorpus) {
         ComponentOutcome::limited(
             AnalysisComponent::Cache,
@@ -3718,6 +3747,19 @@ fn load_gap_ledger_records(
         CappedArtifactRead::Contents(contents) => contents,
         // An absent ledger is a normal state and records no outcome.
         CappedArtifactRead::Missing => return (None, None),
+        CappedArtifactRead::TrackedByGit => {
+            return (
+                None,
+                Some(ComponentOutcome::failed(
+                    AnalysisComponent::GapLedger,
+                    "tracked_by_git",
+                    "gap diagnostics skipped: the gap decision ledger is not from this checkout"
+                        .to_string(),
+                    true,
+                    TRACKED_REPORT_RECOVERY,
+                )),
+            );
+        }
         CappedArtifactRead::Unusable => {
             return failed(
                 "gap_ledger_read_failed",

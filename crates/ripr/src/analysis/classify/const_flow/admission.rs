@@ -190,6 +190,11 @@ pub(super) fn tokens(item: &SyntaxNode) -> Vec<String> {
         .collect()
 }
 
+/// [`call_prefixes`] for the reader of the code before the change.
+pub(super) fn call_paths(text: &str, name: &str) -> Option<Vec<Option<String>>> {
+    call_prefixes(text, name)
+}
+
 /// Whether every assertion of `test` that calls one of `readers`
 /// calls that reader, not another item of its name.
 ///

@@ -136,7 +136,11 @@ When `languages.enabled` is set, a section for a language it does not list
 (`[languages.rust]`, `[languages.python]`, `[languages.typescript]`,
 `[typescript]`, and the `producer` key of `[perl]`) has no effect. The file still loads, and `ripr config
 validate`, `ripr check` and `ripr doctor` print a warning that names the
-section: add the language to `languages.enabled`, or remove the section.
+section: add the language to `languages.enabled`, or remove the section. A
+binary built without that language's Cargo feature names the feature
+instead of offering the list edit, because it cannot analyze the language
+even when it is listed. That is the default build's answer for `[perl]
+producer`.
 
 Editors can validate and complete the file with the published JSON schema,
 [`schemas/config/ripr-toml.schema.json`](../schemas/config/ripr-toml.schema.json).
@@ -241,7 +245,7 @@ Optional. Writes a repo-local `ripr.toml` at the selected workspace root that
 materializes the built-in defaults as repo policy so a team can review, commit,
 and tune them. `ripr.toml` is not required — missing config uses the same
 defaults. `[languages] enabled` lists the languages `ripr init` detects: `rust` first
-when the repository has Rust, then each Python or TypeScript project found. A
+when the repository has Rust source at any depth, then each Python or TypeScript project found. A
 repository with no Rust gets only what was detected (for example
 `["typescript"]`), and one where nothing is detected keeps `["rust"]`. Detection
 includes TypeScript source

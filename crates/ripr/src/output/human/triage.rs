@@ -32,6 +32,7 @@ mod python_declaration;
 mod removal_action;
 mod repeats;
 mod top_gap_action;
+mod unparsed_file;
 
 /// A changed Python predicate that holds several relational comparisons, as
 /// the boundary analysis names it in the Missing check (`The changed predicate
@@ -712,7 +713,20 @@ pub(crate) fn render_human_triage(
     });
     // #20589: true once the `Removed code` block has named every finding.
     let mut removed_lines_listed = false;
+    // #23085: a file with a syntax error is fixed before any test is written.
+    let unparsed_step = triage
+        .selected
+        .and_then(|finding| unparsed_file::next_step(output, finding));
     match check_case {
+        NextActionCheckCase::TopGap | NextActionCheckCase::StaticLimited
+            if let Some(step) = unparsed_step =>
+        {
+            // The finding's own instruction would ask for a test too early.
+            let _ = digest
+                .as_mut()
+                .and_then(top_gap_action::take_next_step_line);
+            out.push_str(&step);
+        }
         NextActionCheckCase::TopGap
         | NextActionCheckCase::StaticLimited
         | NextActionCheckCase::PreviewAdvisory
@@ -1534,7 +1548,7 @@ pub(crate) fn render_human_triage(
                 Some(FindingDrillIn::Commands(navigation))
                     if !navigation.finding_routes_withheld()
             );
-        let compact = possible_gaps::block(&output.root, &compact, explain_shown);
+        let compact = possible_gaps::block(&output.root, &output.findings, &compact, explain_shown);
         out.push_str(&compact.text);
         if let Some(command) = stub_template {
             out.push_str("  Write a test for a listed row, replacing TEST_ID with its Test id:\n");
@@ -1940,6 +1954,18 @@ pub(super) fn hand_written_test_advice(finding: &Finding) -> Option<String> {
 /// What the hand-written test calls and asserts, from the stub refusal when
 /// one names a narrower shape and from the changed line's kind otherwise.
 fn hand_written_test_shape(finding: &Finding, stub_refusal: &str) -> String {
+    // #23112: a test runs a program, it does not call its `main`.
+    if finding.recommended_next_step.as_deref() == Some(crate::domain::PROGRAM_ENTRY_NEXT_STEP)
+        || (finding.static_limit_kind
+            == Some(crate::domain::StaticLimitKind::RustSubprocessBinaryReachUnresolved)
+            && finding
+                .probe
+                .owner
+                .as_ref()
+                .is_some_and(|owner| owner.0.ends_with(".rs::main")))
+    {
+        return "run the built program from a test under `tests/` with arguments or input that reach the changed line, and check its output or exit code".to_string();
+    }
     let formatter_step: String;
     let shape: &str = match finding.probe.family {
         // The changed field sits in a value the owner does not return
@@ -2132,7 +2158,7 @@ fn repair_already_noticed(navigation: &crate::app::FindingNavigation) -> bool {
 /// True when the repair advisory on screen (if any) says there is no repair
 /// start for this finding. Refusals that name a route or a recovery
 /// (`SeveralBindingSeams`, `SeveralSpotsOnChangedLine`, `Ineligible`, `SeamLimit`, `ClassificationFailed`,
-/// `LookupBudgetSpent`,
+/// `LookupBudgetSpent`, `MovedLimit`,
 /// `GapRouteUnavailable`, `SeamRouteUnavailable`, `PathCommitUnsafe`, `ConfigUnreadable`,
 /// `SubdirectoryRoot` (the start runs from the Git top-level it names, #16428), and `NoBindingSeam` with seams
 /// in the file, which points at `ripr pilot`) must not sit beside "ripr has no
@@ -2143,6 +2169,7 @@ fn names_no_route(navigation: &crate::app::FindingNavigation) -> bool {
         Some(
             RepairRouteRefusal::SeveralBindingSeams
                 | RepairRouteRefusal::SeveralSpotsOnChangedLine { .. }
+                | RepairRouteRefusal::MovedLimit(_)
                 | RepairRouteRefusal::Ineligible { .. }
                 | RepairRouteRefusal::SeamLimit
                 | RepairRouteRefusal::ClassificationFailed
@@ -2984,6 +3011,9 @@ fn packet_closed_preview_safe_action(finding: &Finding, why_not_actionable: &str
     let specific = specific
         .strip_prefix("is not agent-packet eligible: ")
         .unwrap_or(specific);
+    // An input that ripr can name is the better first step.
+    let manual_step = crate::output::typescript_preview_card::typescript_input_gap(finding)
+        .map_or(manual_step, |input| input.manual_step());
     let reason = super::sections::name_finding_language(
         finding,
         one_line(&super::evidence_lines::plain_internal_wording(specific)),
@@ -3058,7 +3088,8 @@ fn typescript_named_limitation_why(finding: &Finding) -> Option<String> {
         .evidence
         .iter()
         .find_map(|line| line.strip_prefix("typescript_limitation_why: "))
-        .map(str::to_string)
+        // It quotes an import specifier, so keep it on the one row (#17514).
+        .map(crate::output::path::prose_path_text)
 }
 
 /// Shared reason a Python preview finding has no complete repair packet

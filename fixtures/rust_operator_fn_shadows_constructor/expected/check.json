@@ -94,7 +94,7 @@
           "oracle_strength": "strong",
           "oracle_kind": "exact_value",
           "oracle": "assert_eq!(Money(1) + Money(2), Cash(3));",
-          "relation_reason": "owner_named_test",
+          "relation_reason": "same_test_file",
           "relation_confidence": "medium"
         }
       ],

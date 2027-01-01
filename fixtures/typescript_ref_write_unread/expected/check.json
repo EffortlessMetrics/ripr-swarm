@@ -44,33 +44,23 @@
         {"stage":"observe","state":"yes","confidence":"low","basis":[{"code":"observation_not_confirmed","summary":"the assertion is not confirmed to observe the changed value"}]},
         {"stage":"discriminate","state":"weak","confidence":"low"}
       ],
-      "evidence_path": ["reach yes: 2 related test(s) found for owner `useSidebar`", "infection unknown: TypeScript preview adapter does not yet model infection.", "propagation unknown: TypeScript preview adapter does not yet model propagation.", "observation yes: Strongest extracted oracle kind: `exact_value` (rank 5)", "discriminator weak: TypeScript preview adapter: a change-specific rule withdrew the discrimination credit of the related `exact_value` oracle: The changed line in `useSidebar` only writes `sidebar`. No related test calls `toggle` and then reads `sidebar`, so their assertions pass on both versions. Assert `sidebar` after the call to `toggle`, from a state that the write changes.", "local flow reaches constructed field: sidebar.value = value (line 14)", "related test test/useSidebar.test.ts:4 toggles uses strong exact value oracle: expect(...).toBe(...)", "related test test/useSidebar.test.ts:11 reads the query uses strong exact value oracle: expect(...).toBe(...)", "missing discriminator sidebar.value == value: changed TypeScript field/object value at line 14 lacks a concrete preview discriminator"],
+      "evidence_path": ["reach yes: 2 related test(s) found for owner `useSidebar`", "infection unknown: TypeScript preview adapter does not yet model infection.", "propagation unknown: TypeScript preview adapter does not yet model propagation.", "observation yes: Strongest extracted oracle kind: `exact_value` (rank 5)", "discriminator weak: TypeScript preview adapter: a change-specific rule withdrew the discrimination credit of the related `exact_value` oracle: The changed line in `useSidebar` only writes `sidebar`. No related test calls `toggle` and then reads `sidebar`, so their assertions pass on both versions. Assert `sidebar` after the call to `toggle`, from a state that the write changes.", "local flow reaches constructed field: sidebar.value = value (line 14)", "related test test/useSidebar.test.ts:4 toggles uses strong exact value oracle: expect(...).toBe(...)", "related test test/useSidebar.test.ts:11 reads the query uses strong exact value oracle: expect(...).toBe(...)"],
       "flow_sinks": [
         {"kind":"struct_field","text":"sidebar.value = value","line":14}
       ],
-      "evidence": ["owner: useSidebar", "missing_discriminator: sidebar.value == value", "typescript_oracle_observed: useSidebar({ value: 'true' }).sidebar.value", "typescript_oracle_expected: true", "typescript_oracle_confidence: high", "typescript_oracle_evidence_ref: test/useSidebar.test.ts:12", "gap_state: unknown", "actionability_category: incomplete_repair_packet", "why_not_actionable: TypeScript preview has owner, related-test, oracle, and probe evidence but lacks a complete repair packet contract", "repair_route: project canonical TypeScript repair packet fields only after verify, receipt, evidence refs, and edit boundaries are available", "missing_actionability_fields: canonical_gap_id, repair_kind, target_test_shape, related_test_or_observer, verify_command, receipt_command, must_not_change, allowed_edit_surface, raw_evidence_refs", "evidence_needed_to_promote: canonical gap identity, repair kind, target test shape, related observer, verify command, receipt command, raw evidence refs, and edit constraints", "raw_evidence_ref: file=src/useSidebar.ts;line=14;kind=typescript_preview_probe;source_id=probe:src_useSidebar.ts:typescript_preview:d7d4ba9e;owner=useSidebar", "typescript_package_root: .", "typescript_workspace_root: .", "typescript_framework_hint: vitest", "typescript_test_runner: vitest", "typescript_package_confidence: medium", "typescript_package_limitation: typescript_package_manager_unresolved"],
-      "missing": ["The changed line in `useSidebar` only writes `sidebar`. No related test calls `toggle` and then reads `sidebar`, so their assertions pass on both versions. Assert `sidebar` after the call to `toggle`, from a state that the write changes.", "TypeScript preview actionability `unknown` / `incomplete_repair_packet`: TypeScript preview has owner, related-test, oracle, and probe evidence but lacks a complete repair packet contract. Repair route: project canonical TypeScript repair packet fields only after verify, receipt, evidence refs, and edit boundaries are available"],
+      "evidence": ["owner: useSidebar", "typescript_oracle_observed: useSidebar({ value: 'true' }).sidebar.value", "typescript_oracle_expected: true", "typescript_oracle_confidence: high", "typescript_oracle_evidence_ref: test/useSidebar.test.ts:12", "gap_state: unknown", "actionability_category: missing_target_shape", "why_not_actionable: TypeScript preview found related test evidence but cannot name a safe target check or observer shape", "repair_route: add probe-specific discriminator extraction for this expression before repair packet projection", "missing_actionability_fields: repair_kind, target_test_shape, verify_command, receipt_command, must_not_change, allowed_edit_surface, raw_evidence_refs", "evidence_needed_to_promote: safe probe discriminator, repair kind, target shape, verify command, receipt command, and edit boundaries", "raw_evidence_ref: file=src/useSidebar.ts;line=14;kind=typescript_preview_probe;source_id=probe:src_useSidebar.ts:typescript_preview:d7d4ba9e;owner=useSidebar", "typescript_package_root: .", "typescript_workspace_root: .", "typescript_framework_hint: vitest", "typescript_test_runner: vitest", "typescript_package_confidence: medium", "typescript_package_limitation: typescript_package_manager_unresolved"],
+      "missing": ["The changed line in `useSidebar` only writes `sidebar`. No related test calls `toggle` and then reads `sidebar`, so their assertions pass on both versions. Assert `sidebar` after the call to `toggle`, from a state that the write changes.", "TypeScript preview actionability `unknown` / `missing_target_shape`: TypeScript preview found related test evidence but cannot name a safe target check or observer shape. Repair route: add probe-specific discriminator extraction for this expression before repair packet projection"],
       "assertion_texts": {
       },
       "activation": {
         "observed_values": [
         ],
         "missing_discriminators": [
-          {
-            "value": "sidebar.value == value",
-            "reason": "changed TypeScript field/object value at line 14 lacks a concrete preview discriminator",
-            "flow_sink": {"kind":"struct_field","text":"sidebar.value = value","line":14}
-          }
         ]
       },
       "observed_values": [
       ],
       "missing_discriminators": [
-        {
-          "value": "sidebar.value == value",
-          "reason": "changed TypeScript field/object value at line 14 lacks a concrete preview discriminator",
-          "flow_sink": {"kind":"struct_field","text":"sidebar.value = value","line":14}
-        }
       ],
       "related_tests_total": 2,
       "related_tests": [
@@ -96,15 +86,13 @@
         }
       ],
       "preview_actionability": {
-        "actionability_category": "incomplete_repair_packet",
+        "actionability_category": "missing_target_shape",
         "authority_boundary": "preview_advisory_only",
-        "evidence_needed_to_promote": "canonical gap identity, repair kind, target test shape, related observer, verify command, receipt command, raw evidence refs, and edit constraints",
+        "evidence_needed_to_promote": "safe probe discriminator, repair kind, target shape, verify command, receipt command, and edit boundaries",
         "gap_state": "unknown",
         "missing_actionability_fields": [
-          "canonical_gap_id",
           "repair_kind",
           "target_test_shape",
-          "related_test_or_observer",
           "verify_command",
           "receipt_command",
           "must_not_change",
@@ -125,9 +113,9 @@
           }
         ],
         "repair_packet_ready": false,
-        "repair_route": "project canonical TypeScript repair packet fields only after verify, receipt, evidence refs, and edit boundaries are available",
+        "repair_route": "add probe-specific discriminator extraction for this expression before repair packet projection",
         "unlock_condition": null,
-        "why_not_actionable": "TypeScript preview has owner, related-test, oracle, and probe evidence but lacks a complete repair packet contract"
+        "why_not_actionable": "TypeScript preview found related test evidence but cannot name a safe target check or observer shape"
       },
       "stop_reasons": [],
       "oracle_kind": "exact_value",

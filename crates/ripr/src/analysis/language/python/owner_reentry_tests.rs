@@ -7,7 +7,9 @@
 //! withdrawn.
 
 use super::classify::classify_change_with_source;
-use super::owner_reentry::{CallForm, call_forms, runs_again_in_its_file, without_lambda_bodies};
+use super::owner_reentry::{
+    CallForm, call_forms, code_only_builds, runs_again_in_its_file, without_lambda_bodies,
+};
 use super::owners_tests::{extract_owners, extract_tests};
 use super::{ExposureClass, Finding};
 use std::path::Path;
@@ -553,4 +555,77 @@ fn string_text_and_other_receivers_name_no_call() -> Result<(), String> {
         assert!(!runs_again(&source(label), "count")?, "{label}");
     }
     Ok(())
+}
+
+/// A file of `count` functions where `f0` and `f1` call each other, `f2`
+/// calls itself and the rest call nothing. `lambda_line` is `f3`'s body.
+fn many_functions(count: usize, f3_body: &str) -> String {
+    let mut source = String::new();
+    for index in 0..count {
+        let body = match index {
+            0 => "return f1(n - 1) if n else 0".to_string(),
+            1 => "return f0(n)".to_string(),
+            2 => "return f2(n - 1) if n else 0".to_string(),
+            3 => f3_body.to_string(),
+            _ => format!("return n + {index}  # f{index}( is a comment here"),
+        };
+        source.push_str(&format!("def f{index}(n):\n    {body}\n\n\n"));
+    }
+    source
+}
+
+fn run_again_names(source: &str) -> Vec<String> {
+    let owners = extract_owners(Path::new("src/lib.py"), source);
+    owners
+        .iter()
+        .filter(|owner| runs_again_in_its_file(owner, &owners, Some(source)))
+        .map(|owner| owner.name.clone())
+        .collect()
+}
+
+#[test]
+fn every_owner_of_one_file_shares_one_blanking_pass() {
+    let source = many_functions(40, "return n");
+    let owners = extract_owners(Path::new("src/lib.py"), &source);
+    assert!(owners.len() >= 40, "{}", owners.len());
+    // Evict whatever an earlier test on this thread left.
+    assert!(run_again_names("def other(n):\n    return other(n)\n") == ["other"]);
+    let before = code_only_builds();
+    let again: Vec<&str> = owners
+        .iter()
+        .filter(|owner| runs_again_in_its_file(owner, &owners, Some(&source)))
+        .map(|owner| owner.name.as_str())
+        .collect();
+    assert_eq!(again, ["f0", "f1", "f2"]);
+    assert_eq!(
+        code_only_builds() - before,
+        1,
+        "one pass for the whole file"
+    );
+}
+
+#[test]
+fn a_different_source_is_never_answered_from_the_previous_one() {
+    // Same owners, same lines; only `f3` differs: it calls itself in one
+    // text and names itself inside a string in the other.
+    let calls = many_functions(6, "return f3(n - 1) if n else 0");
+    let quoted = many_functions(6, "return 'f3(n - 1) if n else'");
+    assert_eq!(calls.len(), quoted.len());
+    for _ in 0..2 {
+        assert_eq!(run_again_names(&calls), ["f0", "f1", "f2", "f3"]);
+        assert_eq!(run_again_names(&quoted), ["f0", "f1", "f2"]);
+    }
+}
+
+#[test]
+fn a_line_that_spells_no_name_is_skipped_and_a_lambda_line_is_still_read() {
+    // The call sits on a line with a lambda whose body is blanked: the name
+    // check runs on the line as written, the call forms on the blanked line.
+    let outside = many_functions(5, "return (lambda v: v)(f3(n - 1)) if n else 0");
+    assert_eq!(run_again_names(&outside), ["f0", "f1", "f2", "f3"]);
+    let inside = many_functions(5, "return (lambda v: f3(v))");
+    assert_eq!(run_again_names(&inside), ["f0", "f1", "f2"]);
+    // A construction method is found through its class name alone.
+    let built = "class Node:\n    def __init__(self, depth):\n        self.child = Node(depth - 1) if depth else None\n";
+    assert_eq!(run_again_names(built), ["__init__"]);
 }

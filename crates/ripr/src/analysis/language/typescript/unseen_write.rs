@@ -284,7 +284,7 @@ fn plain_call(line: &str) -> Option<(&str, &str, &str)> {
 }
 
 /// The text between the `(` at `at` and its `)`.
-fn arguments_at(code: &str, at: usize) -> Option<&str> {
+pub(super) fn arguments_at(code: &str, at: usize) -> Option<&str> {
     let inner = code.get(at..)?.strip_prefix('(')?;
     let mask = ts_mask_literals_and_comments(inner);
     let mask = if mask.len() == inner.len() {
@@ -410,12 +410,12 @@ fn names_nothing(code: &str) -> bool {
     names(code).all(|(_, name)| matches!(name, "true" | "false" | "null" | "undefined"))
 }
 
-fn is_name(text: &str) -> bool {
+pub(super) fn is_name(text: &str) -> bool {
     names(text).next() == Some((0, text))
 }
 
 /// The identifiers of masked `code`, with their offsets.
-fn names(code: &str) -> impl Iterator<Item = (usize, &str)> {
+pub(super) fn names(code: &str) -> impl Iterator<Item = (usize, &str)> {
     let is_part = |ch: char| ch.is_alphanumeric() || matches!(ch, '_' | '$');
     let mut at = 0;
     std::iter::from_fn(move || {
@@ -433,7 +433,7 @@ fn names(code: &str) -> impl Iterator<Item = (usize, &str)> {
 }
 
 /// Where masked `code` reads the name `name` itself, not a member called so.
-fn roots<'a>(code: &'a str, name: &'a str) -> impl Iterator<Item = usize> + 'a {
+pub(super) fn roots<'a>(code: &'a str, name: &'a str) -> impl Iterator<Item = usize> + 'a {
     names(code).filter_map(move |(at, word)| {
         let before = code[..at].trim_end();
         (word == name && (!before.ends_with('.') || before.ends_with("..."))).then_some(at)

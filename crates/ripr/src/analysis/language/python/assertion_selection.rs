@@ -86,6 +86,9 @@ pub(super) struct PythonAssertionFocus {
     /// inside a raised exception (`raised_local::feeds_only_a_raise`, #20284),
     /// so it is observed by what observes the raise, not by a value assertion.
     feeds_only_a_raise: bool,
+    /// Read the calls of every related test, whatever it asserts
+    /// (`weaker_checks.rs`, #23150).
+    any_strength: bool,
 }
 
 /// The field a `FieldConstruction` change writes, when the changed line names
@@ -124,6 +127,7 @@ impl PythonAssertionFocus {
             message_only_log_call,
             no_raise_follows: false,
             feeds_only_a_raise: false,
+            any_strength: false,
         }
     }
 
@@ -161,7 +165,20 @@ impl PythonAssertionFocus {
             message_only_log_call: false,
             no_raise_follows: false,
             feeds_only_a_raise: false,
+            any_strength: false,
         }
+    }
+
+    /// This focus, reading the calls of a test whatever it asserts.
+    pub(super) fn with_any_strength(&self) -> Self {
+        Self {
+            any_strength: true,
+            ..self.clone()
+        }
+    }
+
+    pub(super) fn any_strength(&self) -> bool {
+        self.any_strength
     }
 
     pub(super) fn family(&self) -> &ProbeFamily {

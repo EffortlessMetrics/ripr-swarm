@@ -1076,6 +1076,73 @@ fn ambiguous_field_line_stub_commands_run_and_target_the_changed_field() -> Resu
     Ok(())
 }
 
+/// #11978: a changed constant is `static_unknown`, a family `--kind` rejects;
+/// its stub is for the consumer's seam. MCP must name the line and kind
+/// `ripr check` prints, as a command that runs.
+#[test]
+fn changed_const_stub_route_names_the_consumer_line_and_kind_check_prints() -> Result<(), String> {
+    let lib = |n: u32| {
+        format!(
+            "pub const LIMIT: u32 = {n};\n\npub fn over(x: u32) -> bool {{\n    x > LIMIT\n}}\n"
+        )
+    };
+    let fixture = Fixture::create(
+        "changed-const-stub-route",
+        &[
+            ("Cargo.toml", CARGO_TOML.to_string()),
+            ("src/lib.rs", lib(9)),
+            (".gitignore", "target/\n.ripr/\n".to_string()),
+        ],
+        &[("src/lib.rs", lib(10))],
+    )?;
+    let root = fixture.0.as_path();
+    let check = ripr()
+        .current_dir(root)
+        .args(["check", "--root", ".", "--base", "main"])
+        .output()
+        .map_err(|e| e.to_string())?;
+    let check = String::from_utf8_lossy(&check.stdout).to_string();
+
+    let mut mcp = Mcp::spawn(root)?;
+    let refresh = mcp.tool("ripr_refresh", json!({}))?;
+    if refresh["attempt"]["state"] != "completed" {
+        return Err(format!("refresh did not complete: {refresh}"));
+    }
+    let gaps = mcp.tool("ripr_list_gaps", json!({}))?;
+    let items = gaps["items"].as_array().ok_or("gap list omitted items")?;
+    assert_eq!(items.len(), 1, "one changed constant: {gaps}");
+    let prepare = mcp.tool(
+        "ripr_prepare_repair",
+        json!({ "canonical_id": items[0]["canonical_id"] }),
+    )?;
+    let route = &prepare["next"]["stub_route"];
+    let command = route["command"]
+        .as_str()
+        .ok_or_else(|| format!("no stub route: {prepare}"))?;
+    let words: Vec<String> = command
+        .split_whitespace()
+        .skip(1)
+        .map(str::to_string)
+        .collect();
+    let [.., at_flag, at, kind_flag, kind] = words.as_slice() else {
+        return Err(format!("unexpected command shape: {command}"));
+    };
+    assert_eq!((at_flag.as_str(), at.as_str()), ("--at", "src/lib.rs:4"));
+    assert_eq!(kind_flag, "--kind");
+    assert_ne!(kind, "static_unknown", "{command}");
+    // `check` adds `--root`; the selector itself must be the same.
+    assert!(
+        check.contains(&format!("--at {at} --kind {kind}\n")),
+        "`ripr check` must print the same selector as {command}: {check}"
+    );
+    assert_eq!(
+        route["at_target"],
+        json!({ "requested_line": 1, "nearest_line": 4 })
+    );
+    replay_stub(root, &words)?;
+    Ok(())
+}
+
 // The Python fixture needs the Python adapter compiled in to yield a listed
 // item at all (the Rust-only feature lane builds without it).
 #[cfg(feature = "lang-python")]
@@ -2309,7 +2376,14 @@ fn six_step_agent_contract(reported: ReportedRun) -> Result<(), String> {
             .is_some_and(|paths| !paths.iter().any(|path| path == SCAN_BUNDLE)),
         "{bound}"
     );
-    let bundle_before_recheck = read(SCAN_BUNDLE)?;
+    // The finish asks `ripr check` itself (#23045), so the bundle is already
+    // current. Replace it, so the receipt is read over another bundle than the
+    // one at the finish and the next check has something to rewrite.
+    let bundle_before_recheck = b"{}".to_vec();
+    std::fs::write(fixture.0.join(SCAN_BUNDLE), &bundle_before_recheck)
+        .map_err(|error| format!("replace {SCAN_BUNDLE}: {error}"))?;
+    let receipt = mcp.tool("ripr_get_receipt_status", json!({ "receipt_id": id }))?;
+    assert_eq!(receipt["status"], "improved", "{receipt}");
     let verify = agent_check_verify_line(&fixture, true)?;
     assert!(
         verify.starts_with("verify=complete|") && verify.ends_with("findings=1|exposed=1"),
