@@ -1,0 +1,15 @@
+# A computed constructor argument, and the record types of the standard library (#23283), RIPR-SPEC-0238.
+[[extend]]
+id = "RIPR-SPEC-0238"
+tests = [
+  "crates/ripr/src/analysis/language/python/sink_alignment/field_apart/tests.rs::a_computed_argument_leaves_the_other_fields_apart",
+  "crates/ripr/src/analysis/language/python/sink_alignment/field_apart/tests.rs::standard_records_keep_each_argument_in_its_field",
+]
+fixtures = [
+  "fixtures/python_computed_field_beside_the_read_one",
+  "fixtures/python_computed_field_raises_on_one_side_control",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = ["fixtures/python_computed_field_beside_the_read_one"]

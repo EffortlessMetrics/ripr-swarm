@@ -1399,6 +1399,40 @@ impl ReExportIndex {
         module.to_string()
     }
 
+    /// The locals under which a named import of the test file takes `owner`,
+    /// from its own module or through re-exports (#23101).
+    pub(super) fn named_import_locals(
+        &self,
+        test: &TypeScriptTest,
+        owner: &TypeScriptOwner,
+        alias_map: Option<&TsAliasMap>,
+        workspace_root: Option<&Path>,
+    ) -> Vec<String> {
+        let owner_module = normalized_module_path(&owner.file);
+        let imports = test
+            .imports_in_file
+            .iter()
+            .filter(|import| !import.namespace);
+        imports
+            .filter(|import| {
+                let module = normalized_relative_import_module(
+                    &test.file,
+                    &import.source,
+                    alias_map,
+                    workspace_root,
+                );
+                let found = module
+                    .zip(import.imported.as_deref())
+                    .map(|(module, name)| {
+                        self.resolve_export(&module, name, 0, &mut Vec::new(), &|_| false)
+                    });
+                matches!(found, Some(ExportResolution::Found(file, name))
+                    if file == owner_module && name == owner.name)
+            })
+            .map(|import| import.local.clone())
+            .collect()
+    }
+
     /// Resolve `name` as exported by `module` through the bounded re-export
     /// graph. `stack` holds the `(module, name)` pairs being resolved on the
     /// current path (cycle guard).
@@ -2218,6 +2252,33 @@ impl ReExportIndex {
             }
         }
         reached
+    }
+
+    /// Whether the module `specifier` loads in `importer` is, or re-exports
+    /// from, `owner_file` (#21857). A package or path alias is not resolved
+    /// here: it may be the owner's module when it starts like an alias or its
+    /// last segment is the owner's file or folder name.
+    pub(super) fn module_may_hold_owner(
+        &self,
+        importer: &Path,
+        specifier: &str,
+        owner_file: &Path,
+    ) -> bool {
+        if is_relative_specifier(specifier) {
+            let owner = self.canonical_module(&normalized_module_path(owner_file));
+            return normalized_relative_import_module(importer, specifier, None, None)
+                .is_none_or(|module| self.reexported_modules(&module).contains(&owner));
+        }
+        let last = specifier.rsplit('/').next().unwrap_or(specifier);
+        let last = last.split('.').next().unwrap_or(last);
+        let folder = owner_file.parent().and_then(Path::file_name);
+        !specifier.starts_with("node:")
+            && (specifier.starts_with(['#', '~', '/'])
+                || specifier.starts_with("@/")
+                || [owner_file.file_stem(), folder]
+                    .into_iter()
+                    .flatten()
+                    .any(|name| name.to_str().is_some_and(|name| name == last)))
     }
 
     /// Every module `module`'s re-exports can bind a name from, followed
@@ -3388,6 +3449,13 @@ impl<'r> OwnerPackageScope<'r> {
             owner_package: package_root_for_file_path(owner_file, workspace_root),
             package_by_dir: std::cell::RefCell::default(),
         }
+    }
+
+    /// Whether the owner and `test_file` stand in one known package. Unlike
+    /// [`Self::contains`], a file outside every package is in none.
+    pub(crate) fn known_to_contain(&self, test_file: &Path) -> bool {
+        self.owner_package.is_some()
+            && package_root_for_file_path(test_file, self.workspace_root) == self.owner_package
     }
 
     /// `same_package_root(owner_file, test_file, workspace_root)`.
@@ -5039,6 +5107,10 @@ pub(crate) fn module_initializer_observer_relation(
         if !import_source_matches_owner(import, &test.file, owner, alias_map, workspace_root) {
             return false;
         }
+        if binds_whole_value(import, owner) {
+            return !local_identifier_declared_in_test_body(&test.body_text, &import.local)
+                && expect_actual_references_identifier(&test.body_text, &import.local);
+        }
         if import.namespace {
             return import_of_owner_name_reaches_declaration(&owner.name, owner)
                 && expect_actual_references_member(&test.body_text, &import.local, &owner.name);
@@ -5048,6 +5120,16 @@ pub(crate) fn module_initializer_observer_relation(
             && !local_identifier_declared_in_test_body(&test.body_text, &import.local)
             && expect_actual_references_identifier(&test.body_text, &import.local)
     })
+}
+
+/// Whether the import binds the whole export of the owner's module, and that is
+/// the constant `owner` (#22713): `import codes from`, or `const codes =
+/// require(...)` of a file that ends with `module.exports = codes`.
+fn binds_whole_value(import: &TypeScriptImport, owner: &TypeScriptOwner) -> bool {
+    owner.owner_kind == OwnerKind::ModuleFunction
+        && owner.exported_as_default
+        && import.imported.as_deref() == Some("default")
+        && (!import.namespace || owner.commonjs_default_export)
 }
 
 /// Heuristic reach for a module-level value (`export const stop =
@@ -5083,6 +5165,10 @@ fn module_value_use_relation(
             import_source_matches_owner(import, &test.file, owner, alias_map, workspace_root);
         if (!direct && !import.namespace) || enclosing_scope_shadows(test, &import.local) {
             return false;
+        }
+        if direct && binds_whole_value(import, owner) {
+            return !local_identifier_declared_in_test_body(body, &import.local)
+                && contains_identifier_reference(body, &import.local);
         }
         if import.namespace {
             if !import_of_owner_name_reaches_declaration(&owner.name, owner) {
@@ -5326,7 +5412,9 @@ pub(crate) fn receiver_owner_call_relation(
     // the replacement, not the method as written (#15950, #6980). A getter
     // has its own, wider rule below.
     if owner.method_kind != TypeScriptMethodKind::Getter
-        && super::method_replacement_guard::method_replaced_in_test(test, &owner.name)
+        && super::method_replacement_guard::method_replaced_in_test(test, &owner.name, || {
+            owner_class_names(test, owner, alias_map, workspace_root)
+        })
     {
         return false;
     }
@@ -5430,7 +5518,9 @@ pub(crate) fn method_call_receivers(
 ) -> Option<MethodCallReceivers> {
     if owner.method_kind != TypeScriptMethodKind::Ordinary
         || test_mocks_owner_module(test, owner, alias_map, workspace_root)
-        || super::method_replacement_guard::method_replaced_in_test(test, &owner.name)
+        || super::method_replacement_guard::method_replaced_in_test(test, &owner.name, || {
+            owner_class_names(test, owner, alias_map, workspace_root)
+        })
         || super::loaded_module_prototype_writes::static_member_replaced(
             test,
             owner,
@@ -6495,14 +6585,14 @@ pub(crate) fn class_method_owner_call_relation(
     }
     // A replaced static (`Cart.make = fake`, `spyOn(Cart, 'make')`) is not
     // the method as written (#15950, #6980).
-    if super::method_replacement_guard::method_replaced_in_test(test, &owner.name)
-        || super::loaded_module_prototype_writes::static_member_replaced(
-            test,
-            owner,
-            alias_map,
-            workspace_root,
-        )
-    {
+    if super::method_replacement_guard::method_replaced_in_test(test, &owner.name, || {
+        owner_class_names(test, owner, alias_map, workspace_root)
+    }) || super::loaded_module_prototype_writes::static_member_replaced(
+        test,
+        owner,
+        alias_map,
+        workspace_root,
+    ) {
         return false;
     }
     let class_names = class_names_for_class_method_owner(test, owner, alias_map, workspace_root);
@@ -6525,6 +6615,34 @@ pub(crate) fn enclosing_scope_shadows(test: &TypeScriptTest, name: &str) -> bool
     test.scope_bindings
         .iter()
         .any(|binding| binding.name == name && !binding.file_level)
+}
+
+/// Every name under which `test` may build or call the class of `owner`, its
+/// subclasses included.
+fn owner_class_names(
+    test: &TypeScriptTest,
+    owner: &TypeScriptOwner,
+    alias_map: Option<&TsAliasMap>,
+    workspace_root: Option<&Path>,
+) -> Vec<String> {
+    let mut names = constructor_names_for_method_owner(test, owner, alias_map, workspace_root);
+    names.extend(class_names_for_class_method_owner(
+        test,
+        owner,
+        alias_map,
+        workspace_root,
+    ));
+    names.extend(owner.class_name.clone());
+    // `import Def from './users'` may be the class under a second name.
+    names.extend(
+        test.imports_in_file
+            .iter()
+            .filter(|import| {
+                import_source_matches_owner(import, &test.file, owner, alias_map, workspace_root)
+            })
+            .map(|import| import.local.clone()),
+    );
+    names
 }
 
 pub(crate) fn class_names_for_class_method_owner(
@@ -6676,7 +6794,7 @@ fn inheriting_constructor_names(
 }
 
 /// The names the test constructs the owner's OWN class under.
-fn own_constructor_names_for_method_owner(
+pub(crate) fn own_constructor_names_for_method_owner(
     test: &TypeScriptTest,
     owner: &TypeScriptOwner,
     alias_map: Option<&TsAliasMap>,
@@ -8787,14 +8905,14 @@ fn heuristic_relation(
     // sibling that could replace the member). The key may be the owner's own
     // name (`utils.toJSONObject(` beside `utils.isFormData(` in axios,
     // #21212): the test calls it, so the reach is unresolved, never absent.
-    if !owner.default_object_keys.is_empty()
+    if owner.default_keys().next().is_some()
         && test.imports_in_file.iter().any(|import| {
             !import.namespace
                 && import.imported.as_deref() == Some("default")
                 && !local_identifier_declared_in_test_body(&test.body_text, &import.local)
                 && !enclosing_scope_shadows(test, &import.local)
                 && import_source_matches_owner(import, &test.file, owner, alias_map, workspace_root)
-                && owner.default_object_keys.iter().any(|key| {
+                && owner.default_keys().any(|key| {
                     contains_member_call_name(&test.body_text, &import.local, key)
                         && !test
                             .function_replacements_in_file
@@ -9505,12 +9623,9 @@ const MAX_GENERIC_TYPE_ARGUMENTS_LEN: usize = 512;
 /// balance and then confirmed by the TypeScript parser as the type arguments
 /// of a call whose callee is the bare identifier `name`, the same standard
 /// `generic_owner_argument_list` applies to an observed expression. A list
-/// the scan cannot balance within the bound is no call (fail-closed). A
-/// list spread over several lines is no call either: it was added when the
-/// local-binding reader read one initializer line, so its arguments would
-/// stay unread and a pinned boundary would read as a missing one (#18650
-/// review). That reader now reads a wrapped initializer whole (#19354); the
-/// one-line rule stays as this arm's own fail-closed bound.
+/// the scan cannot balance within the bound is no call (fail-closed), and
+/// neither is one with a line break before its `(`. The argument list may
+/// wrap (#23023): every reader of a call takes its arguments whole.
 pub(crate) fn contains_generic_call_name(body_text: &str, name: &str) -> bool {
     if name.is_empty() {
         return false;
@@ -9531,13 +9646,12 @@ pub(crate) fn contains_generic_call_name(body_text: &str, name: &str) -> bool {
             return false;
         };
         let end = idx + name.len() + open + close;
-        // The whole call, name through the argument list's `)`, must sit on
-        // one line (#18650 review; see the doc comment above).
+        // The callee and its type arguments must sit on one line; the
+        // argument list may wrap (see the doc comment above).
         let rest = &body_text[end..];
         let gap = rest.len() - rest.trim_start_matches([' ', '\t']).len();
-        if body_text[idx..end].contains('\n')
+        if body_text[idx..end].contains(['\r', '\n', '\u{2028}', '\u{2029}'])
             || !rest[gap..].starts_with('(')
-            || !argument_list_closes_on_line(&rest[gap..])
         {
             return false;
         }
@@ -9552,28 +9666,6 @@ pub(crate) fn contains_generic_call_name(body_text: &str, name: &str) -> bool {
         call.type_arguments.is_some()
             && matches!(&call.callee, Expression::Identifier(id) if id.name == name)
     })
-}
-
-/// Whether the argument list opening `text` closes before the line ends.
-fn argument_list_closes_on_line(text: &str) -> bool {
-    let mut depth = 0usize;
-    for ch in text.chars() {
-        match ch {
-            '(' | '[' | '{' => depth += 1,
-            ')' | ']' | '}' => {
-                let Some(next) = depth.checked_sub(1) else {
-                    return false;
-                };
-                depth = next;
-                if depth == 0 {
-                    return true;
-                }
-            }
-            '\n' => return false,
-            _ => {}
-        }
-    }
-    false
 }
 
 /// Byte length of the leading `<...>` list in `text` (through its closing
@@ -9868,8 +9960,21 @@ pub(crate) fn default_object_second_binding(
     alias_map: Option<&TsAliasMap>,
     workspace_root: Option<&Path>,
 ) -> bool {
-    !owner.default_object_keys.is_empty()
-        && !owner.default_object_unsafe_siblings.is_empty()
+    if named_object_second_binding(import, test, owner, alias_map, workspace_root) {
+        return true;
+    }
+    // A module the test loads may have replaced the member.
+    if !import.namespace
+        && import.imported.as_deref().is_some_and(|object| {
+            super::loaded_module_prototype_writes::object_member_replaced(test, owner, object)
+        })
+    {
+        return true;
+    }
+    owner.default_keys().next().is_some()
+        && owner
+            .unsafe_siblings()
+            .any(|(object, _)| object == DEFAULT_OBJECT)
         && import.imported.as_deref() == Some("default")
         && !import.namespace
         && (test.imports_in_file.iter().any(|other| {
@@ -9881,6 +9986,44 @@ pub(crate) fn default_object_second_binding(
         }) || file_loads_owner_module(test, owner, alias_map, workspace_root)
             || barrel_reaches_owner_module(import, test, owner)
             || unplaced_second_binding(import, test, owner, alias_map, workspace_root))
+}
+
+/// The same for `import { api }` of an object that holds the owner (#22827).
+/// Any binding of the whole module reaches `api` too, so the file may use it to
+/// replace the member whatever the siblings do.
+fn named_object_second_binding(
+    import: &TypeScriptImport,
+    test: &TypeScriptTest,
+    owner: &TypeScriptOwner,
+    alias_map: Option<&TsAliasMap>,
+    workspace_root: Option<&Path>,
+) -> bool {
+    let Some(object) = import
+        .imported
+        .as_deref()
+        .filter(|object| !import.namespace && *object != DEFAULT_OBJECT)
+    else {
+        return false;
+    };
+    if !owner.object_keys().any(|(holder, _)| holder == object) {
+        return false;
+    }
+    let is_open = owner.unsafe_siblings().any(|(holder, _)| holder == object);
+    let owner_module = normalized_module_path(&owner.file);
+    test.imports_in_file.iter().any(|other| {
+        !std::ptr::eq(other, import)
+            && (is_open || other.namespace)
+            && normalized_relative_import_module(
+                &test.file,
+                &other.source,
+                alias_map,
+                workspace_root,
+            )
+            .is_some_and(|module| module == owner_module)
+    }) || file_loads_owner_module(test, owner, alias_map, workspace_root)
+        || (is_open
+            && (barrel_reaches_owner_module(import, test, owner)
+                || unplaced_second_binding(import, test, owner, alias_map, workspace_root)))
 }
 
 /// Another binding in the test file whose source the resolver cannot place
@@ -9931,9 +10074,8 @@ fn unresolved_binding_may_be_owner_module(
         source.starts_with(['.', '/', '~', '#']) || source == "@" || source.starts_with("@/");
     let names_sibling = other.imported.as_deref().is_some_and(|imported| {
         owner
-            .default_object_unsafe_siblings
-            .iter()
-            .any(|sibling| sibling == imported)
+            .unsafe_siblings()
+            .any(|(_, sibling)| sibling == imported)
     });
     path_shaped || names_sibling || specifier_names_owner_module_file(source, owner)
 }
@@ -10070,7 +10212,11 @@ fn import_references_owner_call(
     // setup hooks included) must use the local for nothing else, so the
     // member cannot be reassigned, aliased, shadowed or passed elsewhere
     // first (a body-local `const local = ...` is itself such a use).
-    if !owner.default_object_keys.is_empty() && import.imported.as_deref() == Some("default") {
+    // `import { api }` of `export const api = { name }` is the same (#22827).
+    if owner
+        .object_keys()
+        .any(|(object, _)| import.imported.as_deref() == Some(object))
+    {
         return default_object_call_keys(import, test, owner)
             .any(|key| contains_member_call_name(body_text, &import.local, key));
     }
@@ -10090,22 +10236,26 @@ fn import_references_owner_call(
         && !local_identifier_declared_in_test_body(body_text, &import.local)
 }
 
-/// Keys this whole test file only calls through the default import, with no
-/// other use of the object or call of a sibling that could replace the key.
+/// Keys this whole test file only calls through the default import, or the
+/// import of a named object (#22827), with no other use of the object or call of a sibling that could replace the key.
 pub(crate) fn default_object_call_keys<'a>(
     import: &'a TypeScriptImport,
     test: &'a TypeScriptTest,
     owner: &'a TypeScriptOwner,
 ) -> impl Iterator<Item = &'a str> {
     let calls = &test.default_member_only_locals_in_file;
-    let safe = !import.namespace
-        && import.imported.as_deref() == Some("default")
-        && !calls.iter().any(|(local, member)| {
-            *local == import.local && owner.default_object_unsafe_siblings.contains(member)
-        });
+    let object = import.imported.as_deref().filter(|_| !import.namespace);
+    let object = object.filter(|object| {
+        !calls.iter().any(|(local, member)| {
+            *local == import.local
+                && owner
+                    .unsafe_siblings()
+                    .any(|sibling| sibling == (*object, member.as_str()))
+        })
+    });
     calls.iter().filter_map(move |(local, member)| {
-        (safe && *local == import.local && owner.default_object_keys.contains(member))
-            .then_some(member.as_str())
+        let is_key = |(holder, key): (&str, &str)| Some(holder) == object && key == member.as_str();
+        (*local == import.local && owner.object_keys().any(is_key)).then_some(member.as_str())
     })
 }
 
@@ -10118,11 +10268,7 @@ pub(crate) fn renamed_default_member_calls(
     workspace_root: Option<&Path>,
 ) -> Vec<String> {
     let mut default_member_calls = Vec::new();
-    if owner
-        .default_object_keys
-        .iter()
-        .any(|key| key != &owner.name)
-    {
+    if owner.object_keys().any(|(_, key)| key != owner.name) {
         for import in &test.imports_in_file {
             if enclosing_scope_shadows(test, &import.local)
                 || !import_source_matches_owner(
@@ -10619,6 +10765,8 @@ struct RunResolverCache {
     import_files: HashMap<(PathBuf, PathBuf), Option<bool>>,
     /// What the `.then` handler rule (#21650) asks of a file, once per run.
     promise_is_global: HashMap<PathBuf, bool>,
+    /// The callback-record rule's answer (#20895) for one changed statement.
+    inert_changes: HashMap<super::callback_written_local::OwnerChange, bool>,
     module_loads:
         HashMap<PathBuf, Option<std::sync::Arc<super::then_handler_rejected::ModuleLoads>>>,
     package_manifests: HashMap<PathBuf, Option<std::sync::Arc<serde_json::Value>>>,
@@ -10799,6 +10947,14 @@ fn run_memoized<K: Clone + Eq + std::hash::Hash, V: Clone>(
         }
     });
     value
+}
+
+/// Per-run memo of whether a changed statement decides nothing later (#20895).
+pub(super) fn run_cached_inert_change(
+    change: &super::callback_written_local::OwnerChange,
+    compute: impl FnOnce() -> bool,
+) -> bool {
+    run_memoized(change, |cache| &mut cache.inert_changes, compute)
 }
 
 /// Per-run memo of whether a test file leaves `Promise` alone.

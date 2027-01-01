@@ -204,7 +204,7 @@ fn withheld_start_reason_names_the_findings_own_language() -> Result<(), String>
         let (_, check) = ripr(&repo.0, &["check", "--base", "HEAD~1"])?;
         assert!(
             check.contains(&format!(
-                "this {own} preview finding's repair packet is not ready ({own} preview "
+                "No repair is started for this finding ({own} preview "
             )),
             "precondition: {ext} check gives the reason in the action line:\n{check}"
         );

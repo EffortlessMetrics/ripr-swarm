@@ -137,6 +137,36 @@ fn an_audited_registry_crate_keeps_the_assertion_credited() -> Result<(), String
             "doc-comment = \"0.3\"",
             ("doc-comment", "0.3.3"),
         ),
+        (
+            "#[macro_use]\nextern crate serde_derive;",
+            "serde_derive = \"1\"",
+            ("serde_derive", "1.0.228"),
+        ),
+        (
+            "#[macro_use]\nextern crate thiserror;",
+            "thiserror = \"1\"",
+            ("thiserror", "1.0.69"),
+        ),
+        (
+            "#[macro_use]\nextern crate thiserror;",
+            "thiserror = \"2\"",
+            ("thiserror", "2.0.20"),
+        ),
+        (
+            "#[macro_use]\nextern crate tracing;",
+            "tracing = \"0.1\"",
+            ("tracing", "0.1.44"),
+        ),
+        (
+            "#[macro_use]\nextern crate cfg_if;",
+            "cfg-if = \"1\"",
+            ("cfg-if", "1.0.4"),
+        ),
+        (
+            "#[macro_use]\nextern crate bitflags;",
+            "bitflags = \"1\"",
+            ("bitflags", "1.3.2"),
+        ),
         // Only some of its macros, still none of them trusted.
         (
             "#[macro_use(bail, ensure)]\nextern crate anyhow;",
@@ -160,6 +190,17 @@ fn an_unproven_macro_use_crate_keeps_the_refusal() -> Result<(), String> {
             "#[macro_use]\nextern crate anyhow;",
             "anyhow = \"1\"",
             &[("anyhow", "1.0.99")][..],
+        ),
+        (
+            "#[macro_use]\nextern crate thiserror;",
+            "thiserror = \"2\"",
+            &[("thiserror", "2.0.3")][..],
+        ),
+        // One of two locked majors was never read.
+        (
+            "#[macro_use]\nextern crate thiserror;",
+            "thiserror = \"1\"",
+            &[("thiserror", "1.0.69"), ("thiserror", "2.0.3")][..],
         ),
         // A version the manifest does not allow, though the lock names an
         // audited one.
@@ -202,6 +243,17 @@ fn an_unproven_macro_use_crate_keeps_the_refusal() -> Result<(), String> {
         if class(&finding) == "exposed" || !names_macro_use(&finding) {
             return Err(format!("`{import}` with `{dependency}`: {finding}"));
         }
+    }
+    Ok(())
+}
+
+/// Large workspaces lock two majors of one crate side by side (#23214).
+#[test]
+fn two_locked_majors_that_were_both_read_keep_the_credit() -> Result<(), String> {
+    let locked = [("thiserror", "1.0.69"), ("thiserror", "2.0.20")];
+    for dependency in ["thiserror = \"1.0.69\"", "thiserror = \"2\""] {
+        let finding = finding("#[macro_use]\nextern crate thiserror;", dependency, &locked)?;
+        assert_eq!(class(&finding), "exposed", "{dependency}: {finding}");
     }
     Ok(())
 }

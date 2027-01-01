@@ -1,0 +1,11 @@
+diff --git a/src/rows.py b/src/rows.py
+index 0000000..1111111 100644
+--- a/src/rows.py
++++ b/src/rows.py
+@@ -1,5 +1,5 @@
+ def describe(n):
+     class Row:
+-        size: int = n
++        size: str = n
+ 
+     return Row.__annotations__["size"].__name__

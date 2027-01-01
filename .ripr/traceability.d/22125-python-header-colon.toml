@@ -1,0 +1,17 @@
+# RIPR-SPEC-0260: the colon that ends a header binds no name (#22125).
+[[extend]]
+id = "RIPR-SPEC-0260"
+tests = [
+  "crates/ripr/src/analysis/language/python/guard_activation/tests.rs::rebinding_scan_reads_a_name_before_the_header_colon",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/guard_activation.rs",
+]
+fixtures = [
+  "fixtures/python_match_header_before_guard_weakly_exposed",
+  "fixtures/python_match_header_before_guard_control",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = ["fixtures/python_match_header_before_guard_weakly_exposed"]

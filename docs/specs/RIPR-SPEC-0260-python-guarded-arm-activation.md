@@ -116,6 +116,10 @@ bind:
   `staticmethod` and `classmethod`), a `raises` block nested in the test's own
   `try` or `with`, a bare `raises`, and a call that raises for any other reason
   (`int("a")` above the line) keep the existing verdict.
+- An earlier exit is read only for names the function has not given a new value
+  above it. The colon that ends an `if`, `elif`, `while`, `for` or `match`
+  header (`match top:`, `if not top:`) gives the name before it none (#22125);
+  `top: int = 9`, `case top:`, `with f() as top:` and `if (top := 9):` do.
 - Every statement form (#20142): the exits are read from the parsed module,
   so a one-line `if X: return ...` reads as the two-line form does, and so
   does an arm whose body leaves through a nested `if`/`else`, a `while X:`
@@ -329,7 +333,28 @@ an `and` chain (split outside quotes and brackets) may be:
   `if not (weight is None or express):`, and `grade(9)` never enters
   `if not a > 5:`. An operand that was not read stays unread under `not`.
   The parentheses must enclose the whole operand and hold one expression: a
-  tuple, an empty pair, a generator expression and a lambda are not read.
+  tuple, an empty pair, a generator expression and a lambda are not read;
+- a test for a keyword of the owner's `**kwargs` that no code of the workspace
+  passes (`unpassed_keyword.rs`, #23186): `"k" in kwargs`, `"k" not in kwargs`,
+  and `kwargs.get("k"[, default])`, or a local that one statement at the top of
+  the body binds to such a `get` or `pop`, read as its default in `X is None`,
+  `X is SENTINEL` for the default's own name, `X == literal` and as a truth
+  value. The owner may only read `kwargs`, pass it on as `**kwargs`, or store
+  other literal keys in it. The keyword counts as passed when any function,
+  method or statement of a workspace file, other than the owner, names the owner
+  and spells the keyword (`f(x, k=1)`, `partial(f, k=1)`, the string `"k"`) or
+  passes `**` of a value that is not its own `**` parameter. Code that forwards
+  its own `**` parameter to the owner, or imports it under another name, is
+  followed by its name in the same way. Once any such code uses the owner as a
+  value (`run(f)`, `self.fn = f`, `TABLE["f"] = f`, `return f`), or forwards
+  under a decorator or in a dunder method, it may be called from anywhere: then
+  the keyword counts as passed when any code of the workspace other than the owner
+  spells it or passes such a `**`. A name in `__all__` is no use. The owner's own
+  call of itself with the keyword, or with a `**` that is not its own, counts as
+  passing it. Names are followed, not objects, except that a file which only
+  imports another module's function of the owner's name is not read. The keywords
+  of `sorted`, `min`, `max` and `.sort` do not count. A
+  dunder method and a decorated owner are not read.
 
 A row is excluded exactly as for a comparison: the conjunct is provably false.
 Everything else keeps the existing verdict, documented as the known limit: a

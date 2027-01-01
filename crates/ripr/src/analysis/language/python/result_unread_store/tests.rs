@@ -28,6 +28,11 @@ fn a_store_no_result_carries_is_read_with_its_slot() -> Result<(), String> {
     assert!(read.isolated);
     assert!(!read.read_before);
 
+    // So does `-n`.
+    let source = "def put(d, n):\n    d[\"a\"] = -n\n    return n\n";
+    let read = store(source, 2, "    d[\"a\"] = n")?.ok_or("the negation must be read")?;
+    assert_eq!(read.numeric, vec!["n"]);
+
     let source = "def put(d, n):\n    x = n * 4\n    return n\n";
     let read = store(source, 2, "    x = n * 3")?.ok_or("the unused local must be read")?;
     assert_eq!(read.root, Root::Local);
@@ -141,8 +146,14 @@ fn a_store_that_may_reach_a_result_is_not_read() -> Result<(), String> {
             "    d[\"a\"] = 1",
         ),
         (
-            "the store sits under a guard",
-            "def put(d, n):\n    if n > 0:\n        d[\"a\"] = 2\n    return n\n",
+            "the store runs once per round",
+            "def put(d, n):\n    for i in range(n):\n        d[\"a\"] = 2\n    return n\n",
+            3,
+            "        d[\"a\"] = 1",
+        ),
+        (
+            "a nested function stores it",
+            "def put(d, n):\n    def later():\n        d[\"a\"] = 2\n    return n\n",
             3,
             "        d[\"a\"] = 1",
         ),
@@ -217,5 +228,25 @@ fn callers_are_followed_through_one_another() -> Result<(), String> {
     let source = "def put(d, n):\n    d[\"a\"] = 2\n    return n\n\n\ndef use(n):\n    d = {}\n    put(d, n)\n    return d[\"a\"]\n\n\ndef top(n):\n    return use(n)\n\n\ndef other(n):\n    return n\n";
     let read = store(source, 2, "    d[\"a\"] = 1")?.ok_or("the store must be read")?;
     assert_eq!(read.callers, vec!["use", "top"]);
+    Ok(())
+}
+
+#[test]
+fn a_store_in_a_block_that_runs_once_is_read() -> Result<(), String> {
+    for (source, line, old) in [
+        (
+            "def put(d, n):\n    if n > 0:\n        d[\"a\"] = 2\n    return n\n",
+            3,
+            "        d[\"a\"] = 1",
+        ),
+        (
+            "def put(d, n):\n    try:\n        return n\n    finally:\n        d[\"a\"] = 2\n",
+            5,
+            "        d[\"a\"] = 1",
+        ),
+    ] {
+        let read = store(source, line, old)?.ok_or("the store must be read")?;
+        assert_eq!(read.root, Root::Parameter, "{source}");
+    }
     Ok(())
 }

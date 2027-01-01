@@ -712,6 +712,14 @@ describe('target', () => { let cart; for (const step of [1, 2]) { beforeEach(() 
             ExposureClass::NoStaticPath,
         ),
         (
+            "hook_then_write_in_a_nested_region",
+            r#"import { expect } from 'chai';
+import { Cart } from '../src/cart.js';
+describe('target', () => { let cart; for (const step of [1, 2]) { while (more()) { beforeEach(() => { cart = new Cart(); }); if (step) { beforeEach = () => {}; } } } it('reads', () => { expect(cart.total()).to.equal(1); }); });
+"#,
+            ExposureClass::NoStaticPath,
+        ),
+        (
             "later_global_member",
             r#"import { expect } from 'chai';
 import { Cart } from '../src/cart.js';

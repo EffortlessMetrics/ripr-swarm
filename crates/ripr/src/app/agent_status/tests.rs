@@ -4773,3 +4773,50 @@ fn aggregate_test_run_names_each_attempt_and_never_hides_a_reported_failure() ->
     }
     Ok(())
 }
+
+/// Status repeats the repair start of a pilot run in this checkout, in the form
+/// pilot writes. A summary that Git tracks reads as absent (#17514).
+#[test]
+fn agent_status_repeats_only_a_local_pilot_repair_start() -> Result<(), String> {
+    let start = "ripr agent repair --root . --seam-id 8f7fa8644fd12280 --phase before";
+    for (command, tracked, repeated) in [
+        (start.to_string(), false, true),
+        (start.to_string(), true, false),
+        (
+            start.replace("--root .", "--root '/work/R&D; $5'"),
+            false,
+            true,
+        ),
+        (start.replace("--root .", "--root /work/R&D"), false, false),
+        (format!("{start} --json"), false, false),
+    ] {
+        let root = unique_agent_status_test_dir("local-pilot-summary");
+        write_file(&root.join("Cargo.toml"), "[package]\nname = \"x\"\n")?;
+        write_file(
+            &root.join(PILOT_SUMMARY_ARTIFACT),
+            &serde_json::json!({"next": {"repair_command": command}}).to_string(),
+        )?;
+        run_git(&root, &["init"])?;
+        if tracked {
+            run_git(&root, &["add", "--force", PILOT_SUMMARY_ARTIFACT])?;
+        }
+        let report = build_agent_status_report(&root, Path::new("."));
+        let offered = report.next_command.as_ref().map(|next| &next.command);
+        assert_eq!(
+            offered == Some(&command),
+            repeated,
+            "tracked: {tracked}, {command}: {offered:?}"
+        );
+        assert_eq!(
+            report
+                .warnings
+                .iter()
+                .any(|warning| warning.kind == "pilot_summary_not_local"),
+            tracked,
+            "{:?}",
+            report.warnings
+        );
+        std::fs::remove_dir_all(&root).map_err(|err| format!("remove root: {err}"))?;
+    }
+    Ok(())
+}

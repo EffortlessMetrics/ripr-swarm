@@ -49,10 +49,10 @@ use super::related_tests::{
 };
 use super::source_utils::SourceText;
 use super::{PythonOwner, PythonTest};
+use crate::analysis::language::python::rustpython_substrate::{Mode, Tok, lexer::lex, parse};
 use crate::domain::OwnerKind;
 use rustpython_parser::ast::{self, Expr, Mod, Ranged, Stmt};
 use rustpython_parser::text_size::{TextRange, TextSize};
-use rustpython_parser::{Mode, Tok, lexer::lex, parse};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
@@ -177,6 +177,59 @@ pub(super) fn python_constant_arithmetic_evidence(
         ),
         old_call: old_text,
         new_call: new_text,
+    })
+}
+
+/// Parameters by name, each with the value a call gives it.
+type Inputs = [(String, Value)];
+
+/// The value of the old and of the new version.
+type BothValues = Option<(Value, Value)>;
+
+/// What the owner returns on the old and the new version for one input, when
+/// every call runs the edited `return` of such an expression and nothing else
+/// gives its parameters a value.
+pub(super) fn returned_values<'a>(
+    old_line: &str,
+    new_line: &str,
+    line: usize,
+    owner: &'a PythonOwner,
+    owner_source: Option<&str>,
+) -> Option<impl Fn(&Inputs) -> BothValues + 'a> {
+    let (target, ..) = statement_expression(new_line)?;
+    let (old, new, ..) = changed_expression(old_line, new_line)?;
+    let mut names = Vec::new();
+    if target.is_some()
+        || owner.owner_kind != Some(OwnerKind::Function)
+        || !owner.decorators.is_empty()
+        || !readable(&old, &mut names)
+        || !readable(&new, &mut names)
+        || !names
+            .iter()
+            .all(|name| owner.term_facts.is_stable_parameter(name))
+        || !owner_source.is_some_and(|source| {
+            runs_on_every_call(source, owner, line)
+                && builtin_names_intact(owner, source, &["round"])
+        })
+    {
+        return None;
+    }
+    Some(move |given: &[(String, Value)]| {
+        let bindings: Vec<(String, Value)> = names
+            .iter()
+            .map(|name| {
+                let value = given
+                    .iter()
+                    .find(|(known, _)| known == name)
+                    .map(|(_, value)| value.clone())
+                    .or_else(|| {
+                        let parameter = owner.parameters.iter().find(|it| &it.name == name)?;
+                        literal(parameter.default.as_deref()?)
+                    })?;
+                Some((name.clone(), value))
+            })
+            .collect::<Option<_>>()?;
+        Some((run(&old, &bindings)?, run(&new, &bindings)?))
     })
 }
 
@@ -441,6 +494,21 @@ pub(super) fn owner_calls_all_read(
         )
 }
 
+/// Whether the rows of a reader of direct calls hold every input that reaches
+/// the owner. A class in the owner's module, or a test of another function in
+/// the test's file, is no way to the owner by itself. The callable form of
+/// `raises` is one such a reader does not see.
+pub(super) fn rows_show_every_call(
+    owner: &PythonOwner,
+    owner_source: Option<&str>,
+    related_candidates: &[PythonRelatedCandidate<'_>],
+    run: RunOwnersAndTests<'_>,
+) -> bool {
+    owner_paths_enumerated(owner, owner_source, related_candidates, run)
+        || !owner.used_otherwise
+            && owner_calls_all_read(owner, owner_source, related_candidates, run)
+}
+
 fn paths_enumerated(
     owner: &PythonOwner,
     owner_source: Option<&str>,
@@ -541,7 +609,9 @@ fn paths_enumerated(
     // `import src.lib` gives `src.lib.months`. Those imports are accepted,
     // and the body scan holds every bare alias to the owner's own rule.
     let imports_closed = |test: &PythonTest, callees: &[String], read: bool| {
-        test.bare_sibling_modules.is_empty()
+        test.bare_sibling_modules
+            .iter()
+            .all(|module| owner.file.starts_with(module))
             && !runs_unread_code(test, read)
             && test.imports.iter().all(|import| {
                 let from_import = !import.source_module.is_empty();
@@ -1703,7 +1773,11 @@ fn body_calls_enumerated(
                         None => constructed(&tokens, i.checked_sub(2)),
                     })
         } else {
-            INERT_BUILTINS.contains(&spelled.as_str()) || also.functions.contains(&spelled.as_str())
+            // `sorted(rows, key=cap)` runs `cap`, which only the caller that
+            // refuses such values may leave aside (#23231).
+            INERT_BUILTINS.contains(&spelled.as_str())
+                || spelled.as_str() == "sorted" && also.reaching.is_some()
+                || also.functions.contains(&spelled.as_str())
         };
         if !allowed {
             return false;

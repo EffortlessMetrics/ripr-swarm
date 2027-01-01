@@ -5774,6 +5774,73 @@ fn new_unsuppressed_excludes_advisory_candidates_with_incomplete_repair_routes()
     Ok(())
 }
 
+/// A card read against its diff offers no receipt, because the receipt reads
+/// the head source alone (#20561). Its route is complete without one, so the
+/// gate decides it as before; the same card without the marker stays limited.
+#[test]
+fn a_card_read_against_its_diff_has_a_complete_route_without_a_receipt() -> Result<(), String> {
+    let source = read_repo_fixture(Path::new(
+        "fixtures/boundary_gap/expected/pr-guidance/exact-line/comments.json",
+    ))?;
+    for (label, read_from, limited) in [
+        ("gate-diff-read-route", Some("diff"), false),
+        ("gate-no-receipt-route", None, true),
+    ] {
+        let dir = temp_dir(label)?;
+        let mut guidance: Value = serde_json::from_str(&source)
+            .map_err(|err| format!("parse current PR-guidance fixture: {err}"))?;
+        let card = guidance
+            .pointer_mut("/comments/0")
+            .and_then(Value::as_object_mut)
+            .ok_or_else(|| "current PR-guidance fixture lacks a card".to_string())?;
+        if card.remove("receipt_command").is_none() {
+            return Err("current PR-guidance fixture lacks a receipt command".to_string());
+        }
+        if let Some(read_from) = read_from {
+            card.insert("boundary_read_from".to_string(), Value::from(read_from));
+        }
+        let guidance_text = serde_json::to_string_pretty(&guidance)
+            .map_err(|err| format!("render PR guidance: {err}"))?;
+        let guidance_path = write_temp_json(&dir, "comments.json", &guidance_text)?;
+        let (_fixture_input, mut input) = fixture_input(GateMode::Acknowledgeable)?;
+        input.root = dir.clone();
+        input.pr_guidance = Some(
+            guidance_path
+                .strip_prefix(&dir)
+                .map_err(|err| err.to_string())?
+                .to_path_buf(),
+        );
+
+        let report = build_gate_decision_report(&input)?;
+        let decision = report
+            .decisions
+            .first()
+            .ok_or_else(|| format!("{label}: expected one gate decision"))?;
+        let missing = decision
+            .repair_route
+            .limitation
+            .as_ref()
+            .map(|limitation| limitation.missing_fields.clone())
+            .unwrap_or_default();
+        let expected_missing: Vec<String> = if limited {
+            vec!["receipt_command".to_string()]
+        } else {
+            Vec::new()
+        };
+        if missing != expected_missing {
+            return Err(format!("{label}: unexpected missing fields {missing:?}"));
+        }
+        if (report.new_unsuppressed.count == 0) != limited {
+            return Err(format!(
+                "{label}: unexpected policy-eligible count {}",
+                report.new_unsuppressed.count
+            ));
+        }
+        ignore_remove_dir_all(dir);
+    }
+    Ok(())
+}
+
 /// `config_error` MUST produce `basis=null, count=0, reason=<disclosure>`.
 /// This is the fail-closed sentinel: count=0 on analysis failure must NOT
 /// look like a clean pass to a downstream thresholder.
@@ -7124,6 +7191,38 @@ fn parser_declined_scope_warning_follows_the_disclosed_list() -> Result<(), Stri
         );
     }
 
+    // #21218: the same list rule for languages ripr does not read.
+    let with_excluded = |value: Value| -> Result<Value, String> {
+        let mut doc: Value = serde_json::from_str(&clean_doc).map_err(|e| e.to_string())?;
+        doc["analysis_scope"]["excluded_languages"] = value;
+        let doc = serde_json::to_string(&doc).map_err(|e| e.to_string())?;
+        let report = e2e_gate_report_with_files(Some(&doc), None, None, &[])?;
+        // The console names what was not judged whenever the report does.
+        assert_eq!(
+            gate_decision_unjudged_files(&report).is_empty(),
+            report.status == "pass"
+        );
+        serde_json::from_str(&render_gate_decision_json(&report)?).map_err(|e| e.to_string())
+    };
+    assert_eq!(with_excluded(json!([]))?["status"], "pass");
+    for (value, named) in [
+        (
+            json!([{"language": "go"}, {"language": "java"}]),
+            "excluded_languages: `go`, `java`",
+        ),
+        (json!("go"), "malformed excluded_languages"),
+        (json!([{"language": " "}]), "malformed excluded_languages"),
+    ] {
+        let gate = with_excluded(value)?;
+        assert_eq!(gate["status"], "advisory", "{gate}");
+        assert!(
+            gate["warnings"][0]
+                .as_str()
+                .is_some_and(|w| w.contains(named)),
+            "{gate}"
+        );
+    }
+
     // The same list rule for the static-limitation count: absent or zero is
     // silent, a positive count warns with the number, anything else is malformed.
     let with_limited = |value: Value| -> Result<Value, String> {
@@ -7230,6 +7329,38 @@ fn parser_declined_scope_warning_follows_the_disclosed_list() -> Result<(), Stri
         "{sibling}"
     );
     Ok(())
+}
+
+/// #22086: one function holds the same comparison twice, so two seams share a
+/// canonical gap. A record decides only for its own seam, unless an edit may
+/// have moved the seam since the ledger was written.
+#[test]
+fn a_ledger_record_for_the_other_seam_of_a_gap_does_not_name_a_finding() {
+    let item = |seam: &str| json!({"seam_id": seam, "canonical_gap_id": "gap:rust:twice"});
+    let record = |seam: &str, suppressed: bool| {
+        let mut record = candidate_from_guidance_item("comments", &item(seam), suppressed);
+        record.source = "gap_decision_ledger".to_string();
+        record
+    };
+    let outcome = |findings: &[&str], records: &[GateCandidate]| {
+        let findings: Vec<Value> = findings.iter().map(|seam| item(seam)).collect();
+        let outside = guidance_candidates_outside_ledger(&json!({ "comments": findings }), records);
+        (
+            outside.unrecorded.len(),
+            outside.declined.len(),
+            outside.declined_records,
+        )
+    };
+    // The ledger judges neither record. Only the first is the finding's own;
+    // the second keeps its place in the decisions.
+    let both = [record("first", false), record("second", false)];
+    assert_eq!(outcome(&["first"], &both), (0, 1, vec![0]));
+    assert_eq!(outcome(&["first", "second"], &both), (0, 2, vec![0, 1]));
+    // A suppressed record hides its own finding, not the open one beside it.
+    let suppressed = [record("first", true)];
+    assert_eq!(outcome(&["first", "second"], &suppressed), (1, 0, vec![]));
+    // One finding and one record whose seams differ: the seam has moved.
+    assert_eq!(outcome(&["moved"], &suppressed), (0, 0, vec![]));
 }
 
 /// #21204: the gate judges only the seams the review listed, so a cap that

@@ -1,0 +1,12 @@
+# An import settles a name that the test's own crate declares too (#22638).
+[[extend]]
+id = "RIPR-SPEC-0172"
+tests = [
+  "crates/ripr/tests/rust_import_names_the_dependency.rs::an_import_from_the_dependency_outweighs_a_same_named_definition",
+  "crates/ripr/tests/rust_import_names_the_dependency.rs::a_call_that_may_mean_the_rival_stays_unrelated",
+]
+code = [
+  "crates/ripr/src/analysis/classify/related_tests.rs",
+  "crates/ripr/src/analysis/classify/call_identity/dependency_name.rs",
+  "crates/ripr/src/analysis/classifier/evidence.rs",
+]

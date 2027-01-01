@@ -1860,6 +1860,11 @@ fn top_issue_from_guidance(
         suggested_test: string_path(item, &["suggested_test", "assertion_shape"]),
         repair_command: repair_command.clone(),
         verify_command: seam_id.as_ref().map(|_| {
+            // #20561: `agent verify` would read another value for this card,
+            // so the card's own check against the base is carried.
+            if let Some(recheck) = super::review_comments::diff_read_verify_command(item) {
+                return recheck.to_string();
+            }
             // Shared builder, no per-surface verify text (ADR-0019). The
             // redirect writes the artifact the card's receipt reads via
             // `--verify-json` (#4307), matching the review-card surface.

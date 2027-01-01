@@ -1,0 +1,5 @@
+[[extend]]
+id = "RIPR-SPEC-0027"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/tests/wrapped_generic_call_tests.rs::a_wrapped_argument_list_reads_like_the_same_call_on_one_line",
+]

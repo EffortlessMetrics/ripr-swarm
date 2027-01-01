@@ -4127,6 +4127,10 @@ impl FoldPlan {
     }
 }
 
+mod arm_value;
+pub(in crate::analysis) use arm_value::ReturnedValueChange;
+mod variant_exit;
+pub(in crate::analysis) use variant_exit::SoleVariantExit;
 mod branch_index;
 mod branch_line;
 mod byte_literal;
@@ -6664,6 +6668,9 @@ enum SeamTail<'a> {
     IfBranch(&'a str),
     /// The tuple that ends the body.
     Tuple(&'a str),
+    /// One closed value wherever the owner returns it: the body's tail, the
+    /// tail of an `if` branch there, or the `return` of a guard (#20467).
+    Value(&'a str),
 }
 
 /// Whether `text` is a value the test writes out itself.
@@ -6715,6 +6722,19 @@ fn tail_reach(
             return None;
         }
     }
+    call_reaches_tail(owner, seam, seam_line, &call_arguments, constant)
+}
+
+/// Whether a call of the owner with `call_arguments` statically runs it into
+/// `seam` on `seam_line`. `None` when any part of the way there does not
+/// fold.
+fn call_reaches_tail(
+    owner: &FunctionSummary,
+    seam: SeamTail<'_>,
+    seam_line: usize,
+    call_arguments: &[String],
+    constant: &dyn Fn(&str) -> Option<(String, String)>,
+) -> Option<bool> {
     let parse = parse_clean_source_file(owner.body.as_str())?;
     let function = parse
         .tree()
@@ -6766,10 +6786,18 @@ fn tail_reach(
     // A type alias (`type Byte = u8;`) or any other named type could hide a
     // narrower width the scan above cannot see, so every type the owner
     // spells must be a primitive.
+    // A closed value is judged at the declared return type by its own reader.
+    let judged_return = matches!(seam, SeamTail::Value(_))
+        .then(|| function.ret_type())
+        .flatten()
+        .map(|ret| ret.syntax().text_range());
     if function
         .syntax()
         .descendants()
         .filter_map(ast::PathType::cast)
+        .filter(|path| {
+            !judged_return.is_some_and(|range| range.contains_range(path.syntax().text_range()))
+        })
         .any(|path| {
             !matches!(
                 path.syntax().text().to_string().trim(),
@@ -6779,7 +6807,7 @@ fn tail_reach(
     {
         return None;
     }
-    for ((name, ty), argument) in names.into_iter().zip(&types).zip(&call_arguments) {
+    for ((name, ty), argument) in names.into_iter().zip(&types).zip(call_arguments) {
         match (ty.trim(), argument.trim()) {
             ("bool", "true") => {
                 bools.insert(name, true);
@@ -6805,7 +6833,7 @@ fn tail_reach(
     // The seam is the body's own tuple tail, or the tail of one branch of the
     // `if` chain that is itself the body's tail expression.
     let (target, tail_if) = match (seam, block.tail_expr()?) {
-        (SeamTail::IfBranch(text), ast::Expr::IfExpr(tail_if)) => {
+        (SeamTail::IfBranch(text) | SeamTail::Value(text), ast::Expr::IfExpr(tail_if)) => {
             (normalized_expression(text), Some(tail_if))
         }
         (SeamTail::Tuple(text), tail_expr) => {
@@ -6831,8 +6859,16 @@ fn tail_reach(
             }
             (target, None)
         }
+        (SeamTail::Value(text), _) => (normalized_expression(text), None),
         _ => return None,
     };
+    let returns_value = matches!(seam, SeamTail::Value(_));
+    let value_on_seam = |value: &ast::Expr| {
+        normalized_expression(&value.syntax().text().to_string()) == target
+            && line_of_offset(body, usize::from(value.syntax().text_range().start()))
+                == seam_body_line
+    };
+    let value_is_tail = returns_value && block.tail_expr().is_some_and(|tail| value_on_seam(&tail));
     let mut chain = Vec::new();
     let mut current = tail_if;
     while let Some(if_expr) = current.take() {
@@ -6866,7 +6902,7 @@ fn tail_reach(
             return None;
         }
     }
-    if seam_branch.is_none() && !chain.is_empty() {
+    if seam_branch.is_none() && !chain.is_empty() && !returns_value {
         return None;
     }
     // Statements before the tail: folded in order, each binding what it lets.
@@ -6904,14 +6940,17 @@ fn tail_reach(
                 }
                 let condition = guard.condition()?.syntax().text().to_string();
                 if bool_value(fold(&condition, &ints, &bools)?)? {
-                    return None;
+                    return returns_value.then(|| {
+                        arm_value::sole_returned_value(&guard)
+                            .is_some_and(|value| value_on_seam(&value))
+                    });
                 }
             }
             ast::Stmt::Item(_) => return None,
         }
     }
     let Some((seam_position, through_then)) = seam_branch else {
-        return Some(true);
+        return Some(!returns_value || value_is_tail);
     };
     // The chain's conditions before the seam's branch are not taken; its own
     // is taken (`then`) or not taken (the final `else`).

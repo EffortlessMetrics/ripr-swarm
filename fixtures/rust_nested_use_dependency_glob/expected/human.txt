@@ -2,7 +2,7 @@ ripr static RIPR exposure analysis
 mode: fast
 root: fixtures/rust_nested_use_dependency_glob/input
 
-Summary: 3 changed behaviors checked on 1 candidate line: 3 unclear (1 base-side evidence, not candidate edit targets)
+Summary: 2 changed behaviors checked on 1 candidate line: 2 unclear
 
 Analysis outcome: findings below (analysis complete)
   Counts: 1 changed file, 2 changed lines
@@ -44,12 +44,12 @@ Next: drill into the top finding:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/rust_nested_use_dependency_glob/input --diff <cwd>/fixtures/rust_nested_use_dependency_glob/diff.patch --mode fast probe:src_internal.rs:predicate:2361a6b7
   ripr context --root <cwd>/fixtures/rust_nested_use_dependency_glob/input --diff <cwd>/fixtures/rust_nested_use_dependency_glob/diff.patch --mode fast --at probe:src_internal.rs:predicate:2361a6b7
-  no repair start offered: ripr found 2 spots in this finding's file, but could not tie one to this finding's changed line, so it cannot pick one for you; `ripr pilot` lists them, or follow the Next step above
+  no repair start offered: ripr cannot build a repair packet for this finding yet because it is still missing: a test assertion that pins the changed boundary value exactly; follow the Next step above, then rerun `ripr check`
 If no existing test covers it, start one:
   Inputs from the changed code: x = 101
   ripr agent stub --root <cwd>/fixtures/rust_nested_use_dependency_glob/input --at src/internal.rs:2 --kind predicate
 
 Hidden:
-  2 finding(s) omitted: 1 lower-priority, 1 base-side evidence (not candidate edit targets).
-  Not listed: 1 ripr could not judge, 1 in old code (not an edit target)
+  1 lower-priority finding(s) omitted from default human output.
+  Not listed: 1 ripr could not judge
   More: rerun with --format human-full (full evidence) or --format json (machine data)

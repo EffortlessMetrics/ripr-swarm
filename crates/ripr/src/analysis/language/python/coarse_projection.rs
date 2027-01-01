@@ -30,6 +30,10 @@
 //! True)`) is a coarse projection. `%` with a string left operand is string
 //! formatting, not a remainder.
 
+mod element_edit;
+mod template_case;
+
+use self::element_edit::{ElementEdit, PassedValues};
 use super::source_facts::parse_module_result;
 use super::{expr_full_name, source_utils::text_for_range};
 use rustpython_parser::ast::{self, Expr, Mod, Ranged, Stmt};
@@ -89,6 +93,10 @@ pub(super) struct EditShape {
     /// `sorted(..)` puts both versions' elements in one order. Sets order by
     /// subset, so `sorted([{2}, {1}])` keeps the input order (#19496).
     pub(super) sort_hides_reorder: bool,
+    /// Only the order of the returned elements changed, by a call or a
+    /// `[::-1]` around them (see [`OrderOnly`]). Read with the owner's
+    /// source, so [`EditShape::of`] leaves it `None`.
+    pub(super) order_only: Option<OrderOnly>,
     /// The lines differ only in the letter case of string-literal text (or in
     /// which case folder is called), so `.lower()`-style wrappers read both
     /// alike.
@@ -103,6 +111,8 @@ pub(super) struct EditShape {
     /// Only the container type of the returned value changed (see
     /// [`container_type_only_change`]).
     pub(super) container_type_only: bool,
+    /// Where inside the returned value the edit sits (see [`ElementEdit`]).
+    pub(super) element: Option<ElementEdit>,
     /// The changed line is a condition that only chooses between same-length
     /// returned list literals (#20316). Read from the owner's source, so
     /// [`EditShape::of`] leaves it `None`.
@@ -127,16 +137,19 @@ impl EditShape {
             reorder_only,
             multiplicity_only,
             sort_hides_reorder: reorder_only && totally_ordered,
+            order_only: None,
             // Only literal text may change case. Swapping one case method
             // for another (`.lower()` to `.casefold()`) is a code edit: the
             // two disagree on text such as `ß`, so no folder hides it.
-            case_only: fold_case(old) == fold_case(new)
+            case_only: (fold_case(old) == fold_case(new)
                 && case_folds_the_value(old)
-                && case_folds_the_value(new),
+                && case_folds_the_value(new))
+                || template_case::template_case_only(old, new),
             whitespace_only,
             leading_whitespace_only,
             trailing_whitespace_only,
             container_type_only: container_type_only_change(old, new),
+            element: ElementEdit::of(old, new),
             chosen_lists: None,
         }
     }
@@ -847,6 +860,7 @@ pub(super) fn owner_call_only_in_coarse_projection(
     };
     let mut walk = Walk {
         source,
+        statement: stmt,
         names,
         edit,
         precise: 0,
@@ -865,7 +879,8 @@ pub(super) fn owner_call_only_in_coarse_projection(
                 // `assertCountEqual` compares its operands as multisets, so it
                 // cannot see an edit that only reorders the result; it still
                 // counts repeats, so a multiplicity edit stays visible.
-                let ignores_order = walk.edit.reorder_only
+                let ignores_order = (walk.edit.reorder_only
+                    || walk.edit.order_only.is_some_and(|edit| edit.sorts_alike))
                     && expr_full_name(call.func.as_ref())
                         .is_some_and(|name| name.rsplit('.').next() == Some("assertCountEqual"));
                 for argument in &call.args {
@@ -888,6 +903,8 @@ pub(super) fn owner_call_only_in_coarse_projection(
 
 struct Walk<'a> {
     source: &'a str,
+    /// The assertion itself.
+    statement: &'a Stmt,
     names: &'a [String],
     edit: EditShape,
     precise: usize,
@@ -960,6 +977,9 @@ impl Walk<'_> {
                     .as_deref()
                     .map(|name| name.rsplit('.').next().unwrap_or(name));
                 let inner = match (name, call.args.as_slice()) {
+                    // `sum(f(x)[0])` reads one element of the result, and
+                    // the edit moved values inside it (#20425).
+                    _ if self.element_wrapper_is_coarse(call) => true,
                     // `len(str(f(x)))` measures text; `len(list(gen(n)))` of an
                     // element-only edit counts elements the edit did not change.
                     (Some("len"), [argument]) => coarse || self.len_is_coarse(argument),
@@ -984,12 +1004,20 @@ impl Walk<'_> {
                     // slice (`sorted(f(x)[:1])`) a reorder changes which
                     // elements are kept.
                     (Some("sorted"), [argument]) if self.is_bare_owner_call(argument) => {
-                        coarse || (self.edit.sort_hides_reorder && call.keywords.is_empty())
+                        // A set or a dict in the call may be an element, and
+                        // sets keep the order they come in.
+                        let hidden = self.edit.sort_hides_reorder
+                            || self.edit.order_only.is_some() && !self.source.contains('{');
+                        coarse || (hidden && call.keywords.is_empty())
                     }
                     (Some("set" | "frozenset"), [argument])
                         if self.is_bare_owner_call(argument) =>
                     {
-                        coarse || self.edit.multiplicity_only
+                        coarse
+                            || self.edit.multiplicity_only
+                            || self.edit.order_only.is_some_and(|edit| {
+                                edit.sorts_alike || compares_sortable_set(self.statement)
+                            })
                     }
                     // `min(f(x), 5)` clamps: whether the edit survives depends
                     // on values the static read cannot see, so it fails closed.
@@ -1152,6 +1180,62 @@ impl Walk<'_> {
         }
     }
 
+    /// Whether `call` is a builtin over a constant index into the owner's
+    /// result (`sum(f(x)[0])`) that reads the edited element alike on both
+    /// lines. `key=` orders by something the elements do not show.
+    fn element_wrapper_is_coarse(&self, call: &ast::ExprCall) -> bool {
+        let (Some(edit), Expr::Name(wrapper)) = (self.edit.element, call.func.as_ref()) else {
+            return false;
+        };
+        let wrapper = wrapper.id.as_str();
+        let mut argument = match call.args.as_slice() {
+            [argument] => argument,
+            [argument, start] if wrapper == "sum" && is_number_literal(start) => argument,
+            _ => return false,
+        };
+        let plain_keywords = call.keywords.iter().all(|keyword| {
+            matches!(
+                (wrapper, keyword.arg.as_deref()),
+                ("sorted", Some("reverse")) | ("min" | "max", Some("default"))
+            )
+        });
+        if !plain_keywords {
+            return false;
+        }
+        if wrapper == "len" {
+            while let Expr::Call(inner) = argument
+                && let Expr::Name(name) = inner.func.as_ref()
+                && MATERIALIZERS.contains(&name.id.as_str())
+                && let [only] = inner.args.as_slice()
+            {
+                argument = only;
+            }
+        }
+        let mut subscripts = 0usize;
+        while let Expr::Subscript(subscript) = argument {
+            let constant = match subscript.slice.as_ref() {
+                Expr::Constant(_) => true,
+                index => is_number_literal(index),
+            };
+            if !constant {
+                return false;
+            }
+            subscripts += 1;
+            argument = subscript.value.as_ref();
+        }
+        let text = text_for_range(self.source, argument.range());
+        let passed = PassedValues {
+            braces: text.contains('{'),
+            float: text
+                .as_bytes()
+                .windows(2)
+                .any(|pair| pair[0].is_ascii_digit() && matches!(pair[1], b'.' | b'e' | b'E')),
+        };
+        subscripts > 0
+            && self.is_bare_owner_call(argument)
+            && edit.hidden_by(wrapper, subscripts, passed)
+    }
+
     /// Whether `len(argument)` reads a length the edit leaves unchanged: text
     /// length of an owner result, or the element count of a bare owner call
     /// (through count-preserving materializers) under an element-only edit.
@@ -1190,5 +1274,11 @@ fn literal_index(slice: &Expr) -> Option<i64> {
     Some(if negative { -value } else { value })
 }
 
+mod order_edit;
+pub(super) use self::order_edit::OrderOnly;
+use self::order_edit::compares_sortable_set;
+
+#[cfg(test)]
+mod order_edit_tests;
 #[cfg(test)]
 mod tests;

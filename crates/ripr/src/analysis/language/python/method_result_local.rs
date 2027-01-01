@@ -1837,9 +1837,9 @@ fn local_may_change(
     builtin_shadowed: &dyn Fn(&str) -> bool,
     depth: usize,
 ) -> Option<bool> {
+    use crate::analysis::language::python::rustpython_substrate::{Mode, parse};
     use rustpython_parser::ast::{Expr, ExprContext, Mod, Ranged, Stmt, UnaryOp};
     use rustpython_parser::text_size::TextRange;
-    use rustpython_parser::{Mode, parse};
     let wrapped = format!("if True:\n{body}");
     let (module, parsed_text) = match parse(body, Mode::Module, "<python-test-body>") {
         Ok(module) => (module, body),
@@ -2056,7 +2056,7 @@ fn local_may_change(
 /// names after a `.`. Strings and comments are separate tokens, so text in
 /// them does not count. `None` when the body does not lex.
 fn local_name_tokens(body: &str, local: &str) -> Option<usize> {
-    use rustpython_parser::{Mode, Tok, lexer::lex};
+    use crate::analysis::language::python::rustpython_substrate::{Mode, Tok, lexer::lex};
     let mut count = 0usize;
     let mut after_dot = false;
     for token in lex(body, Mode::Module) {
