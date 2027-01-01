@@ -39,7 +39,7 @@ pub(crate) fn evidence_only_limitation(
             AnalysisLimitationKind::EvidenceOnlyChange,
             AnalysisStage::ProbeGeneration,
             AnalysisRecovery::new(
-                AnalysisRecoveryKind::InspectFailure,
+                AnalysisRecoveryKind::VerifySeparately,
                 format!(
                     "Every changed {} file in scope {}, so ripr had no production behavior \
                      to check; it reads these files as test evidence. To check whether these \

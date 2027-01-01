@@ -23,8 +23,8 @@ Analysis outcome: findings below (analysis complete)
       base-side = evidence from the old code, not an edit target; candidate line = changed line ripr considers
 
 Start here:
-  State: preview language, advisory only
-  Safe next action: an analysis limit (a decorator or framework wrapper in between) keeps this Python preview finding from a repair card, so `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it; check by hand whether a test observes this change, then rerun `ripr check`
+  State: ripr cannot tell from reading the code whether tests would notice this (preview language, advisory only)
+  Safe next action: check by hand whether a test observes this change, then rerun `ripr check`. No repair is started for this finding, because of an analysis limit (a decorator or framework wrapper in between): `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it
   File: src/account.py:7
   Language: python
   Language status: preview

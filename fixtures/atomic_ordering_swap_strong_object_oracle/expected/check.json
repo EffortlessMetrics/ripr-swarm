@@ -42,10 +42,10 @@
         "discriminate": {"state":"unknown","confidence":"low","summary":"Assertions exist, but oracle strength is unknown"}
        },
       "evidence_stages": [
-        {"stage":"reach","state":"yes","confidence":"medium"},
+        {"stage":"reach","state":"yes","confidence":"medium","tests":[{"role":"establishing","related_test_index":0}]},
         {"stage":"infect","state":"unknown","confidence":"unknown"},
         {"stage":"propagate","state":"unknown","confidence":"low"},
-        {"stage":"observe","state":"yes","confidence":"medium"},
+        {"stage":"observe","state":"yes","confidence":"medium","tests":[{"role":"establishing","related_test_index":0}]},
         {"stage":"discriminate","state":"unknown","confidence":"low"}
       ],
       "evidence_path": ["reach yes: Related tests appear to reach claim: claims_an_empty_slot", "infection unknown: Changed syntax is not mapped to a high-confidence probe family", "propagation unknown: No propagation model is available for this changed syntax", "observation yes: A related test observes a value or effect near the changed behavior", "discriminator unknown: Assertions exist, but oracle strength is unknown", "local flow reaches unknown sink (line 12)", "related test src/lib.rs:26 claims_an_empty_slot uses whole object equality oracle, not graded against this probe: assert_eq!(slot.snapshot(), Snapshot { owner: 7 });", "related test src/lib.rs:33 try_claims_an_empty_slot uses no oracle: assert!(slot.try_claim(7));", "source function argument value id = 7 at line 28", "source assertion argument value 7 at line 29", "source assertion argument value 7 at line 36"],

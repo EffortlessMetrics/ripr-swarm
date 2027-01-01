@@ -202,7 +202,10 @@ fn hidden_rows_keep_findings_with_a_test_stub_apart() {
     second.id = "finding:second".to_string();
     second.probe.location = SourceLocation::new("src/sample.rs", 9, 1);
     assert!(offers_test_stub(&first) && offers_test_stub(&second));
-    assert_eq!(hidden_rows(&[&first, &second]), vec![vec![0], vec![1]]);
+    assert_eq!(
+        hidden_rows(&[&first, &second], None),
+        vec![vec![0], vec![1]]
+    );
 }
 
 #[test]
@@ -792,7 +795,7 @@ fn limited_journey_hidden_stub_candidates_preserve_currentness_and_window() {
     // #14233: the one candidate-current row sorts last in report order,
     // and the display window keeps it ahead of the non-candidate rows.
     assert!(
-        hidden_window(&rows.iter().collect::<Vec<_>>())
+        hidden_window(&rows.iter().collect::<Vec<_>>(), None)
             .iter()
             .any(|finding| finding.id == "hidden:20"),
         "the displayed Hidden: window keeps the candidate-current row"
