@@ -120,3 +120,70 @@ fn only_an_exact_boundary_result_closes_the_predicate_gap() -> Result<(), String
     }
     Ok(())
 }
+
+/// #21847: a numeric `Err(404)` / `Err(9)` boundary test must pair like an enum
+/// or string error and close the predicate gap that `ripr continue` grades.
+#[test]
+fn numeric_error_payload_pairs_on_the_boundary_guard() -> Result<(), String> {
+    let owner = "pub fn next(x: u64) -> Result<u64, u16> {
+    if x == 7 {
+        return Err(404);
+    }
+    Ok(x * 2)
+}";
+    let root = authority_fixture_root("numeric-error-boundary-pairing")?;
+    let owner_file = PathBuf::from("src/lib.rs");
+    fs::write(root.join(&owner_file), owner).map_err(|error| error.to_string())?;
+    for (boundary_body, expected) in [
+        (
+            "assert_eq!(next(7), Err(404));",
+            SeamGripClass::StronglyGripped,
+        ),
+        (
+            "assert_eq!(next(8), Err(404));",
+            SeamGripClass::WeaklyGripped,
+        ),
+        (
+            "assert_eq!(next(7), Err(405));",
+            SeamGripClass::WeaklyGripped,
+        ),
+        ("assert!(next(7).is_err());", SeamGripClass::WeaklyGripped),
+        ("assert_eq!(next(3), Ok(6));", SeamGripClass::WeaklyGripped),
+    ] {
+        let tests = format!(
+            "use fixture::next;
+#[test]
+fn smoke() {{ assert_eq!(next(3), Ok(6)); }}
+#[test]
+fn boundary() {{
+{boundary_body}
+}}
+"
+        );
+        fs::create_dir_all(root.join("tests")).map_err(|error| error.to_string())?;
+        fs::write(root.join("tests/next.rs"), tests).map_err(|error| error.to_string())?;
+        let test_file = PathBuf::from("tests/next.rs");
+        let index = build_index(&root, &[owner_file.clone(), test_file])?;
+        let seams = inventory_seams_from_index(std::slice::from_ref(&owner_file), &index);
+        let seam = seams
+            .iter()
+            .find(|seam| {
+                seam.kind() == SeamKind::PredicateBoundary && seam.expression() == "x == 7"
+            })
+            .ok_or("missing boundary seam")?;
+        let context = CompactGripContext::new(&index);
+        for evidence in [
+            evidence_for_seam(seam, &index),
+            compact_evidence_for_seam(seam, &context),
+        ] {
+            assert_eq!(
+                classify_seam(seam, &evidence),
+                expected,
+                "{boundary_body}: discriminate={} {}",
+                evidence.discriminate.state.as_str(),
+                evidence.discriminate.summary
+            );
+        }
+    }
+    Ok(())
+}

@@ -15,7 +15,7 @@
 
 use super::{ChangedFile, Finding};
 use crate::analysis::diff::{ChangedLine, unchanged_lines};
-use rustpython_parser::{Mode, Tok, lexer::lex};
+use crate::analysis::language::python::rustpython_substrate::{Mode, Tok, lexer::lex};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 /// Drop the findings in `findings[first..]`, which all belong to `changed`,

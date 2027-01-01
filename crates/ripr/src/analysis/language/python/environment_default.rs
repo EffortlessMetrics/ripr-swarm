@@ -121,7 +121,7 @@ pub(super) fn plain_fixture_scope(file: &std::path::Path, source: &str) -> bool 
 pub(super) fn environment_only_monkeypatch(source: &str) -> bool {
     use super::module_constants::mentions_identifier;
     use super::module_value::DYNAMIC_WRITERS;
-    use rustpython_parser::{Mode, Tok, lexer::lex};
+    use crate::analysis::language::python::rustpython_substrate::{Mode, Tok, lexer::lex};
     if !mentions_identifier(source, "monkeypatch")
         || source.contains("sys.modules")
         || DYNAMIC_WRITERS

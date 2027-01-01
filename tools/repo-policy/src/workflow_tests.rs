@@ -16,7 +16,7 @@ fn coverage_failure_capture_preserves_original_command_and_failure() -> Result<(
 }
 
 #[test]
-fn docs_and_editor_dev_builds_match_the_test_link_settings() -> Result<(), String> {
+fn hosted_dev_builds_match_the_test_link_settings() -> Result<(), String> {
     let root = crate::test_support::workspace_root()?;
     let workspace = fs::read_to_string(root.join("Cargo.toml")).map_err(|e| e.to_string())?;
     let manifest: toml::Value = toml::from_str(&workspace).map_err(|e| e.to_string())?;
@@ -27,6 +27,9 @@ fn docs_and_editor_dev_builds_match_the_test_link_settings() -> Result<(), Strin
     for (workflow, name) in [
         ("routed-rust.yml", "docs-gate"),
         ("vscode-e2e.yml", "vscode"),
+        ("rust-test-shards.yml", "rust-test-shard"),
+        ("focused-tests.yml", "focused-tests"),
+        ("focused-tests.yml", "focused-checks"),
     ] {
         let path = root.join(".github/workflows").join(workflow);
         let text = fs::read_to_string(path).map_err(|e| e.to_string())?;
@@ -65,6 +68,16 @@ fn docs_and_editor_dev_builds_match_the_test_link_settings() -> Result<(), Strin
                 }
             }
         }
+    }
+    // The gates workflow also runs on scratch hosts, so its two hosted jobs set
+    // the pair in a step before the cache restore and any Cargo build.
+    let gates = fs::read_to_string(root.join(".github/workflows/rust-gates.yml"))
+        .map_err(|e| e.to_string())?;
+    let setting = "run: printf '%s\\n' CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_DEV_STRIP=symbols >> \"$GITHUB_ENV\"\n";
+    assert_eq!(gates.matches(setting).count(), 2);
+    for key in ["CARGO_PROFILE_DEV_", "CARGO_PROFILE_TEST_"] {
+        let expected = if key.contains("DEV") { 4 } else { 0 };
+        assert_eq!(gates.matches(key).count(), expected, "{key}");
     }
     Ok(())
 }
@@ -1543,7 +1556,7 @@ jobs:
 }
 
 const PINNED_CODECOV: &str =
-    "codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1";
+    "codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0";
 
 fn repo_workflow(name: &str) -> Result<String, String> {
     let root = crate::test_support::workspace_root()?;

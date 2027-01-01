@@ -588,3 +588,115 @@ fn a_plain_forwarder_keeps_its_own_verdict() -> Check {
     assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
     Ok(())
 }
+
+/// The class of `limit > 2` added to `fee(size, limit)`, which `test_core.py`
+/// calls below the limit only.
+fn added_limit(run: &str, test: &str) -> Result<ExposureClass, String> {
+    let core = format!(
+        "def fee(size, limit=0):\n    if limit > 2:\n        return -1\n    return size\n\n\n{run}"
+    );
+    classify(
+        &[
+            ("core.py", &core),
+            (
+                "test_core.py",
+                "from core import fee\n\n\ndef test_far():\n    assert fee(7, 1) == 7\n",
+            ),
+            (
+                "test_app.py",
+                &format!("from core import run\n\n\ndef test_run():\n    {test}\n"),
+            ),
+        ],
+        "core.py",
+        2,
+        "    if limit > 9:",
+        "    if limit > 2:",
+    )
+    .map(|finding| finding.class)
+}
+
+/// #22645: `run(7)` runs `fee(7, 3)`, so the literal is an input of `fee`.
+#[test]
+fn a_literal_the_forwarder_adds_is_an_input() -> Check {
+    use ExposureClass::{Exposed, WeaklyExposed};
+    let pinned = "assert run(7) == -1";
+    for (run, test, expected) in [
+        ("def run(size):\n    return fee(size, 3)\n", pinned, Exposed),
+        (
+            "def run(size):\n    return fee(size, limit=3)\n",
+            pinned,
+            Exposed,
+        ),
+        (
+            "def run(size):\n    return fee(limit=3, size=size)\n",
+            pinned,
+            Exposed,
+        ),
+        (
+            "def run(n):\n    out = fee(n, 3)\n    return out\n",
+            pinned,
+            Exposed,
+        ),
+        (
+            "def run():\n    return fee(7, 3)\n",
+            "assert run() == -1",
+            Exposed,
+        ),
+        // The literal does not enter the arm.
+        (
+            "def run(size):\n    return fee(size, 1)\n",
+            "assert run(7) == 7",
+            WeaklyExposed,
+        ),
+        (
+            "def run(size):\n    return fee(size, -3)\n",
+            "assert run(7) == 7",
+            WeaklyExposed,
+        ),
+        // Nothing pins the result.
+        (
+            "def run(size):\n    return fee(size, 3)\n",
+            "assert run(7) is not None",
+            WeaklyExposed,
+        ),
+        (
+            "def run(size):\n    return fee(size, 3)\n",
+            "run(7)",
+            WeaklyExposed,
+        ),
+        (
+            "def run(size):\n    return fee(size, 3)\n",
+            "assert True",
+            WeaklyExposed,
+        ),
+        // Not a literal, not the parameter's place, or a call that raises.
+        (
+            "def run(size):\n    return fee(size, len(\"abc\"))\n",
+            pinned,
+            WeaklyExposed,
+        ),
+        (
+            "def run(limit):\n    return fee(3, limit)\n",
+            pinned,
+            WeaklyExposed,
+        ),
+        (
+            "def run(size):\n    return fee(size, 3, 4)\n",
+            pinned,
+            WeaklyExposed,
+        ),
+        (
+            "def run(size):\n    return fee(size, size=3)\n",
+            pinned,
+            WeaklyExposed,
+        ),
+        (
+            "def run(size):\n    return fee(size, 1)\n",
+            "assert run(7, 3) == -1",
+            WeaklyExposed,
+        ),
+    ] {
+        assert_eq!(added_limit(run, test)?, expected, "{run}{test}");
+    }
+    Ok(())
+}

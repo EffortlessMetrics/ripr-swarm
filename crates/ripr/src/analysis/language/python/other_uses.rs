@@ -7,6 +7,8 @@
 //! `def run(n, fn=f)`, a property that calls `f`, or `from lib import f as go`:
 //! a test that goes through one of these passes an input no row spells.
 
+pub(super) mod test_files;
+
 use super::admission::mentions_word;
 use super::dead_code::is_dead;
 use super::module_constants::{visit_exprs_in_statements, visit_statements};
@@ -15,54 +17,91 @@ use super::owners_tests::import_source_module;
 use super::related_tests::{owner_import_modules_for, owner_module_paths};
 use super::source_utils::is_test_file;
 use super::{PythonOwner, PythonTest};
+use crate::analysis::diff::ChangedFile;
 use crate::domain::OwnerKind;
 use rayon::prelude::*;
 use rustpython_parser::ast::{self, Constant, Expr, Mod, Stmt};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 
-/// Sets `used_otherwise` and `used_beyond_raises` on each top-level function of a changed file.
+/// Sets `used_otherwise` and `used_beyond_raises` on each top-level function
+/// whose lines changed.
+///
+/// Each file is read once for all of them: asking function by function parsed
+/// the whole workspace again for each, once it outgrew the parse memo (#21962).
 pub(super) fn mark_other_uses<'c>(
     owners: &mut [PythonOwner],
-    changed: impl Iterator<Item = &'c Path>,
+    changed: impl Iterator<Item = &'c ChangedFile>,
     sources: &HashMap<PathBuf, String>,
     tests: &[PythonTest],
 ) {
-    let changed: BTreeSet<&Path> = changed.collect();
-    let asked = |owner: &PythonOwner| {
-        changed.contains(owner.file.as_path())
-            && owner.class_path.is_empty()
-            && owner.owner_kind == Some(OwnerKind::Function)
-    };
-    let names: HashSet<String> = owners
-        .iter()
-        .filter(|owner| asked(owner))
-        .map(|owner| owner.name.clone())
+    let asked: BTreeSet<usize> = changed
+        .flat_map(|changed| changed_functions(owners, changed))
         .collect();
-    if names.is_empty() {
+    if asked.is_empty() {
         return;
     }
+    let functions: Vec<&PythonOwner> = asked.iter().map(|&at| &owners[at]).collect();
+    let names: HashSet<&str> = functions.iter().map(|owner| owner.name.as_str()).collect();
     let mentions = Mentions::of(&names, sources);
     let modules = Modules::of(sources);
-    // Each function's answer parses the files that name it, and depends on no
-    // other function's.
+    let mut collected: HashMap<&Path, HashSet<&str>> = HashMap::new();
+    for test in tests {
+        collected
+            .entry(test.file.as_path())
+            .or_default()
+            .insert(test.name.as_str());
+    }
+    // One worker reads a file for every function it names, so a file is parsed
+    // once. Each answer is "some file does", whatever order they are read in.
+    let answers: Vec<Answer> = functions.iter().map(|_| Answer::default()).collect();
     let token = crate::analysis::cancellation::current_token();
-    owners
-        .par_iter_mut()
-        .filter(|owner| asked(owner))
-        .for_each(|owner| {
+    mentions
+        .files
+        .par_iter()
+        .for_each(|((file, source), names)| {
             crate::analysis::cancellation::with_optional_token(token.as_ref(), || {
-                let used = |raises_are_read: bool| {
-                    mentions.files(&owner.name).any(|(path, source)| {
-                        used_otherwise(path, source, owner, tests, &modules, raises_are_read)
-                    })
-                };
-                let otherwise = used(false);
-                let beyond_raises = otherwise && used(true);
-                owner.used_otherwise = otherwise;
-                owner.used_beyond_raises = beyond_raises;
+                for (owner, answer) in functions.iter().zip(&answers) {
+                    // A use beyond `raises` is also a use, so a function that has
+                    // one is settled and needs no further file.
+                    if !names.contains(owner.name.as_str())
+                        || answer.beyond_raises.load(Ordering::Relaxed)
+                    {
+                        continue;
+                    }
+                    let used = |raises_are_read: bool| {
+                        let collected = collected.get(file);
+                        used_otherwise(
+                            file,
+                            source,
+                            owner,
+                            tests,
+                            collected,
+                            &modules,
+                            raises_are_read,
+                        )
+                    };
+                    if used(false) {
+                        answer.otherwise.store(true, Ordering::Relaxed);
+                        if used(true) {
+                            answer.beyond_raises.store(true, Ordering::Relaxed);
+                        }
+                    }
+                }
             });
         });
+    for (at, answer) in asked.into_iter().zip(answers) {
+        owners[at].used_otherwise = answer.otherwise.into_inner();
+        owners[at].used_beyond_raises = answer.beyond_raises.into_inner();
+    }
+}
+
+/// What the files read so far say about one function.
+#[derive(Default)]
+struct Answer {
+    otherwise: AtomicBool,
+    beyond_raises: AtomicBool,
 }
 
 #[cfg(test)]
@@ -71,32 +110,31 @@ thread_local! {
     static MENTION_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// The files that mention each asked name as a whole word, from one read of
-/// each file. A changed file with many functions asked every workspace file
-/// once per function.
+/// The asked names each file mentions as whole words, from one read of the
+/// file. A changed file with many functions asked every workspace file once
+/// per function. Files that mention none are left out.
 struct Mentions<'s> {
-    files: HashMap<&'s str, Vec<(&'s Path, &'s str)>>,
+    files: Vec<((&'s Path, &'s str), HashSet<&'s str>)>,
 }
 
 impl<'s> Mentions<'s> {
-    fn of(names: &'s HashSet<String>, sources: &'s HashMap<PathBuf, String>) -> Self {
+    fn of(names: &HashSet<&'s str>, sources: &'s HashMap<PathBuf, String>) -> Self {
         let is_word = |c: char| c == '_' || c.is_alphanumeric();
         // A name with a combining mark is no run of word characters.
-        let (runs, others): (Vec<&str>, Vec<&str>) = names
+        let (runs, others): (HashSet<&str>, HashSet<&str>) = names
             .iter()
-            .map(String::as_str)
+            .copied()
             .partition(|name| name.chars().all(is_word));
-        let runs: HashSet<&str> = runs.into_iter().collect();
         let sources: Vec<(&Path, &str)> = sources
             .iter()
             .map(|(file, source)| (file.as_path(), source.as_str()))
             .collect();
         #[cfg(test)]
         MENTION_READS.with(|count| count.set(count.get() + sources.len()));
-        let found: Vec<HashSet<&str>> = sources
-            .par_iter()
-            .map(|(_, source)| {
-                source
+        let files = sources
+            .into_par_iter()
+            .filter_map(|(file, source)| {
+                let found: HashSet<&str> = source
                     .split(|c: char| !is_word(c))
                     .filter_map(|word| runs.get(word).copied())
                     .chain(
@@ -105,31 +143,77 @@ impl<'s> Mentions<'s> {
                             .copied()
                             .filter(|name| mentions_word(source, name)),
                     )
-                    .collect()
+                    .collect();
+                (!found.is_empty()).then_some(((file, source), found))
             })
             .collect();
-        let mut files: HashMap<&str, Vec<_>> = HashMap::new();
-        for (file, names) in sources.into_iter().zip(found) {
-            for name in names {
-                files.entry(name).or_default().push(file);
-            }
-        }
         Self { files }
     }
 
-    fn files(&self, name: &str) -> impl Iterator<Item = (&'s Path, &'s str)> {
-        self.files.get(name).into_iter().flatten().copied()
+    #[cfg(test)]
+    fn naming(&self, name: &str) -> impl Iterator<Item = &'s Path> {
+        self.files
+            .iter()
+            .filter(move |(_, names)| names.contains(name))
+            .map(|((file, _), _)| *file)
     }
 }
 
+/// Positions of the top-level functions of a changed file that a finding of
+/// the file can belong to: those that hold an added line or the place of a
+/// removed one, and the last one above that place, whose end may have gone
+/// (`deleted_lines.rs`).
+fn changed_functions(owners: &[PythonOwner], changed: &ChangedFile) -> Vec<usize> {
+    let functions: Vec<(usize, &PythonOwner)> = owners
+        .iter()
+        .enumerate()
+        .filter(|(_, owner)| {
+            owner.file == changed.path
+                && owner.class_path.is_empty()
+                && owner.owner_kind == Some(OwnerKind::Function)
+        })
+        .collect();
+    let mut held = BTreeSet::new();
+    let lines = changed.added_lines.iter().chain(&changed.removed_lines);
+    for line in lines.map(|line| line.new_side_line) {
+        held.extend(
+            functions
+                .iter()
+                .filter(|(_, owner)| {
+                    let first = owner
+                        .decorator_lines
+                        .map_or(owner.start_line, |(first, _)| first.min(owner.start_line));
+                    first <= line && line <= owner.end_line
+                })
+                .map(|(at, _)| *at),
+        );
+    }
+    for line in changed.removed_lines.iter().map(|line| line.new_side_line) {
+        let above = |owner: &PythonOwner| owner.end_line < line;
+        let last = functions
+            .iter()
+            .filter(|(_, owner)| above(owner))
+            .map(|(_, owner)| owner.end_line)
+            .max();
+        held.extend(
+            functions
+                .iter()
+                .filter(|(_, owner)| Some(owner.end_line) == last)
+                .map(|(at, _)| *at),
+        );
+    }
+    held.into_iter().collect()
+}
+
 /// Whether the file uses the owner in a way no walk follows. A file that does
-/// not parse may. `raises_are_read` when `raises(Error, f, ...)` in a test is
-/// no such use.
+/// not parse may. `collected` names the tests the run reads from the file.
+/// `raises_are_read` when `raises(Error, f, ...)` in a test is no such use.
 fn used_otherwise(
     file: &Path,
     source: &str,
     owner: &PythonOwner,
     tests: &[PythonTest],
+    collected: Option<&HashSet<&str>>,
     modules: &Modules<'_>,
     raises_are_read: bool,
 ) -> bool {
@@ -154,9 +238,7 @@ fn used_otherwise(
     let uncollected = |function: &str, body: &[Stmt]| {
         function.starts_with("test")
             && locals.iter().any(|name| names(body, name).spelled > 0)
-            && !tests
-                .iter()
-                .any(|test| test.file == file && test.name == function)
+            && !collected.is_some_and(|tests| tests.contains(function))
     };
     let mut found = false;
     visit_statements(&module.body, &mut |stmt| {
@@ -176,7 +258,7 @@ fn used_otherwise(
     }
     // A file without a test of its own (`tests/util.py`) works for the tests
     // of other files: it calls the function for them, or renames it.
-    let collects = tests.iter().any(|test| test.file == file);
+    let collects = collected.is_some();
     !collects && !aliases.is_empty()
         || locals.iter().any(|name| {
             let uses = names(&module.body, name);

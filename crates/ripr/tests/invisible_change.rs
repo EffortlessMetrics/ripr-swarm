@@ -1715,6 +1715,103 @@ fn an_owner_another_function_calls_is_not_read_as_agreeing() -> Result<(), Strin
     Ok(())
 }
 
+/// #21945: a method whose name matches a callee in its changed return must not
+/// read `exposed` from an assertion that only spells the owner as `.name(`.
+const PAIR_LIB: &str = "pub struct Pair {
+    left: Vec<u32>,
+    right: Vec<u32>,
+}
+
+impl Pair {
+    pub fn with(left: Vec<u32>, right: Vec<u32>) -> Self {
+        Self { left, right }
+    }
+
+    pub fn capacity(&self) -> usize {
+        self.left.capacity().min(self.right.capacity())
+    }
+
+    pub fn extent(&self) -> usize {
+        self.left.capacity().min(self.right.capacity())
+    }
+}
+";
+
+fn pair_capacity_finding(body: &str, old: &str) -> Result<Finding, String> {
+    let items = findings_at(
+        PAIR_LIB,
+        12,
+        old,
+        &format!("use invisible::Pair;\n\n#[test]\nfn t() {{\n    {body}\n}}\n"),
+    )?;
+    Ok(return_value(&items)?.clone())
+}
+
+#[test]
+fn a_method_named_like_its_fields_method_reads_agreeing_input_weakly_exposed() -> Result<(), String>
+{
+    const OLD: &str = "        self.left.capacity().max(self.right.capacity())";
+    let body = "assert_eq!(Pair::with(Vec::new(), Vec::new()).capacity(), 0);";
+    let finding = pair_capacity_finding(body, OLD)?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
+    assert_eq!(
+        finding.related_tests[0].miss,
+        Some(ripr::domain::RelatedTestMiss::ObservationUnconfirmed)
+    );
+    Ok(())
+}
+
+#[test]
+fn a_method_named_like_its_fields_method_keeps_exposed_when_input_separates() -> Result<(), String>
+{
+    const OLD: &str = "        self.left.capacity().max(self.right.capacity())";
+    let body = "let left = Vec::from([0u32, 0]);\n    let right = Vec::from([0u32, 0, 0, 0, 0]);\n    assert_eq!(Pair::with(left, right).capacity(), 2);";
+    let finding = pair_capacity_finding(body, OLD)?;
+    assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn a_local_named_like_the_method_on_an_untaken_branch_reads_weakly_exposed() -> Result<(), String> {
+    const LIB: &str = "pub struct Net(Vec<u8>);
+
+impl Net {
+    pub fn empty() -> Self {
+        Self(Vec::new())
+    }
+
+    pub fn count(&self) -> usize {
+        if self.0.is_empty() {
+            0
+        } else {
+            let count = 0;
+            count + self.0.iter().count()
+        }
+    }
+}
+";
+    const OLD: &str = "            count + self.0.iter().skip(1).count()";
+    let items = findings_at(
+        LIB,
+        13,
+        OLD,
+        "use invisible::Net;
+
+#[test]
+fn empty_count() {
+    assert_eq!(Net::empty().count(), 0);
+}
+",
+    )?;
+    let finding = return_value(&items)?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
+    assert_eq!(
+        finding.related_tests[0].miss,
+        Some(ripr::domain::RelatedTestMiss::ObservationUnconfirmed)
+    );
+    Ok(())
+}
+
 #[test]
 fn a_rebound_assert_eq_is_not_read_as_agreeing() -> Result<(), String> {
     // Control: the file rebinds `assert_eq!`, so its written operands are
@@ -3331,5 +3428,83 @@ fn a_wrapper_zero_is_not_read_as_a_zero_product_and_borrowed_rows_are_read() -> 
         let finding = multiplier_finding_with_items(items, body)?;
         assert_eq!(finding.class, ExposureClass::Exposed, "{body}");
     }
+    Ok(())
+}
+
+// #21148: a bare `-> bool` owner tested by a table of rows is folded at each
+// row under its parameters' one shared integer width, as a wrapped boolean
+// payload is (#16400).
+
+const MULTIPLE: &str = "pub fn f(n: i32) -> bool {\n    n % 5 == 0\n}\n";
+const MULTIPLE_OLD: &str = "    n % 10 == 0";
+
+fn multiple_test(body: &str) -> String {
+    format!("use invisible::f;\n\n#[test]\nfn holds() {{\n{body}\n}}\n")
+}
+
+#[test]
+fn a_bool_owner_whose_table_rows_agree_on_both_versions_does_not_expose_the_change()
+-> Result<(), String> {
+    for body in [
+        "    for (input, want) in [(9, false), (10, true)] {\n        assert_eq!(f(input), want);\n    }",
+        "    for input in [11, 6] {\n        assert_eq!(f(input), false);\n    }",
+        "    assert!(f(11) == false);",
+        "    assert_eq!(f(9), false);\n    assert_eq!(f(10), true);",
+    ] {
+        let findings = findings(MULTIPLE, MULTIPLE_OLD, &multiple_test(body))?;
+        let finding = return_value(&findings)?;
+        assert_eq!(
+            finding.class,
+            ExposureClass::WeaklyExposed,
+            "{body}: {finding:?}"
+        );
+    }
+    // `n > 4 || n < 10` and `n > 4 && n < 10` agree at 5 and 9.
+    let findings = findings(
+        "pub fn f(n: i32) -> bool {\n    n > 4 && n < 10\n}\n",
+        "    n > 4 || n < 10",
+        &multiple_test("    assert_eq!(f(5), true);\n    assert_eq!(f(9), true);"),
+    )?;
+    let finding = return_value(&findings)?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn a_bool_owner_row_that_separates_the_versions_keeps_the_credit() -> Result<(), String> {
+    // `15 % 10 == 0` is false and `15 % 5 == 0` is true.
+    for body in [
+        "    for (input, want) in [(9, false), (15, true)] {\n        assert_eq!(f(input), want);\n    }",
+        "    assert_eq!(f(15), true);",
+        "    assert!(f(15));",
+    ] {
+        let findings = findings(MULTIPLE, MULTIPLE_OLD, &multiple_test(body))?;
+        let finding = return_value(&findings)?;
+        assert_eq!(finding.class, ExposureClass::Exposed, "{body}: {finding:?}");
+    }
+    // Parameters of two widths leave no one guard, so the bool stays unread.
+    let findings = findings(
+        "pub fn f(n: i32, m: u8) -> bool {\n    n % 5 == m as i32\n}\n",
+        "    n % 10 == m as i32",
+        &multiple_test("    assert_eq!(f(11, 0), false);"),
+    )?;
+    let finding = return_value(&findings)?;
+    assert!(!same_value(finding), "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn a_bool_method_reading_a_narrower_field_is_not_read_at_the_parameters_width() -> Result<(), String>
+{
+    // `limit` is a `u8`: `100 + 200` overflows, so the old version panics and
+    // the test notices the edit. At the width of `n` both versions are true.
+    let reads_field = findings_at(
+        "pub struct Meter {\n    pub limit: u8,\n}\n\nimpl Meter {\n    pub fn over(&self, n: i32) -> bool {\n        self.limit > 5 && n > 0\n    }\n}\n",
+        7,
+        "        self.limit + 200 > 5 && n > 0",
+        "use invisible::Meter;\n\n#[test]\nfn holds() {\n    assert_eq!(Meter { limit: 100 }.over(1), true);\n}\n",
+    )?;
+    let finding = return_value(&reads_field)?;
+    assert!(!same_value(finding), "{finding:?}");
     Ok(())
 }

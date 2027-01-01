@@ -671,7 +671,16 @@ pub(super) fn read_baseline_impl(
                 config_errors.push(error);
                 return BaselineIndex::default();
             }
-            baseline_index_from_value(&value)
+            let index = baseline_index_from_value(&value);
+            if index.entries_without_identity > 0 {
+                warnings.push(format!(
+                    "baseline {}: {} of its `entries` name no gap, so the gate skipped them; \
+                     repair or remove them after review, then rerun",
+                    display_path(path),
+                    index.entries_without_identity
+                ));
+            }
+            index
         }
         Err(error) if input.mode.requires_baseline() => {
             config_errors.push(format!(

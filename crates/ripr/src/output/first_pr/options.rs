@@ -7,6 +7,18 @@ use super::{
     DEFAULT_REVIEW_COMMENTS, DEFAULT_ROOT,
 };
 
+/// What a pull request at a Cargo root changes in enabled preview languages.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum PreviewChange {
+    /// No preview code, or not known.
+    #[default]
+    None,
+    /// Preview code and no Rust file or Cargo manifest.
+    Only,
+    /// Preview code beside a Rust file or Cargo manifest.
+    BesideRust,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct FirstPrOptions {
     pub(crate) command: &'static str,
@@ -29,6 +41,9 @@ pub(crate) struct FirstPrOptions {
     pub(crate) preflight: bool,
     /// `--run-chain` (#11720): run the missing-artifact chain before composing.
     pub(crate) run_chain: bool,
+    /// Preview-language code this pull request changes at a Cargo root. Set by
+    /// the CLI entry once the base is known (#21573).
+    pub(crate) preview_change: PreviewChange,
     /// Test-only ceiling for `GIT_CEILING_DIRECTORIES`; `None` in production.
     pub(crate) git_ceiling: Option<PathBuf>,
 }
@@ -85,6 +100,7 @@ impl Default for FirstPrOptions {
             check: false,
             preflight: false,
             run_chain: false,
+            preview_change: PreviewChange::None,
             git_ceiling: None,
         }
     }

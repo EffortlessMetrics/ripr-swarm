@@ -3768,6 +3768,9 @@ exec '{git}' "$@"
     if repeated.pointer("/result/isError") != Some(&json!(true))
         || repeated.pointer("/result/structuredContent/failure/code")
             != Some(&json!("analysis_in_flight"))
+        // #21903: the remedy names the tool to poll, not the refused one.
+        || repeated.pointer("/result/structuredContent/failure/remedy/tool")
+            != Some(&json!("ripr_workspace_status"))
     {
         return Err(format!(
             "a repeated refresh was not refused in flight: {repeated}"
@@ -6751,7 +6754,13 @@ fn shallow_clone_without_merge_base_recovers_by_fetching_history() -> Result<(),
     // The whole spaced root arrives quoted as one `-C` argument.
     // On Windows the command spells the root as every printed command does:
     // forward slashes and no verbatim prefix (#15601).
-    let clone_text = clone.display().to_string();
+    // The server prints the canonical root, not a short name like `RUNNER~1`.
+    let clone_text = clone
+        .canonicalize()
+        .map_err(|error| error.to_string())?
+        .display()
+        .to_string();
+    let clone_text = clone_text.trim_start_matches(r"\\?\").to_string();
     let quoted_root = if cfg!(windows) {
         format!("\"{}\"", clone_text.replace('\\', "/"))
     } else {
@@ -11164,7 +11173,6 @@ fn require_preview_reads_served(
     Ok(())
 }
 
-#[cfg(any(feature = "lang-python", feature = "lang-typescript"))]
 fn require_preview_reads_refused(
     session: &mut SequentialStdio,
     call_id: &str,
@@ -11376,6 +11384,117 @@ fn rust_reads_without_card_custody_are_not_checked() -> Result<(), String> {
     session.call("discover", "server/discover", json!({}), PREVIEW_TIMEOUT)?;
     let id = preview_refresh(&mut session, "rust-clean", "committed")?;
     require_preview_reads_served(&mut session, "rust-clean", &id, "candidate_current")
+}
+
+/// #21582: a Rust item's related test file edited after the refresh refuses
+/// the three reads and serves again once restored, for an item bound to a
+/// seam and for one that binds none (the case the fix is for).
+#[test]
+fn rust_reads_refuse_a_related_test_changed_after_the_snapshot() -> Result<(), String> {
+    let repo = &RUST_CUSTODY_REPO;
+    let root = repo.install("rust-related-test")?;
+    let _cleanup = FixtureGuard { root: root.clone() };
+    let mut session = SequentialStdio::spawn(&root)?;
+    session.call("discover", "server/discover", json!({}), PREVIEW_TIMEOUT)?;
+    for source in ["committed", "worktree"] {
+        if source == "worktree" {
+            std::fs::write(root.join("notes.txt"), "saved edit\n")
+                .map_err(|error| error.to_string())?;
+        }
+        let id = preview_refresh(&mut session, &format!("rust-related-{source}"), source)?;
+        related_test_edit_refuses_then_serves(
+            &mut session,
+            &root,
+            source,
+            &id,
+            repo.test.0,
+            &repo.test.1.replace("label(50)", "label(10)"),
+        )?;
+        std::fs::write(root.join("notes.txt"), "unrelated\n").map_err(|error| error.to_string())?;
+    }
+
+    // A changed `println!` text binds no seam: before #21582 only the item
+    // file and the fix site were compared for it. Two related test files, so
+    // at least one is not the fix site.
+    let repo = &RUST_UNBOUND_REPO;
+    let root = repo.install("rust-unbound")?;
+    let _guard = FixtureGuard { root: root.clone() };
+    let second = (
+        "tests/second.rs",
+        "use mini::announce;\n\n#[test]\nfn announces_again() {\n    assert_eq!(announce(7), 8);\n}\n",
+    );
+    std::fs::write(root.join(second.0), second.1).map_err(|error| error.to_string())?;
+    commit_fixture(&root, "second related test file")?;
+    let mut session = SequentialStdio::spawn(&root)?;
+    session.call("discover", "server/discover", json!({}), PREVIEW_TIMEOUT)?;
+    let id = preview_refresh(&mut session, "rust-unbound", "committed")?;
+    let reply = session.call_tool(
+        "unbound-card",
+        "ripr_get_repair_card",
+        json!({ "canonical_id": id }),
+        PREVIEW_TIMEOUT,
+    )?;
+    // Fixture construction: the item is bound to no seam.
+    if reply.pointer("/result/structuredContent/failure/code") != Some(&json!("seam_not_found")) {
+        return Err(format!("the item must bind no seam: {reply}"));
+    }
+    let reply = session.call_tool(
+        "unbound-related",
+        "ripr_get_gap",
+        json!({ "canonical_id": id }),
+        PREVIEW_TIMEOUT,
+    )?;
+    let gap = structured_tool_success(&reply, "ripr_get_gap")?;
+    for (test, text) in [repo.test, second] {
+        if !gap["item"]["related_tests"].to_string().contains(test) {
+            return Err(format!("{test} must be a listed related test file: {gap}"));
+        }
+        related_test_edit_refuses_then_serves(
+            &mut session,
+            &root,
+            "unbound",
+            &id,
+            test,
+            &text.replace("7), 8)", "0), 1)"),
+        )?;
+    }
+    Ok(())
+}
+
+const RUST_UNBOUND_REPO: PreviewRepo = PreviewRepo {
+    source: "src/lib.rs",
+    before: "pub fn announce(n: u32) -> u32 {\n    println!(\"n is {n}\");\n    n + 1\n}\n",
+    after: "pub fn announce(n: u32) -> u32 {\n    println!(\"the number is {n}\");\n    n + 1\n}\n",
+    test: (
+        "tests/announce.rs",
+        "use mini::announce;\n\n#[test]\nfn announces() {\n    assert_eq!(announce(7), 8);\n}\n",
+    ),
+    manifest: RUST_CUSTODY_REPO.manifest,
+};
+
+/// The reads serve `id` as current, an unrelated edit changes nothing, an
+/// edit to the related `test` file refuses all three, and the restored file
+/// serves again.
+fn related_test_edit_refuses_then_serves(
+    session: &mut SequentialStdio,
+    root: &Path,
+    call_id: &str,
+    id: &str,
+    test: &str,
+    edited: &str,
+) -> Result<(), String> {
+    let write = |file: &str, text: &[u8]| {
+        std::fs::write(root.join(file), text).map_err(|error| error.to_string())
+    };
+    let original = std::fs::read(root.join(test)).map_err(|error| error.to_string())?;
+    require_preview_reads_served(session, call_id, id, "candidate_current")?;
+    write("unrelated-notes.txt", b"an edit no item reads\n")?;
+    require_preview_reads_served(session, call_id, id, "candidate_current")?;
+    std::fs::remove_file(root.join("unrelated-notes.txt")).map_err(|error| error.to_string())?;
+    write(test, edited.as_bytes())?;
+    require_preview_reads_refused(session, &format!("{call_id}-edited"), id)?;
+    write(test, &original)?;
+    require_preview_reads_served(session, call_id, id, "candidate_current")
 }
 
 #[cfg(feature = "lang-python")]

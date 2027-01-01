@@ -7,7 +7,9 @@
 //! inside a string never hides or invents an import. A module the lexer
 //! rejects yields no facts, and the caller treats that as a need.
 
-use rustpython_parser::{Mode, Parse, StringKind, Tok, ast, lexer::lex};
+use crate::analysis::language::python::rustpython_substrate::{
+    Mode, Parse, StringKind, Tok, ast, lexer::lex,
+};
 
 /// What one module's code says about imports and `sys.path`.
 #[derive(Debug, Default)]

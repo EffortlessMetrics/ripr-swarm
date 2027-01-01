@@ -1,0 +1,12 @@
+# GitHub and SARIF alerts carry the typed not-credited reason (#21856).
+[[extend]]
+id = "RIPR-SPEC-0122"
+tests = [
+  "crates/ripr/src/output/next_step/tests.rs::self_contained_next_step_inlines_not_credited_reason",
+  "crates/ripr/src/output/next_step/tests.rs::self_contained_next_step_without_evidence_reason_drops_referrer",
+  "crates/ripr/src/output/next_step/tests.rs::self_contained_next_step_leaves_unrelated_findings_unchanged",
+  "crates/ripr/src/output/github/tests.rs::github_annotation_inlines_not_credited_reason",
+  "crates/ripr/src/output/sarif/tests.rs::sarif_inlines_not_credited_reason_in_message_and_action",
+  "crates/ripr/src/output/next_step/tests.rs::self_contained_next_step_keeps_colon_inside_refusal_reason",
+  "crates/ripr/src/output/next_step/tests.rs::self_contained_next_step_trims_trailing_period_before_inlining",
+]

@@ -1762,6 +1762,75 @@ pub(crate) fn explicit_target_roots_are_covered(
     })
 }
 
+/// Declare the targets of the package in `root` in `context`, and in
+/// `module_dirs` the directories its crate roots load modules from. Returns
+/// the package's manifest-side library. Asked once per package, not per file:
+/// a package can declare hundreds of targets (#8629).
+fn declare_package_targets(
+    workspace_root: &Path,
+    root: &Path,
+    context: &mut SourceRoleContext,
+    module_dirs: &mut BTreeSet<(PathBuf, PathBuf)>,
+) -> Option<PathBuf> {
+    #[cfg(test)]
+    PACKAGE_DECLARATIONS.with(|count| count.set(count.get() + 1));
+    let text = crate::bounded_input::read_metadata_toml(root.join("Cargo.toml")).ok()?;
+    let targets = declared_targets_from_manifest(&text, root);
+    let linked = linked_production_roots(workspace_root, root, &text);
+    context
+        .declared_test_targets
+        .extend(strip_root(workspace_root, &targets.tests));
+    context
+        .declared_bench_targets
+        .extend(strip_root(workspace_root, &targets.benches));
+    context.build_scripts.extend(strip_root(
+        workspace_root,
+        &targets.build_script.iter().cloned().collect(),
+    ));
+    // `path = "./lib/foo.rs"` or `"sub/../lib.rs"` must compare
+    // equal to the diff's identity, so resolve `.`/`..` first.
+    let resolved = targets
+        .production_roots
+        .iter()
+        .map(|path| lexical(&normalize(path)))
+        .collect::<BTreeSet<_>>();
+    context
+        .declared_production_sources
+        .extend(strip_root(workspace_root, &resolved));
+    let package_dir = lexical(&normalize(root));
+    module_dirs.extend(
+        resolved
+            .iter()
+            .filter_map(|target| target.parent().map(Path::to_path_buf))
+            // A crate root beside its manifest (or above it) would
+            // turn the whole package, or more, into a source tree;
+            // use declared module edges for a manifest-side library.
+            .filter(|dir| !package_dir.starts_with(dir))
+            .map(|dir| (package_dir.clone(), dir)),
+    );
+    // Git reports a change where a symlink lands, while Cargo names
+    // the target by the link (#15909, #16045): a `src -> real`
+    // directory or a `src/lib.rs -> ../real/lib.rs` root. Declare the
+    // root where it lands, and the directory its modules load from
+    // (beside the link, resolved), when both stay in the workspace.
+    for (physical_root, physical_dir) in &linked {
+        context.declared_production_sources.extend(strip_root(
+            workspace_root,
+            &BTreeSet::from([physical_root.clone()]),
+        ));
+        if !package_dir.starts_with(physical_dir) {
+            module_dirs.insert((package_dir.clone(), physical_dir.clone()));
+        }
+    }
+    targets.manifest_side_lib
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How often this thread listed the declared targets of a package.
+    static PACKAGE_DECLARATIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Build the source-role context for a set of analyzed files: read each
 /// distinct owning package manifest once. `files` are workspace-relative
 /// discovery identities; `workspace_root` anchors the package-root walk
@@ -1774,9 +1843,8 @@ where
     I: IntoIterator<Item = &'a Path>,
 {
     let files = files.into_iter().collect::<Vec<_>>();
-    // Per package: its declared targets and its linked production roots.
-    let mut manifests: BTreeMap<PathBuf, (DeclaredCargoTargets, BTreeSet<(PathBuf, PathBuf)>)> =
-        BTreeMap::new();
+    // Per package already declared: its manifest-side library, if any.
+    let mut packages: BTreeMap<PathBuf, Option<PathBuf>> = BTreeMap::new();
     let mut context = SourceRoleContext::empty();
     // (owning package dir, module dir) for each declared crate root that
     // sits in its own directory, both lexically resolved and anchored.
@@ -1786,71 +1854,15 @@ where
         let Some(root) = owning_package_dir(workspace_root, &anchored) else {
             continue;
         };
-        if !manifests.contains_key(&root) {
-            let text = crate::bounded_input::read_metadata_toml(root.join("Cargo.toml")).ok();
-            let targets = text
-                .as_deref()
-                .map(|text| declared_targets_from_manifest(text, &root))
-                .unwrap_or_default();
-            let linked = text
-                .as_deref()
-                .map(|text| linked_production_roots(workspace_root, &root, text))
-                .unwrap_or_default();
-            manifests.insert(root.clone(), (targets, linked));
-        }
-        if let Some((targets, linked)) = manifests.get(&root) {
-            if let Some(lib) = &targets.manifest_side_lib {
-                context
-                    .manifest_side_files
-                    .entry(lib.clone())
-                    .or_default()
-                    .insert(lexical(&normalize(&anchored)));
-            }
+        let manifest_side_lib = packages.entry(root).or_insert_with_key(|root| {
+            declare_package_targets(workspace_root, root, &mut context, &mut module_dirs)
+        });
+        if let Some(lib) = manifest_side_lib {
             context
-                .declared_test_targets
-                .extend(strip_root(workspace_root, &targets.tests));
-            context
-                .declared_bench_targets
-                .extend(strip_root(workspace_root, &targets.benches));
-            context.build_scripts.extend(strip_root(
-                workspace_root,
-                &targets.build_script.iter().cloned().collect(),
-            ));
-            // `path = "./lib/foo.rs"` or `"sub/../lib.rs"` must compare
-            // equal to the diff's identity, so resolve `.`/`..` first.
-            let resolved = targets
-                .production_roots
-                .iter()
-                .map(|path| lexical(&normalize(path)))
-                .collect::<BTreeSet<_>>();
-            context
-                .declared_production_sources
-                .extend(strip_root(workspace_root, &resolved));
-            let package_dir = lexical(&normalize(&root));
-            module_dirs.extend(
-                resolved
-                    .iter()
-                    .filter_map(|target| target.parent().map(Path::to_path_buf))
-                    // A crate root beside its manifest (or above it) would
-                    // turn the whole package, or more, into a source tree;
-                    // use declared module edges for a manifest-side library.
-                    .filter(|dir| !package_dir.starts_with(dir))
-                    .map(|dir| (package_dir.clone(), dir)),
-            );
-            // Git reports a change where a symlink lands, while Cargo names
-            // the target by the link (#15909, #16045): a `src -> real`
-            // directory or a `src/lib.rs -> ../real/lib.rs` root. Declare the
-            // root where it lands, and the directory its modules load from
-            // (beside the link, resolved), when both stay in the workspace.
-            for (physical_root, physical_dir) in linked {
-                context.declared_production_sources.extend(strip_root(
-                    workspace_root,
-                    &BTreeSet::from([physical_root.clone()]),
-                ));
-                if !package_dir.starts_with(physical_dir) {
-                    module_dirs.insert((package_dir.clone(), physical_dir.clone()));
-                }
-            }
+                .manifest_side_files
+                .entry(lib.clone())
+                .or_default()
+                .insert(lexical(&normalize(&anchored)));
         }
     }
     // Rust resolves a declared root's out-of-line modules below the root's
@@ -2012,6 +2024,21 @@ fn strip_root(workspace_root: &Path, targets: &BTreeSet<PathBuf>) -> BTreeSet<Pa
                 .map(normalize)
         })
         .collect()
+}
+
+/// One declared Cargo target path as a workspace-relative `/` key, or
+/// `None` when the target resolves outside the workspace root.
+pub(crate) fn workspace_relative_target_key(
+    workspace_root: &Path,
+    target: &Path,
+) -> Option<String> {
+    strip_root(workspace_root, &BTreeSet::from([target.to_path_buf()]))
+        .into_iter()
+        .next()
+        .and_then(|relative| {
+            let key = super::classify::normalize_path(relative.as_path());
+            (!key.is_empty()).then_some(key)
+        })
 }
 
 /// The nearest ancestor directory of `file` that holds a `Cargo.toml`,

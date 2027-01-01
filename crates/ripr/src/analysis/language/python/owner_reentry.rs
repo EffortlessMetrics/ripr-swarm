@@ -55,6 +55,8 @@
 use super::PythonOwner;
 use super::related_tests::PythonHiddenCode;
 use crate::domain::OwnerKind;
+use std::cell::RefCell;
+use std::rc::Rc;
 
 /// How many functions the walk visits before it stops and answers "no".
 const REENTRY_WALK_BUDGET: usize = 64;
@@ -68,6 +70,8 @@ fn is_word(ch: char) -> bool {
 
 /// `source` with every string and comment blanked, line breaks kept.
 pub(super) fn code_only(source: &str) -> String {
+    #[cfg(test)]
+    CODE_ONLY_BUILDS.with(|builds| builds.set(builds.get() + 1));
     let mut hidden = PythonHiddenCode::new(source);
     let mut code = String::with_capacity(source.len());
     for (offset, ch) in source.char_indices() {
@@ -77,6 +81,53 @@ pub(super) fn code_only(source: &str) -> String {
             code.push(ch);
         }
     }
+    code
+}
+
+/// The last source blanked on this thread and its [`code_only`] text.
+///
+/// Every owner of one file asks about the same source, one after another, so
+/// one entry turns a blanking pass per owner into one per file (#20592). The
+/// key is the whole source text: a hit is the answer a fresh pass would give.
+struct CodeOnlyMemo {
+    source: String,
+    code: Rc<str>,
+}
+
+thread_local! {
+    static CODE_ONLY_MEMO: RefCell<Option<CodeOnlyMemo>> = const { RefCell::new(None) };
+}
+
+#[cfg(test)]
+thread_local! {
+    static CODE_ONLY_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// How many blanking passes this thread has run (test-only work count).
+#[cfg(test)]
+pub(super) fn code_only_builds() -> usize {
+    CODE_ONLY_BUILDS.with(std::cell::Cell::get)
+}
+
+/// [`code_only`] of `source`, from the memo when the last question on this
+/// thread was about the same text.
+fn code_only_shared(source: &str) -> Rc<str> {
+    let hit = CODE_ONLY_MEMO.with(|memo| {
+        memo.borrow()
+            .as_ref()
+            .filter(|entry| entry.source == source)
+            .map(|entry| Rc::clone(&entry.code))
+    });
+    if let Some(code) = hit {
+        return code;
+    }
+    let code: Rc<str> = Rc::from(code_only(source));
+    CODE_ONLY_MEMO.with(|memo| {
+        *memo.borrow_mut() = Some(CodeOnlyMemo {
+            source: source.to_string(),
+            code: Rc::clone(&code),
+        });
+    });
     code
 }
 
@@ -210,7 +261,7 @@ pub(super) fn runs_again_in_its_file(
     {
         return false;
     }
-    let code = code_only(source);
+    let code = code_only_shared(source);
     let lines: Vec<&str> = code.lines().collect();
     let inside_owner = |line: usize| owner.start_line <= line && line <= owner.end_line;
     // Whether `caller` calls `callee` on its own lines. A function that
@@ -247,6 +298,14 @@ pub(super) fn runs_again_in_its_file(
             let Some(text) = line.checked_sub(1).and_then(|index| lines.get(index)) else {
                 return false;
             };
+            // Blanking a lambda body adds no name, and the two receiver
+            // rewrites end in `.`, which no call form's name can follow, so
+            // a line that spells neither name has no call form to find.
+            if !text.contains(callee.name.as_str())
+                && constructs.is_none_or(|class| !text.contains(class))
+            {
+                return false;
+            }
             let text = without_lambda_bodies(text)
                 .replace("type(self).", "self.")
                 .replace("self.__class__.", "self.");

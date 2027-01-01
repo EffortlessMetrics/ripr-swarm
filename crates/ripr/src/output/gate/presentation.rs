@@ -51,6 +51,31 @@ pub(crate) fn render_gate_decision_json(report: &GateDecisionReport) -> Result<S
     {
         object.insert("analysis_scope".to_string(), scope.clone());
     }
+    // Additive (#21193): present only when baseline entries differ from the
+    // base revision's or the comparison was not possible.
+    if let Some(change) = &report.baseline_change
+        && let Some(object) = document.as_object_mut()
+    {
+        let mut value = json!({
+            "status": change.status,
+            "detail": change.detail,
+            "entries_not_honored": change.entries,
+        });
+        if let Some(base) = &change.base
+            && let Some(value) = value.as_object_mut()
+        {
+            value.insert("base".to_string(), Value::String(base.clone()));
+        }
+        if !change.removed_on_base.is_empty()
+            && let Some(value) = value.as_object_mut()
+        {
+            value.insert(
+                "entries_removed_on_base".to_string(),
+                json!(change.removed_on_base),
+            );
+        }
+        object.insert("baseline_change".to_string(), value);
+    }
     serde_json::to_string_pretty(&document)
         .map_err(|err| format!("failed to render gate decision JSON: {err}; this is a ripr bug, report it with the command you ran"))
 }
@@ -135,9 +160,13 @@ fn exception_policy_json(report: &ExceptionPolicyReport) -> Value {
 /// the status token then describes the mode, not this run's findings (#7445).
 pub(super) const VISIBLE_ONLY_POSTURE_NOTE: &str = "Visible-only mode never blocks on findings, so a completed run reads `advisory` whatever it found. This run recorded no advisory, suppressed, acknowledged or blocking candidates and no warnings, so the status reflects the mode, not a finding. For an enforcing `pass` or `blocked` result, pass `--mode acknowledgeable`, `--mode baseline-check` or `--mode calibrated-gate`.";
 
+/// The first line of the Markdown report.
+pub(crate) const GATE_DECISION_MARKDOWN_TITLE: &str = "# RIPR Gate Decision";
+
 pub(crate) fn render_gate_decision_markdown(report: &GateDecisionReport) -> String {
     let mut out = String::new();
-    out.push_str("# RIPR Gate Decision\n\n");
+    out.push_str(GATE_DECISION_MARKDOWN_TITLE);
+    out.push_str("\n\n");
     out.push_str(&format!("Decision: {}\n", report.status));
     out.push_str(&format!("Mode: {}\n", report.mode.as_str()));
     out.push_str(&format!("Evaluated: {}\n", report.summary.evaluated));
@@ -165,6 +194,12 @@ pub(crate) fn render_gate_decision_markdown(report: &GateDecisionReport) -> Stri
     }
     if super::advisory_from_visible_only_posture_alone(report) {
         out.push_str(VISIBLE_ONLY_POSTURE_NOTE);
+        out.push_str("\n\n");
+    }
+
+    if let Some(change) = &report.baseline_change {
+        out.push_str("## Baseline change\n\n");
+        out.push_str(&inline_prose(&change.detail));
         out.push_str("\n\n");
     }
 
@@ -250,6 +285,14 @@ pub(crate) fn render_gate_decision_markdown(report: &GateDecisionReport) -> Stri
     out
 }
 
+/// The baseline disclosure, printed on stderr whatever the decision (#21193).
+pub(crate) fn gate_decision_baseline_change(report: &GateDecisionReport) -> Option<&str> {
+    report
+        .baseline_change
+        .as_ref()
+        .map(|change| change.detail.as_str())
+}
+
 pub(crate) fn gate_decision_should_fail(report: &GateDecisionReport) -> bool {
     status_fails_gate(&report.status)
 }
@@ -264,6 +307,28 @@ pub(super) fn status_fails_gate(status: &str) -> bool {
 
 pub(crate) fn gate_decision_status(report: &GateDecisionReport) -> &str {
     &report.status
+}
+
+/// The warnings that name changed files nothing was judged in: not parsed,
+/// not on disk, or in a language ripr does not read. A list that cannot be
+/// read counts too: which files it names is then unknown.
+pub(crate) fn gate_decision_unjudged_files(report: &GateDecisionReport) -> Vec<&str> {
+    const DISCLOSURES: [&str; 3] = [
+        "parser_declined_files",
+        "absent_changed_files",
+        "excluded_languages",
+    ];
+    report
+        .warnings
+        .iter()
+        .map(String::as_str)
+        .filter(|warning| {
+            DISCLOSURES.iter().any(|name| {
+                warning.starts_with(&format!("analysis_scope lists {name}"))
+                    || warning.starts_with(&format!("analysis_scope has a malformed {name}"))
+            })
+        })
+        .collect()
 }
 
 /// Optional inputs the caller named that could not be read, so the CLI can say
@@ -416,6 +481,21 @@ pub(crate) fn gate_decision_inline_detail(report: &GateDecisionReport) -> String
             return format!(
                 ": a changed file is absent from the working tree, so nothing was judged for it; {files}"
             );
+        }
+        // #21184: the same block for guidance read from other files than the
+        // head commit's.
+        if report
+            .warnings
+            .iter()
+            .any(|warning| warning == super::HEAD_UNBOUND_BLOCK_WARNING)
+        {
+            let reason = report
+                .warnings
+                .iter()
+                .find(|warning| warning.contains("the PR guidance was made from a working tree"))
+                .map(String::as_str)
+                .unwrap_or("");
+            return format!(": the PR guidance does not describe the head commit; {reason}");
         }
         // #21204: the same block for seams in the changed code that the
         // review cap left out of the gate input.

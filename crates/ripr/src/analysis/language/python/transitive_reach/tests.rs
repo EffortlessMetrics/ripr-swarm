@@ -1019,6 +1019,67 @@ fn dispatch_table_read_by_a_reached_function_names_limitation() -> Result<(), St
     Ok(())
 }
 
+/// #21667: `parse` runs a method of an object it builds in place, and the
+/// method that holds `convert` as a value is that method or one it calls.
+const CONV_CLASS_SOURCE: &str = "from functools import partial
+
+
+def convert(x, scale):
+    return x * scale
+
+
+class Parser:
+    def run(self, x, scale):
+        return self.inner(x, scale)
+
+    def inner(self, x, scale):
+        fn = partial(convert, scale=scale)
+        return fn(x)
+
+    def spare(self):
+        return 0
+
+
+def parse(x, scale):
+    return Parser().run(x, scale)
+";
+const CONV_CLASS_TESTS: &str =
+    "from pkg.conv import parse\n\n\ndef test_parse():\n    assert parse(3, 2) == 6\n";
+
+#[test]
+fn a_method_reached_through_an_object_built_in_place_names_the_value_reference()
+-> Result<(), String> {
+    let line = "    return x * scale";
+    let finding = conv_finding(CONV_CLASS_SOURCE, CONV_CLASS_TESTS, line)?;
+    assert_value_reference_limitation(&finding, "Parser.inner");
+
+    let direct = CONV_CLASS_SOURCE.replace("Parser().run(", "Parser().inner(");
+    assert_ne!(direct, CONV_CLASS_SOURCE);
+    let finding = conv_finding(&direct, CONV_CLASS_TESTS, line)?;
+    assert_value_reference_limitation(&finding, "Parser.inner");
+    Ok(())
+}
+
+#[test]
+fn a_method_the_built_objects_call_does_not_reach_stays_silent() -> Result<(), String> {
+    let line = "    return x * scale";
+    for (written, replacement) in [
+        // The called method never calls the one that holds the value.
+        ("Parser().run(x, scale)", "Parser().spare()"),
+        ("return self.inner(x, scale)", "return x + scale"),
+        // The object is of another class.
+        (
+            "def parse(x, scale):\n    return Parser()",
+            "class Other:\n    def run(self, x, scale):\n        return x\n\n\ndef parse(x, scale):\n    return Other()",
+        ),
+    ] {
+        let source = CONV_CLASS_SOURCE.replace(written, replacement);
+        assert_ne!(source, CONV_CLASS_SOURCE, "the fixture edit must apply");
+        assert_silent(&conv_finding(&source, CONV_CLASS_TESTS, line)?);
+    }
+    Ok(())
+}
+
 #[test]
 fn value_reference_in_an_unreached_function_stays_silent() -> Result<(), String> {
     let finding = conv_finding(
@@ -1623,5 +1684,59 @@ fn shadowed_aliases_and_unused_chains_stay_silent() -> Result<(), String> {
         assert!(read.alias_callees.is_empty(), "{holder}");
         assert_silent(&holder_finding(holder)?);
     }
+    Ok(())
+}
+
+fn bound_method_finding(body: &str, tests: &str) -> Result<Finding, String> {
+    let source = format!(
+        "def apply(fn, v):\n    return fn(v)\n\n\nclass Codec:\n    def __init__(self, m):\n        self.m = m\n\n    def _revive(self, v):\n        return self.m == v\n\n{body}"
+    );
+    conv_finding(&source, tests, "        return self.m == v")
+}
+
+const CODEC_TEST: &str = "from pkg.conv import Codec\n\n\ndef test_codec():\n    assert Codec(\"a\").run(\"a\") is True\n";
+
+/// #21718: `self._revive` handed on as a value may be run by whatever holds it.
+#[test]
+fn a_method_handed_on_as_a_value_names_limitation() -> Result<(), String> {
+    for body in [
+        "    def run(self, v):\n        return apply(self._revive, v)\n",
+        "    def run(self, v):\n        return json.loads(v, object_hook=self._revive)\n",
+        "    def run(self, v):\n        hook = self._revive\n        return apply(hook, v)\n",
+        "    def run(this, v):\n        return apply(this._revive, v)\n",
+        "    def run(self, v):\n        return self._table()[\"a\"](v)\n\n    def _table(self):\n        return {\"a\": self._revive}\n",
+        "    def run(self, v):\n        return apply(self._first, v)\n\n    def _first(self, v):\n        return self._revive(v)\n",
+    ] {
+        let finding = bound_method_finding(body, CODEC_TEST)?;
+        assert_eq!(
+            finding.static_limit_kind,
+            Some(StaticLimitKind::PythonTransitiveReachUnresolved),
+            "{body}"
+        );
+        assert_named_limitation(&finding);
+    }
+    Ok(())
+}
+
+#[test]
+fn an_attribute_that_hands_no_method_on_stays_silent() -> Result<(), String> {
+    for body in [
+        "    def run(self, v):\n        return self._revive is None\n",
+        "    def run(self, v):\n        self._revive\n        return v\n",
+        "    def run(self, v):\n        return apply(v._revive, v)\n",
+        "    def run(self, v):\n        self = v\n        return apply(self._revive, v)\n",
+        "    def run(self, v):\n        return (lambda self: apply(self._revive, v))(v)\n",
+        "    def run(self, v):\n        # self._revive\n        return apply(\"self._revive\", v)\n",
+        "    @staticmethod\n    def run(v):\n        return apply(v._revive, v)\n",
+    ] {
+        let finding = bound_method_finding(body, CODEC_TEST)?;
+        assert_eq!(finding.static_limit_kind, None, "{body}");
+        assert_silent(&finding);
+    }
+    // No test builds the class.
+    assert_silent(&bound_method_finding(
+        "    def run(self, v):\n        return apply(self._revive, v)\n",
+        "from pkg.conv import apply\n\n\ndef test_apply():\n    assert apply(len, \"a\") == 1\n",
+    )?);
     Ok(())
 }

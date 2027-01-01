@@ -19,6 +19,9 @@
 //! #20159 adds one more receiver: a number the test wrote (`5u32`, or a local
 //! bound once to a number literal) whose primitive defines the method itself,
 //! in an assertion made only of such numbers.
+//!
+//! [`same_named_type`] adds a value of another file's type that has the
+//! same name as the owner's.
 
 use super::super::rust_index::{RustIndex, TestSummary};
 use super::helper_transfer::{impl_self_type, receiver_expression};
@@ -28,6 +31,9 @@ use ra_ap_syntax::{
     AstNode,
     ast::{self, HasAttrs, HasName},
 };
+
+mod same_named_type;
+pub(super) use same_named_type::{test_calls_only_the_owner, test_runs_only_another_type};
 
 /// Whether `assertion_text` reads only other types' same-named methods.
 /// `reaches_owner` answers whether a function name has a name path to the
@@ -56,6 +62,16 @@ pub(in crate::analysis) fn assertion_reads_other_receiver_method(
         return false;
     };
     if assertion_calls_bind_other_type(index, test, owner, &owner_type, assertion, reaches_owner) {
+        return true;
+    }
+    if same_named_type::assertion_reads_it(
+        index,
+        test,
+        owner,
+        &owner_type,
+        assertion,
+        reaches_owner,
+    ) {
         return true;
     }
     let masked = mask_comments_and_strings(assertion_text);
@@ -109,6 +125,78 @@ pub(in crate::analysis) fn assertion_reads_other_receiver_method(
         calls += 1;
     }
     calls > 0
+}
+
+/// #21039: whether a value the owner returned may reach `assertion` through the
+/// test's locals, so that it compares the other type's result with the
+/// owner's (`let got = m.discount(100); assert_eq!(got, f.discount(100));`).
+/// Calls shown to run another type's method are no source; every other mention
+/// of the owner is, a function value (`Meta::discount`) included. An assertion
+/// written outside the test reads names this does not follow: the answer is
+/// "may".
+pub(in crate::analysis) fn owner_result_may_reach_assertion(
+    index: &RustIndex,
+    test: &TestSummary,
+    owner: &FunctionSummary,
+    assertion: &OracleFact,
+    reaches_owner: &dyn Fn(&str) -> bool,
+) -> bool {
+    let Some(owner_type) = impl_self_type(owner) else {
+        return true;
+    };
+    if !assertion_is_written_in_test(test, assertion) {
+        return true;
+    }
+    let name = owner.name.as_str();
+    let lets = std::cell::OnceCell::new();
+    let runs_another_method = |receiver: &str| {
+        other_type_method(index, test, owner, &owner_type, receiver)
+            .is_some_and(|other| !method_may_run_owner(other, name, reaches_owner))
+            || primitive_receiver(lets.get_or_init(|| SoleLets::of_test(test)), receiver)
+                .is_some_and(|primitive| primitive_defines_method(primitive, name))
+    };
+    let is_source = |called: &str| called == name || reaches_owner(called);
+    let carrying = super::derived_value::carrying_locals(
+        &spell_owner_calls(&test.body, name, &runs_another_method),
+        &is_source,
+    );
+    super::derived_value::asserted_value_may_derive(
+        &carrying,
+        &spell_owner_calls(&assertion.text, name, &runs_another_method),
+        &is_source,
+    )
+}
+
+/// `text` with the calls of `name` that run another type's method renamed, and
+/// each mention of `name` that is not a call written as one.
+fn spell_owner_calls(text: &str, name: &str, runs_another_method: &dyn Fn(&str) -> bool) -> String {
+    let masked = mask_comments_and_strings(text);
+    let is_word = |ch: char| ch.is_alphanumeric() || ch == '_';
+    let mut spelled = String::with_capacity(masked.len());
+    let mut from = 0;
+    for (at, _) in masked.match_indices(name) {
+        let after = &masked[at + name.len()..];
+        if masked[..at].chars().next_back().is_some_and(is_word)
+            || after.chars().next().is_some_and(is_word)
+        {
+            continue;
+        }
+        spelled.push_str(&masked[from..at]);
+        from = at + name.len();
+        let called = after.trim_start().starts_with(['(', ':']);
+        let another = called
+            && masked[..at]
+                .trim_end()
+                .strip_suffix('.')
+                .and_then(|before| receiver_expression(&masked, before.len()))
+                .is_some_and(|receiver| runs_another_method(&receiver));
+        spelled.push_str(if another { "another_method" } else { name });
+        if !called {
+            spelled.push_str("()");
+        }
+    }
+    spelled.push_str(&masked[from..]);
+    spelled
 }
 
 /// Whether every call of the owner's name in `assertion` is a method call
