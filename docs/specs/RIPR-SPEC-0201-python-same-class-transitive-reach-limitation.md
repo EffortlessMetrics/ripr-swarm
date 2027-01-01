@@ -333,6 +333,10 @@ call of a local that the same function assigns from such a lookup; a lookup
 whose result is returned, stored or passed on (a data attribute read by name)
 counts for nothing, and so does a lookup by a string literal (left as it
 was).
+Where the name has a written start or end around one slot
+(`"_on_" + kind`, `"visit_%s" % kind`, as in "Name dispatch" below), only the
+methods whose names have them may be run; `_check_dot` is not behind
+`getattr(self, "_token_led_%s" % kind)(..)`.
 
 So a method run that way, and what it calls, reads as the method holding the
 lookup does: `static_unknown` with `python_transitive_reach_unresolved` where

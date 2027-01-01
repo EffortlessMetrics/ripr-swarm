@@ -1216,6 +1216,7 @@ fn given_a_lookup_that_does_not_lead_to_the_method_then_no_test_path() -> Result
         &format!("    def process(self, text):\n        return {lookup}\n"),
         &format!("    def process(self, text):\n        return text\n\n\nclass Other:\n    def process(self, text):\n        return {lookup}\n\n\nclass Late:\n"),
     ).replace("return [Step()]", "return [Late(), Other()]");
+    let other_start = LOOKUP_STEPS.replace("\"_on_\" +", "\"_off_\" +");
     // What the lookup gives is handed on or kept, never called: a plain read
     // of a data attribute by name.
     let not_called = LOOKUP_STEPS.replace(lookup, "getattr(self, \"_opt_\" + text, text)");
@@ -1228,6 +1229,11 @@ fn given_a_lookup_that_does_not_lead_to_the_method_then_no_test_path() -> Result
         ("the lookup names another method", &other_name, RUN_TEST),
         ("the lookup is in another class", &other_class, RUN_TEST),
         ("what the lookup gives is not called", &not_called, RUN_TEST),
+        (
+            "the name starts another way than the method's",
+            &other_start,
+            RUN_TEST,
+        ),
         (
             "the lookup is in a method nothing calls",
             &unused_method,

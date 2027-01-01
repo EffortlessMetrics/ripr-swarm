@@ -124,9 +124,10 @@ struct Uses {
     /// Attributes read on `self` or `cls`.
     own: BTreeSet<String>,
     /// `getattr(self, name)(..)` with a name worked out at run time, or a
-    /// local bound to such a lookup and called: any method of the object may
-    /// be the one run (#23809).
-    own_by_text: bool,
+    /// local bound to such a lookup and called: a method of the object may be
+    /// the one run (#23809). Each is the written start and end of the name
+    /// (`"_on_" + kind` starts `_on_`), both empty where none is written.
+    own_by_text: BTreeSet<(String, String)>,
     /// Of `attributes`, those called on something other than `self` or `cls`.
     others: BTreeSet<String>,
     /// Of `reads`, those that are called.
@@ -156,9 +157,18 @@ fn own_lookup(call: &ast::ExprCall) -> Option<&Expr> {
     call.args.get(1).filter(|_| lookup && on_own)
 }
 
-/// Such a lookup by a name that is not written out.
-fn by_text_lookup(call: &ast::ExprCall) -> bool {
-    own_lookup(call).is_some_and(|name| string_literal(name).is_none())
+/// Such a lookup by a name that is not written out: the start and the end
+/// of the name that are.
+fn by_text_lookup(call: &ast::ExprCall) -> Option<(String, String)> {
+    let name = own_lookup(call).filter(|name| string_literal(name).is_none())?;
+    Some(super::same_class_callees::one_slot_name(name).unwrap_or_default())
+}
+
+/// Whether a name with that start and end may be `member`.
+fn may_name(lookups: &BTreeSet<(String, String)>, member: &str) -> bool {
+    lookups.iter().any(|(start, end)| {
+        member.len() > start.len() + end.len() && member.starts_with(start) && member.ends_with(end)
+    })
 }
 
 /// A name in a file that leads to the owner, and the attribute of it that does.
@@ -984,7 +994,8 @@ impl<'a> CallerReachIndex<'a> {
             };
             let mut runs = inherits && is_run_by_name(member) && !self.is_idle(file, defined);
             for (key, uses) in &defined.members {
-                let by_text = self.by_text.get() && uses.own_by_text && !is_dunder(member);
+                let by_text =
+                    self.by_text.get() && !is_dunder(member) && may_name(&uses.own_by_text, member);
                 if key != member && (uses.own.contains(member) || by_text) {
                     runs |= is_run_by_name(key) && !self.never_runs(file, defined, key);
                     let user = place_in(file, &defined.name, Some(key), true);
@@ -1966,7 +1977,7 @@ impl Uses {
     /// bind for themselves.
     fn of(file: &Path, statements: &[Stmt]) -> Self {
         let (mut uses, mut loads) = (Self::default(), Loads::default());
-        let mut looked_up: Vec<String> = Vec::new();
+        let mut looked_up: Vec<(String, (String, String))> = Vec::new();
         visit_statements(statements, &mut |statement| {
             for hint in type_hints(statement) {
                 note_names(hint, &mut loads.typed);
@@ -1974,17 +1985,20 @@ impl Uses {
             if let Stmt::Assign(assign) = statement
                 && let [Expr::Name(target)] = assign.targets.as_slice()
                 && let Expr::Call(lookup) = assign.value.as_ref()
-                && by_text_lookup(lookup)
+                && let Some(lookup) = by_text_lookup(lookup)
             {
-                looked_up.push(target.id.to_string());
+                looked_up.push((target.id.to_string(), lookup));
             }
         });
         visit_exprs_in_statements(statements, &mut |expression| {
             uses.note(expression, &mut loads);
         });
-        uses.own_by_text |= looked_up
-            .iter()
-            .any(|name| loads.called_names.contains(name));
+        uses.own_by_text.extend(
+            looked_up
+                .into_iter()
+                .filter(|(name, _)| loads.called_names.contains(name))
+                .map(|(_, lookup)| lookup),
+        );
         uses.settle(loads, &Bound::of(file, statements));
         uses
     }
@@ -2004,7 +2018,9 @@ impl Uses {
                     loads.called.insert(called.range().end());
                 }
                 // `getattr(self, name)(..)`: what the lookup gives is called.
-                Expr::Call(lookup) if by_text_lookup(lookup) => self.own_by_text = true,
+                Expr::Call(lookup) => {
+                    self.own_by_text.extend(by_text_lookup(lookup));
+                }
                 Expr::Name(check) if matches!(check.id.as_str(), "isinstance" | "issubclass") => {
                     if let Some(types) = call.args.get(1) {
                         note_names(types, &mut loads.typed);
@@ -2095,7 +2111,7 @@ impl Uses {
         self.attributes.extend(other.attributes.iter().cloned());
         self.reads.extend(other.reads.iter().cloned());
         self.own.extend(other.own.iter().cloned());
-        self.own_by_text |= other.own_by_text;
+        self.own_by_text.extend(other.own_by_text.iter().cloned());
         self.others.extend(other.others.iter().cloned());
         self.called.extend(other.called.iter().cloned());
         self.valued.extend(other.valued.iter().cloned());
