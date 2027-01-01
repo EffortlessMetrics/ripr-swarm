@@ -125,9 +125,10 @@ pub(crate) fn walk_enters(root: &Path, relative: &Path) -> bool {
 }
 
 /// Whether any directory component of a repo-relative `/`-separated path is
-/// one the workspace walk never enters. The single owner of that rule, so a
-/// consumer deciding "would the producer have analyzed this file" cannot drift
-/// from `visit` (#9599). A `target` component never decides a `.rs` path:
+/// one the workspace walk never enters by name. The single owner of that
+/// rule, so a consumer deciding "would the producer have analyzed this file"
+/// cannot drift from `visit` (#9599), with one name left to the walk itself.
+/// A `target` component never decides a `.rs` path:
 /// the walk judges that name by position ([`walk_enters`]), which a path
 /// cannot show (a workspace member `crates/target/foo/src/lib.rs` and a
 /// packaged copy `target/package/foo/src/lib.rs` have the same shape). A

@@ -127,7 +127,7 @@ still refused (#14307).
    directory is not read as production. An `editors/` or `xtask/` directory
    below a `src` is production source; `editors/` or a root `xtask/` elsewhere
    keeps its role. A whole-workspace run's analyzed-file list names the walked
-   files below a source `target` like any other; a reader of that list does
+   production files below a source `target` like any other; a reader of that list does
    not judge the name from the path, and a path the list does not name is not
    covered.
 
