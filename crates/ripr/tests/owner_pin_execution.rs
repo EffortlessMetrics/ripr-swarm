@@ -2269,6 +2269,127 @@ fn renamed_async_harness_withholds_match_arm_credit() -> Result<(), String> {
             );
         }
     }
+    // `#[ignore]` holds whatever runs the body, so it is the reason named
+    // even when the harness is renamed too.
+    let scratch = Scratch::create()?;
+    std::fs::create_dir(scratch.0.join("src")).map_err(|error| error.to_string())?;
+    std::fs::write(scratch.0.join("Cargo.toml"), format!("{package}{renamed}"))
+        .map_err(|error| error.to_string())?;
+    std::fs::write(
+        scratch.0.join("src/lib.rs"),
+        "pub enum K { A, B, C }\npub fn f(k: K) -> i32 {\n    match k {\n        K::A => 2,\n        K::B => 3,\n        _ => 4,\n    }\n}\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n\n    #[ignore]\n    #[tokio::test]\n    async fn arm() {\n        assert_eq!(f(K::A), 2);\n    }\n}\n",
+    )
+    .map_err(|error| error.to_string())?;
+    let diff = scratch.0.join("diff.patch");
+    std::fs::write(
+        &diff,
+        format!("--- a/src/lib.rs\n+++ b/src/lib.rs\n{}", changed.1),
+    )
+    .map_err(|error| error.to_string())?;
+    let report = check_workspace(CheckInput {
+        root: scratch.0.clone(),
+        diff_file: Some(diff),
+        mode: Mode::Fast,
+        format: OutputFormat::Json,
+        include_unchanged_tests: true,
+        ..CheckInput::default()
+    })?;
+    let rendered = render_check(&report, &OutputFormat::Json)?;
+    assert!(!report.findings.is_empty(), "{rendered}");
+    for finding in &report.findings {
+        assert_ne!(finding.class, ExposureClass::Exposed, "{rendered}");
+    }
+    assert!(rendered.contains("`#[ignore]`"), "{rendered}");
+    assert!(
+        !rendered.contains("binds `tokio` to the package"),
+        "{rendered}"
+    );
+    Ok(())
+}
+
+/// #5040: the repo-exposure grip asks the manifest the same question. A seam
+/// whose only exact test sits under a rebound harness is not strongly gripped,
+/// the related-test row says why, and a plain `#[test]` beside the same rename
+/// keeps its grip.
+#[test]
+fn renamed_async_harness_withholds_repo_grip() -> Result<(), String> {
+    let package = "[package]\nname = \"owner\"\nversion = \"0.1.0\"\nedition = \"2024\"\n";
+    let real = "[dependencies]\ntokio = \"1\"\n";
+    let renamed = "[dependencies]\ntokio = { package = \"faketokio\", version = \"1\" }\n";
+    let unread = "[dependencies\n";
+    let lib = |signature: &str, attribute: &str, call: &str| {
+        format!(
+            "pub {signature}(capacity: i32, threshold: i32) -> i32 {{\n    if capacity > threshold {{ capacity - 10 }} else {{ capacity }}\n}}\n\n#[cfg(test)]\nmod tests {{\n    use super::*;\n\n    {attribute}\n    {signature_of_test}() {{\n        assert_eq!({call}, 50);\n    }}\n}}\n",
+            signature_of_test = if attribute == "#[test]" {
+                "fn at_threshold"
+            } else {
+                "async fn at_threshold"
+            },
+        )
+    };
+    let harnessed = lib(
+        "async fn fetch_limit",
+        "#[tokio::test]",
+        "fetch_limit(50, 50).await",
+    );
+    let plain = lib("fn fetch_limit", "#[test]", "fetch_limit(50, 50)");
+    for (label, dependencies, source, refusal) in [
+        ("real tokio", real, &harnessed, None),
+        (
+            "renamed tokio",
+            renamed,
+            &harnessed,
+            Some("binds `tokio` to the package `faketokio`"),
+        ),
+        (
+            "unread manifest",
+            unread,
+            &harnessed,
+            Some("could not read a Cargo.toml above it"),
+        ),
+        ("plain test beside a rename", renamed, &plain, None),
+    ] {
+        let scratch = Scratch::create()?;
+        std::fs::create_dir(scratch.0.join("src")).map_err(|error| error.to_string())?;
+        std::fs::write(
+            scratch.0.join("Cargo.toml"),
+            format!("{package}{dependencies}"),
+        )
+        .map_err(|error| error.to_string())?;
+        std::fs::write(scratch.0.join("src/lib.rs"), source).map_err(|error| error.to_string())?;
+        let output = ripr::app::repo_seam_inventory_input(CheckInput {
+            root: scratch.0.clone(),
+            format: OutputFormat::RepoExposureJson,
+            ..CheckInput::default()
+        });
+        let rendered = render_check(&output, &OutputFormat::RepoExposureJson)?;
+        let report: serde_json::Value =
+            serde_json::from_str(&rendered).map_err(|error| error.to_string())?;
+        let seam = report["seams"]
+            .as_array()
+            .and_then(|seams| {
+                seams
+                    .iter()
+                    .find(|seam| seam["kind"] == "predicate_boundary")
+            })
+            .ok_or_else(|| format!("{label}: no boundary seam: {rendered}"))?;
+        let row = &seam["related_tests"][0];
+        match refusal {
+            None => {
+                assert_eq!(seam["grip_class"], "strongly_gripped", "{label}: {seam}");
+                assert_eq!(row["oracle_strength"], "strong", "{label}: {seam}");
+            }
+            Some(reason) => {
+                assert_eq!(
+                    seam["grip_class"], "reachable_unrevealed",
+                    "{label}: {seam}"
+                );
+                assert_eq!(row["oracle_strength"], "none", "{label}: {seam}");
+                let summary = row["evidence_summary"].as_str().unwrap_or_default();
+                assert!(summary.contains(reason), "{label}: {seam}");
+            }
+        }
+    }
     Ok(())
 }
 

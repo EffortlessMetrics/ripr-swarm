@@ -3616,8 +3616,9 @@ impl OwnerPinSyntax {
 
     /// #5040: the source reading admits `#[tokio::test]` and its kin by path.
     /// The crate of that path must also be the one the manifests of the test
-    /// file, and of every target that compiles it, bind the name to.
-    fn rebound_harness_refusal(
+    /// file, and of every target that compiles it, bind the name to. The repo
+    /// seam grip asks the same question of a test it would credit.
+    pub(in crate::analysis) fn rebound_harness_refusal(
         &self,
         test: &TestSummary,
         index: &RustIndex,

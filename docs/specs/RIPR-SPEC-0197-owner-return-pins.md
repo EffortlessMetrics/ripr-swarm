@@ -406,19 +406,18 @@ wrong credits.
    the test's package manifest, and that of each target that compiles the
    file, keeps the name on that package. The refusal applies to `ripr check`
    diff findings, including a changed match arm and the assertion shapes the
-   family gate does not read. A `package = ..` naming another
+   family gate does not read, and to the repo-exposure grip (below). A
+   `package = ..` naming another
    package in `dependencies`, `dev-dependencies` or a `[target.*]` table,
    directly or through `workspace = true`, refuses the test's assertions and
-   the finding names the package. So does a `Cargo.toml` above the test that
-   cannot be read. This reads only for a rename: a `path`, `git` or `[patch]`
+   the finding names the package. So does a `Cargo.toml` that cannot be read,
+   in any directory between the test and `--root`. This reads only for a
+   rename: a `path`, `git` or `[patch]`
    source keeps the package name and stays admitted, as do a name no manifest
    declares and an inherited entry whose workspace lies above the analyzed
-   root. Known limit: the repo-exposure grip (`--format repo-exposure-json`)
-   still counts such a test.
+   root.
    Known limit: a target-specific rename (for example a wasm32 shim beside a
-   plain `tokio`) refuses native tests too. Known limit: an unreadable
-   `Cargo.toml` in any directory between the test and `--root` refuses harness
-   tests below it.
+   plain `tokio`) refuses native tests too.
    A plain `#[test]` reads the same value through a test-local polling
    helper (#9478): `assert_eq!(block_on(total(&[1, 2])), 3)`, where `block_on`
    is a function in the workspace whose whole source is one generic
@@ -4895,6 +4894,11 @@ message can still tell the versions apart. Any other opaque macro keeps its
 reading too, because a snapshot or third-party assertion is the oracle the
 grip reads. A macro name a workspace file may rebind stays a fail-closed limit
 of `check` that the repo grip does not yet read.
+
+The same view drops every credited assertion of a test whose async harness the
+manifests rebind, or whose `Cargo.toml` cannot be read (#5040). Smoke oracles
+stay. The related-test row reads oracle strength `none` and its
+`evidence_summary` names the refusal, and no repair starts from that test.
 
 The view also drops an assertion that never runs, or whose panic the test
 throws away (#21834): the body of `if false` or `while false`, the `else` of

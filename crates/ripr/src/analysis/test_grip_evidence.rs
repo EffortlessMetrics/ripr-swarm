@@ -1738,6 +1738,7 @@ fn evidence_for_seam_with_context<'a>(
         statically_contradicted_related_tests,
         owner_fn,
         context.index,
+        pin_syntax,
     ) {
         missing_discriminators.push(fact);
     }
@@ -1980,6 +1981,7 @@ fn return_value_missing_discriminator(
     statically_contradicted_related_tests: usize,
     owner_fn: Option<&FunctionSummary>,
     index: &RustIndex,
+    pin_syntax: &crate::analysis::classify::OwnerPinSyntax,
 ) -> Option<MissingDiscriminatorFact> {
     let AlignedRelatedTests {
         grips: related_tests,
@@ -2064,10 +2066,12 @@ fn return_value_missing_discriminator(
     }
     // `#[ignore]` never runs and `#[should_panic]` passes by panicking, so a
     // strengthened one is no repair: such a related owner caller withholds.
-    if related_summaries
-        .iter()
-        .any(|test| is_ignored(test) || is_should_panic(test))
-    {
+    // Nor is one whose async harness the manifests rebind (#5040).
+    if related_summaries.iter().any(|test| {
+        is_ignored(test)
+            || is_should_panic(test)
+            || pin_syntax.rebound_harness_refusal(test, index).is_some()
+    }) {
         return None;
     }
     // An assertion cannot fix a test whose failure is swallowed: a non-plain
@@ -8676,7 +8680,13 @@ fn best_oracle(
     let mut best_matching_strength = OracleStrength::None;
     let mut best_matching_contradiction = None;
     let mut skipped_error_pin = false;
+    // #5040: the published row agrees with the stages, which read a view
+    // without this test's crediting assertions.
+    let rebound = pin_syntax.rebound_harness_refusal(test, index);
     for oracle in &test.assertions {
+        if rebound.is_some() && always_failing_pin::is_credited(oracle) {
+            continue;
+        }
         if !collection_assertion_admitted(seam, oracle, test, index, pin_syntax) {
             continue;
         }
@@ -8753,7 +8763,11 @@ fn best_oracle(
             best_matching_contradiction = contradiction;
         }
     }
-    if seam.kind() == SeamKind::FieldConstruction && best_matching_strength != OracleStrength::None
+    if let Some(refusal) = rebound {
+        let reason = format!("oracle not credited: {}", refusal.describe());
+        (best_kind, best_strength, Some(reason))
+    } else if seam.kind() == SeamKind::FieldConstruction
+        && best_matching_strength != OracleStrength::None
     {
         (
             best_matching_kind,

@@ -14,7 +14,9 @@
 //! the outcome is settled on both versions
 //! (`AssertionRefusal::withholds_repo_grip`): an attribute that settles it
 //! (`#[should_panic]`, `#[ignore]`) and an opaque panic-family macro
-//! (`std::panic!`). A
+//! (`std::panic!`). It
+//! also drops every credited assertion of a test whose async harness the
+//! manifests rebind (#5040, `rebound_harness_refusal`). A
 //! smoke oracle stays, as it does in `check`: a `None.unwrap()` beside the
 //! pin still shows the owner ran, so the seam reads `weakly_gripped` where
 //! `check` reads `weakly_exposed`. The gate is the shared one,
@@ -33,21 +35,36 @@ use crate::analysis::classify::{AssertionRefusal, OwnerPinSyntax};
 use crate::analysis::rust_index::{OracleFact, RustIndex, TestSummary};
 use crate::domain::OracleStrength;
 
+/// Whether `oracle` would credit a seam; a smoke oracle only shows the owner
+/// ran.
+pub(super) fn is_credited(oracle: &OracleFact) -> bool {
+    !matches!(
+        oracle.strength,
+        OracleStrength::Smoke | OracleStrength::None
+    )
+}
+
 /// `view`'s assertions without the credited ones the shared gate refuses
-/// for a reason that settles the test's outcome; `None` when nothing
-/// changes.
+/// for a reason that settles the test's outcome, or because the manifests
+/// rebind the test's async harness (#5040); `None` when nothing changes.
 fn settled_view(
     view: &TestSummary,
     index: &RustIndex,
     pin_syntax: &OwnerPinSyntax,
 ) -> Option<Vec<OracleFact>> {
-    let credited = |oracle: &OracleFact| {
-        !matches!(
-            oracle.strength,
-            OracleStrength::Smoke | OracleStrength::None
-        )
-    };
-    let first = view.assertions.iter().find(|oracle| credited(oracle))?;
+    let first = view.assertions.iter().find(|oracle| is_credited(oracle))?;
+    // #5040: a replaced harness replaces the whole test body, whatever each
+    // assertion's own reading is. Reads attributes first, so a test without
+    // an async harness costs no manifest read.
+    if pin_syntax.rebound_harness_refusal(view, index).is_some() {
+        let heard = view
+            .assertions
+            .iter()
+            .filter(|oracle| !is_credited(oracle))
+            .cloned()
+            .collect();
+        return Some(heard);
+    }
     // The shared gate reads the workspace macro-site tables (#9211); a test
     // whose own file gives it no withholding reason asks nothing more.
     if !pin_syntax.function_may_withhold_repo_grip(view, index) {
@@ -63,7 +80,7 @@ fn settled_view(
         .assertions
         .iter()
         .filter(|oracle| {
-            let withheld = credited(oracle)
+            let withheld = is_credited(oracle)
                 && pin_syntax
                     .refusal(view, oracle, index)
                     .as_ref()
