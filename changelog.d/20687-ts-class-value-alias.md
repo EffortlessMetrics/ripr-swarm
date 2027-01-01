@@ -9,6 +9,8 @@
   earns no new link when a module assigns or deletes a member through the
   alias (`(Box as any).of = ..`, `Box.prototype.double = ..`), calls
   `Object.assign(Box, ..)` or a sibling, or spies on or stubs it
-  (`vi.spyOn(Box, 'twice')`). Other ways of writing through the alias are not
+  (`vi.spyOn(Box, 'twice')`). A write through an import ripr cannot trace (a
+  bundler alias such as `@box`) is judged by name, and a loaded test helper is
+  read even when it registers tests. Other ways of writing through the alias are not
   seen and can read `exposed`, as they do for a plain class export; see
   RIPR-SPEC-0243 (#20687).

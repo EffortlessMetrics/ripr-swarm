@@ -1,0 +1,11 @@
+diff --git a/src/box.ts b/src/box.ts
+--- a/src/box.ts
++++ b/src/box.ts
+@@ -1,6 +1,6 @@
+ class BoxImpl {
+   static twice(v: number): number {
+-    return v * 2;
++    return v * 3;
+   }
+ }
+ export const Box = BoxImpl;

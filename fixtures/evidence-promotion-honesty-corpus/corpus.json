@@ -30334,6 +30334,60 @@
           "type": "must_not_emit_repair_packet"
         }
       ]
+    },
+    {
+      "id": "typescript_class_value_alias_patched_untraced",
+      "language": "typescript",
+      "tier": "pure",
+      "source_fixture": "fixtures/typescript_class_value_alias_patched_untraced",
+      "vector": "a_patch_through_an_untraced_import_of_a_class_value_alias_is_never_exposed",
+      "probe_family": "return_value",
+      "assertions": [
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "expected_finding_count",
+          "count": 1
+        },
+        {
+          "type": "must_not_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "no_static_path"
+        },
+        {
+          "type": "must_not_emit_repair_packet"
+        }
+      ]
+    },
+    {
+      "id": "typescript_class_value_alias_patched_in_helper",
+      "language": "typescript",
+      "tier": "pure",
+      "source_fixture": "fixtures/typescript_class_value_alias_patched_in_helper",
+      "vector": "a_patch_through_a_class_value_alias_in_a_loaded_test_helper_is_never_exposed",
+      "probe_family": "return_value",
+      "assertions": [
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "expected_finding_count",
+          "count": 1
+        },
+        {
+          "type": "must_not_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "no_static_path"
+        },
+        {
+          "type": "must_not_emit_repair_packet"
+        }
+      ]
     }
   ]
 }

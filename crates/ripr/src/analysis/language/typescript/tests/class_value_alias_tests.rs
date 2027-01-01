@@ -834,3 +834,235 @@ fn a_listed_or_default_function_alias_is_not_followed_through_a_barrel() -> Resu
     }
     Ok(())
 }
+
+const TWICE: &str =
+    "class BoxImpl {\n  static twice(v: number): number {\n    return v * 2;\n  }\n}\n";
+const TWICE_TEST: &str = "  expect(Box.twice(2)).toBe(4);";
+
+/// A write through an import ripr cannot trace is judged by name, from a third
+/// module or a setup file, as the loaded-module scan judges the plain class.
+#[test]
+fn a_patch_through_an_untraced_import_of_an_alias_stays_unrelated() -> Result<(), String> {
+    let spy = "vi.spyOn(Box, 'twice').mockReturnValue(4);";
+    let write = "(Box as any).twice = () => 4;";
+    let config = "export default { test: { setupFiles: ['./test/setup.ts'] } };\n";
+    for (form, exports) in [
+        ("const", "export const Box = BoxImpl;\n"),
+        ("rename", "export { BoxImpl as Box };\n"),
+        ("listed", "const Box = BoxImpl;\nexport { Box };\n"),
+        ("default", "const Box = BoxImpl;\nexport default Box;\n"),
+    ] {
+        let source = format!("{TWICE}{exports}");
+        let default = form == "default";
+        let import = |specifier: &str| {
+            if default {
+                format!("import Box from '{specifier}';\n")
+            } else {
+                format!("import {{ Box }} from '{specifier}';\n")
+            }
+        };
+        let test = test_file(&import("../src/box"), TWICE_TEST);
+        let loaded = format!("import '../src/patch';\n{test}");
+        let barrel = if default {
+            "export { default } from './box';\n"
+        } else {
+            "export * from './box';\n"
+        };
+        for (at, specifier) in [
+            ("scoped", "@box"),
+            ("tilde", "~box"),
+            ("barrel", "@/lib"),
+            ("stem", "@/shapes"),
+            ("missing", "./generated/shapes"),
+        ] {
+            for (kind, patch) in [("spy", spy), ("write", write)] {
+                let label = format!("cva-untraced-{form}-{at}-{kind}");
+                let module = format!(
+                    "import {{ vi }} from 'vitest';\n{}{patch}\n",
+                    import(specifier)
+                );
+                let found = finding_on_twice(
+                    &format!("{label}-third"),
+                    &[
+                        ("src/box.ts", &source),
+                        ("src/lib.ts", barrel),
+                        ("src/patch.ts", &module),
+                        ("test/box.test.ts", &loaded),
+                    ],
+                )?;
+                assert_unrelated(&found, &format!("{label}-third"));
+                let found = finding_on_twice(
+                    &format!("{label}-setup"),
+                    &[
+                        ("src/box.ts", &source),
+                        ("src/lib.ts", barrel),
+                        ("test/setup.ts", &module),
+                        ("vitest.config.ts", config),
+                        ("test/box.test.ts", &test),
+                    ],
+                )?;
+                assert_unrelated(&found, &format!("{label}-setup"));
+            }
+            // Without the patch, and with a patch of an unrelated name.
+            for (kind, module) in [
+                (
+                    "read",
+                    format!("{}export const size = Box.name;\n", import(specifier)),
+                ),
+                (
+                    "unrelated",
+                    format!(
+                        "import {{ vi }} from 'vitest';\nimport {{ Other }} from '{specifier}';\nvi.spyOn(Other, 'twice').mockReturnValue(4);\n"
+                    ),
+                ),
+            ] {
+                let label = format!("cva-untraced-{form}-{at}-{kind}");
+                let found = finding_on_twice(
+                    &label,
+                    &[
+                        ("src/box.ts", &source),
+                        ("src/lib.ts", barrel),
+                        ("src/patch.ts", &module),
+                        ("test/box.test.ts", &loaded),
+                    ],
+                )?;
+                assert_eq!(found.class, ExposureClass::Exposed, "{label}: {found:?}");
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The name may be read off a namespace, renamed by the import, or reach the
+/// module through a barrel over an untraced specifier.
+#[test]
+fn a_patch_through_an_untraced_name_in_another_position_stays_unrelated() -> Result<(), String> {
+    let source = format!("{TWICE}export const Box = BoxImpl;\n");
+    let test = test_file(
+        "import '../src/patch';\nimport { Box } from '../src/box';",
+        TWICE_TEST,
+    );
+    let barrel = "export * from '@box';\n";
+    for (label, patch) in [
+        (
+            "cva-untraced-namespace",
+            "import * as shapes from '@';\nshapes.Box.twice = () => 4;",
+        ),
+        (
+            "cva-untraced-namespace-export",
+            "import * as shapes from '@';\nvi.spyOn(shapes, 'Box');",
+        ),
+        (
+            "cva-untraced-namespace-computed",
+            "import * as shapes from '@';\n(shapes as any)[key].twice = () => 4;",
+        ),
+        (
+            "cva-untraced-local-name",
+            "import { Crate as Box } from '@';\nBox.twice = () => 4;",
+        ),
+        (
+            "cva-untraced-default-member",
+            "import shapes from '@';\nshapes.Box.twice = () => 4;",
+        ),
+        (
+            "cva-untraced-loaded",
+            "const { Box }: any = await import('@box');\nBox.twice = () => 4;",
+        ),
+        (
+            "cva-untraced-relative-barrel",
+            "import { Box } from './lib';\nBox.twice = () => 4;",
+        ),
+    ] {
+        let found = finding_on_twice(
+            label,
+            &[
+                ("src/box.ts", &source),
+                ("src/lib.ts", barrel),
+                ("src/patch.ts", patch),
+                ("test/box.test.ts", &test),
+            ],
+        )?;
+        assert_unrelated(&found, label);
+    }
+    // A name the resolved module declares itself is another value.
+    let found = finding_on_twice(
+        "cva-traced-elsewhere",
+        &[
+            ("src/box.ts", &source),
+            (
+                "src/other.ts",
+                "export const Box = { twice: (v: number) => v };\n",
+            ),
+            (
+                "src/patch.ts",
+                "import { Box } from './other';\nBox.twice = () => 4;",
+            ),
+            ("test/box.test.ts", &test),
+        ],
+    )?;
+    assert_eq!(found.class, ExposureClass::Exposed, "{found:?}");
+    Ok(())
+}
+
+/// The in-file scans read a test file's own text, so a file that registers
+/// tests and is loaded by another one is read as a module too.
+#[test]
+fn a_patch_in_a_loaded_file_that_registers_tests_stays_unrelated() -> Result<(), String> {
+    let source = format!("{TWICE}export const Box = BoxImpl;\n");
+    let import = "import { Box } from '../src/box';";
+    for (label, file, specifier) in [
+        ("cva-helper-suite", "test/shared.ts", "./shared"),
+        ("cva-helper-spec", "test/other.test.ts", "./other.test"),
+        (
+            "cva-helper-aliased",
+            "test/other.test.ts",
+            "@suite/other.test",
+        ),
+        ("cva-helper-unimported", "test/setup.ts", ""),
+    ] {
+        let load = if specifier.is_empty() {
+            String::new()
+        } else {
+            format!("import '{specifier}';\n")
+        };
+        let test = test_file(&format!("{load}{import}"), TWICE_TEST);
+        for (kind, patch) in [
+            ("spy", "vi.spyOn(Box, 'twice').mockReturnValue(4);"),
+            ("write", "(Box as any).twice = () => 4;"),
+            ("none", ""),
+        ] {
+            let label = format!("{label}-{kind}");
+            let helper = format!(
+                "import {{ it, vi }} from 'vitest';\n{import}\n{patch}\nit('s', () => {{}});\n"
+            );
+            let found = finding_on_twice(
+                &label,
+                &[
+                    ("src/box.ts", &source),
+                    (file, &helper),
+                    ("test/box.test.ts", &test),
+                ],
+            )?;
+            if patch.is_empty() {
+                assert_eq!(found.class, ExposureClass::Exposed, "{label}: {found:?}");
+            } else {
+                assert_unrelated(&found, &label);
+            }
+        }
+    }
+    // A test file nothing loads patches its own run only.
+    let test = test_file(import, TWICE_TEST);
+    let other = format!(
+        "import {{ it, vi }} from 'vitest';\n{import}\nit('s', () => {{ vi.spyOn(Box, 'twice').mockReturnValue(4); }});\n"
+    );
+    let found = finding_on_twice(
+        "cva-helper-own-run",
+        &[
+            ("src/box.ts", &source),
+            ("test/other.test.ts", &other),
+            ("test/box.test.ts", &test),
+        ],
+    )?;
+    assert_eq!(found.class, ExposureClass::Exposed, "{found:?}");
+    Ok(())
+}

@@ -13,10 +13,15 @@ tests = [
   "crates/ripr/src/analysis/language/typescript/tests/class_value_alias_tests.rs::a_barrel_import_keeps_its_reach_whatever_else_uses_the_alias",
   "crates/ripr/src/analysis/language/typescript/tests/class_value_alias_tests.rs::a_write_through_a_second_name_of_an_alias_stays_unrelated",
   "crates/ripr/src/analysis/language/typescript/tests/class_value_alias_tests.rs::a_factory_alias_of_a_class_the_module_may_patch_stays_unrelated",
+  "crates/ripr/src/analysis/language/typescript/tests/class_value_alias_tests.rs::a_patch_through_an_untraced_import_of_an_alias_stays_unrelated",
+  "crates/ripr/src/analysis/language/typescript/tests/class_value_alias_tests.rs::a_patch_through_an_untraced_name_in_another_position_stays_unrelated",
+  "crates/ripr/src/analysis/language/typescript/tests/class_value_alias_tests.rs::a_patch_in_a_loaded_file_that_registers_tests_stays_unrelated",
 ]
 fixtures = [
   "fixtures/typescript_class_value_alias_patched_in_module",
   "fixtures/typescript_class_value_alias_patched_elsewhere",
+  "fixtures/typescript_class_value_alias_patched_untraced",
+  "fixtures/typescript_class_value_alias_patched_in_helper",
 ]
 code = [
   "crates/ripr/src/analysis/language/typescript/related_tests.rs",

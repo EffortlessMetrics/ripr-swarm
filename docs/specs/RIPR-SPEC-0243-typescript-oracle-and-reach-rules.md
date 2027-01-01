@@ -6445,18 +6445,32 @@ aliases (casts, `!`, parentheses and `satisfies` aside):
 - the same writes through a second name the module gives the alias, its
   `prototype`, an instance's prototype or a namespace holding it (`const P =
   Box.prototype`, `const { prototype } = Box`, `const m = await
-  import('./box')`), an unresolved path alias that spells the file included;
+  import('./box')`);
 - a spy or stub call (`spyOn`, `stub`, `replaceGetter`, `replaceSetter`,
   `replaceProperty`, `mock.method`, `replace` with a third argument) whose first
   argument is the alias or its `prototype`, or a namespace and whose second
   names the alias;
 - `eval`, in the declaring module or in a module that imports the alias.
 
-Runner setup files and test helpers count. Test files that register tests are
-read by the in-file replacement scans, as for a plain class export. Reading a
-member (`in`, `.name`, `.constructor.name`), constructing, holding the class in
-an object or array, passing it as an argument and loading its module replace
-nothing and refuse nothing.
+Where an import cannot be traced, the write is judged by name, as the
+loaded-module scan judges a binding it cannot follow. That covers a bundler
+alias (`@`, `@box`, `~box` from `resolve.alias`), a package name, any other
+specifier that resolves to no source read, and a barrel over one of these. The
+reach is withheld when the write goes through a binding whose local name or
+imported name, or a member read on the way, is the class, one of its aliases or
+the declaring module's own second name of it (`const Box = BoxImpl; export
+default Box`), or a computed member of a namespace. A name that resolves to a
+module which declares it and imports nothing is another value.
+
+Runner setup files and test helpers count. A `*.test.*` or `*.spec.*` file that
+registers tests and whose name no source spells (`./other.test`) is left to the
+in-file replacement scans, which read that file's own run. Every other file
+that registers tests is read like any module: a shared suite, a setup file with
+`it(..)`, a test file another one imports.
+
+Reading a member (`in`, `.name`, `.constructor.name`), constructing, holding
+the class in an object or array, passing it as an argument and loading its
+module replace nothing and refuse nothing.
 
 Refusing never takes away reach that does not come from this mapping: a
 re-export barrel over `export const Box = BoxImpl` or `export { BoxImpl as Box
@@ -6467,13 +6481,17 @@ Only the writes listed above are seen. Each of the following can read `exposed`
 although the test cannot notice the edit, and reads the same for a plain class
 export:
 
-- the alias handed to a function that replaces a member (`patch(Box)`, a
-  decorator-style `d(Box)`, an IIFE argument, a parameter default), or taken out
+- the alias handed to a function that replaces a member, where the
+  handed-object scan (#23001) does not see it (`patch(Box)` called outside the
+  test file, a function the calling module declares itself, a decorator-style
+  `d(Box)`, an IIFE argument, a parameter default), returned from a function
+  (`get().twice = fake`) or passed through a promise `.then`, or taken out
   of a holder (`all.Box.of = fake`, `const [C] = [Box]`, `for (const C of
   [Box])`, `[Box].forEach(..)`, a class field `this.t`, `globalThis.Box`);
 - a replacement through `__defineGetter__`, a destructured `defineProperty`, a
   second name of `Reflect` or `spyOn`, `Object.assign.call`,
-  `Object['assign']` or `vi['spyOn']`;
+  `Object['assign']`, `vi['spyOn']`, `vi.spyOn.call` or `.apply`, spread spy
+  arguments (`vi.spyOn(...args)`) or a write through `vi.mocked(Box)`;
 - a prototype reached through `vi.importActual`, `jest.requireActual`,
   `super.prototype`, or `Object.getPrototypeOf` of an instance another module or
   a static factory built;
@@ -6481,7 +6499,9 @@ export:
   method;
 - a spy in the declaring module on the class's own name
   (`vi.spyOn(BoxImpl, 'twice')`), which no alias rule reads;
-- a computed `require()` or `import()` specifier.
+- a computed `require()` or `import()` specifier;
+- a bundler alias that names a `*.test.*` file without spelling its name, when
+  that file patches the class and registers tests.
 
 Two pre-existing readings are unchanged and differ from a plain class export: a
 re-export barrel over `export const Box = BoxImpl` or `export { BoxImpl as Box

@@ -26,17 +26,22 @@
 //! made by a function the alias is passed to, or through an object or array
 //! that holds it, is not seen.
 //!
+//! Where an import cannot be traced (a bundler alias, a package name, a
+//! barrel over one), the write is judged by name, as the loaded-module scan
+//! judges a binding it cannot follow: the local binding, the imported name or
+//! a member read on the way that names the class refuses the reach.
+//!
 //! The refusal covers only the reach this mapping adds: an import that already
 //! resolved to the class without it (a re-export barrel over `export const` or
-//! a renaming export list) still does. Test files that register tests are left
-//! to the in-file replacement scans, which read them as they read a test of
-//! the plain class export.
+//! a renaming export list) still does. A `*.test.*` or `*.spec.*` file that
+//! registers tests and that no source spells the name of is left to the
+//! in-file replacement scans; every other file is read here.
 
 use super::super::fact_prefetch::{map_in_parallel, workers};
 use super::super::method_replacement_guard::REPLACEMENT_CALLS;
 use super::super::module_entries::unwrap_type_wrappers;
 use super::super::parse::parse_on_worker;
-use super::super::paths::{is_relative_specifier, normalized_path};
+use super::super::paths::normalized_path;
 use super::super::source_type_for;
 use super::super::tsconfig::TsAliasMap;
 use super::super::types::TypeScriptTest;
@@ -176,19 +181,31 @@ fn module_uses(file: &Path, source: &str) -> ModuleAliasUses {
     .unwrap_or_default()
 }
 
-/// Whether `specifier`, which resolves to no workspace module, still spells
-/// `module` the way a path alias does (`@/box`, `~/lib/box`).
-fn may_spell_module(specifier: &str, module: &str) -> bool {
-    if is_relative_specifier(specifier) {
-        return false;
+/// The `x.test` or `x.spec` name the runner would collect `path` by; `None`
+/// for a helper or setup file that happens to register tests.
+fn runner_test_name(path: &Path) -> Option<&str> {
+    let name = path.file_stem()?.to_str()?;
+    (name.ends_with(".test") || name.ends_with(".spec")).then_some(name)
+}
+
+/// Every `x.test` and `x.spec` some source spells, as an import of that file
+/// would (`./x.test`, `@suite/x.spec.js`).
+fn mentioned_test_names(sources: &HashMap<PathBuf, String>) -> HashSet<&str> {
+    let mut names = HashSet::new();
+    let ends_name = |c: char| matches!(c, '/' | '\'' | '"' | '`') || c.is_whitespace();
+    for source in sources.values() {
+        for suffix in [".test", ".spec"] {
+            for (at, _) in source.match_indices(suffix) {
+                let start = source[..at]
+                    .char_indices()
+                    .rev()
+                    .find(|(_, c)| ends_name(*c))
+                    .map_or(0, |(found, c)| found + c.len_utf8());
+                names.insert(&source[start..at + suffix.len()]);
+            }
+        }
     }
-    let stem = |path: &str| {
-        let path = normalized_path(Path::new(path));
-        let path = path.strip_suffix("/index").unwrap_or(&path);
-        let last = path.rsplit('/').next().unwrap_or(path);
-        last.split('.').next().unwrap_or(last).to_string()
-    };
-    specifier.contains('/') && stem(specifier) == stem(module)
+    names
 }
 
 #[derive(Default)]
@@ -643,10 +660,14 @@ impl ReExportIndex {
             .iter()
             .map(|test| normalized_path(&test.file))
             .collect();
+        // The in-file scans read a test file's own text only, so one that
+        // another file may load is read here as well.
+        let mentioned = mentioned_test_names(sources);
         let mut files: Vec<(PathBuf, &String)> = sources
             .iter()
             .filter(|(path, source)| {
-                !test_files.contains(&normalized_path(path))
+                (!test_files.contains(&normalized_path(path))
+                    || runner_test_name(path).is_none_or(|name| mentioned.contains(name)))
                     && (candidates.contains_key(&normalized_module_path(path))
                         || ["import", "require", "from"]
                             .iter()
@@ -661,6 +682,7 @@ impl ReExportIndex {
             .zip(&facts)
             .map(|((file, _), facts)| (normalized_module_path(file), (file.as_path(), facts)))
             .collect();
+        let names = binding_names(&candidates, &by_module);
         let mut misused = HashSet::new();
         for ((file, _), facts) in files.iter().zip(&facts) {
             let search = AliasSearch {
@@ -668,6 +690,7 @@ impl ReExportIndex {
                 index: self,
                 classes,
                 candidates: &candidates,
+                names: &names,
                 file,
                 alias_map,
                 workspace_root,
@@ -715,6 +738,40 @@ impl ReExportIndex {
 
 type Candidates = HashMap<String, HashMap<String, HashSet<String>>>;
 
+/// Every name a binding of one candidate class may go by: the class, its alias
+/// exports and the declaring module's own second names (`const Box = BoxImpl;
+/// export default Box`).
+struct BindingNames {
+    class: (String, String),
+    names: HashSet<String>,
+}
+
+fn binding_names(
+    candidates: &Candidates,
+    by_module: &HashMap<String, (&Path, &ModuleAliasUses)>,
+) -> Vec<BindingNames> {
+    let mut out = Vec::new();
+    for (module, classes) in candidates {
+        for (class, aliases) in classes {
+            let mut names = aliases.clone();
+            names.remove("default");
+            names.insert(class.clone());
+            if let Some((_, facts)) = by_module.get(module) {
+                let second = facts.second_names.iter().filter(|(_, held)| {
+                    held.iter()
+                        .any(|held| held.chain.len() == 1 && held.chain.first() == Some(class))
+                });
+                names.extend(second.map(|(name, _)| name.clone()));
+            }
+            out.push(BindingNames {
+                class: (module.clone(), class.clone()),
+                names,
+            });
+        }
+    }
+    out
+}
+
 /// What an exported name of a module stands for.
 enum AliasTarget {
     /// Another module's namespace (`export * as ns from`).
@@ -730,6 +787,7 @@ struct AliasSearch<'a> {
     index: &'a ReExportIndex,
     classes: &'a ExportedClasses,
     candidates: &'a Candidates,
+    names: &'a [BindingNames],
     by_module: &'a HashMap<String, (&'a Path, &'a ModuleAliasUses)>,
     file: &'a Path,
     alias_map: Option<&'a TsAliasMap>,
@@ -744,7 +802,7 @@ impl AliasSearch<'_> {
                 continue;
             };
             match facts.imports.get(name) {
-                Some(import) => self.follow(import, members, 0, misused),
+                Some(import) => self.follow(name, import, members, 0, misused),
                 None => {
                     if self.is_candidate(&own, name) && replaces_class_member(members) {
                         misused.insert((own.clone(), name.clone()));
@@ -762,12 +820,12 @@ impl AliasSearch<'_> {
             {
                 misused.insert((own.clone(), class.clone()));
             }
-            for import in facts.imports.values() {
+            for (local, import) in &facts.imports {
                 let members: &[String] = match import.imported {
                     Some(_) => &[],
                     None => &[ANY_MEMBER.to_string()],
                 };
-                self.follow(import, members, 0, misused);
+                self.follow(local, import, members, 0, misused);
             }
         }
     }
@@ -778,10 +836,12 @@ impl AliasSearch<'_> {
             .is_some_and(|classes| classes.contains_key(class))
     }
 
-    /// Follow `import`, then `members`, to the value a member of which is
-    /// replaced.
+    /// Follow the binding `local` of `import`, then `members`, to the value a
+    /// member of which is replaced; where that cannot be traced, judge the
+    /// binding by name.
     fn follow(
         &self,
+        local: &str,
         import: &ModuleImport,
         members: &[String],
         hops: usize,
@@ -796,24 +856,14 @@ impl AliasSearch<'_> {
         .map(|module| self.index.canonical_module(&module))
         .filter(|module| self.index.modules.contains(module));
         let names: Vec<&String> = import.imported.iter().chain(members).collect();
+        if !resolved
+            .as_deref()
+            .zip(names.first())
+            .is_some_and(|(module, name)| self.declared_apart(module, name))
+        {
+            self.by_name(local, import, members, misused);
+        }
         let Some(mut module) = resolved else {
-            // A path alias nothing resolves still names the declaring file.
-            for (declaring, classes) in self.candidates {
-                if !may_spell_module(&import.specifier, declaring) {
-                    continue;
-                }
-                let Some((name, rest)) = names.split_first() else {
-                    continue;
-                };
-                let rest: Vec<String> = rest.iter().map(|name| (*name).clone()).collect();
-                for (class, aliases) in classes {
-                    if (aliases.contains(*name) || *name == ANY_MEMBER)
-                        && replaces_class_member(&rest)
-                    {
-                        misused.insert((declaring.clone(), class.clone()));
-                    }
-                }
-            }
             return;
         };
         let mut names = names.into_iter();
@@ -842,6 +892,56 @@ impl AliasSearch<'_> {
         }
     }
 
+    /// Whether `module`'s export `name` is proven to be another value than a
+    /// candidate's: the module it resolves to declares it and imports nothing.
+    fn declared_apart(&self, module: &str, name: &str) -> bool {
+        let ExportResolution::Found(module, binding) = self.index.resolve_export_binding(
+            module,
+            name,
+            0,
+            &mut Vec::new(),
+            &|_| false,
+            super::ExportLookup::Owner,
+        ) else {
+            return false;
+        };
+        !self.candidates.contains_key(&module)
+            && self
+                .index
+                .local_exports
+                .get(&module)
+                .is_some_and(|names| names.contains(&binding))
+            && self
+                .by_module
+                .get(&module)
+                .is_none_or(|(_, facts)| facts.imports.is_empty())
+    }
+
+    /// Refuse each class one of whose names is the local binding, the
+    /// imported name or a member read on the way to the replaced value. A
+    /// computed member of a namespace may name any.
+    fn by_name(
+        &self,
+        local: &str,
+        import: &ModuleImport,
+        members: &[String],
+        misused: &mut HashSet<(String, String)>,
+    ) {
+        let imported = import.imported.as_deref().filter(|name| *name != "default");
+        let whole = replaces_class_member(members);
+        for candidate in self.names {
+            let names = |name: &str| candidate.names.contains(name);
+            let binding = whole && (names(local) || imported.is_some_and(names));
+            let member = members.iter().enumerate().any(|(at, member)| {
+                (names(member) || (member == ANY_MEMBER && import.imported.is_none()))
+                    && members.get(at + 1..).is_some_and(replaces_class_member)
+            });
+            if binding || member {
+                misused.insert(candidate.class.clone());
+            }
+        }
+    }
+
     /// `import { Box } from './box'; export default Box;` hands the import
     /// on under a name the export index does not resolve.
     fn follow_default(
@@ -863,7 +963,7 @@ impl AliasSearch<'_> {
                 && hops < CHAIN_LIMIT
             {
                 let chain: Vec<String> = first.iter().chain(members).cloned().collect();
-                search.follow(import, &chain, hops + 1, misused);
+                search.follow(name, import, &chain, hops + 1, misused);
             }
         }
     }
