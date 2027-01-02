@@ -156,6 +156,18 @@ impl Run<'_, '_> {
     }
 }
 
+/// The `KeyError` of `of[index]` where the dict surely lacks the key.
+pub(super) fn by_item(of: &Value, index: &Value) -> Option<Raised> {
+    let Value::Dict(entries) = of else {
+        return None;
+    };
+    super::entry(entries, index)?.is_none().then(|| Raised {
+        class: "KeyError".to_string(),
+        positional: vec![index.clone()],
+        keywords: Vec::new(),
+    })
+}
+
 const BUILT_IN: &[&str] = &[
     "ArithmeticError",
     "AssertionError",

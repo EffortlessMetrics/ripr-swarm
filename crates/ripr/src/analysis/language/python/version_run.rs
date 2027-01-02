@@ -1,26 +1,29 @@
-//! Runs a function on the calls its tests make, once per version (#21137).
+//! Runs a function on the calls its tests make, once per version (#21049).
 //!
 //! `text = value.strip()` and then `if len(text) <= 3:` compares nothing the
 //! call spells, so no textual rule ties `assert label(" abc ") == "short"` to
-//! it. This module is a small interpreter: it runs the owner's straight-line
-//! code, `if` statements and expressions over plain values, and [`witness`]
-//! gives it a test's calls.
+//! it. This module is a small interpreter: it runs the owner's assignments,
+//! `if` statements, loops and expressions over plain values, and [`witness`]
+//! gives it a test's calls. [`methods`]
+//! runs a plain method on the object a test builds for it.
 //!
 //! A `raise` that names its exception ends a run with an [`Answer`] of its own,
-//! as a return does. Everything outside the model is `None`: a loop, a
-//! comprehension, `try`, `with`, an attribute, an import other than of `math`,
-//! a write to anything but a local name, and any operation whose result here
-//! could differ from Python's.
-//! Values cannot be changed in place, so two names for one list are no
-//! concern. Text is ASCII, where Python's case and whitespace rules agree
+//! as a return does. Everything outside the model is `None`: `try`, `with`,
+//! another attribute, an import other than of `math`, a write to anything but a local, and any operation
+//! whose result here could differ from Python's. A list or dict changes in
+//! place only under a name that owns it (`growing.rs`), so two names for one
+//! list are no concern. Text is ASCII, where Python's case and whitespace rules agree
 //! with Rust's.
 
 use super::module_constants::{ModuleBindingFacts, body_bound_names, walk_expr};
-use rustpython_parser::ast::{self, Constant, Expr, Stmt};
+use rustpython_parser::ast::{self, Constant, Expr, Ranged, Stmt};
 use std::collections::{BTreeMap, BTreeSet};
 
 mod builtins;
 mod equal_answers;
+mod formats;
+mod growing;
+mod methods;
 mod raised;
 mod telling_input;
 mod told_apart;
@@ -55,6 +58,7 @@ enum Value {
 }
 
 impl Value {
+    /// `bool(value)`.
     /// The values and the letters it holds, and at least one.
     fn weight(&self) -> usize {
         1 + match self {
@@ -68,7 +72,6 @@ impl Value {
         }
     }
 
-    /// `bool(value)`.
     fn truth(&self) -> bool {
         match self {
             Self::None => false,
@@ -227,14 +230,39 @@ impl Number {
     }
 }
 
+/// The parts of a `def` or `async def` a run needs.
+#[derive(Clone, Copy)]
+struct Function<'a> {
+    args: &'a ast::Arguments,
+    body: &'a [Stmt],
+    range: ast::text_size::TextRange,
+}
+
+impl<'a> Function<'a> {
+    fn of(function: &'a ast::StmtFunctionDef) -> Self {
+        Self {
+            args: &function.args,
+            body: &function.body,
+            range: function.range,
+        }
+    }
+}
+
 /// What a module's top level gives its functions.
 struct Module<'a> {
-    functions: BTreeMap<&'a str, &'a ast::StmtFunctionDef>,
+    functions: BTreeMap<&'a str, Function<'a>>,
+    /// `async def` functions. A call inside the module gives a coroutine,
+    /// which is not read; a test that awaits one gets its result.
+    coroutines: BTreeMap<&'a str, Function<'a>>,
+    classes: BTreeMap<&'a str, methods::Class<'a>>,
     /// Names the module binds once, to an expression.
     constants: BTreeMap<&'a str, &'a Expr>,
     /// Names the module binds once, to `math` or to a function of it.
     math: BTreeMap<&'a str, Math<'a>>,
     names: ModuleBindingFacts,
+    /// Where the changed line stands, and whether a run came to it.
+    changed_line: std::ops::Range<usize>,
+    ran_change: std::cell::Cell<bool>,
 }
 
 /// What an import of the standard module `math` gives a name.
@@ -248,6 +276,8 @@ impl<'a> Module<'a> {
     fn read(source: &str, body: &'a [Stmt]) -> Self {
         let names = ModuleBindingFacts::of(source, body);
         let mut functions = BTreeMap::new();
+        let mut coroutines = BTreeMap::new();
+        let mut classes = BTreeMap::new();
         let mut constants = BTreeMap::new();
         let mut math = BTreeMap::new();
         for statement in body {
@@ -256,7 +286,23 @@ impl<'a> Module<'a> {
                     if names.bound_once(function.name.as_str())
                         && function.decorator_list.is_empty() =>
                 {
-                    functions.insert(function.name.as_str(), function);
+                    functions.insert(function.name.as_str(), Function::of(function));
+                }
+                Stmt::AsyncFunctionDef(function)
+                    if names.bound_once(function.name.as_str())
+                        && function.decorator_list.is_empty() =>
+                {
+                    let read = Function {
+                        args: &function.args,
+                        body: &function.body,
+                        range: function.range,
+                    };
+                    coroutines.insert(function.name.as_str(), read);
+                }
+                Stmt::ClassDef(class) => {
+                    if let Some(read) = methods::Class::read(class, body, &names) {
+                        classes.insert(class.name.as_str(), read);
+                    }
                 }
                 Stmt::Assign(assign) => {
                     if let [Expr::Name(name)] = assign.targets.as_slice()
@@ -299,9 +345,30 @@ impl<'a> Module<'a> {
         }
         Self {
             functions,
+            coroutines,
+            classes,
             constants,
             math,
             names,
+            changed_line: 0..0,
+            ran_change: std::cell::Cell::new(false),
+        }
+    }
+
+    /// Notes that a run comes to `statement`. A block counts by its head: the
+    /// statements inside it are run one by one.
+    fn comes_to(&self, statement: &Stmt) {
+        let range = statement.range();
+        let end = match statement {
+            Stmt::If(branch) => branch.test.range().end(),
+            Stmt::While(looped) => looped.test.range().end(),
+            Stmt::For(each) => each.iter.range().end(),
+            _ => range.end(),
+        };
+        if usize::from(range.start()) < self.changed_line.end
+            && usize::from(end) > self.changed_line.start
+        {
+            self.ran_change.set(true);
         }
     }
 }
@@ -309,6 +376,8 @@ impl<'a> Module<'a> {
 /// How a block ends.
 enum Exit {
     Returned(Value),
+    Broke,
+    Continued,
     Through,
 }
 
@@ -321,6 +390,8 @@ struct Run<'m, 'a> {
     calls: usize,
     nesting: usize,
     copied: usize,
+    /// The locals that running loops walk over.
+    walked: Vec<String>,
     /// What the run raised. Set where the run ends: nothing in the model
     /// catches an exception.
     raised: Option<Raised>,
@@ -337,6 +408,7 @@ impl<'m, 'a> Run<'m, 'a> {
             calls: 0,
             nesting: 0,
             copied: 0,
+            walked: Vec::new(),
             raised: None,
             read: BTreeSet::new(),
         }
@@ -347,14 +419,9 @@ impl<'m, 'a> Run<'m, 'a> {
         (self.steps <= STEP_LIMIT).then_some(())
     }
 
-    /// How a call of the module's function `name` ends.
-    fn answer(
-        &mut self,
-        name: &str,
-        positional: Vec<Value>,
-        keywords: Vec<(String, Value)>,
-    ) -> Option<Answer> {
-        match self.call(name, positional, keywords) {
+    /// How a run ends that returned this, or stopped.
+    fn end(&mut self, returned: Option<Value>) -> Option<Answer> {
+        match returned {
             Some(value) => Some(Answer::Returned(value)),
             None => self.raised.take().map(Answer::Raised),
         }
@@ -368,17 +435,42 @@ impl<'m, 'a> Run<'m, 'a> {
         keywords: Vec<(String, Value)>,
     ) -> Option<Value> {
         let function = *self.module.functions.get(name)?;
-        let arguments = &function.args;
+        self.run_function(&function, None, &mut Names::new(), &(positional, keywords))
+    }
+
+    /// Runs `function` with the names `names` holds beside its parameters. A
+    /// method's `object` is not an argument.
+    fn run_function(
+        &mut self,
+        function: &Function<'_>,
+        object: Option<&str>,
+        names: &mut Names,
+        (positional, keywords): &(Vec<Value>, Vec<(String, Value)>),
+    ) -> Option<Value> {
+        let arguments = function.args;
         if arguments.vararg.is_some() || arguments.kwarg.is_some() || self.calls >= MAX_CALLS {
             return None;
         }
-        let mut names = Names::new();
-        let mut positional = positional.into_iter();
-        let mut keywords = keywords;
+        let parameters: Vec<&str> = arguments
+            .posonlyargs
+            .iter()
+            .chain(&arguments.args)
+            .chain(&arguments.kwonlyargs)
+            .map(|parameter| parameter.def.arg.as_str())
+            .collect();
+        // A module constant of the object's name would stand in for it.
+        if object.is_some_and(|object| !self.module.names.unbound(object)) {
+            return None;
+        }
+        let mut positional = positional.iter().cloned();
+        let mut keywords = keywords.clone();
         let by_position = arguments.posonlyargs.iter().chain(&arguments.args);
         let only_position = arguments.posonlyargs.len();
         for (at, parameter) in by_position.chain(&arguments.kwonlyargs).enumerate() {
             let name = parameter.def.arg.as_str();
+            if at == 0 && object.is_some() {
+                continue;
+            }
             let by_keyword_only = at >= only_position + arguments.args.len();
             let given = if by_keyword_only {
                 None
@@ -403,20 +495,25 @@ impl<'m, 'a> Run<'m, 'a> {
         }
         // Python decides which names are local before it runs the body.
         let locals = Locals {
-            bound: body_bound_names(&function.body)?,
+            bound: body_bound_names(function.body)?,
+            grown: growing::grown_names(function.body, &parameters, &self.module.names),
         };
         self.calls += 1;
-        let exit = self.block(&function.body, &mut names, &locals);
+        let walked = std::mem::take(&mut self.walked);
+        let exit = self.block(function.body, names, &locals);
+        self.walked = walked;
         self.calls -= 1;
         match exit? {
             Exit::Returned(value) => Some(value),
             Exit::Through => Some(Value::None),
+            Exit::Broke | Exit::Continued => None,
         }
     }
 
     fn block(&mut self, body: &[Stmt], names: &mut Names, locals: &Locals) -> Option<Exit> {
         for statement in body {
             self.step()?;
+            self.module.comes_to(statement);
             match statement {
                 Stmt::Return(returned) => {
                     let value = match &returned.value {
@@ -426,6 +523,10 @@ impl<'m, 'a> Run<'m, 'a> {
                     return Some(Exit::Returned(value));
                 }
                 Stmt::Assign(assign) => {
+                    if let [Expr::Subscript(place)] = assign.targets.as_slice() {
+                        self.store(place, None, &assign.value, names, locals)?;
+                        continue;
+                    }
                     let value = self.local_value(&assign.value, names, locals)?;
                     for target in &assign.targets {
                         bind(target, value.clone(), names)?;
@@ -438,32 +539,101 @@ impl<'m, 'a> Run<'m, 'a> {
                     }
                 }
                 Stmt::AugAssign(assign) => {
+                    if let Expr::Subscript(place) = assign.target.as_ref() {
+                        self.store(place, Some(&assign.op), &assign.value, names, locals)?;
+                        continue;
+                    }
                     let Expr::Name(target) = assign.target.as_ref() else {
                         return None;
                     };
-                    let held = self.copy(names.get(target.id.as_str())?)?;
+                    let name = target.id.as_str();
                     // `+=` changes a list in place, under its other names too.
-                    if matches!(held, Value::List(_) | Value::Dict(_)) {
-                        return None;
+                    if matches!(names.get(name)?, Value::List(_) | Value::Dict(_)) {
+                        if !matches!(assign.op, ast::Operator::Add) {
+                            return None;
+                        }
+                        let more = self.walked_value(&assign.value, names, locals)?;
+                        self.grow_by(name, more, names, locals)?;
+                        continue;
                     }
+                    let held = self.copy(names.get(name)?)?;
                     let more = self.local_value(&assign.value, names, locals)?;
                     let value = builtins::arithmetic(&assign.op, held, more)?;
                     if matches!(&value, Value::Str(text) if text.len() > MAX_SIZE) {
                         return None;
                     }
-                    names.insert(target.id.to_string(), value);
+                    names.insert(name.to_string(), value);
                 }
                 Stmt::If(branch) => {
                     let taken = self.local_value(&branch.test, names, locals)?.truth();
                     let body = if taken { &branch.body } else { &branch.orelse };
-                    if let Exit::Returned(value) = self.block(body, names, locals)? {
-                        return Some(Exit::Returned(value));
+                    match self.block(body, names, locals)? {
+                        Exit::Through => {}
+                        left => return Some(left),
                     }
                 }
-                Stmt::Expr(expression) => {
-                    let Expr::Constant(_) = expression.value.as_ref() else {
-                        return None;
+                Stmt::For(each) => {
+                    let items = match self.walked_value(&each.iter, names, locals)? {
+                        Value::List(items) | Value::Tuple(items) => items,
+                        Value::Str(text) => letters(&text),
+                        Value::Dict(entries) => entries.into_iter().map(|(key, _)| key).collect(),
+                        _ => return None,
                     };
+                    let outer = self.walked.len();
+                    walk_expr(&each.iter, &mut |part| {
+                        if let Expr::Name(name) = part {
+                            self.walked.push(name.id.to_string());
+                        }
+                    });
+                    let mut broke = false;
+                    for item in items {
+                        self.step()?;
+                        bind(&each.target, item, names)?;
+                        match self.block(&each.body, names, locals)? {
+                            Exit::Returned(value) => return Some(Exit::Returned(value)),
+                            Exit::Broke => {
+                                broke = true;
+                                break;
+                            }
+                            Exit::Continued | Exit::Through => {}
+                        }
+                    }
+                    self.walked.truncate(outer);
+                    if !broke {
+                        match self.block(&each.orelse, names, locals)? {
+                            Exit::Through => {}
+                            left => return Some(left),
+                        }
+                    }
+                }
+                Stmt::While(looped) => {
+                    let mut broke = false;
+                    while self.local_value(&looped.test, names, locals)?.truth() {
+                        self.step()?;
+                        match self.block(&looped.body, names, locals)? {
+                            Exit::Returned(value) => return Some(Exit::Returned(value)),
+                            Exit::Broke => {
+                                broke = true;
+                                break;
+                            }
+                            Exit::Continued | Exit::Through => {}
+                        }
+                    }
+                    if !broke {
+                        match self.block(&looped.orelse, names, locals)? {
+                            Exit::Through => {}
+                            left => return Some(left),
+                        }
+                    }
+                }
+                Stmt::Break(_) => return Some(Exit::Broke),
+                Stmt::Continue(_) => return Some(Exit::Continued),
+                Stmt::Expr(expression) => {
+                    if self.calls_own_function(&expression.value) {
+                        self.local_value(&expression.value, names, locals)?;
+                    } else if !matches!(expression.value.as_ref(), Expr::Constant(_)) {
+                        self.grow(&expression.value, names, locals)?;
+                    }
                 }
                 Stmt::Pass(_) => {}
                 Stmt::Raise(raise) => {
@@ -474,6 +644,23 @@ impl<'m, 'a> Run<'m, 'a> {
             }
         }
         Some(Exit::Through)
+    }
+
+    /// `check(x)` as a statement. A function of the module that changes what it
+    /// is given is not read, so all it can do is raise.
+    fn calls_own_function(&self, expression: &Expr) -> bool {
+        matches!(expression, Expr::Call(call)
+            if matches!(call.func.as_ref(), Expr::Name(name)
+                if self.module.functions.contains_key(name.id.as_str())))
+    }
+
+    /// The items a loop walks over. A generator reads its names while the loop
+    /// runs, when they may hold something else.
+    fn walked_value(&mut self, expression: &Expr, names: &Names, locals: &Locals) -> Option<Value> {
+        if locals.unbound(expression, names) || matches!(expression, Expr::GeneratorExp(_)) {
+            return None;
+        }
+        self.items(expression, names)
     }
 
     /// A copy of what a name holds, within the run's budget.
@@ -524,11 +711,9 @@ impl<'m, 'a> Run<'m, 'a> {
                 self.read.insert(name.to_string());
                 let value = self.value(constant, &Names::new())?;
                 // Any code may change a module's list or dict after its definition.
-                if value.holds_container() {
-                    return None;
-                }
-                Some(value)
+                (!value.holds_container()).then_some(value)
             }
+            Expr::Attribute(attribute) => self.attribute(attribute, names),
             Expr::List(list) => self.values(&list.elts, names).map(Value::List),
             Expr::Tuple(tuple) => self.values(&tuple.elts, names).map(Value::Tuple),
             Expr::Dict(dict) => {
@@ -610,19 +795,22 @@ impl<'m, 'a> Run<'m, 'a> {
                 for part in &joined.values {
                     match part {
                         Expr::FormattedValue(part)
-                            if part.format_spec.is_none()
-                                && matches!(
-                                    part.conversion,
-                                    ast::ConversionFlag::None
-                                        | ast::ConversionFlag::Str
-                                        | ast::ConversionFlag::Repr
-                                ) =>
+                            if matches!(
+                                part.conversion,
+                                ast::ConversionFlag::None
+                                    | ast::ConversionFlag::Str
+                                    | ast::ConversionFlag::Repr
+                            ) =>
                         {
                             let value = self.value(&part.value, names)?;
-                            text.push_str(&if part.conversion == ast::ConversionFlag::Repr {
-                                value.repr()?
-                            } else {
-                                value.display()?
+                            let value = match part.conversion {
+                                ast::ConversionFlag::None => value,
+                                ast::ConversionFlag::Repr => Value::Str(value.repr()?),
+                                _ => Value::Str(value.display()?),
+                            };
+                            text.push_str(&match part.format_spec.as_deref() {
+                                None => value.display()?,
+                                Some(spec) => formats::formatted(&value, plain_text(spec)?)?,
                             });
                         }
                         Expr::Constant(_) => text.push_str(&self.value(part, names)?.display()?),
@@ -652,13 +840,134 @@ impl<'m, 'a> Run<'m, 'a> {
                     }
                     index => {
                         let index = self.value(index, names)?;
-                        builtins::item(&of, &index)
+                        let value = builtins::item(&of, &index);
+                        if value.is_none() {
+                            self.raised = raised::by_item(&of, &index);
+                        }
+                        value
                     }
                 }
             }
             Expr::Call(call) => self.call_expression(call, names),
+            Expr::ListComp(list) => self
+                .comprehension(&list.elt, &list.generators, names)
+                .map(Value::List),
             _ => None,
         }
+    }
+
+    /// The items `[of for ...]` holds.
+    fn comprehension(
+        &mut self,
+        of: &Expr,
+        generators: &[ast::Comprehension],
+        names: &Names,
+    ) -> Option<Vec<Value>> {
+        let Some((each, inner)) = generators.split_first() else {
+            return self.value(of, names).map(|value| vec![value]);
+        };
+        if each.is_async {
+            return None;
+        }
+        let items = match self.items(&each.iter, names)? {
+            Value::List(items) | Value::Tuple(items) => items,
+            Value::Str(text) => letters(&text),
+            Value::Dict(entries) => entries.into_iter().map(|(key, _)| key).collect(),
+            _ => return None,
+        };
+        // Its names end with it.
+        let mut names = names.clone();
+        let mut held = Vec::new();
+        for item in items {
+            self.step()?;
+            bind(&each.target, item, &mut names)?;
+            let mut kept = true;
+            for condition in &each.ifs {
+                kept = self.value(condition, &names)?.truth();
+                if !kept {
+                    break;
+                }
+            }
+            if kept {
+                held.extend(self.comprehension(of, inner, &names)?);
+            }
+            if held.len() > MAX_SIZE {
+                return None;
+            }
+        }
+        Some(held)
+    }
+
+    /// The value of an expression that is only walked once: a generator and a
+    /// `range` give the list of their items.
+    fn items(&mut self, expression: &Expr, names: &Names) -> Option<Value> {
+        match expression {
+            Expr::GeneratorExp(each) => self
+                .comprehension(&each.elt, &each.generators, names)
+                .map(Value::List),
+            Expr::Call(call)
+                if matches!(call.func.as_ref(), Expr::Name(name)
+                    if name.id.as_str() == "range"
+                        && !names.contains_key("range")
+                        && self.module.names.unbound("range"))
+                    && call.keywords.is_empty() =>
+            {
+                let bounds = self.values(&call.args, names)?;
+                self.read.insert("range".to_string());
+                builtins::range(&bounds).map(Value::List)
+            }
+            // A view is no list, so it only counts where it is walked.
+            Expr::Call(call)
+                if matches!(call.func.as_ref(), Expr::Attribute(view)
+                    if matches!(view.attr.as_str(), "items" | "keys" | "values"))
+                    && call.args.is_empty()
+                    && call.keywords.is_empty() =>
+            {
+                let Expr::Attribute(view) = call.func.as_ref() else {
+                    return None;
+                };
+                let Value::Dict(entries) = self.value(&view.value, names)? else {
+                    return None;
+                };
+                let each = entries
+                    .into_iter()
+                    .map(|(key, value)| match view.attr.as_str() {
+                        "keys" => key,
+                        "values" => value,
+                        _ => Value::Tuple(vec![key, value]),
+                    });
+                Some(Value::List(each.collect()))
+            }
+            Expr::Call(call) if self.pairs(call, names) => {
+                let Expr::Name(name) = call.func.as_ref() else {
+                    return None;
+                };
+                let name = name.id.as_str();
+                let walked: Vec<Value> = call
+                    .args
+                    .iter()
+                    .map(|argument| match argument {
+                        // It would run between the loop's own statements.
+                        Expr::GeneratorExp(_) => None,
+                        // Only a sequence can be reversed.
+                        Expr::Call(inner) if name == "reversed" && self.pairs(inner, names) => None,
+                        argument => self.items(argument, names),
+                    })
+                    .collect::<Option<_>>()?;
+                self.read.insert(name.to_string());
+                builtins::paired(name, walked).map(Value::List)
+            }
+            other => self.value(other, names),
+        }
+    }
+
+    /// Whether `call` is `enumerate(...)`, `zip(...)` or `reversed(...)`.
+    fn pairs(&self, call: &ast::ExprCall, names: &Names) -> bool {
+        matches!(call.func.as_ref(), Expr::Name(name)
+            if matches!(name.id.as_str(), "enumerate" | "zip" | "reversed")
+                && !names.contains_key(name.id.as_str())
+                && self.module.names.unbound(name.id.as_str()))
+            && call.keywords.is_empty()
     }
 
     fn values(&mut self, expressions: &[Expr], names: &Names) -> Option<Vec<Value>> {
@@ -687,7 +996,27 @@ impl<'m, 'a> Run<'m, 'a> {
                 if names.contains_key(name) {
                     return None;
                 }
-                let arguments = self.values(&call.args, names)?;
+                if name == "isinstance" && self.module.names.unbound(name) {
+                    let [value, kinds] = call.args.as_slice() else {
+                        return None;
+                    };
+                    if !call.keywords.is_empty() {
+                        return None;
+                    }
+                    let value = self.value(value, names)?;
+                    return self.is_instance(&value, kinds, names).map(Value::Bool);
+                }
+                let built_in =
+                    self.module.names.unbound(name) && !self.module.functions.contains_key(name);
+                let arguments = match call.args.split_first() {
+                    // These walk their first argument and keep nothing of it.
+                    Some((first, rest)) if built_in && builtins::walks(name, rest.len()) => {
+                        let mut arguments = vec![self.items(first, names)?];
+                        arguments.extend(self.values(rest, names)?);
+                        arguments
+                    }
+                    _ => self.values(&call.args, names)?,
+                };
                 if self.module.functions.contains_key(name) {
                     let keywords = self.keywords(call, names)?;
                     self.read.insert(name.to_string());
@@ -700,10 +1029,13 @@ impl<'m, 'a> Run<'m, 'a> {
                     self.read.insert((*function).to_string());
                     return builtins::math(function, &arguments);
                 }
-                if !self.module.names.unbound(name) || !call.keywords.is_empty() {
+                if !self.module.names.unbound(name) {
                     return None;
                 }
                 self.read.insert(name.to_string());
+                if !call.keywords.is_empty() {
+                    return self.ordered(name, arguments, &call.keywords, names);
+                }
                 let value = builtins::function(name, &arguments);
                 if value.is_none() {
                     self.raised = raised::by_function(name, &arguments);
@@ -721,8 +1053,132 @@ impl<'m, 'a> Run<'m, 'a> {
                     return builtins::math(method.attr.as_str(), &arguments);
                 }
                 let receiver = self.value(&method.value, names)?;
-                let arguments = self.values(&call.args, names)?;
+                let arguments = match call.args.as_slice() {
+                    [each] if method.attr.as_str() == "join" => vec![self.items(each, names)?],
+                    arguments => self.values(arguments, names)?,
+                };
                 builtins::method(&receiver, method.attr.as_str(), &arguments)
+            }
+            _ => None,
+        }
+    }
+
+    /// `min`, `max` and `sorted` with `key=`, `default=` or `reverse=`.
+    fn ordered(
+        &mut self,
+        name: &str,
+        arguments: Vec<Value>,
+        keywords: &[ast::Keyword],
+        names: &Names,
+    ) -> Option<Value> {
+        let picks = matches!(name, "min" | "max");
+        let none = |value: &Expr| matches!(value, Expr::Constant(constant) if matches!(constant.value, Constant::None));
+        let several = arguments.len() > 1;
+        let items = match arguments.as_slice() {
+            [Value::List(items) | Value::Tuple(items)] if picks || name == "sorted" => {
+                items.clone()
+            }
+            [_, _, ..] if picks => arguments,
+            _ => return None,
+        };
+        let mut keys = None;
+        let mut default = None;
+        let mut reversed = false;
+        for keyword in keywords {
+            match keyword.arg.as_ref()?.as_str() {
+                "key" if none(&keyword.value) => {}
+                "key" => {
+                    let each = items.iter().cloned();
+                    keys = Some(
+                        each.map(|item| self.key(&keyword.value, item, names))
+                            .collect::<Option<Vec<_>>>()?,
+                    );
+                }
+                "default" if picks && !several => {
+                    default = Some(self.value(&keyword.value, names)?);
+                }
+                "reverse" if name == "sorted" => {
+                    reversed = self.value(&keyword.value, names)?.truth();
+                }
+                _ => return None,
+            }
+        }
+        let keys = keys.unwrap_or_else(|| items.clone());
+        if !picks {
+            return builtins::sorted(&items, &keys, reversed).map(Value::List);
+        }
+        if items.is_empty() {
+            return default;
+        }
+        builtins::best(name, &items, &keys)
+    }
+
+    /// The value `key=` gives one item: a function's name or a `lambda` with
+    /// one plain parameter.
+    fn key(&mut self, key: &Expr, item: Value, names: &Names) -> Option<Value> {
+        match key {
+            Expr::Name(function) => {
+                let name = function.id.as_str();
+                if names.contains_key(name) {
+                    return None;
+                }
+                if self.module.functions.contains_key(name) {
+                    self.read.insert(name.to_string());
+                    return self.call(name, vec![item], Vec::new());
+                }
+                if !self.module.names.unbound(name) {
+                    return None;
+                }
+                self.read.insert(name.to_string());
+                builtins::function(name, &[item])
+            }
+            Expr::Lambda(lambda) => {
+                let args = lambda.args.as_ref();
+                let [only] = args.args.as_slice() else {
+                    return None;
+                };
+                if only.default.is_some()
+                    || !args.posonlyargs.is_empty()
+                    || !args.kwonlyargs.is_empty()
+                    || args.vararg.is_some()
+                    || args.kwarg.is_some()
+                {
+                    return None;
+                }
+                let mut names = names.clone();
+                names.insert(only.def.arg.to_string(), item);
+                self.value(&lambda.body, &names)
+            }
+            _ => None,
+        }
+    }
+
+    /// `isinstance(value, kinds)` for the built-in types.
+    fn is_instance(&self, value: &Value, kinds: &Expr, names: &Names) -> Option<bool> {
+        match kinds {
+            Expr::Tuple(kinds) => {
+                let mut any = false;
+                for kind in &kinds.elts {
+                    any |= self.is_instance(value, kind, names)?;
+                }
+                Some(any)
+            }
+            Expr::Name(kind) => {
+                let kind = kind.id.as_str();
+                if names.contains_key(kind) || !self.module.names.unbound(kind) {
+                    return None;
+                }
+                Some(match kind {
+                    "str" => matches!(value, Value::Str(_)),
+                    "int" => matches!(value, Value::Int(_) | Value::Bool(_)),
+                    "bool" => matches!(value, Value::Bool(_)),
+                    "float" => matches!(value, Value::Float(_)),
+                    "list" => matches!(value, Value::List(_)),
+                    "tuple" => matches!(value, Value::Tuple(_)),
+                    "dict" => matches!(value, Value::Dict(_)),
+                    "bytes" | "set" | "complex" => false,
+                    _ => return None,
+                })
             }
             _ => None,
         }
@@ -732,6 +1188,8 @@ impl<'m, 'a> Run<'m, 'a> {
 /// The names a function binds.
 struct Locals {
     bound: Vec<String>,
+    /// Those that may change in place.
+    grown: BTreeSet<String>,
 }
 
 impl Locals {
@@ -748,6 +1206,27 @@ impl Locals {
     }
 }
 
+/// The text of a format specification without a replacement field.
+fn plain_text(spec: &Expr) -> Option<&str> {
+    let part = match spec {
+        Expr::JoinedStr(joined) => match joined.values.as_slice() {
+            [part] => part,
+            _ => return None,
+        },
+        part => part,
+    };
+    match part {
+        Expr::Constant(constant) => constant.value.as_str().map(String::as_str),
+        _ => None,
+    }
+}
+
+fn letters(text: &str) -> Vec<Value> {
+    text.chars()
+        .map(|letter| Value::Str(letter.to_string()))
+        .collect()
+}
+
 /// `target = value` for a name or a tuple of names.
 fn bind(target: &Expr, value: Value, names: &mut Names) -> Option<()> {
     match target {
@@ -755,6 +1234,7 @@ fn bind(target: &Expr, value: Value, names: &mut Names) -> Option<()> {
             names.insert(name.id.to_string(), value);
             Some(())
         }
+        Expr::Attribute(attribute) => methods::bind_attribute(attribute, value, names),
         Expr::Tuple(ast::ExprTuple { elts, .. }) | Expr::List(ast::ExprList { elts, .. }) => {
             let (Value::List(items) | Value::Tuple(items)) = value else {
                 return None;

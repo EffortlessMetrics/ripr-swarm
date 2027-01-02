@@ -1,6 +1,6 @@
 //! The operators, functions and methods [`super`] reads.
 
-use super::{MAX_SIZE, Number, Value, entry};
+use super::{MAX_SIZE, Number, Value, entry, formats, letters};
 use rustpython_parser::ast;
 use std::cmp::Ordering;
 
@@ -145,16 +145,17 @@ pub(super) fn item(of: &Value, index: &Value) -> Option<Value> {
     }
 }
 
-/// `of[lower:upper:step]` for a step of one, and `of[::-1]`.
+/// `of[lower:upper:step]` for a step forward, and `of[::-1]`.
 pub(super) fn slice(
     of: Value,
     lower: Option<i128>,
     upper: Option<i128>,
     step: Option<i128>,
 ) -> Option<Value> {
-    let reversed = match step {
-        None | Some(1) => false,
-        Some(-1) if lower.is_none() && upper.is_none() => true,
+    let (reversed, step) = match step {
+        None => (false, 1),
+        Some(step @ 1..) => (false, usize::try_from(step).ok()?),
+        Some(-1) if lower.is_none() && upper.is_none() => (true, 1),
         Some(_) => return None,
     };
     let range = |length: usize| {
@@ -169,7 +170,8 @@ pub(super) fn slice(
         Some(start..stop.max(start))
     };
     let items = |items: Vec<Value>| {
-        let mut kept = items.get(range(items.len())?)?.to_vec();
+        let kept = items.get(range(items.len())?)?;
+        let mut kept: Vec<Value> = kept.iter().step_by(step).cloned().collect();
         if reversed {
             kept.reverse();
         }
@@ -181,7 +183,7 @@ pub(super) fn slice(
             Some(Value::Str(if reversed {
                 kept.chars().rev().collect()
             } else {
-                kept.to_string()
+                kept.chars().step_by(step).collect()
             }))
         }
         Value::List(of) => items(of).map(Value::List),
@@ -192,6 +194,86 @@ pub(super) fn slice(
 
 fn length(of: usize) -> Option<Value> {
     i128::try_from(of).ok().map(Value::Int)
+}
+
+/// Whether the built-in `name`, given `more` further arguments, reads each
+/// item of its first one and nothing else about it.
+pub(super) fn walks(name: &str, more: usize) -> bool {
+    match name {
+        "list" | "tuple" | "sorted" | "any" | "all" | "min" | "max" => more == 0,
+        "sum" => more <= 1,
+        _ => false,
+    }
+}
+
+/// The items of `range(...)`.
+pub(super) fn range(bounds: &[Value]) -> Option<Vec<Value>> {
+    let (start, stop, step) = match bounds {
+        [Value::Int(stop)] => (0, *stop, 1),
+        [Value::Int(start), Value::Int(stop)] => (*start, *stop, 1),
+        [Value::Int(start), Value::Int(stop), Value::Int(step)] if *step != 0 => {
+            (*start, *stop, *step)
+        }
+        _ => return None,
+    };
+    let mut items = Vec::new();
+    let mut at = start;
+    while (step > 0 && at < stop) || (step < 0 && at > stop) {
+        if items.len() >= MAX_SIZE {
+            return None;
+        }
+        items.push(Value::Int(at));
+        at = at.checked_add(step)?;
+    }
+    Some(items)
+}
+
+/// The items of `enumerate(...)`, `zip(...)` and `reversed(...)`.
+pub(super) fn paired(name: &str, walked: Vec<Value>) -> Option<Vec<Value>> {
+    let items = |value: Value| match value {
+        Value::List(items) | Value::Tuple(items) => Some(items),
+        Value::Str(text) => Some(letters(&text)),
+        Value::Dict(entries) => Some(entries.into_iter().map(|(key, _)| key).collect()),
+        _ => None,
+    };
+    match name {
+        "enumerate" => {
+            let mut walked = walked.into_iter();
+            let each = items(walked.next()?)?;
+            let first = match (walked.next(), walked.next()) {
+                (None, _) => 0,
+                (Some(Value::Int(first)), None) => first,
+                _ => return None,
+            };
+            (first..)
+                .zip(each)
+                .map(|(at, item)| Some(Value::Tuple(vec![Value::Int(at), item])))
+                .collect()
+        }
+        "zip" => {
+            let columns = walked.into_iter().map(items).collect::<Option<Vec<_>>>()?;
+            let rows = columns.iter().map(Vec::len).min().unwrap_or(0);
+            Some(
+                (0..rows)
+                    .map(|row| {
+                        Value::Tuple(
+                            columns
+                                .iter()
+                                .filter_map(|column| column.get(row).cloned())
+                                .collect(),
+                        )
+                    })
+                    .collect(),
+            )
+        }
+        "reversed" => {
+            let [value]: [Value; 1] = walked.try_into().ok()?;
+            let mut each = items(value)?;
+            each.reverse();
+            Some(each)
+        }
+        _ => None,
+    }
 }
 
 /// A call of a built-in function.
@@ -211,6 +293,14 @@ pub(super) fn function(name: &str, arguments: &[Value]) -> Option<Value> {
             let bare = digits.strip_prefix(['-', '+']).unwrap_or(digits);
             (!bare.is_empty() && bare.bytes().all(|digit| digit.is_ascii_digit()))
                 .then(|| digits.parse().ok().map(Value::Int))?
+        }
+        ("int", [Value::Str(text), Value::Int(base @ 2..=36)]) => {
+            let digits = text.trim_matches(SPACE);
+            let bare = digits.strip_prefix(['-', '+']).unwrap_or(digits);
+            // Python also reads `1_000` and `0x1f`; both stay unread here.
+            let base = u32::try_from(*base).ok()?;
+            (!bare.is_empty() && bare.chars().all(|digit| digit.is_digit(base)))
+                .then(|| i128::from_str_radix(digits, base).ok().map(Value::Int))?
         }
         ("int", [value]) => match value.number()? {
             Number::Int(value) => Some(Value::Int(value)),
@@ -237,8 +327,17 @@ pub(super) fn function(name: &str, arguments: &[Value]) -> Option<Value> {
                     .then_some(Value::Int(value.round() as i128))
             }
         },
-        ("min" | "max", [Value::List(items) | Value::Tuple(items)]) => best(name, items),
-        ("min" | "max", [_, _, ..]) => best(name, arguments),
+        ("min" | "max", [Value::List(items) | Value::Tuple(items)]) => best(name, items, items),
+        ("min" | "max", [_, _, ..]) => best(name, arguments, arguments),
+        ("round", [Value::Int(value), Value::Int(digits)]) if *digits >= 0 => {
+            Some(Value::Int(*value))
+        }
+        ("round", [Value::Float(value), Value::Int(digits)]) => {
+            formats::fixed(*value, usize::try_from(*digits).ok()?)?
+                .parse()
+                .ok()
+                .and_then(float)
+        }
         ("sum", [Value::List(items) | Value::Tuple(items)]) => {
             function("sum", &[Value::Tuple(items.clone()), Value::Int(0)])
         }
@@ -253,13 +352,19 @@ pub(super) fn function(name: &str, arguments: &[Value]) -> Option<Value> {
             }
             Some(total)
         }
+        ("sorted", [Value::List(items) | Value::Tuple(items)]) => {
+            sorted(items, items, false).map(Value::List)
+        }
         ("list", [Value::List(items) | Value::Tuple(items)]) => Some(Value::List(items.clone())),
         ("tuple", [Value::List(items) | Value::Tuple(items)]) => Some(Value::Tuple(items.clone())),
-        ("list", [Value::Str(text)]) => Some(Value::List(
-            text.chars()
-                .map(|letter| Value::Str(letter.to_string()))
-                .collect(),
-        )),
+        ("list", [Value::Str(text)]) => Some(Value::List(letters(text))),
+        ("any" | "all", [Value::List(items) | Value::Tuple(items)]) => {
+            Some(Value::Bool(if name == "any" {
+                items.iter().any(Value::truth)
+            } else {
+                items.iter().all(Value::truth)
+            }))
+        }
         _ => None,
     }
 }
@@ -284,24 +389,44 @@ pub(super) fn math(name: &str, arguments: &[Value]) -> Option<Value> {
     }
 }
 
-/// The first of the least or the greatest items, as Python picks it.
-fn best(name: &str, items: &[Value]) -> Option<Value> {
-    let (first, rest) = items.split_first()?;
-    let mut best = first;
+/// The items in the order of their `keys`. Equal ones keep their places, also
+/// where the order is reversed.
+pub(super) fn sorted(items: &[Value], keys: &[Value], reversed: bool) -> Option<Vec<Value>> {
+    let mut sorted: Vec<(&Value, &Value)> = Vec::new();
+    for (item, key) in items.iter().zip(keys) {
+        let mut at = sorted.len();
+        for (position, (_, known)) in sorted.iter().enumerate() {
+            let order = order(key, known)?;
+            if (reversed && order.is_gt()) || (!reversed && order.is_lt()) {
+                at = at.min(position);
+            }
+        }
+        sorted.insert(at, (item, key));
+    }
+    Some(sorted.into_iter().map(|(item, _)| item.clone()).collect())
+}
+
+/// The first item with the least or the greatest key, as Python picks it.
+pub(super) fn best(name: &str, items: &[Value], keys: &[Value]) -> Option<Value> {
+    let mut each = items.iter().zip(keys);
+    let mut best = each.next()?;
     // With one item nothing is compared.
-    for item in rest {
-        let order = order(item, best)?;
+    for (item, key) in each {
+        let order = order(key, best.1)?;
         if (name == "min" && order.is_lt()) || (name == "max" && order.is_gt()) {
-            best = item;
+            best = (item, key);
         }
     }
-    Some(best.clone())
+    Some(best.0.clone())
 }
 
 /// The ASCII characters `str.strip()` removes.
 const SPACE: [char; 10] = [
     ' ', '\t', '\n', '\r', '\u{b}', '\u{c}', '\u{1c}', '\u{1d}', '\u{1e}', '\u{1f}',
 ];
+
+/// The ASCII characters `str.splitlines()` ends a line at.
+const LINE_ENDS: [char; 7] = ['\n', '\r', '\u{b}', '\u{c}', '\u{1c}', '\u{1d}', '\u{1e}'];
 
 /// A method of a string or a dict that leaves it unchanged.
 pub(super) fn method(receiver: &Value, name: &str, arguments: &[Value]) -> Option<Value> {
@@ -332,11 +457,45 @@ pub(super) fn method(receiver: &Value, name: &str, arguments: &[Value]) -> Optio
     match (name, arguments) {
         ("lower" | "casefold", []) => string(&text.to_ascii_lowercase()),
         ("upper", []) => string(&text.to_ascii_uppercase()),
+        ("capitalize", []) => {
+            let lower = text.to_ascii_lowercase();
+            let (first, rest) = lower.split_at_checked(1).unwrap_or(("", ""));
+            string(&format!("{}{rest}", first.to_ascii_uppercase()))
+        }
         ("strip", []) => string(text.trim_matches(SPACE)),
         ("lstrip", []) => string(text.trim_start_matches(SPACE)),
         ("rstrip", []) => string(text.trim_end_matches(SPACE)),
-        ("startswith", [Value::Str(part)]) => Some(Value::Bool(text.starts_with(part.as_str()))),
-        ("endswith", [Value::Str(part)]) => Some(Value::Bool(text.ends_with(part.as_str()))),
+        ("strip" | "lstrip" | "rstrip", [Value::Str(set)]) => {
+            let set: Vec<char> = set.chars().collect();
+            string(match name {
+                "strip" => text.trim_matches(set.as_slice()),
+                "lstrip" => text.trim_start_matches(set.as_slice()),
+                _ => text.trim_end_matches(set.as_slice()),
+            })
+        }
+        ("removeprefix", [Value::Str(part)]) => {
+            string(text.strip_prefix(part.as_str()).unwrap_or(text))
+        }
+        ("removesuffix", [Value::Str(part)]) => {
+            string(text.strip_suffix(part.as_str()).unwrap_or(text))
+        }
+        ("startswith" | "endswith", [parts]) => {
+            let matches = |part: &Value| match part {
+                Value::Str(part) if name == "startswith" => Some(text.starts_with(part.as_str())),
+                Value::Str(part) => Some(text.ends_with(part.as_str())),
+                _ => None,
+            };
+            match parts {
+                Value::Tuple(parts) => {
+                    let mut any = false;
+                    for part in parts {
+                        any |= matches(part)?;
+                    }
+                    Some(Value::Bool(any))
+                }
+                part => matches(part).map(Value::Bool),
+            }
+        }
         ("replace", [Value::Str(old), Value::Str(new)]) => {
             // `"".replace("", x)` puts `x` between the characters.
             (!old.is_empty() && text.len().checked_mul(new.len().max(1))? <= MAX_SIZE)
@@ -356,6 +515,34 @@ pub(super) fn method(receiver: &Value, name: &str, arguments: &[Value]) -> Optio
             let parts = usize::try_from(*most).ok()?.checked_add(1)?;
             strings(text.splitn(parts, at.as_str()).collect())
         }
+        ("splitlines", []) => {
+            // `"a\r\nb"` holds one line end.
+            if text.contains("\r\n") {
+                return None;
+            }
+            let lines = text
+                .split_inclusive(LINE_ENDS)
+                .map(|line| line.strip_suffix(LINE_ENDS).unwrap_or(line))
+                .collect();
+            strings(lines)
+        }
+        ("partition" | "rpartition", [Value::Str(at)]) if !at.is_empty() => {
+            let found = if name == "partition" {
+                text.split_once(at.as_str())
+            } else {
+                text.rsplit_once(at.as_str())
+            };
+            let (left, middle, right) = match found {
+                Some((left, right)) => (left, at.as_str(), right),
+                None if name == "partition" => (text.as_str(), "", ""),
+                None => ("", "", text.as_str()),
+            };
+            Some(Value::Tuple(
+                [left, middle, right]
+                    .map(|part| Value::Str(part.to_string()))
+                    .to_vec(),
+            ))
+        }
         ("join", [Value::List(items) | Value::Tuple(items)]) => {
             let parts = items
                 .iter()
@@ -366,9 +553,27 @@ pub(super) fn method(receiver: &Value, name: &str, arguments: &[Value]) -> Optio
                 .collect::<Option<Vec<_>>>()?;
             Some(Value::Str(parts.join(text)))
         }
+        ("find" | "rfind", [Value::Str(part)]) => {
+            let found = if name == "find" {
+                text.find(part.as_str())
+            } else {
+                text.rfind(part.as_str())
+            };
+            match found {
+                Some(at) => length(at),
+                None => Some(Value::Int(-1)),
+            }
+        }
+        ("count", [Value::Str(part)]) if !part.is_empty() => {
+            length(text.matches(part.as_str()).count())
+        }
         ("isdigit" | "isdecimal" | "isnumeric", []) => kind(u8::is_ascii_digit),
         ("isalpha", []) => kind(u8::is_ascii_alphabetic),
         ("isalnum", []) => kind(u8::is_ascii_alphanumeric),
+        ("zfill", [Value::Int(width)]) if !text.starts_with(['-', '+']) => {
+            let width = usize::try_from(*width).ok()?;
+            (width <= MAX_SIZE).then(|| Value::Str(format!("{text:0>width$}")))
+        }
         _ => None,
     }
 }
