@@ -242,6 +242,8 @@ mod typescript_subpath_imports;
 mod typescript_suite_value;
 #[path = "typescript_table_forms.rs"]
 mod typescript_table_forms;
+#[path = "typescript_test_helper_link.rs"]
+mod typescript_test_helper_link;
 #[path = "typescript_tested_caller.rs"]
 mod typescript_tested_caller;
 #[path = "typescript_testing_modules.rs"]

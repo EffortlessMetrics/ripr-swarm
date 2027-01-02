@@ -9011,7 +9011,11 @@ fn heuristic_relation(
     // in the same module (F5-9: `loyaltyPrice` was linked to tests that only
     // call `discountedTotal`).
     if !test_references_owner(test, owner, alias_map, workspace_root) {
-        return None;
+        // #23750: a test that calls a one-expression helper of its own file
+        // (`const setUp = (n) => renderHook(() => useCounter(n))`) runs the
+        // owner. The link names the test and lends no oracle credit.
+        return test_helper_references_owner(test, owner, alias_map, workspace_root)
+            .then_some(TypeScriptRelationKind::TestHelperCall);
     }
     if same_file_proximity_related(test, owner) {
         return Some(TypeScriptRelationKind::SameFileProximity);
@@ -9023,6 +9027,114 @@ fn heuristic_relation(
         return Some(TypeScriptRelationKind::TestName);
     }
     None
+}
+
+/// Whether the test body calls a one-expression helper of its own file
+/// (`expression_helpers_in_file`) whose expression calls the owner by the
+/// local name of an import of the owner's module. A namespace import, a file
+/// that mocks the owner's module and a file that may replace a member
+/// (`file_may_replace_member`) link nothing.
+fn test_helper_references_owner(
+    test: &TypeScriptTest,
+    owner: &TypeScriptOwner,
+    alias_map: Option<&TsAliasMap>,
+    workspace_root: Option<&Path>,
+) -> bool {
+    // Cheapest first: this runs for every test and owner that share no
+    // direct reference.
+    let spelled: Vec<&(String, Vec<String>)> = test
+        .expression_helpers_in_file
+        .iter()
+        .filter(|(name, _)| test.body_text.contains(name.as_str()))
+        .collect();
+    if spelled.is_empty() {
+        return false;
+    }
+    let mut from_owner = same_source_once(|import| {
+        import_source_matches_owner(import, &test.file, owner, alias_map, workspace_root)
+    });
+    let helpers: Vec<&str> = spelled
+        .iter()
+        .filter(|(_, called)| {
+            test.imports_in_file.iter().any(|import| {
+                !import.namespace
+                    && called.contains(&import.local)
+                    && import.imported.as_deref().is_some_and(|imported| {
+                        (imported == owner.name
+                            && import_of_owner_name_reaches_declaration(imported, owner))
+                            || (imported == "default"
+                                && owner.exported_as_default
+                                && !owner.commonjs_whole_function)
+                    })
+                    && from_owner(import)
+            })
+        })
+        .map(|(name, _)| name.as_str())
+        .collect();
+    if helpers.is_empty() {
+        return false;
+    }
+    // A name in a string or a comment is no call.
+    let body = super::classifier::ts_mask_literals_and_comments(&test.body_text);
+    helpers.iter().any(|name| {
+        body.match_indices(name).any(|(at, _)| {
+            !body[..at]
+                .chars()
+                .next_back()
+                .is_some_and(is_javascript_identifier_char)
+                && super::tests_extract::is_helper_call(&body, at, name)
+        })
+    }) && !test_mocks_owner_module(test, owner, alias_map, workspace_root)
+        && !file_may_replace_member(test, &owner.name)
+}
+
+/// Whether the test's file may put something else in the place of a member
+/// named `name`: a `spyOn(` or `replaceProperty(` whose first argument is not
+/// a plain runtime global (`console`, `window`, ..), or an assignment to a
+/// member `.name`. Which object a spy takes is not resolved (a namespace, a
+/// `require`, an alias, a re-export), so any other spy refuses.
+fn file_may_replace_member(test: &TypeScriptTest, name: &str) -> bool {
+    const GLOBALS: &[&str] = &[
+        "console",
+        "window",
+        "document",
+        "global",
+        "globalThis",
+        "process",
+        "navigator",
+        "Date",
+        "Math",
+        "localStorage",
+        "sessionStorage",
+    ];
+    let code = test.masked_file_text.first().map_or("", String::as_str);
+    let replaces = |word: &str| {
+        code.match_indices(word).any(|(at, _)| {
+            let rest = &code[at + word.len()..];
+            let rest = super::tests_extract::after_type_arguments(rest).unwrap_or(rest);
+            let Some(argument) = rest.trim_start().strip_prefix('(') else {
+                // `jest.spyOn` held as a value, or a longer name.
+                return !rest.starts_with(is_javascript_identifier_char);
+            };
+            let argument = argument.trim_start();
+            !GLOBALS.iter().any(|global| {
+                argument
+                    .strip_prefix(global)
+                    .is_some_and(|rest| !rest.starts_with(is_javascript_identifier_char))
+            })
+        })
+    };
+    let assigned = || {
+        code.match_indices(name).any(|(at, _)| {
+            let after = code[at + name.len()..].trim_start();
+            code[..at].trim_end().ends_with('.')
+                && !code[at + name.len()..].starts_with(is_javascript_identifier_char)
+                && after.starts_with('=')
+                && !after.starts_with("==")
+                && !after.starts_with("=>")
+        })
+    };
+    replaces("spyOn") || replaces("replaceProperty") || assigned()
 }
 
 /// Whether the test body references the changed owner by name, even when the
@@ -9467,6 +9579,7 @@ fn ts_relation_to_domain(
         // Heuristic relations: no strong domain mapping — emit None to preserve
         // the existing behaviour for these lower-confidence relation kinds.
         TypeScriptRelationKind::ModuleValueUse
+        | TypeScriptRelationKind::TestHelperCall
         | TypeScriptRelationKind::SameFileProximity
         | TypeScriptRelationKind::DescribeName
         | TypeScriptRelationKind::TestName => return (None, None),
@@ -9482,6 +9595,7 @@ fn ts_relation_to_domain(
         | TypeScriptRelationKind::ModuleEntryCall
         | TypeScriptRelationKind::DecoratedMethodCall => RelationConfidence::Medium,
         TypeScriptRelationKind::ModuleValueUse
+        | TypeScriptRelationKind::TestHelperCall
         | TypeScriptRelationKind::SameFileProximity
         | TypeScriptRelationKind::DescribeName
         | TypeScriptRelationKind::TestName

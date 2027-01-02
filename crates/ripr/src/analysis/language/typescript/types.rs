@@ -395,6 +395,13 @@ pub(crate) struct TypeScriptTest {
     /// Named imports whose namespace object retains its identity also carry
     /// the `(local, member)` pairs they call directly (#18443).
     pub(crate) default_member_only_locals_in_file: Shared<(String, String)>,
+    /// Top-level `const h = (params) => expression;` helpers of the test file
+    /// whose name the whole file uses only as that declaration and as direct
+    /// calls `h(` (#23750): the name, and the names its expression calls as
+    /// bare identifiers that nothing inside the helper binds. Populated once
+    /// per file by `extract_tests`.
+    #[serde(default)]
+    pub(crate) expression_helpers_in_file: Shared<(String, Vec<String>)>,
     /// What each member the file calls on an ES namespace import of a BARREL
     /// (`import * as lib from '../src'; lib.f()`) resolves to through the
     /// bounded re-export chain (#15923). Derived from the workspace's
@@ -802,6 +809,8 @@ pub(crate) fn reshare_file_lists(tests: &mut [TypeScriptTest]) {
             .share_with(&previous.identity_helpers_in_file);
         test.default_member_only_locals_in_file
             .share_with(&previous.default_member_only_locals_in_file);
+        test.expression_helpers_in_file
+            .share_with(&previous.expression_helpers_in_file);
         test.written_locals_in_file
             .share_with(&previous.written_locals_in_file);
         test.member_replacements_in_file
@@ -1091,6 +1100,11 @@ pub(crate) enum TypeScriptRelationKind {
     /// The test calls a known exported key, but other uses of the object leave
     /// the runtime member unverified. Its assertions supply no oracle evidence.
     UnresolvedDefaultObjectCall,
+    /// The test calls a helper that its own file declares as one arrow
+    /// expression that references the owner (`const setUp = (n) =>
+    /// renderHook(() => useCounter(n))`, #23750). The test runs the owner; its
+    /// assertions lend no oracle credit through this link.
+    TestHelperCall,
     SameFileProximity,
     DescribeName,
     TestName,
@@ -1109,7 +1123,7 @@ impl TypeScriptRelationKind {
             Self::ReExportChainFollowed => 4,
             // Below every relation that calls the owner itself.
             Self::ModuleEntryCall | Self::DecoratedMethodCall => 3,
-            Self::SameFileProximity => 3,
+            Self::TestHelperCall | Self::SameFileProximity => 3,
             Self::ModuleValueUse | Self::PackageBuildSource | Self::UnresolvedDefaultObjectCall => {
                 2
             }
@@ -1151,6 +1165,7 @@ impl TypeScriptRelationKind {
             Self::ModuleValueUse => "module_value_use",
             Self::PackageBuildSource => "package_build_source",
             Self::UnresolvedDefaultObjectCall => "unresolved_default_object_call",
+            Self::TestHelperCall => "test_helper_call",
             Self::SameFileProximity => "same_file_proximity",
             Self::DescribeName => "describe_name",
             Self::TestName => "test_name",

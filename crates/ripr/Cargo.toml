@@ -875,6 +875,7 @@ test = [
   { name = "typescript_subpath_imports", path = "tests/typescript_subpath_imports.rs", test = false },
   { name = "typescript_suite_value", path = "tests/typescript_suite_value.rs", test = false },
   { name = "typescript_table_forms", path = "tests/typescript_table_forms.rs", test = false },
+  { name = "typescript_test_helper_link", path = "tests/typescript_test_helper_link.rs", test = false },
   { name = "typescript_tested_caller", path = "tests/typescript_tested_caller.rs", test = false },
   { name = "typescript_testing_modules", path = "tests/typescript_testing_modules.rs", test = false },
   { name = "typescript_throw_snapshot_boundary", path = "tests/typescript_throw_snapshot_boundary.rs", test = false },
