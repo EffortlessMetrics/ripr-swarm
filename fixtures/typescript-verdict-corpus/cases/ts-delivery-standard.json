@@ -1,0 +1,45 @@
+{
+  "case_id": "ts-delivery-standard",
+  "subject_id": "authored-ts-nodetest-delivery",
+  "diff": "cases/ts-delivery-standard.diff",
+  "anchor": {
+    "file": "src/delivery.ts",
+    "line": 2
+  },
+  "edit_kind": "behavior_change",
+  "behavior_family": "return_value",
+  "test_shape": "nodetest_exact_pin_local",
+  "hard_case": null,
+  "truth": {
+    "state": "not_discriminated",
+    "method": "runtime_mutant_kill",
+    "test_command": "node --experimental-strip-types --test --test-reporter=tap test/delivery.test.ts",
+    "toolchain": "Node.js v24.22.1, node:test on Linux x86_64. The same test also ran on fresh TypeScript 6.0.3 output. See evidence/6554-delivery.txt.",
+    "mutants": [
+      {
+        "replacement": "return parcels >= 3 ? 2 : 6;",
+        "mutated_line": null,
+        "outcome": "tests_passed",
+        "failing_test": null,
+        "equivalence_review": "Two parcels now cost 6 instead of 5. A separate exact check for 5 at that input fails on the edit."
+      }
+    ]
+  },
+  "expected": {
+    "ideal_verdict": "gap",
+    "acceptable_verdicts": [
+      "gap",
+      "limited"
+    ]
+  },
+  "reasoning": "The stored call uses three parcels. It takes the discounted arm and still returns 2. The test misses the change to the standard fee.",
+  "labeling_observation": {
+    "ripr_commit": "db598f3b54d2f72634d1660f9bb9d77f5d5b77cd",
+    "full_checkout_verdict": "gap",
+    "full_checkout_classifications": [
+      "weakly_exposed"
+    ],
+    "excerpt_parity": "matched"
+  },
+  "record_reach": true
+}

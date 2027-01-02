@@ -1,0 +1,124 @@
+Delivery fee in authored-ts-nodetest-delivery (#6554, 2027-01-01)
+
+One authored subject. The three ts-delivery-* cases score the original test
+against three separate one-line changes. Each starts from the stored package.
+The other forms below are paired replay evidence. They add no corpus rows,
+upstream projects or claims about other TypeScript programs.
+
+Native replay on Linux x86_64 with Node v24.22.1, TypeScript 6.0.3 and
+@types/node 24.19.2. In a clean copy of each form and each source version,
+run the package test command and independently check the compiled program.
+Use the same package.json in a fresh output directory outside the copy.
+NODE_TYPES points to the directory containing the node declaration package.
+Set NODE_V8_COVERAGE to a fresh directory outside the copy for each run.
+
+  node --experimental-strip-types --test --test-reporter=tap test/delivery.test.ts
+  tsc --strict --noEmitOnError --target ES2022 --module NodeNext --types node \
+      --typeRoots "$NODE_TYPES" --rootDir . --rewriteRelativeImportExtensions \
+      --outDir "$OUT" src/delivery.ts test/delivery.test.ts
+  cp package.json "$OUT/"
+  (cd "$OUT" && node --test --test-reporter=tap test/delivery.test.js)
+
+Original and representation variants
+  O  Stored source and test.
+  P  Prepend "type ParcelCount = number;" and a blank line to src/delivery.ts.
+     Change the parameter to "parcels: ParcelCount" on both sides of each edit.
+  L  Insert "  type Fee = number;" before the local in test/delivery.test.ts.
+     Change "const fee =" to "const fee: Fee =" on both sides.
+  J  Apply P and L together, held out until O, P and L completed.
+For P and J change line 4 instead of 2. The aliases erase on both sides.
+Recreate the diff from the two sources with three lines of context, the
+same paths and no index header. Reject a missing pair or a change to the
+input, assertion, test roster, loaded files, emitted bytes or paired results.
+The four source pairs per edit were fixed before comparing RIPR results.
+
+Controls change only the indicated test text from O
+  E  Expect 5 instead of 2 at input 3. The baseline fails. Exclude from labels.
+  I  Change the input from 3 to 4, still expecting 2.
+  B  Replace the assertion with assert.ok(fee).
+  S  Call with 2 and expect 5 to observe the standard fee.
+
+Independent native results. Columns use old, boundary, standard, free order.
+Each cell gives the returned value and test exit code. Both runs agreed.
+                            old   boundary   standard   free
+  O   strictEqual at 3     2/0      5/1        2/0      0/1
+  P   parameter alias      2/0      5/1        2/0      0/1
+  L   typed test local     2/0      5/1        2/0      0/1
+  J   both aliases         2/0      5/1        2/0      0/1
+  E   opposite pin         2/1      5/0        2/1      0/1
+  I   input 4              2/0      2/0        2/0      0/1
+  B   truthiness           2/0      5/0        2/0      0/1
+  S   input 2              5/0      5/0        6/1      5/0
+
+32 clean compiles, 64 node:test runs. TAP listed only "delivery fee" with
+no skips, cancellations or todos. Each exit 1 was ERR_ASSERTION. Separate
+NODE_V8_COVERAGE directories showed the expected source or emitted module,
+one callback and one deliveryFee call in every run. Direct probes outside
+the test runner on [2,3,4] returned [5,2,2], [5,5,2], [6,2,2], [5,0,0]
+respectively in each form and runtime. The standard edit changes a real
+return even though O never sees it. I and B match on exits but observe
+different values at the boundary. E reverses the boundary result.
+
+Stale-output control outside that count. After applying the boundary edit
+to O, the old JavaScript still passed (one call). Rebuilding in a new
+directory made the same test fail with actual 5 and expected 2.
+
+Static comparison, separate from the labels
+  ripr 0.11.0 (db598f3b54d2f72634d1660f9bb9d77f5d5b77cd)
+  ripr check --root "$EDITED" --diff "$PATCH" --json
+Use only the four retained package files for each source root. Pass the
+one-line deliveryFee change for that form. Every run reported complete
+TypeScript analysis, the matching patch digest, one current finding and
+one related test. X = exposed (credited), W = weakly_exposed (gap).
+
+                       boundary   standard   free
+  O   original             X          W        X
+  P   parameter alias      X          W        X
+  L   typed test local     W          W        W
+  J   both aliases         W          W        W
+  E   opposite pin         X          W        W
+  I   input 4              W          W        X
+  B   truthiness           W          W        W
+  S   input 2              W          X        W
+
+L and J lose credit on boundary and free despite the failing assertions.
+Both retain direct_owner_call and exact_value/strong but report
+observation_unconfirmed. B also detects free despite the smoke_only
+reading. These disagreements are observations, never a basis for labels.
+
+Follow-up after observing the misses, separate from the held-out run
+  D  Insert only the type declaration from L. RIPR gave X W X.
+  N  Change only "const fee =" to "const fee: number =". RIPR gave W W W.
+Eight further clean compiles and 16 native runs matched O on both files
+of emitted JavaScript, the roster, calls, values and exits. The explicit
+annotation alone suffices to reproduce both misses here.
+
+SHA-256 with LF endings. For src/delivery.ts, use P for P/J and O
+elsewhere. For test/delivery.test.ts, use L for L/J and O for O/P.
+O/P/L/J/D/N share JS test O. The emitted delivery.js depends only on
+which edit was applied. The subject manifest pins package.json and ripr.toml.
+  src O old       740add197c8222d6fa153b1b7fe9e169757be44d3f4217bf2804b3005c9c73aa
+  src O boundary  8667092e53c0413c8049815ec4ebe35e37965e913a97928977734f39c40fd724
+  src O standard  7083748a6e47ea8d0b2b664fb6bb753ab152f8dbb9d2f39df63c2d29ffa24b5d
+  src O free      d235b36b82ad8527dc8ecbac3347a741837b967973a9a3dae1a1bf0c0fb2f8b3
+  src P old       c9bf71c2c5e8f506378b1fc389250ee2a673f6b67a2e249b5b9d2dcd3cb0c16e
+  src P boundary  b009084b95fb51a9578896035472d125e36a632f56bd3a136278359c15521e0d
+  src P standard  7b39d071e11ce9078817f2fbc5495ece339cbbe5dc7359a6aace2cd9b15a884a
+  src P free      fc502d3e5d68592b32f41857bf3e88afca9992aca42428afad4443761ad3e455
+  test O          f84cf01b416158f85563d3b8a64708dcec933f6b6c23f470501251498ad7ba8e
+  test L          b053b276277c8002fc223e6fab3de898b4cfe056558d89a78671c1b0ad797980
+  test E          8be0c91c01ac3a33da9764ccdbe86f071d845fc679669a412292129f97de918a
+  test I          94fc0486f63e72fdd793b193e684576379c351301a71397c498f065308c22168
+  test B          6c88378c15d39cc2bd55ae54fafc0bcb155000ca4a50fad50ab06dd4b7c63982
+  test S          dae32ed09b9f7a682e78acf81be01979fd3849c4f73a81fdd3d6183b5a597d9a
+  test D          ee354ce238a2b51716c8cb344d03d8786f673951ced1aca61ddfec939d5d519a
+  test N          8134bbfd97c7a6e9a22a793723e4836fa592e9bf16755169c11f9ea590eb1c9c
+  JS old          eec4db94b09d7f85bb0874cdbb6231b08277f787e51326b762f9e722427ffa70
+  JS boundary     ae1f7ea3c96bfc8f64697df015356dabeb102844d8116fcae68622d78e4af3c9
+  JS standard     98475728b876b8fc225b9db4bd76366389123c7d25d20e86d295de3c726cdacd
+  JS free         8109c397a978d7b3a02337cb49b0d6985dec877955a0b2d97024b7b7e322f3db
+  JS test O       a739af60316a3e63bfad5b95e75bd3aff801765c29835c4654da890246ea8aec
+  JS test E       759b678aa199a24bbc52e918093bfbed3931d4ff8cae3287aa7dc7eb87d1db03
+  JS test I       73f6d7e608022c126f16d98420bced3ec4fed62ad49f0b0d3f72d0b03addb196
+  JS test B       0e3355708961fff3c02c9e6ab192a5549cda593dcf100e28f0ad8cf25ba7b7ef
+  JS test S       7fa1ea9ae36c1dc5cf48b42d4a1b41d43490d284a0c21c8cb558b03ba2a4eea0

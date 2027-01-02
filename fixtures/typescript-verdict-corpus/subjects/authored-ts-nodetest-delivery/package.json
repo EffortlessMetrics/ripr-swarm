@@ -1,0 +1,8 @@
+{
+  "name": "delivery-fee",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --experimental-strip-types --test --test-reporter=tap test/delivery.test.ts"
+  }
+}
