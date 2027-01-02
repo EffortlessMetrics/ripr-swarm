@@ -80,6 +80,7 @@ fn initialize_result_echoes_the_negotiated_position_encoding() {
     let result = initialize_result_for_client(
         PullDiagnosticAdvertisement::DocumentAndWorkspace,
         PositionEncodingKind::UTF8,
+        false,
     );
     assert_eq!(
         result.capabilities.position_encoding,
@@ -94,7 +95,7 @@ fn initialize_result_advertises_the_fail_closed_agent_capability() -> Result<(),
         .capabilities
         .experimental
         .ok_or_else(|| "expected experimental LSP capabilities".to_string())?;
-    if experimental != server_capability() {
+    if experimental != server_capability(true) {
         return Err("initialize capability drifted from the protocol authority".to_string());
     }
     Ok(())
@@ -135,6 +136,7 @@ fn push_only_client_does_not_receive_pull_provider_advertisement() -> Result<(),
     if initialize_result_for_client(
         PullDiagnosticAdvertisement::None,
         PositionEncodingKind::UTF16,
+        false,
     )
     .capabilities
     .diagnostic_provider
@@ -145,6 +147,7 @@ fn push_only_client_does_not_receive_pull_provider_advertisement() -> Result<(),
     if initialize_result_for_client(
         PullDiagnosticAdvertisement::DocumentOnly,
         PositionEncodingKind::UTF16,
+        false,
     )
     .capabilities
     .diagnostic_provider
@@ -158,7 +161,7 @@ fn push_only_client_does_not_receive_pull_provider_advertisement() -> Result<(),
 fn advertised_workspace_diagnostics(
     pull_diagnostics: PullDiagnosticAdvertisement,
 ) -> Result<bool, String> {
-    match initialize_result_for_client(pull_diagnostics, PositionEncodingKind::UTF16)
+    match initialize_result_for_client(pull_diagnostics, PositionEncodingKind::UTF16, false)
         .capabilities
         .diagnostic_provider
     {

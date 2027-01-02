@@ -684,6 +684,25 @@ impl RiprAgentCapability {
             ..Self::v0_1()
         }
     }
+
+    /// Capability for a client that sent no valid `riprAgent` block (#1928):
+    /// version discovery only. It neither advertises nor names the private
+    /// `ripr/listActionableItems` request; the handler stays registered.
+    fn undisclosed() -> Self {
+        Self {
+            reserved_requests: RESERVED_REQUESTS
+                .iter()
+                .copied()
+                .filter(|request| *request != RiprAgentRequest::ListActionableItems)
+                .collect(),
+            claim_boundary: concat!(
+                "Capability negotiation only; ",
+                "no riprAgent requests are advertised without a valid client riprAgent block."
+            )
+            .to_string(),
+            ..Self::v0_1()
+        }
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -1069,10 +1088,16 @@ fn reserved_dto_layout() -> usize {
         + std::mem::size_of::<RiprAgentErrorEnvelope>()
 }
 
-pub(super) fn server_capability() -> LSPAny {
+/// The `experimental` server capability. `client_sent_ripr_agent` is true
+/// only for a client whose `riprAgent` block parsed (#1928).
+pub(super) fn server_capability(client_sent_ripr_agent: bool) -> LSPAny {
     let _ = reserved_dto_layout();
     let capability = RiprAgentServerCapability {
-        ripr_agent: RiprAgentCapability::v0_1_implemented(),
+        ripr_agent: if client_sent_ripr_agent {
+            RiprAgentCapability::v0_1_implemented()
+        } else {
+            RiprAgentCapability::undisclosed()
+        },
     };
     serde_json::to_value(capability).unwrap_or(serde_json::Value::Null)
 }

@@ -3233,7 +3233,8 @@ Server-executed commands (workspace/executeCommand), with their arguments:
   gap_id without a gap ledger. A shape the server cannot read, or an id
   missing from the current snapshot, is a -32602 InvalidParams error that
   names the accepted shapes; it is never null.
-  `ripr/listActionableItems` (custom request) lists the delivered and
+  `ripr/listActionableItems` (private request, advertised only to a client
+  that sends `experimental.riprAgent`) lists the delivered and
   omitted diagnostics by canonical id, and under `hidden_gaps` the gaps the
   default actionable profile never publishes because they have no repair
   route, such as a new function no test calls. Each listed canonical id and

@@ -307,6 +307,88 @@ fn omission_profile_only_and_unavailable_controls_have_no_marker() -> Result<(),
     Ok(())
 }
 
+// #1928: only a client with a valid `riprAgent` block is told the private
+// request name; no block, or a rejected one, gets the terminal command. The
+// selection is computed by the real refresh path, not preset by the fixture.
+#[test]
+fn delivery_disclosures_name_the_private_request_only_to_ripr_agent_clients() -> Result<(), String>
+{
+    for (experimental, route) in [
+        (None, "ripr check --format human-full"),
+        (
+            Some(serde_json::json!({"riprAgent": {"protocol": "1.0"}})),
+            "ripr check --format human-full",
+        ),
+        (
+            Some(serde_json::json!({"riprAgent": {"protocol": "0.1"}})),
+            "ripr/listActionableItems",
+        ),
+    ] {
+        let named = route == "ripr/listActionableItems";
+        let harness = drained_parity_backend()?;
+        let backend = harness.service.inner();
+        let mut params: tower_lsp_server::ls_types::InitializeParams =
+            serde_json::from_value(serde_json::json!({
+                "capabilities": {"textDocument": {"diagnostic": {}}},
+                "rootUri": "file:///workspace"
+            }))
+            .map_err(|error| error.to_string())?;
+        params.capabilities.experimental = experimental;
+        let initialize = harness
+            .runtime
+            .block_on(backend.initialize(params))
+            .map_err(|error| error.to_string())?;
+        let initialize = serde_json::to_value(initialize).map_err(|error| error.to_string())?;
+
+        let uri = parity_uri("route.rs")?;
+        let mut workspace = bounded_workspace(&uri, 51, &DiagnosticBudget::default());
+        workspace.snapshot.delivery_selection = None;
+        let snapshot = commit(backend, workspace)?;
+        let selection = stored_selection(&snapshot)?;
+        let DiagnosticDeliveryOutcome::Applied {
+            result,
+            document_by_canonical_id,
+            ..
+        } = &selection.outcome
+        else {
+            return Err("expected applied selection".to_string());
+        };
+        let push_log =
+            push_budget_omission_disclosure(result, &selection.budget, document_by_canonical_id)
+                .ok_or("overflow must be logged")?;
+        let pull_text = pull_delivery_disclosure(&snapshot).ok_or("overflow must be disclosed")?;
+        let status = backend
+            .collect_workspace_status()
+            .ok_or("expected workspace status")?;
+        let document = document_report(&harness, &uri, None)?;
+        let marker = document["items"]
+            .as_array()
+            .and_then(|items| items.last())
+            .ok_or("omission marker missing")?;
+
+        assert_eq!(marker["data"]["retrieval_route"], route);
+        assert_eq!(
+            status["diagnostic_budget"]["continuation_or_inspect_route"],
+            route
+        );
+        for sent in [push_log, pull_text] {
+            assert!(
+                sent.contains(route),
+                "disclosure must give `{route}`: {sent}"
+            );
+            assert_eq!(sent.contains("listActionableItems"), named, "{sent}");
+        }
+        for sent in [initialize, status, document] {
+            assert_eq!(
+                sent.to_string().contains("listActionableItems"),
+                named,
+                "{sent}"
+            );
+        }
+    }
+    Ok(())
+}
+
 // Read the actual framed publishDiagnostics notification, never a recreated
 // push projection. The production quarantine-restoration path publishes the
 // committed selection; the ordinary refresh and rollback share its marker.

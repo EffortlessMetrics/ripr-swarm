@@ -43,7 +43,17 @@ absent from `supported_requests` until a later slice implements it.
 
 ### Capability discovery
 
-The server advertises the following under `initialize.result.capabilities.experimental.riprAgent`:
+A client opts in by sending a valid `experimental.riprAgent` block
+(RIPR-SPEC-0143). For a client that sends none, or one that is rejected, the
+server advertises version discovery only (#1928):
+`implementation_state: "capability_only"`, empty `supported_requests` and
+`supported_profiles`, `cancellation: false`, and a `reserved_requests` list
+without `ripr/listActionableItems`. Delivery disclosures to that client give
+`ripr check --format human-full` instead of the request name. The handler stays
+registered and answers a direct call.
+
+To a client that opted in, the server advertises the following under
+`initialize.result.capabilities.experimental.riprAgent`:
 
 ```json
 {
@@ -258,9 +268,11 @@ strings are not protocol authority.
 
 ## Acceptance Examples
 
-- A generic client reads `ripr/listActionableItems` in `supported_requests`.
+- A client that sent `riprAgent` reads `ripr/listActionableItems` in `supported_requests`.
   It can request that list with the advertised actionable profile. It skips
   `ripr/getRepairPacket`, which appears only in the reserved vocabulary.
+- A client that sent no `riprAgent` block reads an empty `supported_requests`
+  and finds `ripr/listActionableItems` nowhere in the `initialize` result.
 - A future request with protocol `1.0` is rejected as
   `unsupported_protocol_version` before any workspace work is assigned.
 - A future success envelope keeps `snapshot_id`, `input_identity`,
@@ -270,7 +282,7 @@ strings are not protocol authority.
 
 ## Acceptance
 
-- A generic client can determine the exact protocol version and supported
+- A client can determine the exact protocol version and its supported
   request/profile sets from `initialize` without probing behavior.
 - Every reserved request, profile, and error has one closed vocabulary entry
   and a schema-backed example.

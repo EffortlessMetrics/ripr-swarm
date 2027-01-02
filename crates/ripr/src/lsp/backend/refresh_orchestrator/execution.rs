@@ -295,7 +295,7 @@ impl RefreshExecution<'_> {
                 Some(selection) => Arc::clone(selection),
                 // Defensive only: prepare always computes the selection
                 // before publication. Never publish without one.
-                None => compute_delivery_selection(&snapshot),
+                None => backend.selection_for_client(compute_delivery_selection(&snapshot)),
             };
             // Distinguish "budget computation failed" (None → publish
             // everything, no honest budget to apply) from "computation
