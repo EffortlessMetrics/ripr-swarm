@@ -3499,10 +3499,23 @@ pub(crate) fn run_check_cancellable(
         Ok(snapshot)
     };
     let attempt = || {
-        attempt().map(|mut snapshot| {
-            super::repair::record_uncompared_sources(Path::new(root), &mut snapshot);
-            snapshot
-        })
+        let start = crate::app::repair_card_handoff::card_analysis_head(root);
+        let mut snapshot = attempt()?;
+        super::repair::record_uncompared_sources(root, &mut snapshot);
+        if let Some(producers) = &snapshot.card_producers {
+            start
+                .and_then(|head| {
+                    crate::app::repair_card_handoff::verify_card_head(
+                        root,
+                        &head,
+                        &producers.repository_head,
+                    )
+                })
+                .map_err(|error| {
+                    AttemptFailure::new(CODE_ANALYSIS_FAILED, error, "retry with ripr_refresh")
+                })?;
+        }
+        Ok(snapshot)
     };
     use crate::analysis::cancellation::{
         self, AnalysisAbortKind, AnalysisCancellation, AnalysisCancellationToken,

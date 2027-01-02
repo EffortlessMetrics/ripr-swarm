@@ -77,6 +77,7 @@ fn agent_card_stdout_with(
     start_summary: Option<&str>,
 ) -> Result<String, CommandError> {
     ensure_command_root_noted(&options.root, "agent card")?;
+    let start = crate::app::repair_card_handoff::card_analysis_head(&options.root);
     // Any id `ripr check` or `ripr pilot` prints works here: a finding id, a
     // gap id or a `file:line` goes through the same shared resolver `ripr
     // agent repair` uses; an exact seam id passes through untouched. A refused
@@ -114,6 +115,15 @@ fn agent_card_stdout_with(
             return Err(CommandError::Failure(message));
         }
     };
+    start
+        .and_then(|head| {
+            crate::app::repair_card_handoff::verify_card_head(
+                &options.root,
+                &head,
+                &card.snapshot.repository_head,
+            )
+        })
+        .map_err(CommandError::Failure)?;
     if options.json {
         return Ok(output::json::render_pretty_with_newline(
             &card,
