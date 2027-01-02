@@ -218,6 +218,8 @@ mod typescript_replaced_owner_function;
 mod typescript_response_body;
 #[path = "typescript_returned_member_effect.rs"]
 mod typescript_returned_member_effect;
+#[path = "typescript_rewritten_by_formatter.rs"]
+mod typescript_rewritten_by_formatter;
 #[path = "typescript_rewritten_owner.rs"]
 mod typescript_rewritten_owner;
 #[path = "typescript_runner_alias_stubs.rs"]

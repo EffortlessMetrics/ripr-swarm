@@ -1065,10 +1065,10 @@ fn a_route_response_read_credits_only_the_changed_key_of_the_owners_route() -> R
             read("assert response.json()[\"total\"] == 190"),
         ),
         (
-            "quote style only",
+            "a string joined with an empty one",
             flag_app,
             flag_edit(
-                "    return {\"total\": 190, \"flag\": 1, \"zero\": 0, \"ten\": 10, \"status\": 'ok'}",
+                "    return {\"total\": 190, \"flag\": 1, \"zero\": 0, \"ten\": 10, \"status\": \"ok\" + \"\"}",
             ),
             read("assert response.json()[\"status\"] == \"ok\""),
         ),
@@ -1149,18 +1149,18 @@ fn a_route_response_read_credits_only_the_changed_key_of_the_owners_route() -> R
             ),
         ),
         (
-            "parenthesized value",
+            "parenthesized sum of the same value",
             flag_app,
             flag_edit(
-                "    return {\"total\": 190, \"flag\": (1), \"zero\": 0, \"ten\": 10, \"status\": \"ok\"}",
+                "    return {\"total\": 190, \"flag\": (1 + 0), \"zero\": 0, \"ten\": 10, \"status\": \"ok\"}",
             ),
             read("assert response.json()[\"flag\"] == 1"),
         ),
         (
-            "string prefix only",
+            "raw string joined with an empty one",
             flag_app,
             flag_edit(
-                "    return {\"total\": 190, \"flag\": 1, \"zero\": 0, \"ten\": 10, \"status\": u\"ok\"}",
+                "    return {\"total\": 190, \"flag\": 1, \"zero\": 0, \"ten\": 10, \"status\": r\"ok\" + \"\"}",
             ),
             read("assert response.json()[\"status\"] == \"ok\""),
         ),
@@ -1291,9 +1291,9 @@ fn a_route_response_read_credits_only_the_changed_key_of_the_owners_route() -> R
             read("assert response.json()[\"total\"] == 190"),
         ),
         (
-            "list formatting only",
+            "list joined with an empty one",
             list_app,
-            list_edit("    return {\"total\": [ 5 , ], \"count\": 3}"),
+            list_edit("    return {\"total\": [ 5 , ] + [], \"count\": 3}"),
             read("assert response.json()[\"total\"] == [5]"),
         ),
         (

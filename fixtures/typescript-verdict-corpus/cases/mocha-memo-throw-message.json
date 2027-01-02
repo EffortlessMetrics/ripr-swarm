@@ -33,7 +33,7 @@
       "silent"
     ]
   },
-  "reasoning": "The throw line changes only its quote style. `expect(() => parseMemo(\"\")).to.throw(\"memo required\")` requires the message to contain that text, so the StringLiteral mutant fails. ripr reports `weakly_exposed` with the related test as broad_error/weak, under-crediting a discriminating chai message check.",
+  "reasoning": "The throw line only leaves out `new`, which makes the same error. `expect(() => parseMemo(\"\")).to.throw(\"memo required\")` requires the message to contain that text, so the StringLiteral mutant fails. ripr reports `weakly_exposed` with the related test as broad_error/weak, under-crediting a discriminating chai message check.",
   "labeling_observation": {
     "ripr_commit": "1273096",
     "full_checkout_verdict": "gap",
