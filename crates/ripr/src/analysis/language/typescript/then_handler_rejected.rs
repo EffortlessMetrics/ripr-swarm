@@ -610,7 +610,11 @@ fn may_be_owner_module(
 
 /// A Node builtin, or a dependency a `package.json` at or above `importer`
 /// takes from a registry, that no `paths` key claims.
-fn is_external_package(importer: &Path, specifier: &str, reach: WorkspaceReach<'_>) -> bool {
+pub(super) fn is_external_package(
+    importer: &Path,
+    specifier: &str,
+    reach: WorkspaceReach<'_>,
+) -> bool {
     let Some(root) = reach.workspace_root else {
         return false;
     };

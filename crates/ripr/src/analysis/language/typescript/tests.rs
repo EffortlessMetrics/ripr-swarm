@@ -23308,6 +23308,7 @@ mod returned_expression_tests;
 mod returned_literal_pin_tests;
 mod returned_method_guard_tests;
 mod returned_value_witness_tests;
+mod rival_name_tests;
 mod rounding_mode_tests;
 mod runner_test_exclude_tests;
 mod runner_test_include_tests;
