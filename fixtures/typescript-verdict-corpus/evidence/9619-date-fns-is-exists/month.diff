@@ -1,0 +1,12 @@
+diff --git a/src/isExists/index.ts b/src/isExists/index.ts
+--- a/src/isExists/index.ts
++++ b/src/isExists/index.ts
+@@ -26,7 +26,7 @@
+   const date = new Date(year, month, day);
+   return (
+     date.getFullYear() === year &&
+-    date.getMonth() === month &&
++    date.getMonth() === month ||
+     date.getDate() === day
+   );
+ }

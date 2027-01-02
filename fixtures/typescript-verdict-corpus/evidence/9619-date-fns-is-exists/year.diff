@@ -1,0 +1,12 @@
+diff --git a/src/isExists/index.ts b/src/isExists/index.ts
+--- a/src/isExists/index.ts
++++ b/src/isExists/index.ts
+@@ -25,7 +25,7 @@
+ export function isExists(year: number, month: number, day: number): boolean {
+   const date = new Date(year, month, day);
+   return (
+-    date.getFullYear() === year &&
++    date.getFullYear() === year ||
+     date.getMonth() === month &&
+     date.getDate() === day
+   );

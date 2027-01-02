@@ -1,0 +1,162 @@
+date-fns isExists | #9619 upstream sample | 2027-01-01 UTC
+
+One public TypeScript subject, two existing Vitest tests, two independent
+one-token edits. These are observations outside the scored corpus. The
+TypeScript corpus test requires authored-ts- IDs and the upstream validator
+forbids that prefix (xtask/src/reports/verdict_corpus_tests.rs:1881 and
+verdict_corpus.rs:2114 at the RIPR revision below). Neither edit is an
+equivalent rewrite under #6554. No variant or new score enters the totals.
+
+Upstream bytes
+
+https://github.com/date-fns/date-fns/tree/cd53d2538cfa318404eff7ade6449b49bf34562e/pkgs/core
+date-fns v4.4.0, MIT. upstream/ contains the complete unmodified files
+below relative to pkgs/core. SHA-256 pins for the retained bytes follow.
+
+8d3951c38967b964b1fe259bfd200c2647cc04c858b55a4414e3122a60f1ef4b  LICENSE.md
+8e5dc4ab5ace74f13244d9abc9f586e618a9565a1660d3b781db6ed9a3e4afec  src/isExists/index.ts
+5aa3be3a482b393fa9e69839c8d2f7a5fca59721d4b6e39cc23fac2845f57bba  src/isExists/test.ts
+e788d49438d57c2062a3710ad8e509fcfa162eaec1b563467682bbf7a4976edd  vitest.config.ts
+
+The full source run used the entire checkout at that commit. The excerpt
+omits the package export catalog, workspace and other sources. Full-tree
+context at the same pin, relative to the repository root, includes
+
+babd29dafdc837d71305bb39962ee74654a659dc0e96094efd74e3fa8c4165c0  pkgs/core/package.json
+1fa2bb0d10a2add0f30d69ee8981638f2b075def85d29692fb7354ebd035794c  pkgs/core/tsconfig.json
+dc9464cb194dd68373ee2f6c00860e3fd749fa90da1523180f8dcb8f40dd9d57  pnpm-lock.yaml
+
+Native observations
+
+Both tests call the directly imported isExists, bind the return value to
+result and check it with expect(result).toBe(...). Both edits are ours.
+Each replaces one && with || in the return, starting from the original.
+The upstream suite is named "isValid" despite calling isExists.
+
+A  src/isExists/test.ts:5   isValid returns true if the given date is valid
+B  src/isExists/test.ts:10  isValid returns false if the given date is invalid
+
+source line   test A (2018,0,31)   test B (2018,1,31)   Vitest exit   (2018,12,31)
+original      true   pass          false  pass          0             false
+28 year.diff  true   pass          true   FAIL          1             false
+29 month.diff true   pass          false  pass          0             true
+
+The year edit is discriminated. Test B failed at test.ts:12:20 with
+"AssertionError: expected true to be false // Object.is equality".
+The compiled copy failed at isExists.test.js:10:24. February 31 normalizes
+to March 3 of the same year. Accepting the year alone lets it through.
+
+The month edit is not discriminated by this test file. With && binding
+more tightly than ||, a matching day now suffices. Month 12 rolls over
+to January 31, 2019. The last column is our direct probe. A separate
+strictEqual(isExists(2018,12,31), false) passed on the original and year
+edit and failed on the month edit (true !== false). It demonstrates
+a behavior change and is excluded from the original tests and labels.
+
+Full and excerpt runs agreed on titles, inputs, values, assertion outcomes,
+exit codes and emitted bytes for each version. Each of six fresh compiles
+exited 0. Each source and emitted run collected A and B with no skips or
+todos. V8 recorded two calls to isExists in each run. Only this file ran.
+The extra probes ran in separate processes after the tests.
+
+SHA-256 for the authored patches, edited src/isExists/index.ts and fresh
+JS outputs. The original, year and month prefixes identify runs.
+
+376f5d28e4a3f1d377c9f79dd3cb0768cb28ea968aab1afc306e1a580b0d55c8  year.diff
+9a90513584bae28899fa291c0448d081ccde4dc8a2df4c196f5c9af40f3c2b0a  month.diff
+073f1190e81df166fc3df8e6bf1ed68e8ff6ae56d64a20757bbfbc4d711b3299  year/index.ts
+c2ad90450f0e25ac2d99a17aa22d8b161ebb8657037e1b7b0ea5ffa380133aaa  month/index.ts
+027d2eca63899e707af5e7894f7fd8adfe3e8fa75d896e2285dff7a34ad72eb9  original/index.js
+7b4da673afd2d631dabf853d616c29e0e1d3ed9ad06e278629af4843dc4bd61e  year/index.js
+2c7cb4645adab74ad935b918d5324196f67dd8458c58f843989ecc9d317b6a50  month/index.js
+ad7f403580ae3d5e79c57ba6127daf6c7b8ac830c61cc73f519ded60708ea453  test.js (all)
+
+Replay on Linux x86_64, Node v24.22.1, npm 11.9.0, TZ=UTC
+
+Use an empty scratch parent W and absolute paths. Install only runner and
+compiler dependencies there. The six top-level package versions and their
+integrities occur in the pinned pnpm lock. The focused npm install leaves the
+rest of the pnpm dependency tree outside the claim.
+
+  npm install --prefix "$W" --ignore-scripts --no-audit --no-fund --save-exact \
+    vitest@4.1.6 @vitest/browser-playwright@4.1.6 playwright@1.60.0 \
+    vite@7.0.6 typescript@6.0.3 @types/node@25.7.0
+  export PATH="$W/node_modules/.bin:$PATH" TZ=UTC
+
+For each version use a fresh directory R under W. For full runs put a clean
+copy of the pinned tree at R/repo and supply its workspace config link.
+
+  mkdir -p "$R/repo/node_modules/@date-fns"
+  ln -s ../../pkgs/dev "$R/repo/node_modules/@date-fns/dev"
+
+Use R/repo/pkgs/core as the working directory. For excerpt runs copy only
+upstream/ to R/repo and work there. Set E to this evidence directory.
+Leave the baseline intact. For each changed run set EDIT to year or month
+and apply that single patch from the working directory.
+
+  patch -p1 --fuzz=0 < "$E/$EDIT.diff"
+
+Run from the package or excerpt root. The explicit compiler flags emit
+runnable JS for this pair independently of the declaration-only TS project.
+
+  mkdir "$R/js"
+  tsc --ignoreConfig --target esnext --module esnext --moduleResolution bundler \
+    --strict --skipLibCheck --noEmitOnError --rewriteRelativeImportExtensions \
+    --rootDir src/isExists --outDir "$R/js" src/isExists/index.ts src/isExists/test.ts
+  NODE_V8_COVERAGE="$R/v8-source" vitest run --project main src/isExists/test.ts \
+    --no-cache --experimental.fsModuleCache=false --maxWorkers 1 \
+    --includeTaskLocation --reporter=json --outputFile="$R/source.json"
+
+Record each exit separately. For JS discovery, copy test.js unchanged under
+a default Vitest test filename, outside the upstream test.ts glob.
+
+  cd "$R/js"
+  cp test.js isExists.test.js
+  NODE_V8_COVERAGE="$R/v8-js-threads" vitest run isExists.test.js --pool threads \
+    --no-cache --experimental.fsModuleCache=false --maxWorkers 1 \
+    --includeTaskLocation --reporter=json --outputFile="$R/js-threads.json"
+
+Probe from each root with P=./src/isExists/index.ts or P=./index.js.
+
+  node --input-type=module -e 'const {isExists}=await import(process.argv[1])
+    for (const m of [0,1,12]) console.log(2018,m,31,new Date(2018,m,31).toISOString(),isExists(2018,m,31))' "$P"
+  node --input-type=module -e 'import {strictEqual} from "node:assert"
+    const {isExists}=await import(process.argv[1])
+    strictEqual(isExists(2018,12,31), false)' "$P"
+
+Static comparison after the native runs
+
+RIPR 0.11.0 at c4e92c76356562919fbf2631102947e0e9821b9d
+cargo build --locked -p ripr --bin ripr --message-format=json
+Linux x86_64 dev build with debug info off, rustc and cargo 1.100.1
+(the repository pins 1.100.0). Local executable SHA-256
+7e5ea2f915ea8cb19b373b9cb5a7a54c8a54db672bb376a394ec3eeeadc0bfe9
+
+Use the absolute path to this binary as CLI. For each edited root ROOT
+and its matching patch, run outside the package with a fresh cache.
+
+  RAYON_NUM_THREADS=1 RIPR_CACHE_DIR="$R/static-cache" "$CLI" check \
+    --root "$ROOT" --diff "$E/$EDIT.diff" --json > "$R/check.json"
+
+All four invocations exited 0. The input identity matched the patch hash.
+Each returned one candidate_current return_value finding on the edited
+line of src/isExists/index.ts for typescript:src/isExists/index.ts::isExists.
+Both A and B were direct_owner_call with strong exact_value oracles. The
+evidence named result, expected false and cited src/isExists/test.ts:12.
+The preview reported already_observed, discriminate yes (low confidence),
+infection and propagation unknown. No static_limit_kind on either finding.
+
+line   probe ID suffix   native truth       static class   comparison
+28     a8c893b7          discriminated      exposed        ideal
+29     1a7bc6b0          not_discriminated  exposed        false_exposed
+
+This uses the anchored finding, finding_verdict and score rules in
+xtask/src/reports/verdict_corpus.rs for comparison only. RIPR credited the one
+discriminated edit (zero missed). It also credited the control in error.
+Full and excerpt observations describe the same two edits.
+
+The full package reported partial_with_limitations. Test extraction was
+partial at src/addBusinessDays/test.ts:139 and src/addDays/test.ts:88.
+Neither file names isExists. The excerpt reported complete_with_findings
+and lacks the full package's Vitest metadata. Only the findings above and
+the two named tests are compared. No claim covers the whole suite.
