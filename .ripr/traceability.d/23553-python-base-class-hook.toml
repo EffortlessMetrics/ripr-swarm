@@ -1,0 +1,14 @@
+# Registers the #23553 proofs under RIPR-SPEC-0201.
+[[extend]]
+id = "RIPR-SPEC-0201"
+tests = [
+  "crates/ripr/src/analysis/language/python/transitive_reach/base_class_hook/tests.rs::a_method_its_standard_library_base_calls_names_the_limitation",
+  "crates/ripr/src/analysis/language/python/transitive_reach/base_class_hook/tests.rs::any_other_method_or_base_keeps_its_line",
+  "crates/ripr/src/analysis/language/python/transitive_reach/base_class_hook/project_base/tests.rs::a_method_that_a_base_class_in_another_file_calls_names_the_base",
+  "crates/ripr/src/analysis/language/python/transitive_reach/base_class_hook/project_base/tests.rs::a_mixin_is_run_through_the_class_that_joins_it_to_the_base",
+  "crates/ripr/src/analysis/language/python/transitive_reach/base_class_hook/project_base/tests.rs::a_base_that_does_not_call_the_method_says_nothing",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/transitive_reach/base_class_hook.rs",
+  "crates/ripr/src/analysis/language/python/transitive_reach/base_class_hook/project_base.rs",
+]

@@ -1,0 +1,11 @@
+# An expected value the test names is read as that value (#23398).
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/tests/owner_pin_named_expected.rs::a_named_expected_value_counts_as_the_value_it_names",
+  "crates/ripr/src/analysis/classify/owner_pin/named_expected/tests.rs::a_constant_on_a_removed_line_may_have_held_another_value",
+  "crates/ripr/src/analysis/classify/owner_pin/named_expected/tests.rs::a_removed_value_without_a_name_may_be_any_constant",
+]
+code = [
+  "crates/ripr/src/analysis/classify/owner_pin/named_expected.rs",
+]

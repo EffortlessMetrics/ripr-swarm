@@ -1159,6 +1159,11 @@ unchanged: the same two bounds and limit, a caller in another module read as
 `cross_module_caller_call`. A method that bare-calls the function is not
 taken as a caller; it is left unfollowed like the method callers below.
 
+Files that ripr writes itself do not count (#23148): its cache quotes the changed
+line, and stands beside a module at the top of the project. There, `target`,
+`build`, `dist`, `venv`, `node_modules`, `site-packages` and `docs` directly in
+the project folder are left out as in the search of the whole project.
+
 Every condition withholds. The receiver is a positional or keyword-only
 parameter annotated with the class's bare name, quoted or not, and bound
 nowhere else in the function; or a local with exactly one binding in the
@@ -1623,8 +1628,11 @@ comments, strings, and docstrings:
 
 A module-level `NAME = <literal>` edit (#9423) relates as `module_value_call`,
 an oracle-eligible relation, when a test's straight-line `assert` provably
-holds under the old literal and fails under the new one. The bounded string
-reader extension below also recognizes the reverse distinction (#12950). The module
+holds under one of the two literals and fails under the other. A test that
+expects the new value is the usual one in a pull request (#23499; for strings
+#12950). A test file the diff edits was written for the new value: it counts
+only when the new value passes, and only with one `==` or `is`, or the truth of
+a call that returns a `bool`. The module
 binds `NAME` once (no `global`, walrus, attribute write, star import or dynamic
 namespace writer), the edit is the file's only changed line, no test file
 writes the attribute, and the test keeps its imported names. Reader functions
@@ -2698,7 +2706,8 @@ table is named by a variable or whose rows name values), that call is
 not established to reach the changed boundary: the finding fails closed to
 `weakly_exposed`, says why no call reaches the boundary, and names no missing
 discriminator, because the unread input may already sit on the boundary
-(#15287). When the calls the reader recognizes pass only expressions it does
+(#15287). A comment after an `if`, `elif` or `while` header is no part of the
+condition read here (#23458). When the calls the reader recognizes pass only expressions it does
 not evaluate (a constructor call such as `td(seconds=0.12)`, a function call,
 a dict display), no input is placed at the boundary either: the finding fails
 closed the same way, and its reason quotes one such call (#18095; a related
@@ -3516,6 +3525,18 @@ can show:
   other code may wrap the marked function; and a decorator that stores the function in a
   `list`, `dict` or `set`, unless a related test's selected assertion is
   strong, because `run("price", 3)` tests the function and names no call of it.
+- a typing marker that a workspace module hands on is read like a decorator
+  that hands the function back (`typing_marker_reexport.rs`, #21883):
+  `from ._compat import override`, where every binding of `override` in
+  `_compat`, in any scope, is an import of `final` or `override` from `typing`
+  or `typing_extensions`, or an undecorated `def override(method): return
+  method` (it may set `__override__` or `__final__` to `True` first), each at the top level or under an `if` or `try` there, and at least
+  one is the import. A `global`, a walrus, a star import, a namespace write,
+  a module `__getattr__` or the words `f_globals`, `f_locals`, `currentframe` or
+  `_getframe`, or the module table in that module's code (the name or attribute
+  `modules`, an import of it, the string `'modules'`), another file that writes to the name, or a top-level
+  workspace module named `typing` or `typing_extensions` keeps the limit, and
+  so do the owner-file conditions above
 - a Django or Celery decorator that leaves a direct call as written is read
   like one that stores the function in a table (`library_decorators.rs`,
   #18099): the limit goes only when a related test calls the function and has
@@ -3993,8 +4014,15 @@ every call was replaced is not such code: its calls are read in the tests
 at module level with no decorator, a name that pytest and unittest do not run
 by themselves (not `test...`, `setup...`, `teardown...`, `pytest_...`,
 `load_tests` or a name that starts with two underscores), and no other spelling
-anywhere in the file, comments and strings included. A file that reads its own
-names at run time (`globals()`, `locals()`, `vars()`, `dir()`, `exec`, `eval`,
+anywhere in the file, comments and strings included, except in the body of
+another such function: functions that only call each other, or one that calls
+itself, run no more than one nothing names. A default or a decorator is not
+part of a body, since it runs at import, and neither is a doctest example
+(a name after `>>>` on its line, on a `...` line, or on the line after a
+backslash that ends such a line), which `--doctest-modules` runs. A file that reads its
+own names at run time (`globals`, `exec`, `eval`, `locals`, `vars` and
+`dir` as a word of their own, called or not, so `os.mkdir()` and `tmp_dir` are not `dir()`
+while `look = vars` is a lookup;
 `sys.modules`, `inspect`, `__import__`, `import_module`, `__dict__`,
 `f_globals`, `__globals__`, `run_path`, `run_module`, a `.module` attribute, a
 star import, a module `__getattr__`, a `setattr` whose target is not read) has
@@ -4135,8 +4163,8 @@ another module that binds the helper through `from <helper module> import
 <name>` (aliased or not) and bare-calls that binding; later hops stay in the
 file of the function they call, within the same hop and caller bounds, and past the
 module boundary only top-level functions are callers. A method of another
-module is never followed, because a test's bare call of its name is not shown
-to reach it. Such a
+module is followed under its own rule below (#23362), because a test's bare
+call of its name is not shown to reach it. Such a
 test is related with the reach-only `cross_module_caller_call` relation: it
 carries no graded oracle, and when every related test is reached that way the finding
 is `static_unknown` with no repair card. Its limit is `missing_import_graph`,
@@ -4190,10 +4218,23 @@ not be a parameter of the function (`*args` and `**kwargs` included), be
 declared `global`, or be bound in any nested scope (a parameter or type
 parameter of a nested `def`, `class` or `lambda`, a nested function or class
 local, a `nonlocal`, a comprehension target). An import inside a nested scope only, a
-call in the function's own decorators or parameter defaults, a routed
-handler, and a method make no edge. Module-level bindings of the same name do
+call in the function's own decorators or parameter defaults, and a routed
+handler make no edge. Module-level bindings of the same name do
 not matter, because the local shadows them. Pinned by
 `python_helper_imported_in_caller_body`.
+
+A class method is a caller too, with the proof on the test (#23362). A method
+leads to the helper when it calls it from another module through one of the
+bindings above, calls a followed function of its own file, or reaches such a
+method, or a method of the helper's own file that calls it, through `self.`. A
+test is related through it only when it calls the method on a receiver bound to
+the method's class (`Store().prune(`, a local or a setup or fixture instance
+built from the imported class) and replaces neither method; a bare `prune(`, a
+`.prune(` on another object, or an import of the class alone relates nothing. A
+test that another caller already relates keeps it. The relation is the same
+reach-only one, so the finding reads `static_unknown` and never credits the
+test. More than 32 methods of other modules are not followed and are named as
+above. Pinned by `tests/python_method_entries.rs`.
 
 ## Bracketed String Argument Amendment (2026-11-16, #13875)
 
@@ -4412,6 +4453,9 @@ existing reading, since a test may hand its object to code of another module.
 Where only
 truth matters and an operand is not a bool, the advice asks for inputs where
 exactly one of the two operands is true.
+When both operands compare the same plain name with a whole number, the advice
+names a number at which they differ instead: `total > 100` to `total >= 100`
+asks for a `total` of 100 (#23265).
 The rule only withholds: a mixed chain, a conditional expression, an operand
 it cannot read on the way, or no resolved call at all, leaves the reading to
 the other rules.
@@ -5255,6 +5299,8 @@ unchanged. Rationale: hosted mutation runs on real Python repositories killed
 132 of 143 (cosmic-ray) and 1043 of 1219 (mutmut) mutants that ripr read as
 having no discriminating test, so an instruction to add a test the user
 usually already has was the wrong default.
+For a dunder method the line names its class (`Box`) in place of
+`__init__(`, which no test spells (#23374).
 
 When the workspace holds no Python test at all, there is nothing to check
 first (#20297). The Missing line then reads "ripr found no Python tests in the

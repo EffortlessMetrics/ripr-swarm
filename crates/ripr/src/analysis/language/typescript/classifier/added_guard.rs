@@ -59,23 +59,6 @@ pub(in super::super) fn trivia(text: &str) -> bool {
 }
 
 impl<'a> Changes<'a> {
-    /// Reconsider only lines skipped by the ordinary probe filter. A
-    /// visible header must survive even when a changed arm prevents folding.
-    pub(in super::super) fn commented_header<'s>(
-        &self,
-        line: usize,
-        text: &'s str,
-    ) -> Option<&'s str> {
-        if self.reflow?.start != line
-            || !matches!(self.sites.get(&line), Some(Site::Predicate))
-            || !should_ignore_typescript_changed_line(text)
-        {
-            return None;
-        }
-        let code = reflow::after_block_comments(text)?;
-        code.starts_with("if").then_some(code)
-    }
-
     pub(in super::super) fn new(
         changed: &ChangedFile,
         source: &str,

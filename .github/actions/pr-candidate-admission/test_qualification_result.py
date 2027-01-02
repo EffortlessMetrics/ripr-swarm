@@ -14,6 +14,7 @@ BASE = "b" * 40
 PACKED = "Ripr Rust Small tests on GitHub Hosted / Rust tests packed workspace"
 GATE = "Ripr Rust Small on GitHub Hosted / Rust gates"
 EVIDENCE = "Ripr Rust Small on GitHub Hosted / PR evidence"
+PERL = "Ripr Rust Small on GitHub Hosted / Perl library tests"
 VERIFY = "Ripr Rust Small tests on GitHub Hosted / Rust test shards verify"
 
 
@@ -33,6 +34,7 @@ def packet(docs=False, editor=False):
         steps[PACKED] = {"Required Rust tests (concurrent native partitions)"}
         steps[VERIFY] = {"Upload combined test results"}
         steps[EVIDENCE] = {"Schema producer sweep of PR evidence"}
+        steps[PERL] = {"Perl adapter library tests (lang-perl)"}
     if editor:
         steps["vscode extension e2e / vscode"] = {"Run npm ci"}
     for key, (job, step) in reader["STEPS"].items():
@@ -74,7 +76,7 @@ class QualificationResultTests(unittest.TestCase):
             (EVIDENCE, "Schema producer sweep of PR evidence"),
             (PACKED, "Required Rust tests (concurrent native partitions)"),
             (PACKED, "Upload partition 2 results"),
-            (EVIDENCE, "Perl adapter library tests (lang-perl)"),
+            (PERL, "Perl adapter library tests (lang-perl)"),
             (VERIFY, "Check the shards are a complete, disjoint, green cover"),
             ("vscode extension e2e / vscode", "Run xvfb-run -a npm run test:e2e"),
             ("Ripr Docs Gate", "Doc/spec gates (full precommit table)"),
@@ -137,6 +139,33 @@ class QualificationResultTests(unittest.TestCase):
             next(job for job in frame["jobs"] if job["name"] == EVIDENCE)["conclusion"] = outcome
             with self.assertRaisesRegex(ValueError, f"missing or unsuccessful job {EVIDENCE}"):
                 verify(encoded(plan, env), frame, env)
+
+    def test_green_gates_and_evidence_cannot_stand_in_for_the_perl_job(self):
+        # #20606: the Perl library tests have their own job, read by name, and
+        # owe their step on every Rust plan.
+        self.assertEqual(reader["STEPS"]["rust.lang_perl"],
+                         (PERL, "Perl adapter library tests (lang-perl)"))
+        plan, frame, env = packet()
+        raw = encoded(plan, env)
+        frame["jobs"] = [job for job in frame["jobs"] if job["name"] != PERL]
+        frame["total_count"] = len(frame["jobs"])
+        evidence = next(job for job in frame["jobs"] if job["name"] == EVIDENCE)
+        evidence["steps"].append(dict(name="Perl adapter library tests (lang-perl)",
+                                      status="completed", conclusion="success"))
+        with self.assertRaisesRegex(ValueError, f"missing or unsuccessful job {PERL}"):
+            verify(raw, frame, env)
+        for outcome in ("skipped", "failure", "cancelled"):
+            plan, frame, env = packet()
+            next(job for job in frame["jobs"] if job["name"] == PERL)["conclusion"] = outcome
+            with self.assertRaisesRegex(ValueError, f"missing or unsuccessful job {PERL}"):
+                verify(encoded(plan, env), frame, env)
+        plan, frame, env = packet()
+        for row in plan["obligations"]:
+            if row["id"] == "product.rust.lang_perl":
+                row["disposition"] = "not_applicable"
+        next(job for job in frame["jobs"] if job["name"] == PERL)["steps"] = []
+        with self.assertRaisesRegex(ValueError, "unsuccessful step"):
+            verify(encoded(plan, env), frame, env)
 
     def test_rehashed_foreign_obligation_cannot_qualify(self):
         plan, frame, env = packet()

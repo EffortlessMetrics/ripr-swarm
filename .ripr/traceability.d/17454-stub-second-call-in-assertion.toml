@@ -1,0 +1,10 @@
+# Registers reading the second owner call inside one assertion for the
+# input copy of `ripr agent stub` (#17454) under RIPR-SPEC-0122.
+[[extend]]
+id = "RIPR-SPEC-0122"
+tests = [
+  "crates/ripr/src/analysis/test_stub/tests.rs::second_owner_call_in_one_assertion_supplies_the_inputs",
+]
+code = [
+  "crates/ripr/src/analysis/test_stub/reused_inputs.rs",
+]

@@ -1040,11 +1040,21 @@ pub(crate) fn assigns_member_named(text: &str, name: &str) -> bool {
         }
         let rest = after.trim_start();
         let plain = rest.starts_with('=') && !rest.starts_with("==") && !rest.starts_with("=>");
-        plain
-            || COMPOUND.iter().any(|op| rest.starts_with(op))
-            || deletes_prototype_member_at(text, idx)
+        plain || COMPOUND.iter().any(|op| rest.starts_with(op))
     });
-    assigned
+    assigned || redefines_member_named(text, name)
+}
+
+/// `true` when `text` deletes a member called `name` from a prototype or
+/// defines one on any object: what replaces a getter as well, unlike an
+/// assignment, which runs the setter or throws (#23432).
+pub(crate) fn redefines_member_named(text: &str, name: &str) -> bool {
+    let needle = format!(".{name}");
+    let deleted = text.match_indices(&needle).any(|(idx, _)| {
+        let after = text[idx + needle.len()..].chars().next();
+        !after.is_some_and(is_javascript_identifier_char) && deletes_prototype_member_at(text, idx)
+    });
+    deleted
         || ["defineProperty(", "defineProperties("].iter().any(|call| {
             text.match_indices(call).any(|(idx, _)| {
                 let window: String = text[idx..].chars().take(240).collect();

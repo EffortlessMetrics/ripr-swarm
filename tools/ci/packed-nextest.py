@@ -516,7 +516,8 @@ def check_driver(graph, driver, doc):
     unit = images[0]
     require(unit["package_id"] == packages[0] and unit["target"]["kind"] == ["bin"]
             and unit["target"]["name"] == "xtask"
-            and sorted(unit["features"]) == ["automation", "default", "policy", "product", "resident-session"],
+            and sorted(unit["features"]) == ["automation", "default", "formal-evidence-audit", "policy",
+                                               "product", "resident-session"],
             "foreign evidence driver")
     driver.chmod(0o500)
     check_image(image, driver, unit["executable"], DRIVER_ARGS)

@@ -728,3 +728,34 @@ fn pattern_reading_misses_text_only_when_no_match_can_cover_a_literal_character(
         PatternReading::MissesText
     );
 }
+
+/// A nested `def`, `class` or `lambda` binds names only in its own scope, so
+/// the owner's raise still constructs the builtin it spells (#23255). One that
+/// binds the class name in the owner's scope, or a `nonlocal` / `global` that
+/// lets a nested scope rebind it, still refuses.
+#[test]
+fn a_nested_scope_leaves_the_raised_builtin_readable() {
+    let read = |nested: &str| {
+        let source = format!(
+            "def check(x):\n    if x == 1:\n        raise ValueError(\"first\")\n{nested}\n    return x\n"
+        );
+        builtin_str_is_message(&owner_from(&source), Some(&source), "ValueError")
+    };
+    for nested in [
+        "\n    def ret():\n        pass\n",
+        "\n    def ret(ValueError):\n        return ValueError\n",
+        "\n    class Inner:\n        ValueError = 3\n",
+        "\n    key = lambda ValueError: ValueError\n",
+    ] {
+        assert!(read(nested), "{nested}");
+    }
+    for nested in [
+        "\n    def ValueError():\n        pass\n",
+        "\n    class ValueError(Exception):\n        pass\n",
+        "\n    ValueError = TypeError\n",
+        "\n    def ret():\n        global ValueError\n        ValueError = TypeError\n",
+        "\n    y = 0\n\n    def ret():\n        nonlocal y\n        y = 1\n",
+    ] {
+        assert!(!read(nested), "{nested}");
+    }
+}

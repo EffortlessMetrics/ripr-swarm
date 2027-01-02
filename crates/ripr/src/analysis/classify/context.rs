@@ -558,13 +558,15 @@ pub(in crate::analysis) fn owner_import_crate_names<'i>(
         callee,
     ));
     // A `pub use` of a foreign item under the callee's name means the
-    // import may bind that item instead of the owner.
+    // import may bind that item instead of the owner, unless the crate root
+    // names its own.
     if member.iter().all(|name| index.package_names.contains(name))
         || index
             .member_crates
             .may_export_foreign(&owner_root, callee, || {
                 super::owner_pin::library_may_export_other(index, &owner_root, callee)
             })
+            && !root_item::root_names_its_own(index, &owner_root, callee, file)
     {
         return std::borrow::Cow::Borrowed(&index.package_names);
     }
@@ -572,6 +574,8 @@ pub(in crate::analysis) fn owner_import_crate_names<'i>(
     names.extend(member);
     std::borrow::Cow::Owned(names)
 }
+
+mod root_item;
 
 #[cfg(test)]
 mod tests;

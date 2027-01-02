@@ -1,0 +1,14 @@
+# Registers the fixture pair of a second exported name of the changed function (#21415).
+[[extend]]
+id = "RIPR-SPEC-0243"
+fixtures = [
+  "fixtures/typescript_second_exported_name_at_boundary",
+  "fixtures/typescript_second_exported_name_off_boundary",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/typescript_second_exported_name_at_boundary",
+  "fixtures/typescript_second_exported_name_off_boundary",
+]

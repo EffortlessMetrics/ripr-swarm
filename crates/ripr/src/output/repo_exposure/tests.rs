@@ -269,6 +269,7 @@ fn prerendered_seam_json_matches_streamed_document_and_respects_budget() {
         byte_bound: None,
         evidence_limitations: &[],
         owner_opt_outs: &RepoOwnerOptOuts::default(),
+        seam_file_scope: None,
     };
     let document = |budget: usize| -> Result<Vec<u8>, String> {
         let mut out = Vec::new();
@@ -2156,5 +2157,60 @@ fn path_scoped_limitation_does_not_discredit_readable_seams() -> Result<(), Stri
         !markdown.contains("every seam carries opaque stand-in evidence"),
         "{markdown}"
     );
+    Ok(())
+}
+
+/// #23777: the shared scope check every repository-wide reader calls. A
+/// document with no `scope` member predates the field and is the repository;
+/// `repo` is the repository; `seam_file` and any other value are refused with
+/// a next step, naming the file when the document names one.
+#[test]
+fn require_repo_scope_admits_only_the_repository() -> Result<(), String> {
+    require_repo_scope(&serde_json::json!({"seams": []}), "x")?;
+    require_repo_scope(&serde_json::json!({"scope": "repo", "seams": []}), "x")?;
+    // A null `scope_file` names no file, as the `agent verify` validator
+    // reads it.
+    require_repo_scope(
+        &serde_json::json!({"scope": "repo", "scope_file": null, "seams": []}),
+        "x",
+    )?;
+    require_repo_scope(&serde_json::json!({"scope_file": null, "seams": []}), "x")?;
+    for (document, names) in [
+        (
+            serde_json::json!({"scope": "seam_file", "scope_file": "src/a.rs"}),
+            "covers only the seams of `src/a.rs`",
+        ),
+        (
+            serde_json::json!({"scope": "seam_file"}),
+            "covers only the seams of `an unnamed file`",
+        ),
+        (
+            serde_json::json!({"scope": "crate"}),
+            "declares scope \"crate\"",
+        ),
+        (serde_json::json!({"scope": 7}), "declares scope 7"),
+        // A `repo` document names no file; one that does is not a scope
+        // `agent verify` accepts either.
+        (
+            serde_json::json!({"scope": "repo", "scope_file": "src/a.rs"}),
+            "declares scope \"repo\" with a `scope_file`",
+        ),
+        (
+            serde_json::json!({"scope_file": "src/a.rs"}),
+            "declares scope none with a `scope_file`",
+        ),
+    ] {
+        let Err(refusal) = require_repo_scope(&document, "the count would be one file's") else {
+            return Err(format!("{document} must be refused"));
+        };
+        if !refusal.contains(names)
+            || !refusal.contains("so the count would be one file's; next step:")
+            // The step must work where these documents come from: a plain
+            // check there writes a seam-limited file the readers refuse too.
+            || !refusal.contains("`RIPR_REPO_EXPOSURE_SEAM_LIMIT=0`")
+        {
+            return Err(format!("{document}: {refusal}"));
+        }
+    }
     Ok(())
 }

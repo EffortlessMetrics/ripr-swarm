@@ -13,7 +13,7 @@ use super::*;
 
 /// Wrappers that let an owner's recorded source parse as a program: a
 /// function or arrow declaration as-is, a class member inside a class body.
-const WRAPPERS: [(&str, &str); 2] = [("", ""), ("class __ripr_owner__ {\n", "\n}")];
+pub(super) const WRAPPERS: [(&str, &str); 2] = [("", ""), ("class __ripr_owner__ {\n", "\n}")];
 
 /// What the edit does to the default value.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -80,35 +80,7 @@ pub(crate) fn changed_default_binding(
     new_line: &str,
     old_line: &str,
 ) -> Option<ChangedDefaultBinding> {
-    if old_line.contains('\n') {
-        return None;
-    }
-    let new_lines: Vec<&str> = owner_source.lines().collect();
-    if changed >= new_lines.len() || new_lines[changed].trim() == old_line.trim() {
-        return None;
-    }
-    // The recorded owner source starts at its declaration, so its first line
-    // can be a suffix of the file line (`export ` dropped). For an arrow
-    // function bound to a name it is the arrow alone, so a one-line
-    // `export const wait = (s, ms = 500) => s + ms;` records
-    // `(s, ms = 500) => s + ms` and the `;` goes too (#22131): cut the same
-    // prefix and suffix from the old line.
-    let old_line = if new_lines[changed] == new_line {
-        old_line
-    } else {
-        let owner_line = new_lines[changed];
-        let at = new_line.find(owner_line)?;
-        if new_line[at + 1..].contains(owner_line) {
-            return None;
-        }
-        let prefix = &new_line[..at];
-        let suffix = &new_line[at + owner_line.len()..];
-        old_line.strip_prefix(prefix)?.strip_suffix(suffix)?
-    };
-    let mut old_lines = new_lines.clone();
-    old_lines[changed] = old_line;
-    let old_source = old_lines.join("\n");
-    let new_source = new_lines.join("\n");
+    let (old_source, new_source) = owner_versions(owner_source, changed, new_line, old_line)?;
     let new_params = signature(file, &new_source)?;
     let old_params = signature(file, &old_source)?;
     if new_params.params.len() != old_params.params.len() {
@@ -174,6 +146,44 @@ pub(crate) fn changed_default_binding(
             .collect(),
         returned_expression: new_params.returned_expression,
     })
+}
+
+/// The owner's recorded source before and after the edit of its 0-based line
+/// `changed`, whose whole file line is `new_line` and was `old_line`.
+pub(super) fn owner_versions(
+    owner_source: &str,
+    changed: usize,
+    new_line: &str,
+    old_line: &str,
+) -> Option<(String, String)> {
+    if old_line.contains('\n') {
+        return None;
+    }
+    let new_lines: Vec<&str> = owner_source.lines().collect();
+    if changed >= new_lines.len() || new_lines[changed].trim() == old_line.trim() {
+        return None;
+    }
+    // The recorded owner source starts at its declaration, so its first line
+    // can be a suffix of the file line (`export ` dropped). For an arrow
+    // function bound to a name it is the arrow alone, so a one-line
+    // `export const wait = (s, ms = 500) => s + ms;` records
+    // `(s, ms = 500) => s + ms` and the `;` goes too (#22131): cut the same
+    // prefix and suffix from the old line.
+    let old_line = if new_lines[changed] == new_line {
+        old_line
+    } else {
+        let owner_line = new_lines[changed];
+        let at = new_line.find(owner_line)?;
+        if new_line[at + 1..].contains(owner_line) {
+            return None;
+        }
+        let prefix = &new_line[..at];
+        let suffix = &new_line[at + owner_line.len()..];
+        old_line.strip_prefix(prefix)?.strip_suffix(suffix)?
+    };
+    let mut old_lines = new_lines.clone();
+    old_lines[changed] = old_line;
+    Some((old_lines.join("\n"), new_lines.join("\n")))
 }
 
 /// Whether a parameter as written (`a`, `a?: number`, `a: T`) binds one

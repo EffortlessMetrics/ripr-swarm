@@ -246,3 +246,131 @@ fn one_line_call_text_drops_rustfmt_line_breaks_and_trailing_commas() {
         "Err( PayError::Msg(\"a, )\"), )"
     );
 }
+
+/// The rewrite as first written (#21698): mask and scan the whole text again
+/// after every single change. Slow on purpose, and the answer the in-place
+/// rewrite must keep.
+fn compared_value_text_rescanning(text: &str) -> Option<String> {
+    let mask = crate::analysis::extract::mask_comments_and_strings;
+    let mut current = text.to_string();
+    while let Some(found) = annotation_type_arguments(&current, &mask(&current), 0) {
+        current.replace_range(found.start..found.end, "");
+    }
+    while let Some(found) = discarding_projection(&current, &mask(&current), 0) {
+        current.replace_range(found.start..found.end, &found.replacement);
+    }
+    (current != text).then_some(current)
+}
+
+const REWRITE_PIECES: [&str; 48] = [
+    "3",
+    "Error::Empty",
+    "Ok::<u64, Error>(3)",
+    "Ok :: < _ , demo::Error > (3)",
+    "Result::<u64, Error>::Ok(3)",
+    "Result::<u64, Error>::Err(Error::Empty)",
+    "Option::<Error>::Some(Error::Empty)",
+    "None::<Error>",
+    "None::<Error> as Option<Error>",
+    "size_of::<Error>()",
+    "Vec::<Result<u8, Error>>::new()",
+    "v.iter().collect::<Result<Vec<_>, Error>>()",
+    "Kind::Vec < k && k > Kind::Box",
+    "Vec<[u8; size_of::<Error>()]>::new()",
+    "\"x\".parse::<Error>()",
+    "(3, Error::Empty).0",
+    "(3, Error::Empty).1",
+    "((3, Error::Empty,)).0",
+    "[Error::Bad, Error::Empty][1usize]",
+    "[Error::Bad, Error::Empty][[0u8].len()]",
+    "[Error::Empty].len()",
+    "![Error::Empty].is_empty()",
+    "vec![Error::Empty, Error::Bad].len()",
+    "[Error::Empty; 3].len()",
+    "P { n: 3, _e: Error::Empty }.n",
+    "P { n: 3, _e: Error::Empty }._e",
+    "(P { n: (3, Error::Empty).0, _e: Error::Bad }.n, 4).0",
+    "(P { n: (1, Error::Empty) }.n).1",
+    "R { r: 3, r#type: Error::Empty }.r#type",
+    "match 1 { _ => [Error::Empty].len() }",
+    "if a == b { c } else { d }.e",
+    "(level(\"\")).unwrap_err()",
+    "(a + b).pow(2)",
+    "(<W as C<u8, u16>>::conv(), Error::Empty).1",
+    "(\"é€ ( [ {\", 3, Ошибка::Пусто).1",
+    "('(', Error::Empty /* ) */).0",
+    "f((1, Error::Empty).0, [2, 3][0])",
+    "m!((1, Error::Empty).0)",
+    "x[(0, Error::Empty).0]",
+    "[(3, Error::Empty)][0].0",
+    "(*p, Error::Empty).0",
+    "[*p][0]",
+    "P { n: *p }.n",
+    "([0], Error::Empty).0",
+    "(\"a\", Error::Empty).0",
+    "(Error::Empty, b)",
+    "(r\"a\\\", 1).0",
+    "(br#\"a\"#, Error::Empty).0",
+];
+
+/// #23363: the in-place rewrite gives the answer of the rescanning one on
+/// every piece alone, every ordered pair in an assertion, and every piece
+/// nested in every other as a tuple element, an index and a field value.
+#[test]
+fn compared_value_text_matches_a_full_rescan_after_every_rewrite() {
+    let mut texts: Vec<String> = Vec::new();
+    for a in REWRITE_PIECES {
+        texts.push(format!("assert_eq!(level(\"abc\"), {a});"));
+        for b in REWRITE_PIECES {
+            texts.push(format!("assert_eq!({a}, {b});"));
+            texts.push(format!("assert_eq!(x, ({a}, {b}).1);"));
+            texts.push(format!("assert_eq!(x, (({a}, 1).0, {b}).0);"));
+            texts.push(format!("assert_eq!(x, [{a}, 2][[{b}].len()]);"));
+            texts.push(format!("assert_eq!(x, Q {{ a: {a}, b: {b} }}.a);"));
+            texts.push(format!("assert!({a} == y && Ok::<u8, Error>({b}) == z);"));
+            // A rewrite that joins tokens or completes a projection of the
+            // literal before it: `x /(*p, 2).0`, `[a, b]([0], c).0`.
+            texts.push(format!("assert_eq!(x /{a} + {b}, y);"));
+            texts.push(format!("assert_eq!(x, {a}{b});"));
+            texts.push(format!("assert_eq!(x, {a}.{b});"));
+            texts.push(format!("assert_eq!(x, {a} . ({b}, 1).1);"));
+            texts.push(format!("assert_eq!(x, r{a} + br#{b});"));
+            texts.push(format!("assert_eq!(x, 'x'{a} + \"s\"{b});"));
+        }
+    }
+    let mut changed = 0usize;
+    for text in &texts {
+        let rewritten = compared_value_text(text);
+        changed += usize::from(rewritten.is_some());
+        assert_eq!(rewritten, compared_value_text_rescanning(text), "{text}");
+    }
+    // The corpus exercises the rewrite, not only the stand-aside paths.
+    assert!(changed > texts.len() / 2, "{changed} of {}", texts.len());
+}
+
+/// #23363 work-unit pin: a long run of sibling projections reads each
+/// candidate a bounded number of times, not once per earlier rewrite.
+#[test]
+fn compared_value_text_scans_a_long_assertion_in_time_linear_in_its_length() {
+    let bytes_scanned = |siblings: usize| {
+        let body =
+            vec!["(1, Error::Empty).0 + Ok::<u64, Error>(2).unwrap_or(0)"; siblings].join(" + ");
+        let text = format!("assert_eq!(level(\"abc\").unwrap(), 3 + 0 * ({body}));");
+        BYTES_SCANNED.with(|count| count.set(0));
+        let rewritten = compared_value_text(&text);
+        assert!(
+            rewritten.is_some_and(|text| !text.contains("Error")),
+            "{siblings} siblings"
+        );
+        BYTES_SCANNED.with(std::cell::Cell::get)
+    };
+    // Ten times the text is ten times the work; a scan that restarts at the
+    // start after every rewrite reads about a hundred times as much.
+    let small = bytes_scanned(20);
+    let large = bytes_scanned(200);
+    assert!(small >= 20 * 50, "{small}");
+    assert!(
+        large <= small * 15,
+        "20 siblings scanned {small} bytes, 200 scanned {large}"
+    );
+}

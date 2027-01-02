@@ -134,6 +134,10 @@ pub(crate) struct AgentReceiptReading {
     /// the attempt reader fills it from the manifest's committed record, so
     /// `from_value` leaves it `None`.
     pub(crate) reported_test_run: Option<ReportedTestRun>,
+    /// The one production file the receipt's snapshots covered (#23777);
+    /// `None` for a whole-repository pair. The movement then speaks for this
+    /// receipt's seam within that file's comparison only.
+    pub(crate) snapshot_scope_file: Option<String>,
 }
 
 /// A caller-reported focused test run retained with a finished attempt. ripr
@@ -172,6 +176,7 @@ impl AgentReceiptReading {
             verification_status: text("/verification/status"),
             test_changed: text("/test_changed"),
             reported_test_run: None,
+            snapshot_scope_file: text("/snapshot_scope/file"),
         }
     }
 
@@ -191,6 +196,14 @@ impl AgentReceiptReading {
     /// `incomplete` receipt, or any other movement) does not.
     pub(crate) fn shows_gap_closed(&self) -> bool {
         self.is_advisory() && self.receipt_state == RECEIPT_MOVEMENT_IMPROVED
+    }
+
+    /// The sentence a reader prints when the receipt's comparison covered one
+    /// file's seams (#23777); `None` for a whole-repository pair.
+    pub(crate) fn snapshot_scope_statement(&self) -> Option<String> {
+        self.snapshot_scope_file
+            .as_deref()
+            .map(super::outcome::seam_file_scope_statement)
     }
 
     /// The seam is in both snapshots and its grip class did not rise, so the
@@ -444,7 +457,30 @@ pub(crate) fn render_agent_receipt_value_json(
     {
         object.insert("bound_gap".to_string(), bound_gap);
     }
+    // #23777: a receipt from a seam-file pair states that scope. The member
+    // is the verify document's own, which the receipt path re-rendered from
+    // the two validated snapshots before this call; absent for a whole pair.
+    if let Some(scope) = snapshot_scope(verify)
+        && let Some(object) = value.as_object_mut()
+    {
+        object.insert("snapshot_scope".to_string(), scope.clone());
+    }
     super::json::render_pretty_with_newline(&value, "agent receipt")
+}
+
+/// The `snapshot_scope` object of a verify or receipt document (#23777):
+/// present only when the compared snapshots covered one production file.
+pub(crate) fn snapshot_scope(document: &Value) -> Option<&Value> {
+    document
+        .get("snapshot_scope")
+        .filter(|scope| scope.is_object())
+}
+
+/// The plain sentence a reader prints for a scoped verify or receipt
+/// document: the comparison covered one file's seams and no others.
+pub(crate) fn snapshot_scope_statement(document: &Value) -> Option<String> {
+    let file = snapshot_scope(document)?.get("file")?.as_str()?;
+    Some(super::outcome::seam_file_scope_statement(file))
 }
 
 /// The verify document's `bound_gap` object when it closes `seam_id`: the

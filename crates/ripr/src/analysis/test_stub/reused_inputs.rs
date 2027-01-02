@@ -55,7 +55,8 @@ use ra_ap_syntax::{AstNode, AstToken, SourceFile, SyntaxKind, SyntaxNode, TextSi
 const ASSERTIONS: [&str; 3] = ["assert", "assert_eq", "assert_ne"];
 
 /// Attributes a copied-from test may carry: none rewrites or skips its body.
-const PLAIN_TEST_ATTRIBUTES: [&str; 6] = ["test", "allow", "expect", "warn", "deny", "doc"];
+pub(super) const PLAIN_TEST_ATTRIBUTES: [&str; 6] =
+    ["test", "allow", "expect", "warn", "deny", "doc"];
 
 /// Attributes any item in the test module may carry without blocking the
 /// copy: the plain test attributes, `cfg`, `should_panic`, `ignore`, and
@@ -525,124 +526,124 @@ pub(super) fn reused_inputs(
         ty.split(|c: char| !(crate::analysis::is_name_letter(c) || c == '_'))
             .any(|word| !word.is_empty() && declared.iter().any(|name| name == word))
     };
+    // Whether one call of the owner, found at `node`, supplies the values.
+    let judge = |node: SyntaxNode, candidate: OwnerCall| {
+        let OwnerCall {
+            arguments,
+            method_receiver,
+        } = candidate;
+        if arguments.len() != bindings.len() || !runs_in_test_body(&node) {
+            return None;
+        }
+        // The module's import of the owner's type does not reach a test
+        // in a nested module, where the bare name may be the prelude's.
+        if (type_name.is_some() || site.integration_crate.is_some())
+            && node
+                .ancestors()
+                .take_while(|ancestor| in_scope(ancestor))
+                .any(|ancestor| ast::Module::can_cast(ancestor.kind()))
+        {
+            return None;
+        }
+        let test = proven_test_call(&node, start, end)?;
+        let function = node.ancestors().find_map(ast::Fn::cast)?;
+        let leaves_first = leaves_before(&function, &node);
+        // An earlier operand of the assertion may hold one in its tokens.
+        let exits_inside = ast::MacroCall::cast(node.clone())
+            .and_then(|call| call.token_tree())
+            .is_some_and(|tree| {
+                tree.syntax().descendants_with_tokens().any(|inner| {
+                    matches!(inner.kind(), SyntaxKind::RETURN_KW | SyntaxKind::QUESTION)
+                })
+            });
+        if leaves_first || exits_inside {
+            return None;
+        }
+        // `x.check(5)` counts only when `x` is provably the owner's type;
+        // another type may have a method of the same name.
+        if let Some(receiver) = &method_receiver
+            && (trait_may_capture
+                || !type_name.is_some_and(|base| {
+                    receiver_has_type(receiver, &node, &function, base, &constructors)
+                }))
+        {
+            return None;
+        }
+        // An import inside the test's own body may bring in a trait whose
+        // by-value method takes the call there, while the stub, which
+        // lacks that import, calls the owner.
+        if method_receiver.is_some()
+            && function
+                .syntax()
+                .descendants()
+                .any(|inner| ast::Use::can_cast(inner.kind()))
+        {
+            return None;
+        }
+        // An ignored test never ran the call, and an attribute macro may
+        // rewrite or drop the body, so only plain test attributes count.
+        if !function.attrs().all(|attr| {
+            attr.meta()
+                .and_then(|meta| meta.simple_name())
+                .is_some_and(|attr_name| PLAIN_TEST_ATTRIBUTES.contains(&attr_name.as_str()))
+        }) {
+            return None;
+        }
+        // Each copied literal must fit its parameter's declared type.
+        let mut values = Vec::new();
+        for ((binding, argument), param) in bindings.iter().zip(arguments).zip(&signature.params) {
+            if open.contains(binding) {
+                if !literal_fits(&param.ty, &argument) || type_shadowed(&param.ty) {
+                    return None;
+                }
+                values.push((binding.clone(), argument));
+            }
+        }
+        // The copied values must not steer the owner away from the
+        // changed comparison.
+        let mut inputs = written.to_vec();
+        inputs.extend(values.iter().cloned());
+        let copied: Vec<String> = values.iter().map(|(binding, _)| binding.clone()).collect();
+        let typed: Vec<(String, String)> = bindings
+            .iter()
+            .zip(&signature.params)
+            .map(|(binding, param)| (binding.clone(), param.ty.trim().to_string()))
+            .collect();
+        // A guard is evaluated with each parameter read as the primitive
+        // its type names, written inputs included, so a local type of a
+        // primitive's name anywhere in the file declines the copy.
+        if signature
+            .params
+            .iter()
+            .any(|param| type_shadowed(&param.ty))
+            || !reaches_seam(&owner_file, &owner, seam_offset, &copied, &inputs, &typed)
+        {
+            return None;
+        }
+        Some((values, test))
+    };
     let (arguments, test) = file
         .syntax()
         .descendants()
         .filter(|node| in_scope(node))
         .find_map(|node| {
-            let OwnerCall {
-                arguments,
-                method_receiver,
-            } = match node.kind() {
+            // An assertion may hold a call of the owner in each operand;
+            // when the first one's values are refused below, the second is
+            // tried (#17454).
+            let candidates: Vec<OwnerCall> = match node.kind() {
                 SyntaxKind::CALL_EXPR | SyntaxKind::METHOD_CALL_EXPR => {
                     owner_call(&ast::Expr::cast(node.clone())?, &target)
+                        .into_iter()
+                        .collect()
                 }
                 SyntaxKind::MACRO_CALL => {
-                    asserted_call(&ast::MacroCall::cast(node.clone())?, &target)
+                    asserted_calls(&ast::MacroCall::cast(node.clone())?, &target)
                 }
-                _ => None,
-            }?;
-            if arguments.len() != bindings.len() || !runs_in_test_body(&node) {
-                return None;
-            }
-            // The module's import of the owner's type does not reach a test
-            // in a nested module, where the bare name may be the prelude's.
-            if (type_name.is_some() || site.integration_crate.is_some())
-                && node
-                    .ancestors()
-                    .take_while(|ancestor| in_scope(ancestor))
-                    .any(|ancestor| ast::Module::can_cast(ancestor.kind()))
-            {
-                return None;
-            }
-            let test = proven_test_call(&node, start, end)?;
-            let function = node.ancestors().find_map(ast::Fn::cast)?;
-            // A `return` or `?` earlier in the test may leave it first.
-            // A `?` inside a macro's tokens is only a token, so count those too.
-            let leaves_first = function.syntax().descendants_with_tokens().any(|inner| {
-                matches!(
-                    inner.kind(),
-                    SyntaxKind::RETURN_EXPR
-                        | SyntaxKind::TRY_EXPR
-                        | SyntaxKind::QUESTION
-                        | SyntaxKind::RETURN_KW
-                ) && inner.text_range().end() <= node.text_range().start()
-            });
-            // An earlier operand of the assertion may hold one in its tokens.
-            let exits_inside = ast::MacroCall::cast(node.clone())
-                .and_then(|call| call.token_tree())
-                .is_some_and(|tree| {
-                    tree.syntax().descendants_with_tokens().any(|inner| {
-                        matches!(inner.kind(), SyntaxKind::RETURN_KW | SyntaxKind::QUESTION)
-                    })
-                });
-            if leaves_first || exits_inside {
-                return None;
-            }
-            // `x.check(5)` counts only when `x` is provably the owner's type;
-            // another type may have a method of the same name.
-            if let Some(receiver) = &method_receiver
-                && (trait_may_capture
-                    || !type_name.is_some_and(|base| {
-                        receiver_has_type(receiver, &node, &function, base, &constructors)
-                    }))
-            {
-                return None;
-            }
-            // An import inside the test's own body may bring in a trait whose
-            // by-value method takes the call there, while the stub, which
-            // lacks that import, calls the owner.
-            if method_receiver.is_some()
-                && function
-                    .syntax()
-                    .descendants()
-                    .any(|inner| ast::Use::can_cast(inner.kind()))
-            {
-                return None;
-            }
-            // An ignored test never ran the call, and an attribute macro may
-            // rewrite or drop the body, so only plain test attributes count.
-            if !function.attrs().all(|attr| {
-                attr.meta()
-                    .and_then(|meta| meta.simple_name())
-                    .is_some_and(|attr_name| PLAIN_TEST_ATTRIBUTES.contains(&attr_name.as_str()))
-            }) {
-                return None;
-            }
-            // Each copied literal must fit its parameter's declared type.
-            let mut values = Vec::new();
-            for ((binding, argument), param) in
-                bindings.iter().zip(arguments).zip(&signature.params)
-            {
-                if open.contains(binding) {
-                    if !literal_fits(&param.ty, &argument) || type_shadowed(&param.ty) {
-                        return None;
-                    }
-                    values.push((binding.clone(), argument));
-                }
-            }
-            // The copied values must not steer the owner away from the
-            // changed comparison.
-            let mut inputs = written.to_vec();
-            inputs.extend(values.iter().cloned());
-            let copied: Vec<String> = values.iter().map(|(binding, _)| binding.clone()).collect();
-            let typed: Vec<(String, String)> = bindings
-                .iter()
-                .zip(&signature.params)
-                .map(|(binding, param)| (binding.clone(), param.ty.trim().to_string()))
-                .collect();
-            // A guard is evaluated with each parameter read as the primitive
-            // its type names, written inputs included, so a local type of a
-            // primitive's name anywhere in the file declines the copy.
-            if signature
-                .params
-                .iter()
-                .any(|param| type_shadowed(&param.ty))
-                || !reaches_seam(&owner_file, &owner, seam_offset, &copied, &inputs, &typed)
-            {
-                return None;
-            }
-            Some((values, test))
+                _ => Vec::new(),
+            };
+            candidates
+                .into_iter()
+                .find_map(|candidate| judge(node.clone(), candidate))
         })?;
     Some(ReusedInputs {
         values: arguments,
@@ -660,15 +661,6 @@ fn standard_macros_only(
     (scope_start, scope_end): (TextSize, TextSize),
 ) -> bool {
     let standard = |name: &str| STANDARD_MACROS.contains(&unraw(name));
-    // An import or rename may also replace a standard derive or attribute
-    // such as `#[test]`.
-    let replaceable = |name: &str| {
-        let name = unraw(name);
-        standard(name)
-            || STANDARD_DERIVES.contains(&name)
-            || PLAIN_TEST_ATTRIBUTES.contains(&name)
-            || MODULE_ATTRIBUTES.contains(&name)
-    };
     let calls_standard = file
         .syntax()
         .descendants()
@@ -683,31 +675,18 @@ fn standard_macros_only(
                         .is_some_and(|called| standard(called.text()))
             })
         });
-    let replaced = file.syntax().descendants().any(|node| {
-        if matches!(node.kind(), SyntaxKind::MACRO_RULES | SyntaxKind::MACRO_DEF) {
-            return node
-                .children()
-                .find_map(ast::Name::cast)
-                .is_some_and(|defined| standard(defined.text()));
-        }
-        if let Some(rename) = ast::Rename::cast(node.clone()) {
-            return rename
-                .name()
-                .is_some_and(|renamed| replaceable(renamed.text()));
-        }
-        if let Some(tree) = ast::UseTree::cast(node.clone()) {
-            return tree
-                .path()
-                .and_then(|path| path.segment())
-                .and_then(|segment| segment.name_ref())
-                .is_some_and(|imported| replaceable(imported.text()));
-        }
-        ast::Attr::cast(node).is_some_and(|attr| {
-            attr.meta()
-                .and_then(|meta| meta.simple_name())
-                .is_some_and(|attr_name| attr_name == "macro_use")
-        })
-    });
+    // An import or rename may also replace a standard derive or attribute
+    // such as `#[test]`.
+    let replaced = standard_names_replaced(
+        file,
+        &|name| STANDARD_MACROS.contains(&name),
+        &|name| {
+            STANDARD_DERIVES.contains(&name)
+                || PLAIN_TEST_ATTRIBUTES.contains(&name)
+                || MODULE_ATTRIBUTES.contains(&name)
+        },
+        true,
+    );
     // The test module's own outer attributes sit outside its body, so read
     // them from the innermost module whose body holds the whole scope.
     let module_attributes = file
@@ -750,6 +729,61 @@ fn standard_macros_only(
                 || MODULE_ATTRIBUTES.contains(&attr_name.as_str())
         });
     calls_standard && !replaced && plain_attributes
+}
+
+/// Whether a `return` or `?` earlier in `function` may leave it before
+/// `node` runs. One inside a macro's tokens is only a token, so those count
+/// too.
+pub(super) fn leaves_before(function: &ast::Fn, node: &SyntaxNode) -> bool {
+    function.syntax().descendants_with_tokens().any(|inner| {
+        matches!(
+            inner.kind(),
+            SyntaxKind::RETURN_EXPR
+                | SyntaxKind::TRY_EXPR
+                | SyntaxKind::QUESTION
+                | SyntaxKind::RETURN_KW
+        ) && inner.text_range().end() <= node.text_range().start()
+    })
+}
+
+/// Whether the file may replace one of the `macros` or `also` names: a
+/// `macro_rules!` or `macro` named like one of `macros`, a `use` or rename
+/// that binds a `macros` or `also` name, or, when `macro_use` counts, any
+/// `#[macro_use]`. Names are compared without `r#`.
+pub(super) fn standard_names_replaced(
+    file: &SourceFile,
+    macros: &dyn Fn(&str) -> bool,
+    also: &dyn Fn(&str) -> bool,
+    macro_use: bool,
+) -> bool {
+    let standard = |name: &str| macros(unraw(name));
+    let replaceable = |name: &str| macros(unraw(name)) || also(unraw(name));
+    file.syntax().descendants().any(|node| {
+        if matches!(node.kind(), SyntaxKind::MACRO_RULES | SyntaxKind::MACRO_DEF) {
+            return node
+                .children()
+                .find_map(ast::Name::cast)
+                .is_some_and(|defined| standard(defined.text()));
+        }
+        if let Some(rename) = ast::Rename::cast(node.clone()) {
+            return rename
+                .name()
+                .is_some_and(|renamed| replaceable(renamed.text()));
+        }
+        if let Some(tree) = ast::UseTree::cast(node.clone()) {
+            return tree
+                .path()
+                .and_then(|path| path.segment())
+                .and_then(|segment| segment.name_ref())
+                .is_some_and(|imported| replaceable(imported.text()));
+        }
+        macro_use
+            && ast::Attr::cast(node).is_some_and(|attr| {
+                attr.meta()
+                    .and_then(|meta| meta.simple_name())
+                    .is_some_and(|attr_name| attr_name == "macro_use")
+            })
+    })
 }
 
 /// The literal arguments of a call of the owner: `name(..)` for a free
@@ -1110,9 +1144,18 @@ fn trait_declares_method(file: &SourceFile, name: &str) -> bool {
         })
 }
 
-/// The call of the owner written directly as an asserted operand of
-/// `assert!`, `assert_eq!` or `assert_ne!`.
-fn asserted_call(call: &ast::MacroCall, target: &Target<'_>) -> Option<OwnerCall> {
+/// The calls of the owner written directly as asserted operands of
+/// `assert!`, `assert_eq!` or `assert_ne!`, in operand order.
+fn asserted_calls(call: &ast::MacroCall, target: &Target<'_>) -> Vec<OwnerCall> {
+    asserted_operands(call)
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|argument| owner_call(argument, target))
+        .collect()
+}
+
+/// The asserted operands of `assert!`, `assert_eq!` or `assert_ne!`.
+fn asserted_operands(call: &ast::MacroCall) -> Option<Vec<ast::Expr>> {
     let path = call.path()?;
     let macro_name = path.segment()?.name_ref()?.text().to_string();
     if path.qualifier().is_some() || !ASSERTIONS.contains(&macro_name.as_str()) {
@@ -1147,10 +1190,7 @@ fn asserted_call(call: &ast::MacroCall, target: &Target<'_>) -> Option<OwnerCall
     // Only the asserted operands always run; the message arguments are
     // formatted only when the assertion fails.
     let operands = if macro_name == "assert" { 1 } else { 2 };
-    arguments
-        .iter()
-        .take(operands)
-        .find_map(|argument| owner_call(argument, target))
+    Some(arguments.into_iter().take(operands).collect())
 }
 
 /// The innermost function around the seam, when it is the owner.

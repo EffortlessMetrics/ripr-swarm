@@ -1660,6 +1660,86 @@ fn line_is_assignment(line: &str) -> bool {
     false
 }
 
+/// Whether the name at byte `at` of `line` can stand in a target list: it is
+/// not held by the parentheses of a call opened on this line. A call argument
+/// is never a target, whatever the lines around it do, so
+/// `value = lookup(word, table)`, `lookup(word, key=1)` and
+/// `d[g(word, 1)] = 2` bind nothing through `word,` (#23254).
+///
+/// Everything else keeps the fail-open refusal, because one line cannot tell
+/// a target from a value: a display on the value side (`value = [word, 1]`),
+/// a list that began on an earlier line, a parenthesis after a keyword
+/// (`for(word, other) in ..`), a `case` header, whose class pattern
+/// `Point(x=word, y=1)` captures inside what reads as a call, a name after
+/// `as`, a name the scan reaches inside a string or a comment, and any line
+/// with a triple quote, which may close a string that began above.
+fn may_be_assignment_target(line: &str, at: usize) -> bool {
+    const KEYWORDS: [&str; 25] = [
+        "and", "as", "assert", "async", "await", "case", "del", "elif", "else", "except", "for",
+        "from", "if", "import", "in", "is", "lambda", "match", "not", "or", "raise", "return",
+        "while", "with", "yield",
+    ];
+    let at = at.min(line.len());
+    let before = &line[..at];
+    if case_header_opens(line.trim_start())
+        || before.trim_end().ends_with(" as")
+        || line.contains("\"\"\"")
+        || line.contains("'''")
+    {
+        return true;
+    }
+    let bytes = before.as_bytes();
+    // One entry per open bracket: whether it is a call's parenthesis.
+    let mut open: Vec<bool> = Vec::new();
+    // End of the last code token, to read what stands before a `(`.
+    let mut last_code_end = 0;
+    let mut quote: Option<u8> = None;
+    let mut index = 0;
+    while index < bytes.len() {
+        let byte = bytes[index];
+        if let Some(opened) = quote {
+            if byte == b'\\' {
+                index += 1;
+            } else if byte == opened {
+                quote = None;
+            }
+            index += 1;
+            continue;
+        }
+        match byte {
+            b'#' => return true,
+            b'"' | b'\'' => quote = Some(byte),
+            b'(' => {
+                let head = &bytes[..last_code_end];
+                let word_start = head
+                    .iter()
+                    .rposition(|byte| !is_identifier_byte(*byte))
+                    .map_or(0, |position| position + 1);
+                let word = &before[word_start..last_code_end];
+                let calls = match head.last() {
+                    Some(b')' | b']') => true,
+                    Some(_) if !word.is_empty() => {
+                        !KEYWORDS.contains(&word)
+                            && !word.starts_with(|first: char| first.is_ascii_digit())
+                    }
+                    _ => false,
+                };
+                open.push(calls);
+            }
+            b'[' | b'{' => open.push(false),
+            b')' | b']' | b'}' => {
+                open.pop();
+            }
+            _ => {}
+        }
+        if !byte.is_ascii_whitespace() {
+            last_code_end = index + 1;
+        }
+        index += 1;
+    }
+    quote.is_some() || !open.iter().any(|calls| *calls)
+}
+
 /// True when `line` names `name` as an assignment target anywhere on the
 /// line: plain, annotated, augmented, destructuring, chained, or walrus
 /// binding. Conservative (refuses on ambiguous shapes like a subscript
@@ -1668,6 +1748,30 @@ fn line_is_assignment(line: &str) -> bool {
 /// or `subtotal` never match, and skips attribute access (`self.total`)
 /// which names a different binding.
 pub(super) fn line_rebinds_parameter(line: &str, name: &str) -> bool {
+    line_rebinds(line, name, false)
+}
+
+/// Whether the lines hold a `case` header. A class pattern
+/// (`case Point(x=name, y=1):`, over one line or several) captures inside
+/// what reads as a call, and a single line cannot tell the two apart, so a
+/// source with such a line keeps a call argument followed by a comma as a
+/// possible target (review on #23716).
+fn has_case_line(lines: &[&str]) -> bool {
+    // Python also ends a line at a bare carriage return, which `str::lines`
+    // does not, so a line holding one is several lines read as one: a call
+    // on the first would seem to hold a target on the next. Such a source
+    // keeps the earlier reading as well.
+    lines.iter().any(|line| {
+        let text = line.strip_suffix('\r').unwrap_or(line);
+        text.contains('\r') || case_header_opens(text.trim_start())
+    })
+}
+
+/// [`line_rebinds_parameter`], with `calls_let_go` saying whether a name
+/// followed by a comma inside a call's own parentheses is let go (#23254).
+/// Only a reader that has seen the whole source and found no `case` line
+/// passes `true`.
+fn line_rebinds(line: &str, name: &str, calls_let_go: bool) -> bool {
     let bytes = line.as_bytes();
     let mut search = 0;
     while let Some(offset) = line[search..].find(name) {
@@ -1715,22 +1819,27 @@ pub(super) fn line_rebinds_parameter(line: &str, name: &str) -> bool {
         // Destructuring targets later in the target list: `(total, other) =
         // ..`, `[total, other] = ..`, `total, other = ..`. Refuse when the
         // line is an assignment.
-        if rest.starts_with(',') && line_is_assignment(line) {
+        if rest.starts_with(',')
+            && line_is_assignment(line)
+            && !(calls_let_go && !may_be_assignment_target(line, start))
+        {
             return true;
         }
         // The last target of a bracketed list is followed by its closer
         // before the operator or the next target: `(other, total) = ..`,
         // `[other, total] = ..`, `(a, (b, total)), c = ..`. A subscript
-        // store (`seen[total] = ..`) and a call argument on an assignment
-        // line (`x = f(g(total), 1)`) over-refuse, which is the safe
-        // fail-open direction.
+        // store (`seen[total] = ..`) over-refuses, which is the safe
+        // fail-open direction; a call argument on an assignment line
+        // (`x = f(g(total), 1)`) is held by the call and binds nothing.
         let closed =
             rest.trim_start_matches(|ch: char| matches!(ch, ')' | ']') || ch.is_whitespace());
         if closed.len() != rest.len()
             && (closed
                 .strip_prefix('=')
                 .is_some_and(|after| !after.starts_with('='))
-                || (closed.starts_with(',') && line_is_assignment(line)))
+                || (closed.starts_with(',')
+                    && line_is_assignment(line)
+                    && !(calls_let_go && !may_be_assignment_target(line, start))))
         {
             return true;
         }
@@ -1848,13 +1957,14 @@ pub(super) fn parameter_rebound_before(
     if folding_code_in_lines(owner_source, owner_start..scan_end) {
         return true;
     }
+    let calls_let_go = !has_case_line(&lines);
     let mut index = owner_start;
     while index < scan_end {
         let Some(raw) = lines.get(index) else {
             break;
         };
         if let Some(end) = multiline_header_end(&lines, index, scan_end) {
-            if header_line_rebinds(&joined_header_text(&lines, index, end), name)
+            if header_line_rebinds(&joined_header_text(&lines, index, end), name, calls_let_go)
                 || multiline_header_span_rebinds(&lines, index, end, name)
             {
                 return true;
@@ -1868,7 +1978,7 @@ pub(super) fn parameter_rebound_before(
         {
             return true;
         }
-        if header_line_rebinds(trimmed, name) {
+        if header_line_rebinds(trimmed, name, calls_let_go) {
             return true;
         }
         index += 1;
@@ -2089,8 +2199,8 @@ fn joined_header_text(lines: &[&str], start: usize, end: usize) -> String {
         .join(" ")
 }
 
-fn header_line_rebinds(joined: &str, name: &str) -> bool {
-    line_rebinds_parameter(joined, name)
+fn header_line_rebinds(joined: &str, name: &str, calls_let_go: bool) -> bool {
+    line_rebinds(joined, name, calls_let_go)
         || for_target_rebinds(joined, name)
         || header_target_rebinds(joined, name)
         || import_binds(joined, name)
@@ -2327,6 +2437,7 @@ fn scan_owner_binding_lines(
     // from the line after `owner.start_line`.
     let body_start = owner_header_end(owner_source, owner).unwrap_or(owner.start_line);
     let line_texts: Vec<&str> = owner_source.lines().collect();
+    let calls_let_go = !has_case_line(&line_texts);
     let end = owner.end_line;
     let mut offset = 0;
     owner_source
@@ -2349,6 +2460,7 @@ fn scan_owner_binding_lines(
                 return header_line_rebinds(
                     &joined_header_text(&line_texts, *index, header_end),
                     name,
+                    calls_let_go,
                 ) || multiline_header_span_rebinds(&line_texts, *index, header_end, name);
             }
             // A condition header ends in `:`, which the annotated-assignment
@@ -2365,10 +2477,10 @@ fn scan_owner_binding_lines(
                 // statement of its own, and a rule that needs the complete
                 // answer confirms it against the syntax tree.
                 return inline_suite(line).is_some_and(|suite| {
-                    line_rebinds_parameter(suite, name) || import_binds(suite, name)
+                    line_rebinds(suite, name, calls_let_go) || import_binds(suite, name)
                 });
             }
-            header_line_rebinds(line, name)
+            header_line_rebinds(line, name, calls_let_go)
         })
         .map(|(index, (start, line))| (index, start..start + line.len()))
         .collect()

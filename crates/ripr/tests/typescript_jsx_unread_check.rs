@@ -344,8 +344,9 @@ fn an_unread_check_needs_the_component_on_the_page() -> Result<(), String> {
             "weakly_exposed",
         ),
         (
+            // Worked out on both versions, here and in the next row: the button is there either way.
             "  render(<Pick id={4} />);\n  expect(screen.getByRole('button')).toBeInTheDocument();",
-            "static_unknown",
+            "weakly_exposed",
         ),
         (
             "  render(<Pick id={4} />);\n  expect(screen.getByRole('button')).toBeSorted();",
@@ -353,7 +354,7 @@ fn an_unread_check_needs_the_component_on_the_page() -> Result<(), String> {
         ),
         (
             "  const { getByRole } = render(<Pick id={4} />);\n  expect(getByRole('button')).toBeTruthy();",
-            "static_unknown",
+            "weakly_exposed",
         ),
         (
             "  const props = { id: 4, onPick: vi.fn() };\n  render(<Pick {...props} />);\n  expect(props.onPick).toHaveBeenCalledWith(4);",
@@ -427,7 +428,7 @@ fn a_query_for_the_changed_text_is_not_an_unread_check() -> Result<(), String> {
 fn a_page_without_the_changed_helper_is_no_check_of_it() -> Result<(), String> {
     for (component, class) in [("Legend", "weakly_exposed"), ("Sum", "static_unknown")] {
         let test = format!(
-            "import {{ render, screen }} from '@testing-library/react';\nimport {{ expect, it }} from 'vitest';\nimport {{ Legend, Sum, total }} from './total';\nit('adds up', () => {{\n  expect(total(2)).toBeGreaterThan(0);\n  render(<{component} />);\n  expect(screen.getByRole('note')).toBeInTheDocument();\n}});\n"
+            "import {{ render, screen }} from '@testing-library/react';\nimport {{ expect, it }} from 'vitest';\nimport {{ Legend, Sum, total }} from './total';\nit('adds up', () => {{\n  expect(total(2)).toBeGreaterThan(0);\n  render(<{component} />);\n  expect(screen.getByRole('note')).toBeSorted();\n}});\n"
         );
         let finding = edit(
             "src/total.tsx",

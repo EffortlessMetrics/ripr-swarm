@@ -2241,3 +2241,47 @@ fn calibration_shape_refuses_a_gate_decision_in_the_calibration_slot() -> Result
     assert!(check_calibration_context_shape(&evidence_health).is_err());
     Ok(())
 }
+
+/// #23777: a repair attempt's seam-file snapshot reads `run_status: complete`
+/// but holds one production file's seams, so mutants in every other file
+/// would be counted as unmatched. Calibration refuses it with the step that
+/// produces a whole-repository file. Control: the same document with
+/// `"scope": "repo"` is read.
+#[test]
+fn calibration_refuses_a_seam_file_snapshot() -> Result<(), String> {
+    let document = |scope: &str| {
+        format!(
+            r#"{{
+  "scope": {scope},
+  "run_status": "complete",
+  "seams": [
+    {{
+      "seam_id": "seam-a",
+      "kind": "predicate_boundary",
+      "file": "src/pricing.rs",
+      "line": 50,
+      "grip_class": "weakly_gripped",
+      "related_tests": [],
+      "observed_values": [],
+      "missing_discriminators": []
+    }}
+  ]
+}}"#
+        )
+    };
+    let whole = parse_repo_exposure_static_seams(&document(r#""repo""#))?;
+    assert_eq!(whole.len(), 1);
+    let Err(refusal) = parse_repo_exposure_static_seams(&document(
+        r#""seam_file", "scope_file": "src/pricing.rs""#,
+    )) else {
+        return Err("a seam-file snapshot must not calibrate as the repository".to_string());
+    };
+    assert!(
+        refusal.contains("covers only the seams of `src/pricing.rs`")
+            && refusal.contains("unmatched")
+            && refusal.contains("next step:")
+            && refusal.contains("`ripr check --format repo-exposure-json`"),
+        "{refusal}"
+    );
+    Ok(())
+}

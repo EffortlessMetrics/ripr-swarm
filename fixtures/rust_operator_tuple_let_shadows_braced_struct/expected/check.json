@@ -94,7 +94,7 @@
           "oracle_strength": "strong",
           "oracle_kind": "exact_value",
           "oracle": "assert_eq!(Celsius(1) + Celsius(2), Celsius(3));",
-          "relation_reason": "owner_named_test",
+          "relation_reason": "same_test_file",
           "relation_confidence": "medium",
           "miss": "missing_exact_assertion",
           "why": "no assertion pins `d: self.d + other.d`"
@@ -201,7 +201,7 @@
           "oracle_strength": "strong",
           "oracle_kind": "exact_value",
           "oracle": "assert_eq!(Celsius(1) + Celsius(2), Celsius(3));",
-          "relation_reason": "owner_named_test",
+          "relation_reason": "same_test_file",
           "relation_confidence": "medium"
         }
       ],

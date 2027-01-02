@@ -8,6 +8,9 @@
 //! and Rust source that did not parse. #20511 checks that `repo-sarif` names
 //! the diff-first languages too.
 //!
+//! #23536 holds a measured repo `ripr+` badge to the same projection: its
+//! exposure half comes from the same walk, so the same roots are `limited`.
+//!
 //! #20382 checks that both repo badges and the repo exposure summary apply
 //! `exposure_gap` suppressions and report the same counts and warnings.
 
@@ -233,8 +236,10 @@ fn rust_root_with_zero_seams_and_a_script_keeps_rust_verdict() -> Result<(), Str
 #[cfg(feature = "lang-python")]
 #[test]
 fn plus_badge_for_mixed_root_is_unchanged_by_the_preview_disclosure() -> Result<(), String> {
-    // The diff-first disclosure belongs to the repo badge projection only;
-    // the repo plus badge keeps its own preview semantics (#18309 review).
+    // With no test-efficiency report the repo plus badge is the neutral
+    // "needs test-efficiency" badge and carries no projection, so the
+    // diff-first disclosure does not reach it (#18309 review). A measured
+    // plus badge shares the repo badge's projection (#23536, below).
     let fx = Fixture::new("plus")?;
     fx.rust()?;
     fx.python()?;
@@ -337,6 +342,133 @@ fn rust_root_that_does_not_parse_is_limited_until_it_does() -> Result<(), String
         badge["public_projection"]["state"], "zero_actionable",
         "{badge}"
     );
+    Ok(())
+}
+
+const TEST_EFFICIENCY: &str = "{\"schema_version\":\"0.1\",\"tests\":[{\"name\":\"boundary_is_inclusive\",\"class\":\"strong_discriminator\",\"path\":\"tests/boundary.rs\",\"reached_owners\":[\"fx::over_threshold\"]}],\"metrics\":{\"tests_scanned\":1,\"reason_counts\":{}}}\n";
+
+/// The measured repo `ripr+` badge for a root: native JSON and Shields.
+fn measured_plus(fx: &Fixture) -> Result<(Value, String), String> {
+    fx.write("target/ripr/reports/test-efficiency.json", TEST_EFFICIENCY)?;
+    let text = fx.badge("repo-badge-plus-json")?;
+    let badge: Value =
+        serde_json::from_str(&text).map_err(|e| format!("plus badge json: {e}\n{text}"))?;
+    assert_eq!(badge["kind"], "ripr_plus", "{badge}");
+    assert_eq!(badge["counts"]["analyzed_tests"], 1, "{badge}");
+    Ok((badge, fx.badge("repo-badge-plus-shields")?))
+}
+
+/// #23536: a measured `ripr+` badge over a walk with no verdict is `limited`,
+/// with the plain badge's `run_status` and reason, in both formats.
+fn assert_plus_limited(fx: &Fixture, run_status: &str, reason: &str) -> Result<Value, String> {
+    let (badge, shields) = measured_plus(fx)?;
+    assert_eq!(badge["counts"]["analyzed_seams"], 0, "{badge}");
+    assert_eq!(badge["public_projection"]["state"], "limited", "{badge}");
+    assert_eq!(
+        badge["public_projection"]["run_status"], run_status,
+        "{badge}"
+    );
+    assert_ne!(badge["status"], "pass", "{badge}");
+    assert_ne!(badge["color"], "brightgreen", "{badge}");
+    assert_ne!(badge["message"], "0 actionable", "{badge}");
+    let text = badge["public_projection"]["limited_reason"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(text.contains(reason), "{badge}");
+    assert!(shields.contains("\"ripr+\""), "{shields}");
+    assert!(shields.contains("limited"), "{shields}");
+    assert!(!shields.contains("brightgreen"), "{shields}");
+    assert!(!shields.contains("0 actionable"), "{shields}");
+    Ok(badge)
+}
+
+#[test]
+fn measured_plus_badge_for_python_only_root_is_limited() -> Result<(), String> {
+    let fx = Fixture::new("plus-py")?;
+    fx.python()?;
+    let badge = assert_plus_limited(&fx, "limited_diff_first_preview", "python")?;
+    assert_eq!(skipped(&badge), vec!["python"], "{badge}");
+    Ok(())
+}
+
+#[test]
+fn measured_plus_badge_for_javascript_only_root_is_limited() -> Result<(), String> {
+    let fx = Fixture::new("plus-js")?;
+    fx.write("package.json", "{\"name\":\"fx\",\"version\":\"0.0.0\"}\n")?;
+    fx.write(
+        "pricing.js",
+        "export function discount(total, threshold) {\n  return total >= threshold ? total * 0.9 : total;\n}\n",
+    )?;
+    // A `.js` file is read by the TypeScript adapter and named as such.
+    let badge = assert_plus_limited(&fx, "limited_diff_first_preview", "typescript")?;
+    assert_eq!(skipped(&badge), vec!["typescript"], "{badge}");
+    Ok(())
+}
+
+#[test]
+fn measured_plus_badge_for_root_with_no_source_is_limited() -> Result<(), String> {
+    let fx = Fixture::new("plus-empty")?;
+    fx.write("README.md", "# Notes\n")?;
+    assert_plus_limited(&fx, "limited_no_analyzable_source", "no source file")?;
+    Ok(())
+}
+
+#[test]
+fn measured_plus_badge_for_unparsed_rust_is_limited() -> Result<(), String> {
+    let fx = Fixture::new("plus-rust-broken")?;
+    fx.write("Cargo.toml", EMPTY_MANIFEST)?;
+    fx.write("src/lib.rs", "pub fn over(a: i32) -> bool { a >= }\n")?;
+    assert_plus_limited(&fx, "limited_unparsed_rust", "1 Rust file(s)")?;
+    Ok(())
+}
+
+#[test]
+fn measured_plus_badge_for_rust_root_keeps_clean_pass() -> Result<(), String> {
+    let fx = Fixture::new("plus-rust")?;
+    fx.rust()?;
+    let (badge, shields) = measured_plus(&fx)?;
+    let seams = badge["counts"]["analyzed_seams"].as_u64().unwrap_or(0);
+    assert!(seams > 0, "fixture must analyze a Rust seam: {badge}");
+    assert_eq!(badge["message"], "0 actionable", "{badge}");
+    assert_eq!(badge["status"], "pass", "{badge}");
+    assert_eq!(
+        badge["public_projection"]["state"], "zero_actionable",
+        "{badge}"
+    );
+    assert_eq!(badge["public_projection"]["run_status"], "full", "{badge}");
+    assert!(skipped(&badge).is_empty(), "{badge}");
+    assert!(shields.contains("0 actionable"), "{shields}");
+    Ok(())
+}
+
+#[test]
+fn measured_plus_badge_for_rust_root_with_zero_seams_keeps_rust_verdict() -> Result<(), String> {
+    let fx = Fixture::new("plus-rust-zero")?;
+    fx.write("Cargo.toml", EMPTY_MANIFEST)?;
+    fx.write("src/lib.rs", "pub const LIMIT: i32 = 1;\n")?;
+    let (badge, _) = measured_plus(&fx)?;
+    assert_eq!(badge["counts"]["analyzed_seams"], 0, "{badge}");
+    assert_eq!(
+        badge["public_projection"]["state"], "zero_actionable",
+        "{badge}"
+    );
+    assert_eq!(badge["public_projection"]["run_status"], "full", "{badge}");
+    Ok(())
+}
+
+#[cfg(feature = "lang-python")]
+#[test]
+fn measured_plus_badge_for_mixed_root_keeps_rust_verdict_and_names_python() -> Result<(), String> {
+    let fx = Fixture::new("plus-mixed")?;
+    fx.rust()?;
+    fx.python()?;
+    let (badge, _) = measured_plus(&fx)?;
+    assert_eq!(
+        badge["public_projection"]["state"], "zero_actionable",
+        "{badge}"
+    );
+    assert_eq!(badge["status"], "pass", "{badge}");
+    assert_eq!(skipped(&badge), vec!["python"], "{badge}");
     Ok(())
 }
 

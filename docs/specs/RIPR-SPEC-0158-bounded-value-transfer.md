@@ -595,6 +595,9 @@ the pre-edit comparison of the same two operands:
   once to a literal, so building the receiver cannot panic. A `..base`, a
   computed or clamped field, a statement in the constructor, and an attribute
   that could rewrite or drop the item (`cfg`, an attribute macro) decline.
+- A tuple struct reads the same way (#23426): `self.0`, built by `Cap(5)` or by
+  `Cap::new(5)` whose whole body is `Self(limit)`. The constructor need not be
+  `const`, and other types may have one of its name.
 - The receiver may be a name that the test's own block binds once, with
   `let quota = Quota::new(10);`. A `mut` binding, a second binding of the name
   (an import in an inner block that mentions it may be one), a pattern, and an
@@ -603,6 +606,12 @@ the pre-edit comparison of the same two operands:
   `n > self.limit`. The call's argument at that position is the boundary. Every
   argument of the call is an integer literal, or a name the test binds once to
   one. The receiver may be borrowed with `&`, not with `&mut`.
+
+The call may share its name with methods of other types (#23400): the receiver
+says which one runs. The owner must then be the one inherent method of the name
+on its type, and no trait may have a method of that name, neither in the index
+nor in a file that a narrowed index leaves out. A glob import inside the test
+keeps the name unread too, because it may bring in another type of that name.
 
 The stored value and the boundary are the ones the new code has. So a row (the
 tuple-field ones above included) is read only when the old text of the owner's

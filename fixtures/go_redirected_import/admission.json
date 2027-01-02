@@ -1,0 +1,17 @@
+{
+  "selected": {
+    "caller.go": [
+      "example.test/calc",
+      ".",
+      "calc"
+    ],
+    "lib/lib.go": [
+      "example.test/calc",
+      "lib",
+      "lib"
+    ]
+  },
+  "omitted": {},
+  "unresolved_import": "example.test/calc/lib",
+  "forbidden_target": "lib/lib.go"
+}

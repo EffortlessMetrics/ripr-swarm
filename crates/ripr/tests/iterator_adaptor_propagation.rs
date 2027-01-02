@@ -87,9 +87,14 @@ fn check_json(
     let diff = format!(
         "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -2,1 +2,1 @@\n-    {old}\n+    {new}\n"
     );
+    checked(&source, &diff)
+}
+
+/// What `ripr check` reports for `diff` on a crate that is `source`.
+fn checked(source: &str, diff: &str) -> Result<Value, String> {
     let scratch = Scratch::create()?;
     std::fs::write(scratch.0.join("Cargo.toml"), MANIFEST).map_err(|error| error.to_string())?;
-    std::fs::write(scratch.0.join("src/lib.rs"), &source).map_err(|error| error.to_string())?;
+    std::fs::write(scratch.0.join("src/lib.rs"), source).map_err(|error| error.to_string())?;
     let diff_file = scratch.0.join("change.diff");
     std::fs::write(&diff_file, diff).map_err(|error| error.to_string())?;
     let report = check_workspace(CheckInput {
@@ -308,6 +313,109 @@ fn map_collect_into_result_vec_credits_only_an_ok_pin() -> Result<(), String> {
     assert_ne!(
         returned["classification"], "exposed",
         "rebound Ok: {returned}"
+    );
+    Ok(())
+}
+
+/// The class of the one change of line `at` (from 1) of the owner's tail, whose
+/// text was `old`.
+fn wrapped_class(
+    signature: &str,
+    tail: &[&str],
+    (at, old): (usize, &str),
+    test: &str,
+) -> Result<Value, String> {
+    let new = tail.join("\n    ");
+    let line = at + 1;
+    let changed = tail.get(at - 1).copied().unwrap_or_default();
+    let source = format!(
+        "pub fn {signature} {{\n    {new}\n}}\n\n#[cfg(test)]\nmod tests {{\n    use super::*;\n\n    #[test]\n    fn owner_is_checked() {{\n        {test}\n    }}\n}}\n"
+    );
+    let diff = format!(
+        "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -{line},1 +{line},1 @@\n-    {old}\n+    {changed}\n"
+    );
+    let finding = family_finding(&checked(&source, &diff)?, "return_value")?;
+    assert_eq!(finding["probe"]["line"], line, "{finding}");
+    Ok(finding["classification"].clone())
+}
+
+const TOTAL: &str = "total(xs: &[i32]) -> i32";
+const SUM: &[&str] = &["xs.iter()", "    .map(|x| x * 3)", "    .sum()"];
+const DOUBLED: (usize, &str) = (2, "    .map(|x| x * 2)");
+
+/// #23563: `rustfmt` breaks a chain over lines. The change is the same one.
+#[test]
+fn a_chain_over_several_lines_reads_like_one_line() -> Result<(), String> {
+    for (signature, tail, change, test) in [
+        (TOTAL, SUM, DOUBLED, "assert_eq!(total(&[1, 5]), 18);"),
+        (
+            "tripled(xs: &[i32]) -> Vec<i32>",
+            &[
+                "xs",
+                "    .iter()",
+                "    // three of each",
+                "    .map(|x| x * 3)",
+                "    .collect()",
+            ][..],
+            (4, "    .map(|x| x * 2)"),
+            "assert_eq!(tripled(&[1, 5]), vec![3, 15]);",
+        ),
+        (
+            "head(xs: &[i32]) -> Vec<i32>",
+            &[
+                "xs.iter()",
+                "    .copied()",
+                "    .take(3)",
+                "    .collect()",
+            ][..],
+            (3, "    .take(2)"),
+            "assert_eq!(head(&[1, 5, 6, 7]), vec![1, 5, 6]);",
+        ),
+        (
+            "label(text: &str) -> String",
+            &[
+                "text.trim()",
+                "    .replace('a', \"c\")",
+                "    .to_uppercase()",
+            ][..],
+            (2, "    .replace('a', \"b\")"),
+            "assert_eq!(label(\"ab\"), \"CB\");",
+        ),
+    ] {
+        assert_eq!(
+            wrapped_class(signature, tail, change, test)?,
+            "exposed",
+            "{signature}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_wrapped_chain_is_not_credited_where_one_line_is_not() -> Result<(), String> {
+    for test in [
+        "assert!(total(&[1, 5]) > 3);",
+        "let _ = total(&[1, 5]);",
+        // Both versions give this result.
+        "assert_eq!(total(&[]), 0);",
+        "assert_eq!(total(&[0, 0]), 0);",
+    ] {
+        let one_line = check_json(
+            TOTAL,
+            "xs.iter().map(|x| x * 3).sum()",
+            "xs.iter().map(|x| x * 2).sum()",
+            test,
+            "",
+        )?;
+        assert_eq!(
+            wrapped_class(TOTAL, SUM, DOUBLED, test)?,
+            family_finding(&one_line, "return_value")?["classification"],
+            "{test}"
+        );
+    }
+    assert_eq!(
+        wrapped_class(TOTAL, SUM, DOUBLED, "assert!(total(&[1, 5]) > 3);")?,
+        "weakly_exposed"
     );
     Ok(())
 }

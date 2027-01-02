@@ -66,6 +66,8 @@ mod spec_b_binding_contracts;
 mod spelled_inherent_owner_path;
 #[path = "stage_metamorphic.rs"]
 mod stage_metamorphic;
+#[path = "stage_test_attribution_13453.rs"]
+mod stage_test_attribution_13453;
 #[path = "stale_temp_sweep.rs"]
 mod stale_temp_sweep;
 #[path = "standard_wrapper_disclosure.rs"]

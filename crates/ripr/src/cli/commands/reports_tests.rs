@@ -1052,3 +1052,27 @@ fn check_output_with_presentation_text_gap() -> &'static str {
 fn reports_dispatch_wiring_help_exits_cleanly() {
     assert_eq!(reports(&args(&["--help"])), Ok(()));
 }
+
+/// #23777 review: a cause that names its own next step keeps it alone. The
+/// generic producer hint (`ripr pilot`) writes a seam-limited file in the
+/// repository a seam-file document comes from, so it must not compete.
+#[test]
+fn gap_ledger_refusal_keeps_one_remedy_when_the_cause_names_its_next_step() {
+    let source = crate::cli::commands_options::GapDecisionLedgerSource::RepoExposure(
+        std::path::PathBuf::from("after.json"),
+    );
+    let scoped = super::gap_ledger_source_refusal(
+        &source,
+        ".",
+        "repo exposure JSON covers only the seams of `src/a.rs`; next step: produce a whole-repository file",
+    );
+    assert!(
+        scoped.contains("next step: produce a whole-repository file")
+            && scoped.contains("written as `blocked`")
+            && !scoped.contains("generate one with"),
+        "{scoped}"
+    );
+    // Control: a cause without a next step still gets the producer hint.
+    let plain = super::gap_ledger_source_refusal(&source, ".", "missing `seams` array");
+    assert!(plain.contains("generate one with"), "{plain}");
+}

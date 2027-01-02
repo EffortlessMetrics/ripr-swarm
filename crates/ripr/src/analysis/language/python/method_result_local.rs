@@ -751,7 +751,7 @@ fn assigned_name(line: &str) -> Option<&str> {
 }
 
 /// An `if`, `elif` or `while` header.
-fn is_condition_line(line: &str) -> bool {
+pub(super) fn is_condition_line(line: &str) -> bool {
     let code = line.trim_start();
     ["if", "elif", "while"].iter().any(|keyword| {
         code.strip_prefix(keyword)

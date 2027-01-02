@@ -111,12 +111,15 @@ fn admitted_step(job: &str) -> TestResult<&str> {
 }
 
 #[test]
-fn both_jobs_verify_the_same_admitted_subject_before_any_build() -> TestResult {
-    // #20606: PR evidence runs in its own job and reads its own `admitted`
-    // outputs, so the binding must be the same text in both jobs.
+fn every_job_verifies_the_same_admitted_subject_before_any_build() -> TestResult {
+    // #20606: PR evidence and the Perl library tests run in their own jobs,
+    // each behind its own `admitted` step, so the binding must be the same text
+    // in every job.
     let (gates, evidence) = (job("rust-gates")?, job("pr-evidence")?);
+    let perl = job("perl-lib-tests")?;
     assert_eq!(admitted_step(gates)?, admitted_step(evidence)?);
-    for body in [gates, evidence] {
+    assert_eq!(admitted_step(gates)?, admitted_step(perl)?);
+    for body in [gates, evidence, perl] {
         let verify = body
             .find("- name: Verify admitted integration before proof")
             .ok_or("verification step exists")?;

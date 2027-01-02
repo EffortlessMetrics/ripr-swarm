@@ -1,7 +1,7 @@
 #![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 //! A source is scanned once, however many names and methods ask about it.
 
-use super::{SOURCE_SCANS, apply_package_reexports};
+use super::{LAZY_BINDS_ONCE, SOURCE_SCANS, apply_package_reexports};
 use crate::analysis::language::python::module_parse::uncached_module_parses;
 use crate::analysis::language::python::owners_tests::extract_owners;
 use std::collections::BTreeMap;
@@ -109,5 +109,47 @@ fn the_exporters_of_a_name_are_parsed_ahead_on_the_workers() -> Result<(), Strin
         .find(|owner| owner.name == "f")
         .map(|owner| owner.reexport_modules.len());
     assert_eq!(modules, Some(12));
+    Ok(())
+}
+
+/// A plain module imports names that `__all__` leaves out and private ones.
+/// The owner loop finds each answered instead of parsing the files itself.
+#[test]
+fn names_outside_all_are_answered_before_the_owner_loop() -> Result<(), String> {
+    let core = "__all__ = [\"listed\"]\n\n\ndef listed(n):\n    return n\n\n\ndef unlisted(n):\n    return n\n\n\ndef _private(n):\n    return n\n";
+    let api = "from app.core import listed, unlisted, _private\n";
+    let sources = BTreeMap::from([
+        (PathBuf::from("app/__init__.py"), ""),
+        (PathBuf::from("app/core.py"), core),
+        (PathBuf::from("app/api.py"), api),
+    ]);
+    let mut owners = Vec::new();
+    for (file, source) in &sources {
+        owners.extend(extract_owners(file, source));
+    }
+    let files: Vec<PathBuf> = sources.keys().cloned().collect();
+    let before = LAZY_BINDS_ONCE.with(std::cell::Cell::get);
+    apply_package_reexports(
+        &mut owners,
+        |file: &Path| sources.get(file).copied(),
+        &|_| None,
+        None,
+        &files,
+    );
+    assert_eq!(LAZY_BINDS_ONCE.with(std::cell::Cell::get), before);
+    for name in ["listed", "unlisted", "_private"] {
+        let owner = owners
+            .iter()
+            .find(|owner| owner.name == name)
+            .ok_or_else(|| format!("no owner {name}"))?;
+        assert!(
+            owner
+                .reexport_modules
+                .iter()
+                .any(|module| module == "app.api"),
+            "{name}: {:?}",
+            owner.reexport_modules
+        );
+    }
     Ok(())
 }

@@ -280,6 +280,25 @@ fn a_value_the_test_can_change_after_the_render_keeps_its_reading() -> Result<()
         "  const { result } = renderHook(() => useLabel());\n  expect(act(useOther)).toBeDefined();\n  expect(result.current.label).toBe('yes');",
         "  const { result } = renderHook(() => useLabel());\n  expect(1).toBe(1), act(useOther);\n  expect(result.current.label).toBe('yes');",
         "  const { result } = renderHook(() => useLabel());\n  expect(1)\n    .toBe(1), act(useOther);\n  expect(result.current.label).toBe('yes');",
+        // A call inside a matcher's argument can drive it too (#23026).
+        "  const { result } = renderHook(() => useLabel());\n  expect(1).toBe((act(useOther), 1));\n  expect(result.current.label).toBe('yes');",
+        "  const { result } = renderHook(() => useLabel());\n  expect(1)\n    .toBe((act(useOther), 1));\n  expect(result.current.label).toBe('yes');",
+        // The same call with its chain split over lines, and code that
+        // runs with no call parentheses of its own.
+        "  const { result } = renderHook(() => useLabel());\n  expect(1).toBeDefined(jest\n    .runAllTimers());\n  expect(result.current.label).toBe('yes');",
+        "  const { result } = renderHook(() => useLabel());\n  expect(1)\n    .toBeDefined(act\n    .call(null, useOther));\n  expect(result.current.label).toBe('yes');",
+        "  const { result } = renderHook(() => useLabel());\n  expect(1).toBe(1) || act(useOther);\n  expect(result.current.label).toBe('yes');",
+        "  const { result } = renderHook(() => useLabel());\n  expect(1).toBe(1) && useOther();\n  expect(result.current.label).toBe('yes');",
+        "  const { result } = renderHook(() => useLabel());\n  expect(1).toBeDefined(new useOther);\n  expect(result.current.label).toBe('yes');",
+        "  const { result } = renderHook(() => useLabel());\n  expect(1).toBeDefined(useOther`x`);\n  expect(result.current.label).toBe('yes');",
+        // `toThrow` calls what `expect` was handed, and `<<=` assigns.
+        "  const { result } = renderHook(() => useLabel());\n  expect(result.current.reset).not.toThrow();\n  expect(result.current.label).toBe('yes');",
+        "  const { result } = renderHook(() => useLabel());\n  expect(useOther).not.toThrow();\n  expect(result.current.label).toBe('yes');",
+        "  const { result } = renderHook(() => useLabel());\n  expect(useOther().count <<= 1).toBe(2);\n  expect(result.current.label).toBe('yes');",
+        "  const { result } = renderHook(() => useLabel());\n  expect(result.current.reset).rejects.toBe(1);\n  expect(result.current.label).toBe('yes');",
+        "  const { result } = renderHook(() => useLabel());\n  expect(result.current.reset).to.not.throw();\n  expect(result.current.label).toBe('yes');",
+        "  const { result } = renderHook(() => useLabel());\n  expect(useOther).not. toThrow();\n  expect(result.current.label).toBe('yes');",
+        "  const { result } = renderHook(() => useLabel());\n  expect(result.current.label).not.satisfies(Boolean);\n  expect(result.current.label).toBe('yes');",
         // No asserted read of the value at all.
         "  const { result } = renderHook(() => useLabel());\n  expect(1).toBe(1);",
     ] {
@@ -508,6 +527,133 @@ fn a_render_hook_that_is_not_testing_librarys_keeps_its_reading() -> Result<(), 
             "vitest.config.ts",
             "const mappings = { '@testing-library/react': './src/test-utils.ts' };\nexport default { resolve: { alias: mappings } };\n",
         ),
+        // A value another file exports, and a spread (#23026).
+        (
+            "vitest.config.ts",
+            "import { mappings } from './aliases';\nexport default { resolve: { alias: mappings } };\n",
+        ),
+        (
+            "vitest.config.ts",
+            "import { mappings } from './aliases';\nexport default { resolve: { alias: { ...mappings } } };\n",
+        ),
+        (
+            "vitest.config.ts",
+            "import { lib } from './aliases';\nexport default { resolve: { alias: [lib] } };\n",
+        ),
+        (
+            "vitest.config.ts",
+            "import { more } from './aliases';\nexport default { resolve: { alias: [].concat(more) } };\n",
+        ),
+        (
+            "vitest.config.ts",
+            "import { lib } from './aliases';\nexport default { resolve: { alias: [{ find: '@', replacement: '/src' }, lib] } };\n",
+        ),
+        (
+            "vitest.config.ts",
+            "import alias from './aliases';\nexport default {\n  resolve: {\n    // shared\n    alias,\n  },\n};\n",
+        ),
+        (
+            "vitest.config.ts",
+            "import alias from './aliases';\nexport default {\n  resolve: {\n    dedupe: [], // shared\n    alias,\n  },\n};\n",
+        ),
+        (
+            "vitest.config.ts",
+            "import { lib } from './aliases';\nconst config = { resolve: { alias: [] as unknown[] } };\nconfig.resolve.alias.push(lib);\nexport default config;\n",
+        ),
+        (
+            "vitest.config.ts",
+            "import alias from './aliases';\nexport default {\n  base: 'https://cdn.example.com/',\n  alias,\n};\n",
+        ),
+        (
+            "vitest.config.ts",
+            "import { lib } from './aliases';\nconst config: any = {};\nconfig.resolve?.alias.push(lib);\nexport default config;\n",
+        ),
+        (
+            "vitest.config.ts",
+            "import { lib } from './aliases';\nexport default { resolve: { alias: [{ find: '{', replacement: '/src' }, lib] } };\n",
+        ),
+        (
+            "vitest.config.ts",
+            "import alias from './aliases';\nexport default {\n  resolve: {\n    alias /* shared */,\n  },\n};\n",
+        ),
+        (
+            "vitest.config.ts",
+            "import alias from './aliases';\nexport default {\n  resolve: {\n    alias // shared\n  },\n};\n",
+        ),
+        // A config the mask cannot keep in place is not read: no crash,
+        // and a mapping key in it refuses.
+        (
+            "vite.config.ts",
+            "// \u{e9}\nconst s = paths\u{fc};\nconst x = '\\",
+        ),
+        // A same-file `const` that names the library, or that the file
+        // touches again, and a mapper call that is not the tsconfig one.
+        (
+            "vitest.config.ts",
+            "const alias = { '@testing-library/react': './src/test-utils.ts' };\nexport default { resolve: { alias } };\n",
+        ),
+        (
+            "vitest.config.ts",
+            "const aliases: any = { '@': '/src' };\naliases['@testing-library/react'] = './src/test-utils.ts';\nexport default { resolve: { alias: aliases } };\n",
+        ),
+        (
+            "vitest.config.ts",
+            "const aliases = { '@': '/src' };\nObject.assign(aliases, { '@testing-library/react': './src/test-utils.ts' });\nexport default { resolve: { alias: aliases } };\n",
+        ),
+        // The ts-jest mapper over anything but the read tsconfig's paths,
+        // and a function of that name from somewhere else.
+        (
+            "jest.config.js",
+            "const { pathsToModuleNameMapper } = require('ts-jest');\nmodule.exports = { moduleNameMapper: pathsToModuleNameMapper({ '@testing-library/react': ['./src/test-utils'] }) };\n",
+        ),
+        (
+            "jest.config.js",
+            "const { pathsToModuleNameMapper } = require('ts-jest');\nconst { compilerOptions } = require('./tsconfig.jest.json');\nmodule.exports = { moduleNameMapper: pathsToModuleNameMapper(compilerOptions.paths) };\n",
+        ),
+        (
+            "jest.config.js",
+            "const { pathsToModuleNameMapper } = require('./jest.helpers');\nconst { compilerOptions } = require('./tsconfig');\nmodule.exports = { moduleNameMapper: pathsToModuleNameMapper(compilerOptions.paths) };\n",
+        ),
+        (
+            "jest.config.js",
+            "require('ts-jest');\nconst pathsToModuleNameMapper = () => ({ '^@testing-library/react$': './src/test-utils' });\nconst { compilerOptions } = require('./tsconfig');\nmodule.exports = { moduleNameMapper: pathsToModuleNameMapper(compilerOptions.paths) };\n",
+        ),
+        (
+            "jest.config.js",
+            "const { pathsToModuleNameMapper } = require('ts-jest');\nconst compilerOptions = { paths: { '@testing-library/react': ['./src/test-utils'] } };\nmodule.exports = { moduleNameMapper: pathsToModuleNameMapper(compilerOptions.paths) };\n",
+        ),
+        (
+            "jest.config.js",
+            "const { pathsToModuleNameMapper } = require('ts-jest');\nconst { compilerOptions } = require('./aliases');\nmodule.exports = { moduleNameMapper: pathsToModuleNameMapper(compilerOptions.paths) };\n",
+        ),
+        (
+            "jest.config.js",
+            "const { pathsToModuleNameMapper } = require('./jest.helpers');\nconst { compilerOptions } = require('./tsconfig');\nmodule.exports = { preset: 'ts-jest', moduleNameMapper: pathsToModuleNameMapper(compilerOptions.paths) };\n",
+        ),
+        (
+            "jest.config.js",
+            "const { pathsToModuleNameMapper } = require('ts-jest');\n// const { compilerOptions } = require('./tsconfig');\nconst { compilerOptions } = require('./tsconfig.jest.json');\nmodule.exports = { moduleNameMapper: pathsToModuleNameMapper(compilerOptions.paths) };\n",
+        ),
+        (
+            "jest.config.js",
+            "const { pathsToModuleNameMapper } = require('ts-jest');\nconst { compilerOptionsBase } = require('./tsconfig');\nconst compilerOptions = require('./aliases');\nmodule.exports = { moduleNameMapper: pathsToModuleNameMapper(compilerOptions.paths) };\n",
+        ),
+        (
+            "jest.config.js",
+            "const { pathsToModuleNameMapper } = require('ts-jest');\nconst { compilerOptions } = require('./tsconfig');\nObject.assign(compilerOptions.paths, require('./mocks'));\nmodule.exports = { moduleNameMapper: pathsToModuleNameMapper(compilerOptions.paths) };\n",
+        ),
+        (
+            "vitest.config.ts",
+            "import { lib } from './aliases';\nconst aliases = {} && lib;\nexport default { resolve: { alias: aliases } };\n",
+        ),
+        (
+            "jest.config.js",
+            "const { makeMapper } = require('./mapper');\nmodule.exports = { moduleNameMapper: makeMapper() };\n",
+        ),
+        (
+            "jest.config.js",
+            "const config = { moduleNameMapper: {} };\nconfig.moduleNameMapper['^@testing-library/react$'] = './src/test-utils';\nmodule.exports = config;\n",
+        ),
         (
             "test/setup.ts",
             "jest.spyOn(require('@testing-library/react'), 'renderHook');\n",
@@ -535,6 +681,53 @@ fn a_render_hook_that_is_not_testing_librarys_keeps_its_reading() -> Result<(), 
         (
             "package.json",
             r#"{"scripts":{"build":"tsc && tsc-alias"},"devDependencies":{"jest":"*","@testing-library/react":"*","tsconfig-paths":"*","vite-tsconfig-paths":"*"}}"#,
+        ),
+        // A mapping the same file spells out as a `const`, the ts-jest
+        // mapper over the tsconfig paths, and a key that is no mapping.
+        (
+            "jest.config.js",
+            "const { pathsToModuleNameMapper } = require('ts-jest');\nconst { compilerOptions } = require('./tsconfig');\nmodule.exports = { moduleNameMapper: pathsToModuleNameMapper(compilerOptions.paths) };\n",
+        ),
+        (
+            "jest.config.js",
+            "const { pathsToModuleNameMapper } = require('ts-jest');\nconst { compilerOptions } = require('./tsconfig');\nmodule.exports = { moduleNameMapper: { '\\\\.css$': '<rootDir>/style.js', ...pathsToModuleNameMapper(compilerOptions.paths) } };\n",
+        ),
+        (
+            "jest.config.ts",
+            "import { pathsToModuleNameMapper } from 'ts-jest';\nimport { compilerOptions } from './tsconfig.json';\n// replace ./tsconfig with the path to your tsconfig file\nexport default { preset: 'ts-jest', moduleNameMapper: pathsToModuleNameMapper(compilerOptions.paths, { prefix: '<rootDir>/' }) };\n",
+        ),
+        (
+            "vite.config.ts",
+            "export default { resolve: { alias: { '@': '/src' } as const } };\n",
+        ),
+        (
+            "vite.config.ts",
+            "import path from 'path';\nconst alias = { '@': path.resolve(__dirname, 'src') };\nexport default { resolve: { alias } };\n",
+        ),
+        (
+            "vite.config.ts",
+            "const aliases = { '@': '/src' };\nexport default { resolve: { alias: aliases } };\n",
+        ),
+        (
+            "vite.config.ts",
+            "export default { build: { paths: 1 } };\n",
+        ),
+        // Literal mappings that name other things, and the word in a comment.
+        (
+            "vite.config.ts",
+            "import path from 'path';\n// see the path alias, documented elsewhere\nexport default { resolve: { alias: { '@': path.resolve(__dirname, 'src') } } };\n",
+        ),
+        (
+            "vite.config.ts",
+            "export default { resolve: { alias: [{ find: '@', replacement: '/src' }] } };\n",
+        ),
+        (
+            "vite.config.ts",
+            "export default {\n  base: 'https://cdn.example.com/',\n  resolve: {\n    alias: [\n      // src\n      { find: '@', replacement: '/src' }, // the app\n    ],\n  },\n};\n",
+        ),
+        (
+            "tsconfig.json",
+            "{ \"compilerOptions\": { \"paths\": { \"@/*\": [\"./src/*\"] } } }\n",
         ),
         (
             "vite.config.ts",
@@ -580,6 +773,24 @@ fn a_suite_local_render_hook_keeps_its_reading() -> Result<(), String> {
         "exposed",
         "the suite-local stub"
     );
+    // A parameter of the suite callback shadows it the same way (#23026).
+    let stub = "const stub = (callback: () => any): any => ({ result: { current: useOther() } });";
+    let plain = with_test_file(&format!(
+        "{stub}\ndescribe.each([[stub]])('suite', (render) => {{\n{test}\n}});"
+    ))?;
+    assert_eq!(
+        plain.class_of(MEMBER, "suite label")?,
+        "exposed",
+        "the control: a parameter of another name"
+    );
+    let shadowed = with_test_file(&format!(
+        "{stub}\ndescribe.each([[stub]])('suite', (renderHook) => {{\n{test}\n}});"
+    ))?;
+    assert_ne!(
+        shadowed.class_of(MEMBER, "suite label")?,
+        "exposed",
+        "the suite callback's parameter"
+    );
     Ok(())
 }
 
@@ -597,6 +808,17 @@ fn a_title_or_a_similar_name_does_not_cost_the_reading() -> Result<(), String> {
     // A comment between `expect(` and the read.
     let body = "  const { result } = renderHook(() => useLabel());\n  expect(/* actual */ result.current.label).toBe('yes');";
     assert_eq!(class_for(MEMBER, body)?, "exposed", "{body}");
+    // Matcher chains with literal arguments keep the reading.
+    let body = "  const { result } = renderHook(() => useLabel());\n  expect(result.current.count).not.toBeCloseTo(7.5, 2);\n  expect([1, 2]).toEqual([1, 2]);\n  expect(result.current.label)\n    .toBe('yes');";
+    assert_eq!(class_for(MEMBER, body)?, "exposed", "{body}");
+    // The same with text beyond ASCII in the comment: every accepted read
+    // is rewritten, not only the ones after it (#23026).
+    for body in [
+        "  const { result } = renderHook(() => useLabel());\n  expect(/* caf\u{e9} \u{2713} */ result.current.label).toBe('yes');",
+        "  const { result } = renderHook(() => useLabel());\n  expect(/* caf\u{e9} */ result.current.count).toBe(1);\n  expect(result.current.label).toBe('yes');",
+    ] {
+        assert_eq!(class_for(MEMBER, body)?, "exposed", "{body}");
+    }
     // A comment or a string before the render that repeats the asserted
     // text, many times over, is left alone and costs nothing.
     let repeated = "expect(result.current) ".repeat(30);

@@ -1,5 +1,5 @@
 use std::ops::{ControlFlow, Range};
-use tree_sitter::{ParseOptions, Parser};
+use tree_sitter::{Node, ParseOptions, Parser};
 
 // The byte cap applies before entering C. Node and region caps bound the
 // projection after parsing. No tree or node crosses the module boundary.
@@ -26,19 +26,23 @@ pub(super) enum Limit {
     ParserUnavailable,
 }
 
-pub(super) fn parse(source: &str, cancelled: impl Fn() -> bool) -> Outcome {
+fn with_root<T>(
+    source: &str,
+    cancelled: &impl Fn() -> bool,
+    project: impl FnOnce(Node<'_>) -> T,
+) -> Result<T, Limit> {
     if source.len() > MAX_BYTES {
-        return Outcome::Limited(Limit::SourceBytes);
+        return Err(Limit::SourceBytes);
     }
     if cancelled() {
-        return Outcome::Limited(Limit::Cancelled);
+        return Err(Limit::Cancelled);
     }
     let mut parser = Parser::new();
     if parser
         .set_language(&tree_sitter_go::LANGUAGE.into())
         .is_err()
     {
-        return Outcome::Limited(Limit::ParserUnavailable);
+        return Err(Limit::ParserUnavailable);
     }
     let mut progress = |_: &tree_sitter::ParseState| {
         if cancelled() {
@@ -55,15 +59,24 @@ pub(super) fn parse(source: &str, cancelled: impl Fn() -> bool) -> Outcome {
         Some(options),
     );
     let Some(tree) = tree else {
-        return Outcome::Limited(Limit::Cancelled);
+        return Err(Limit::Cancelled);
     };
     if cancelled() {
-        return Outcome::Limited(Limit::Cancelled);
+        return Err(Limit::Cancelled);
     }
     let root = tree.root_node();
     if root.descendant_count() > MAX_NODES {
-        return Outcome::Limited(Limit::TreeNodes);
+        return Err(Limit::TreeNodes);
     }
+    Ok(project(root))
+}
+
+pub(super) fn parse(source: &str, cancelled: impl Fn() -> bool) -> Outcome {
+    with_root(source, &cancelled, |root| syntax_outcome(root, &cancelled))
+        .unwrap_or_else(Outcome::Limited)
+}
+
+fn syntax_outcome(root: Node<'_>, cancelled: &impl Fn() -> bool) -> Outcome {
     if !root.has_error() {
         return Outcome::Complete;
     }
@@ -96,4 +109,56 @@ pub(super) fn parse(source: &str, cancelled: impl Fn() -> bool) -> Outcome {
             }
         }
     }
+}
+
+/// Parser-backed information needed for a file role. The caller already owns
+/// the bounded source bytes. The projection borrows slices of those bytes.
+pub(super) struct FileHeader<'a> {
+    pub(super) package: &'a str,
+    pub(super) before_package: &'a str,
+    pub(super) bad_syntax: bool,
+}
+
+pub(super) fn file_header<'a>(
+    source: &'a str,
+    cancelled: &impl Fn() -> bool,
+) -> Result<Option<FileHeader<'a>>, Limit> {
+    with_root(source, cancelled, |root| header_from_tree(root, source))
+}
+
+fn header_from_tree<'a>(root: Node<'_>, source: &'a str) -> Option<FileHeader<'a>> {
+    let mut cursor = root.walk();
+    let mut children = root.named_children(&mut cursor);
+    let clause = children.find(|child| child.kind() != "comment")?;
+    if clause.kind() != "package_clause" || clause.has_error() {
+        return None;
+    }
+    let mut package_cursor = clause.walk();
+    let package = clause
+        .named_children(&mut package_cursor)
+        .find(|n| n.kind() == "package_identifier" && !n.is_missing())
+        .and_then(|n| source.get(n.byte_range()))
+        .filter(|s| !s.is_empty() && *s != "_")?;
+    // The grammar accepts top-level statements for snippets. Whole Go files
+    // permit imports followed by declarations. Comments can occur throughout.
+    let mut declarations_started = false;
+    let bad_syntax = root.has_error()
+        || !children.all(|node| match node.kind() {
+            "comment" => true,
+            "import_declaration" => !declarations_started,
+            "const_declaration"
+            | "var_declaration"
+            | "type_declaration"
+            | "function_declaration"
+            | "method_declaration" => {
+                declarations_started = true;
+                true
+            }
+            _ => false,
+        });
+    Some(FileHeader {
+        package,
+        before_package: &source[..clause.start_byte()],
+        bad_syntax,
+    })
 }

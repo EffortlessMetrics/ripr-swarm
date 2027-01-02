@@ -90,6 +90,13 @@ pub(super) fn parse_ci_summary_options_with(
     args: &[String],
     workflow: &super::ci_packet::CiSettings,
 ) -> Result<CiSummaryOptions, String> {
+    // #23746: a repeat of one of these with a different value is refused.
+    crate::cli::parse::refuse_conflicting_repeats(
+        args,
+        COMMAND,
+        &["--base-ref", "--gate-baseline"],
+        &["--root", "--upload-sarif", "--comment-mode"],
+    )?;
     // #7368: preserve an absent base instead of inventing `main`. When the
     // event payload names neither base_ref nor default_branch, substituting
     // `main` would print `origin/main` even for a repository whose default

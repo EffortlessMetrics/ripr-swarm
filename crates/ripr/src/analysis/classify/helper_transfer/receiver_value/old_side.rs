@@ -14,6 +14,7 @@
 
 use super::RustIndex;
 use super::record::attribute_keeps_fields;
+use crate::analysis::classify::owner_pin::ReplacedConstants;
 use crate::analysis::diff::{ChangedFile, reconstruct_old_source};
 use crate::analysis::facts::cfg_predicates::{
     attribute_is_plain_test_gate, attribute_requires_test,
@@ -26,6 +27,7 @@ use ra_ap_syntax::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 type Names = BTreeSet<String>;
 
@@ -44,6 +46,7 @@ pub(in crate::analysis) struct ChangedRustFiles {
     changed: Vec<ChangedFile>,
     /// The methods taking `self` by value that a removed line declares.
     removed_by_value: BTreeSet<(PathBuf, String)>,
+    replaced_constants: Arc<ReplacedConstants>,
 }
 
 impl ChangedRustFiles {
@@ -78,6 +81,7 @@ impl ChangedRustFiles {
             }),
             paths: files.iter().map(|file| file.path.clone()).collect(),
             changed: files.to_vec(),
+            replaced_constants: Arc::new(ReplacedConstants::read(files)),
             removed_by_value: files
                 .iter()
                 .flat_map(|file| file.removed_lines.iter().map(move |line| (file, line)))
@@ -94,6 +98,11 @@ impl ChangedRustFiles {
 
     pub(in crate::analysis) fn changed(&self) -> &[ChangedFile] {
         &self.changed
+    }
+
+    /// The constants a removed line held a part of.
+    pub(in crate::analysis::classify) fn replaced_constants(&self) -> &Arc<ReplacedConstants> {
+        &self.replaced_constants
     }
 
     /// The old text of the files, other than the owner's, that may have given a

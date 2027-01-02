@@ -1536,6 +1536,19 @@ fn collect_pilot_python_first_use(
 }
 
 fn parse_pilot_options(args: &[String]) -> Result<PilotOptions, String> {
+    // #23746: a repeat of one of these with a different value is refused.
+    crate::cli::parse::refuse_conflicting_repeats(
+        args,
+        "pilot",
+        &["--base", "--out"],
+        &[
+            "--root",
+            "--mode",
+            "--max-seams",
+            "--timeout-ms",
+            "--format",
+        ],
+    )?;
     let mut options = PilotOptions {
         root: PathBuf::from("."),
         root_explicit: false,
