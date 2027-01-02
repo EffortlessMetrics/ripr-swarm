@@ -1874,7 +1874,8 @@ no fixture, hook, conftest or module code that substitutes an imported name
 (`fixture_substitution`), and its file writes no dunder or same-named
 attribute. A conftest that changes the class under another name
 (`c = p.Account`, then `c.__init__ = _init`) is not seen. The test imports the class from
-the owner's module, builds it exactly once with arguments the constructor
+the owner's module, or names it through that imported module
+(`m.Account(100)`, #23660) and uses the module for nothing else. It builds the class exactly once with arguments the constructor
 rows read whole, and calls the method only on that object: inline
 (`Account(100).can_withdraw(100)`), through one local bound once to the
 build and used for nothing else, or through one fixture parameter used for
