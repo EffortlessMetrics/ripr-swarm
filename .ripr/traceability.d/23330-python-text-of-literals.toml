@@ -1,0 +1,19 @@
+# An input put together from several literals (#23330), RIPR-SPEC-0238 rule 37.
+[[extend]]
+id = "RIPR-SPEC-0238"
+tests = [
+  "crates/ripr/src/analysis/language/python/version_run/telling_input/tests.rs::a_raised_error_both_versions_share_earns_no_credit",
+  "crates/ripr/src/analysis/language/python/version_run/telling_input/tests.rs::a_mark_the_function_itself_looks_for_is_tried",
+  "crates/ripr/src/analysis/language/python/version_run/telling_input/tests.rs::another_argument_may_hold_what_the_text_becomes",
+  "crates/ripr/src/analysis/language/python/version_run/telling_input/tests.rs::a_call_as_a_statement_runs_the_helper",
+]
+fixtures = [
+  "fixtures/python_raised_error_without_the_changed_text",
+  "fixtures/python_raised_error_without_the_changed_text_control",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/python_raised_error_without_the_changed_text",
+]

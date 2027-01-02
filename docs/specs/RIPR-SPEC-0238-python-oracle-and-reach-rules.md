@@ -4153,28 +4153,37 @@ mutant calibrates the rule; ripr reports only the static shape.
     (#21137). When a one-line edit of a module-level, undecorated function
     would be `exposed`, ripr runs every call the related tests make on both
     versions. When it has read every call and each returns the same value both
-    times, no assertion on a result can notice the edit. The finding is then
-    `weakly_exposed`, provided some other input does tell the versions apart. So `max(n, 0)` made `max(n, 1)` is not credited by
+    times, no assertion on a result can notice the edit. ripr then runs nearby
+    inputs (one argument changed, then two, and the number where the answer
+    changes, found by halving), and when one returns two different values the
+    finding is `weakly_exposed` and asks for that input. A changed line
+    that no tested call comes to is `weakly_exposed` all the same, also when ripr
+    cannot read the line (#21521). So `max(n, 0)` made `max(n, 1)` is not credited by
     `assert f(5) == 5` alone, and is by `assert f(-1) == 0` beside it, in the
     same test or another. The same holds for a comparison of a computed value
     (`x + 1 > 1000` made `x + 1 >= 1000`), a condition with `and` or `or`, and a
     changed default. The message names one call with its value, and asks for a
     nearby input that returned two different values. The search varies one
     argument, by the literals of the line and the other arguments, and once more
-    with a `bool` argument turned over. When ripr finds no such
-    input, as for `a * b` made `b * a` or `sum(n)` made `sum(n, 0)`, the credit
+    with a `bool` argument turned over. A text argument also takes texts put
+    together from the short literals of the line, the function and the helpers it
+    calls (#23330): `host.strip("[]")` made `host.strip("[]x")` shows only for a
+    host that passes the `host.count(":") > 1` further on as well. When ripr
+    finds no such input, as for `a * b` made `b * a` or `sum(n)` made `sum(n, 0)`, the credit
     stays: the edit may change no result, and then no test could notice it.
 
-    The function's assignments, `if` statements and expressions over numbers,
-    ASCII text, lists, tuples and dicts are run, with calls of plain functions of
-    its module, and of `floor`, `ceil`, `trunc`, `fabs` and `sqrt` of the
-    standard module `math`. A `raise` that names its class ends a run as a return
-    does (#20310): two runs end alike when they raise one class with equal
-    arguments, so `if value < 0: raise ValueError("negative")` made `value <= 0`
-    is not credited by `pytest.raises(ValueError, match="negative")` around
-    `f(-10)`. The credit stays when any call, argument or statement is not read
-    (a loop of the function, a list or dict of its module, a method, an imported
-    call), when the function may be reached another way (a
+    The function's assignments, `if` statements, loops, comprehensions and
+    expressions over numbers, ASCII text, lists, tuples and dicts are run within a
+    limit of steps, with calls of plain functions of its module, and of `floor`,
+    `ceil`, `trunc`, `fabs` and `sqrt` of the standard module `math`. A list or
+    dict the function builds changes in place under the one local that owns it. A
+    `raise` that names its class ends a run as a return does (#20310): two runs
+    end alike when they raise one class with equal arguments, so
+    `if value < 0: raise ValueError("negative")` made `value <= 0` is not credited
+    by `pytest.raises(ValueError, match="negative")` around `f(-10)`. The credit
+    stays when any call, argument or statement is not read (a list or dict of the
+    module, a second name for a list that changes, a parameter changed in place,
+    an imported call), when the function may be reached another way (a
     helper, a fixture, a module-level call, another function of its module), when
     a test or another module may replace a name the function reads
     (`demo.LIMIT = 3`), and when a test could tell
@@ -4184,6 +4193,22 @@ mutant calibrates the rule; ripr reports only the static shape.
     rule of RIPR-SPEC-0028 instead. The tests are
     `crates/ripr/src/analysis/language/python/version_run/equal_answers/tests.rs`
     and `crates/ripr/tests/python_rebound_operand_20310.rs`.
+
+    A plain method is run the same way when its test builds the object
+    (`Cart(1000).big(3)`, or `cart = Cart(1000)` and `cart.big(3)`). The class has
+    no base, decorator or attribute hook, `__init__` sets each attribute once from
+    values that cannot change in place, and the method only reads them. The
+    message then spells the object with the call. The class stays as it was for
+    a method that changes `self` or calls another method through it, a property,
+    class or static method, a name that other code of the module spells as an
+    attribute, and an object that a fixture, helper, subclass or second name
+    gives the test, or that the test changes.
+
+    An `async def` function is run the same way when the test gives its call to
+    `asyncio.run(...)`, or awaits it in a test marked `asyncio` or `anyio`
+    (#21438). A function that awaits something itself is not read. `min`, `max`
+    and `sorted` are run with a `key` (a function's name or a one-parameter
+    `lambda`), `default` and `reverse` too (#21477).
 
 ### Verdict ladder
 
