@@ -1920,7 +1920,12 @@ pub(super) fn visit_statement_exprs(stmt: &Stmt, visit: &mut impl FnMut(&Expr)) 
                 walk_expr(target, visit);
             }
         }
-        Stmt::Match(stmt) => walk_expr(&stmt.subject, visit),
+        Stmt::Match(stmt) => {
+            walk_expr(&stmt.subject, visit);
+            for guard in stmt.cases.iter().filter_map(|case| case.guard.as_deref()) {
+                walk_expr(guard, visit);
+            }
+        }
         _ => {}
     }
 }
@@ -1964,7 +1969,10 @@ pub(super) fn walk_expr(expr: &Expr, visit: &mut impl FnMut(&Expr)) {
             walk_expr(&bin_op.right, visit);
         }
         Expr::UnaryOp(unary) => walk_expr(&unary.operand, visit),
-        Expr::Lambda(lambda) => walk_expr(&lambda.body, visit),
+        Expr::Lambda(lambda) => {
+            walk_arguments(&lambda.args, visit);
+            walk_expr(&lambda.body, visit);
+        }
         Expr::IfExp(if_exp) => {
             walk_expr(&if_exp.test, visit);
             walk_expr(&if_exp.body, visit);

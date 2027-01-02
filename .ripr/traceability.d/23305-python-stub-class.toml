@@ -1,0 +1,19 @@
+# A changed argument that a stub class of the test file ignores (#23305), RIPR-SPEC-0238.
+[[extend]]
+id = "RIPR-SPEC-0238"
+tests = [
+  "crates/ripr/src/analysis/language/python/result_unread_store/deaf_stand_in/class_tests.rs::a_stub_class_that_ignores_the_argument_earns_no_credit",
+  "crates/ripr/src/analysis/language/python/result_unread_store/deaf_stand_in/class_tests.rs::a_stub_class_that_may_read_the_argument_keeps_the_credit",
+  "crates/ripr/src/analysis/language/python/result_unread_store/deaf_stand_in/class_tests.rs::an_argument_read_in_a_corner_of_the_stub_keeps_the_credit",
+  "crates/ripr/src/analysis/language/python/result_unread_store/deaf_stand_in/class_tests.rs::a_method_that_may_be_replaced_keeps_the_credit",
+]
+fixtures = [
+  "fixtures/python_stub_class_ignores_the_changed_argument",
+  "fixtures/python_stub_class_answers_by_the_changed_argument_control",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/python_stub_class_ignores_the_changed_argument",
+]
