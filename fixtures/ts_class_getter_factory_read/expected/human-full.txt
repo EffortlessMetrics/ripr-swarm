@@ -27,6 +27,7 @@ Change type
   family: predicate
   delta:  control (changes which code path runs)
   owner:  typescript:src/cache.ts::value
+  gap id (for scripts): gap:typescript:typescript_preview:c77a33fa
 
 Language
   language: typescript
@@ -75,7 +76,7 @@ TypeScript preview card (advisory)
   repair route: project canonical TypeScript repair packet fields only after verify, receipt, evidence refs, and edit boundaries are available
   limits:
     - Syntax-first TypeScript/JavaScript preview evidence only.
-    - No tsc, tsserver, package graph, Jest/Vitest runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.
+    - No tsc, tsserver, package graph, test runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.
     - This card is advisory and is not a repair packet.
 
 TypeScript repair packet (advisory)
@@ -90,4 +91,4 @@ Drill in:
   ripr explain --root <cwd>/fixtures/ts_class_getter_factory_read/input --diff <cwd>/fixtures/ts_class_getter_factory_read/diff.patch --mode fast probe:src_cache.ts:typescript_preview:c77a33fa
   ripr context --root <cwd>/fixtures/ts_class_getter_factory_read/input --diff <cwd>/fixtures/ts_class_getter_factory_read/diff.patch --mode fast --at probe:src_cache.ts:typescript_preview:c77a33fa
 
-Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.
+Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.

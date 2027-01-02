@@ -1,0 +1,11 @@
+# A module constant imported from the package that re-exports it (#23643), RIPR-SPEC-0028.
+[[extend]]
+id = "RIPR-SPEC-0028"
+tests = [
+  "crates/ripr/tests/python_constant_reexport.rs::given_a_constant_imported_from_the_package_then_its_test_is_credited",
+  "crates/ripr/tests/python_constant_reexport.rs::given_a_package_that_may_hold_another_value_then_no_credit_is_given",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/reexports.rs",
+  "crates/ripr/src/analysis/language/python/module_value.rs",
+]

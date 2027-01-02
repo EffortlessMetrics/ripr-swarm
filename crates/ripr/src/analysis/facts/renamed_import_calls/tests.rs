@@ -225,3 +225,120 @@ fn the_pass_keeps_scopes_under_the_visited_file_text() -> Result<(), Box<dyn Err
     assert_eq!(calls(&index), built);
     Ok(())
 }
+
+/// #21685: a one-shot run reads the scopes of every file that renames an
+/// import on the pool and hands them to the pass. The pass must then write
+/// exactly what it writes when it reads each file itself: the settled
+/// alias call, and nothing for a test that rebinds the alias or for a file
+/// that renames nothing.
+#[test]
+fn scopes_read_ahead_write_what_the_pass_reads_itself() -> Result<(), Box<dyn Error>> {
+    use super::{READ_AHEAD_ANSWERS, READ_AHEAD_FILES, READ_AHEAD_OFF};
+
+    type Row = (PathBuf, String, String, Vec<(usize, String)>);
+    // The two files differ in alias and in test order, so scopes handed to
+    // the wrong file or the wrong test would leave a call unwritten.
+    let renaming = |module: &str, alias: &str, calls_first: bool| {
+        let calls =
+            format!("#[test]\nfn {module}_calls() {{\n    assert_eq!({alias}(100), 100);\n}}\n");
+        let rebinds = format!(
+            "#[test]\nfn {module}_rebinds() {{\n    let {alias} = |x: i32| x;\n    assert_eq!({alias}(1), 1);\n}}\n"
+        );
+        let (first, second) = if calls_first {
+            (calls, rebinds)
+        } else {
+            (rebinds, calls)
+        };
+        format!("use crate::pricing::owner as {alias};\n{first}{second}")
+    };
+    let build = |read_ahead: bool| -> Result<(Vec<Row>, usize, usize), Box<dyn Error>> {
+        let root = std::env::temp_dir().join(format!(
+            "ripr-renamed-import-ahead-{}",
+            crate::testing::unique_temp_suffix()
+        ));
+        std::fs::create_dir_all(root.join("src"))?;
+        std::fs::write(
+            root.join("Cargo.toml"),
+            "[package]\nname='t'\nversion='0.1.0'\nedition='2021'\n",
+        )?;
+        std::fs::write(
+            root.join("src/lib.rs"),
+            "pub mod pricing {\n    pub fn owner(x: i32) -> i32 {\n        x\n    }\n}\n#[cfg(test)]\nmod a;\n#[cfg(test)]\nmod b;\n#[cfg(test)]\nmod c;\n",
+        )?;
+        std::fs::write(root.join("src/a.rs"), renaming("a", "dt", true))?;
+        std::fs::write(root.join("src/b.rs"), renaming("b", "other", false))?;
+        std::fs::write(
+            root.join("src/c.rs"),
+            "use crate::pricing::owner;\n#[test]\nfn c_calls() {\n    assert_eq!(owner(100), 100);\n}\n",
+        )?;
+        let files = ["src/lib.rs", "src/a.rs", "src/b.rs", "src/c.rs"].map(PathBuf::from);
+        READ_AHEAD_OFF.with(|off| off.set(!read_ahead));
+        let before = READ_AHEAD_FILES.with(std::cell::Cell::get);
+        let taken_before = READ_AHEAD_ANSWERS.with(std::cell::Cell::get);
+        let index = build_index(&root, &files);
+        READ_AHEAD_OFF.with(|off| off.set(false));
+        let handed = READ_AHEAD_FILES.with(std::cell::Cell::get) - before;
+        let taken = READ_AHEAD_ANSWERS.with(std::cell::Cell::get) - taken_before;
+        let _ = std::fs::remove_dir_all(&root);
+        let index = index?;
+        let mut rows = index
+            .tests()
+            .iter()
+            .map(|test| {
+                (
+                    test.file
+                        .strip_prefix(&root)
+                        .unwrap_or(&test.file)
+                        .to_path_buf(),
+                    test.name.clone(),
+                    test.body.to_string(),
+                    test.calls
+                        .iter()
+                        .map(|call| (call.line, call.name.clone()))
+                        .collect(),
+                )
+            })
+            .collect::<Vec<Row>>();
+        rows.sort();
+        Ok((rows, handed, taken))
+    };
+
+    let (ahead, handed, taken) = build(true)?;
+    let (in_pass, unhanded, untaken) = build(false)?;
+    assert_eq!(
+        (unhanded, untaken),
+        (0, 0),
+        "the switch keeps every read in the pass"
+    );
+    assert_eq!(
+        taken, 4,
+        "the pass takes the pool's answer for each of the four tests it reads"
+    );
+    assert_eq!(
+        handed, 2,
+        "the two renaming files go to the pool, and never the other two"
+    );
+    assert_eq!(ahead, in_pass);
+
+    let calls_of = |name: &str| -> Vec<&str> {
+        ahead
+            .iter()
+            .filter(|row| row.1 == name)
+            .flat_map(|row| row.3.iter().map(|(_, call)| call.as_str()))
+            .collect()
+    };
+    for (module, alias) in [("a", "dt"), ("b", "other")] {
+        let settled = calls_of(&format!("{module}_calls"));
+        assert!(
+            settled.iter().any(|call| call.ends_with("owner")) && !settled.contains(&alias),
+            "fixture premise: the alias call is written as its owner: {settled:?}"
+        );
+        let rebound = calls_of(&format!("{module}_rebinds"));
+        assert!(
+            rebound.contains(&alias) && !rebound.iter().any(|call| call.ends_with("owner")),
+            "a rebound alias keeps its spelling: {rebound:?}"
+        );
+    }
+    assert_eq!(ahead.len(), 5);
+    Ok(())
+}

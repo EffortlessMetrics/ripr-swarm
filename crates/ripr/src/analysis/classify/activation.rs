@@ -11,6 +11,7 @@ use super::arm_selection::{may_declare_items_in_owner_scope, may_name_constant};
 use super::text::{
     delimited_contents_at, enum_variant_values, exact_error_variant, path_value_is_constant,
 };
+use crate::analysis::seams::RepoSeam;
 use crate::analysis::sync_memo::SyncMemo;
 use crate::domain::*;
 use crate::value_origins::{
@@ -252,7 +253,8 @@ fn unreached_assertion_lines(
         .collect()
 }
 
-/// #20277: whether the one owner call `assertion_text` compares is shown,
+/// #20277: whether the one owner call `assertion_text` compares (or, #23526,
+/// matches against a pattern) is shown,
 /// by its literal arguments, to leave `owner` through an earlier return or
 /// an untaken branch before any code on `line` runs. Such a call returns a
 /// value the changed line never produced, so the assertion's pin cannot
@@ -266,12 +268,21 @@ pub(in crate::analysis) fn assertion_call_leaves_before_line(
     index: &crate::analysis::rust_index::RustIndex,
 ) -> bool {
     let qualified = super::own_crate_qualified_owner_path(index, test, owner);
+    // #23526: a `matches!` pin reads one call too, as its scrutinee.
     let Some(arguments) = crate::analysis::test_grip_evidence::compared_owner_call_arguments(
         owner,
         assertion_text,
         qualified.as_deref(),
         test,
-    ) else {
+    )
+    .or_else(|| {
+        crate::analysis::test_grip_evidence::matched_owner_call_arguments(
+            owner,
+            assertion_text,
+            qualified.as_deref(),
+            test,
+        )
+    }) else {
         return false;
     };
     let owner_source = index
@@ -840,8 +851,8 @@ pub(in crate::analysis::classify) const RECEIVER_CONSTRUCTOR_MARKER: &str =
 /// integer value (#9637), or one of the owner's integer parameters, whose
 /// argument every call gives as a plain integer. The stored value is read only
 /// by the shared receiver-value authority: a tuple field from a same-crate tuple
-/// struct declared once or its unique `const fn` constructor, a named field
-/// through [`super::helper_transfer::RecordType`]. The receiver is written in the
+/// struct declared once or its unique `const fn` constructor, a field of a struct
+/// of the owner's file through [`super::helper_transfer::RecordType`]. The receiver is written in the
 /// call or bound by one immutable `let`. The comparison (`==`, or since #9637 any
 /// of `!=`, `<`, `<=`, `>`, `>=` whose pre-edit form answers differently at
 /// equality) must be the owner's whole body, because the generic diversion rule
@@ -928,14 +939,10 @@ fn receiver_constructor_boundary_facts(
     else {
         return Vec::new();
     };
-    let record = if tuple_field {
-        None
-    } else {
-        match super::helper_transfer::RecordType::read(index, &owner.file, self_ty, field) {
-            Some(record) => Some(record),
-            None => return Vec::new(),
-        }
-    };
+    let record = super::helper_transfer::RecordType::read(index, &owner.file, self_ty, field);
+    if record.is_none() && !tuple_field {
+        return Vec::new();
+    }
     let mut facts = Vec::new();
     for test in related_tests {
         let let_bound = |name: &str| {
@@ -947,7 +954,10 @@ fn receiver_constructor_boundary_facts(
             if call.name != owner.name {
                 continue;
             }
-            if super::helper_transfer::test_call_is_shadowed(index, test, &owner.name, call.line) {
+            // The type of the receiver is read below, so another type's method
+            // of the same name is no rival (#23400).
+            if super::helper_transfer::typed_method_call_is_shadowed(index, test, owner, call.line)
+            {
                 continue;
             }
             let owner_calls_on_line =
@@ -960,12 +970,16 @@ fn receiver_constructor_boundary_facts(
             ) else {
                 continue;
             };
-            let stored = match &record {
-                Some(record) => record.stored_value(&receiver, &binding),
-                None => super::helper_transfer::receiver_tuple_field(
-                    index, test, &receiver, field, &binding,
-                ),
-            };
+            // A tuple struct built in another file is read by the older reader.
+            let stored = record
+                .as_ref()
+                .and_then(|record| record.stored_value(&receiver, &binding))
+                .or_else(|| {
+                    tuple_field.then_some(())?;
+                    super::helper_transfer::receiver_tuple_field(
+                        index, test, &receiver, field, &binding,
+                    )
+                });
             let Some(boundary_value) = boundary.value_at(&arguments, &binding) else {
                 continue;
             };
@@ -1480,7 +1494,17 @@ fn observed_discriminator_values(
 
     // #10856: a row that an earlier branch or early return handles never
     // reaches the changed equality, so rows on its constants prove nothing.
-    if equality_line_may_be_diverted(probe, owner, owner_source) {
+    // #21839: nor does a row on a limit where both sides give one result.
+    if equality_line_may_be_diverted(probe, owner, owner_source)
+        || (super::sides_agree_at_the_limit(owner.body.as_str(), &probe.expression)
+            && !past_the_limit::both_sides_are_tested(
+                probe,
+                owner,
+                related_tests,
+                helper_chain,
+                index,
+            ))
+    {
         facts.retain(|fact| !fact.value.contains(" == "));
     }
     // #17810: the receiver-field reading carries its own whole-body guard
@@ -2873,7 +2897,7 @@ fn row_expected_operands(
                 _ => return None,
             };
             let name = crate::analysis::syntax::dereferenced_identifier(&expected);
-            if is_plain_identifier(name)
+            if crate::analysis::syntax::is_row_access(name)
                 && in_site >= 2
                 && let Some(column) =
                     crate::analysis::syntax::constant_table_column(&test.body, name)
@@ -3140,6 +3164,7 @@ pub(super) fn initializer_constants(
         })
         .filter_map(|name| {
             let constant = crate::analysis::value_resolution::owner_scoped_constant(
+                &owner.file,
                 &facts.source,
                 &name,
                 owner.start_line,
@@ -5264,10 +5289,22 @@ pub(in crate::analysis) fn moved_threshold_boundary_probe(
     }
     let before = probe.before.as_deref()?;
     let (old_comparison, new_comparison) = (before.trim(), probe.expression.trim());
-    if old_comparison.is_empty()
-        || old_line.matches(old_comparison).count() != 1
-        || old_line.replacen(old_comparison, new_comparison, 1) != new_line
+    let only_comparison_changed = !old_comparison.is_empty()
+        && old_line.matches(old_comparison).count() == 1
+        && old_line.replacen(old_comparison, new_comparison, 1) == new_line;
+    // #22578: a returned `10 <= v` reaches here as `v >= 10`, which the line
+    // does not spell. The line is then compared as a whole.
+    let returns_only = |line: &str, comparison: &str| {
+        let (returned, _) = strip_explicit_return(line);
+        mirrored_comparison::literal_on_the_right(returned.trim()) == comparison
+    };
+    if !only_comparison_changed
+        && !(returns_only(old_line, old_comparison) && returns_only(new_line, new_comparison))
     {
+        return None;
+    }
+    // #21839: `clamp_boundary_probe` reads a clamp past its limit.
+    if super::sides_agree_at_the_limit(owner.body.as_str(), &probe.expression) {
         return None;
     }
     let moved = moved_threshold::ThresholdMove::read(before, &probe.expression)?;
@@ -6064,6 +6101,18 @@ fn missing_boundary_discriminator_in(
         probe.location.line,
         index,
     )?;
+    // #21839: a clamp gives its limit on both sides there, so the equality is
+    // no input a test can check the comparison with, and none is asked for.
+    if super::sides_agree_at_the_limit(owner.body.as_str(), &probe.expression)
+        && !past_the_limit::both_sides_are_tested(probe, owner, related_tests, helper_chain, index)
+    {
+        *unresolved = Some(format!(
+            "`{}` {}",
+            probe.expression.trim(),
+            super::SIDES_AGREE_AT_THE_LIMIT
+        ));
+        return None;
+    }
     // #17955: the only rows on the boundary value belong to calls that take
     // an earlier return, so no observed input reaches the comparison. That is
     // not a missing input a new row would be told apart from.
@@ -7364,8 +7413,8 @@ pub(in crate::analysis) use crate::domain::ARM_UNSELECTED_REASON_PREFIX;
 /// for a `match_arm` seam on `line` of `owner`, so a test whose inputs all
 /// select other arms grips the arm as `ripr check` reads it, never strongly.
 /// The seam has no diff, so the arm is read as one whose pattern did not
-/// change: the probe is the owner's own source line at the seam. The index
-/// is read as complete. That holds for the workspace inventories `repair`,
+/// change: the probe is [`repo_seam_arm_probe`]. The index is read as
+/// complete. That holds for the workspace inventories `repair`,
 /// `agent brief` and repo exposure read. The check screen's in-file seam view
 /// indexes only the finding's file and its related tests; there a rival
 /// outside the subset could go unseen, but that view only chooses which
@@ -7377,13 +7426,12 @@ pub(in crate::analysis) use crate::domain::ARM_UNSELECTED_REASON_PREFIX;
 /// (#15233): the inputs the reading saw sit inside a macro whose expansion it
 /// does not read, so they do not establish that any test runs the arm either.
 pub(in crate::analysis) fn repo_seam_unselected_arm(
-    file: &std::path::Path,
-    line: usize,
+    seam: &RepoSeam,
     owner: &FunctionSummary,
     related_tests: &[&TestSummary],
     index: &crate::analysis::rust_index::RustIndex,
 ) -> Option<UnselectedArm> {
-    let probe = repo_seam_arm_probe(file, line, owner)?;
+    let probe = repo_seam_arm_probe(seam, owner, index)?;
     // The selector read is cheap and refuses most arms (a computed or
     // guarded arm, a non-parameter scrutinee) before the workspace lookups.
     super::arm_selection::ArmSelector::establish(&probe, owner)?;
@@ -7403,9 +7451,88 @@ pub(in crate::analysis) fn repo_seam_unselected_arm(
     (!imports_foreign).then_some(reading)
 }
 
-/// The probe a repo `match_arm` seam reads as: the owner's own source line
-/// at the seam, as an arm whose pattern did not change.
+/// The probe a repo `match_arm` seam reads as, an arm whose pattern did not
+/// change. The parser's pattern start and arrow offset tell apart the arms
+/// that share a line (#15629). An arm that opens its line and is the only one
+/// there reads the whole line, as [`repo_line_arm_probe`] does.
 fn repo_seam_arm_probe(
+    seam: &RepoSeam,
+    owner: &FunctionSummary,
+    index: &crate::analysis::rust_index::RustIndex,
+) -> Option<Probe> {
+    let file = seam.file();
+    let line = seam.display_line();
+    // A `match` header seam is not an arm head: its line is read, which
+    // keeps the reading of a header that opens inside an arm
+    // (`0 => match y {`).
+    let Some(seam_pattern) = seam.expression().strip_suffix("=>") else {
+        return repo_line_arm_probe(file, line, owner);
+    };
+    let relative = line.checked_sub(owner.start_line)?;
+    let owner_line = owner.body.lines().nth(relative)?;
+    let span = match seam.span() {
+        Some(span) if span.start_line == line => span,
+        // A head split over several lines has no readable pattern on the
+        // arrow's line.
+        Some(_) => return None,
+        None => return repo_line_arm_probe(file, line, owner),
+    };
+    let source = &index.files().get(file)?.source;
+    let arrow = seam.byte_offset();
+    let (before, after) = source.split_at_checked(arrow)?;
+    let prefix = before.rsplit('\n').next()?;
+    let rest = after.split('\n').next()?;
+    let source_line = source.get(arrow - prefix.len()..arrow + rest.len())?;
+    let (pattern, _) = source_line
+        .char_indices()
+        .nth(span.start_column.checked_sub(1)?)?;
+    let head = source_line.get(pattern..prefix.len() + 2)?;
+    if !head
+        .strip_suffix("=>")?
+        .split_whitespace()
+        .eq(seam_pattern.split_whitespace())
+    {
+        return None;
+    }
+    // Parser function text starts at the fn keyword. On its first line the
+    // file may also have visibility, attributes or another item. Subsequent
+    // lines start at the same byte in both texts.
+    let owner_start = if relative == 0 {
+        let mut matches = source_line.match_indices(owner_line);
+        let (start, _) = matches.next()?;
+        if matches.next().is_some() {
+            return None;
+        }
+        start
+    } else {
+        0
+    };
+    let owner_prefix = source_line.get(owner_start..pattern)?;
+    if !owner_line.strip_prefix(owner_prefix)?.starts_with(head) {
+        return None;
+    }
+    let column = owner_prefix.chars().count() + 1;
+    if !owner_prefix.trim().is_empty() {
+        return Some(line_arm_probe(file, line, column, owner, head.to_string()));
+    }
+    // A second arm after this one makes the whole line unreadable.
+    let whole = owner_line.trim();
+    let one_arm = crate::analysis::classify::reveal::find_fat_arrow(whole).is_some_and(|at| {
+        crate::analysis::classify::reveal::find_fat_arrow(&whole[at + 2..]).is_none()
+    });
+    let expression = if one_arm { whole } else { head };
+    Some(line_arm_probe(
+        file,
+        line,
+        column,
+        owner,
+        expression.to_string(),
+    ))
+}
+
+/// The owner's own source line `line` read as an arm, for the readings that
+/// hold a line and no seam span.
+fn repo_line_arm_probe(
     file: &std::path::Path,
     line: usize,
     owner: &FunctionSummary,
@@ -7416,19 +7543,34 @@ fn repo_seam_arm_probe(
         .nth(line.checked_sub(owner.start_line)?)?
         .trim()
         .to_string();
-    Some(Probe {
+    // Column 0: this probe names its line, not a position on it.
+    Some(line_arm_probe(file, line, 0, owner, source_line))
+}
+
+fn line_arm_probe(
+    file: &std::path::Path,
+    line: usize,
+    column: usize,
+    owner: &FunctionSummary,
+    expression: String,
+) -> Probe {
+    Probe {
         before_condition: None,
-        id: ProbeId(format!("repo-seam-arm:{}:{line}", file.display())),
-        location: SourceLocation::new(file, line, 1),
+        id: ProbeId(format!(
+            "{}{}:{line}:{column}",
+            super::arm_selection::REPO_SEAM_ARM_PROBE_ID_PREFIX,
+            file.display()
+        )),
+        location: SourceLocation::new(file, line, column),
         owner: Some(owner.id.clone()),
         family: ProbeFamily::MatchArm,
         delta: DeltaKind::Control,
         before: None,
-        after: Some(source_line.clone()),
-        expression: source_line,
+        after: Some(expression.clone()),
+        expression,
         expected_sinks: Vec::new(),
         required_oracles: Vec::new(),
-    })
+    }
 }
 
 /// #15359: whether some related test's direct owner call passes an input
@@ -7440,17 +7582,25 @@ fn repo_seam_arm_probe(
 /// cannot resolve reads `false`: the arm may run or not, and nothing shows
 /// which.
 pub(in crate::analysis) fn repo_seam_arm_selected(
-    file: &std::path::Path,
-    line: usize,
+    seam: &RepoSeam,
     owner: &FunctionSummary,
     related_tests: &[&TestSummary],
     index: &crate::analysis::rust_index::RustIndex,
     pin_syntax: &super::OwnerPinSyntax,
 ) -> bool {
-    let Some(probe) = repo_seam_arm_probe(file, line, owner) else {
-        return false;
-    };
-    let Some(selector) = super::arm_selection::ArmSelector::establish(&probe, owner) else {
+    repo_seam_arm_probe(seam, owner, index)
+        .is_some_and(|probe| arm_probe_selected(&probe, owner, related_tests, index, pin_syntax))
+}
+
+/// [`repo_seam_arm_selected`] for an arm already read as a probe.
+fn arm_probe_selected(
+    probe: &Probe,
+    owner: &FunctionSummary,
+    related_tests: &[&TestSummary],
+    index: &crate::analysis::rust_index::RustIndex,
+    pin_syntax: &super::OwnerPinSyntax,
+) -> bool {
+    let Some(selector) = super::arm_selection::ArmSelector::establish(probe, owner) else {
         return false;
     };
     let Some(unique) = arm_reading_owner_identity(owner, index) else {
@@ -7490,7 +7640,7 @@ pub(in crate::analysis) fn repo_seam_arm_selected(
         selector
     };
     let context =
-        super::context::ProbeContext::new(&probe, Some(owner), Vec::new(), false, index, true);
+        super::context::ProbeContext::new(probe, Some(owner), Vec::new(), false, index, true);
     related_tests.iter().any(|test| {
         // #16942: a default `cargo test` never runs an `#[ignore]`d test, so
         // its inputs select no arm.
@@ -7522,7 +7672,7 @@ pub(in crate::analysis) fn repo_seam_arm_direct_selections(
     related_tests: &[&TestSummary],
     index: &crate::analysis::rust_index::RustIndex,
 ) -> Option<(String, Vec<bool>)> {
-    let probe = repo_seam_arm_probe(file, line, owner)?;
+    let probe = repo_line_arm_probe(file, line, owner)?;
     let selector = super::arm_selection::ArmSelector::establish(&probe, owner)?;
     if !selector.match_is_tail() || selector.result_remapped() {
         return None;
@@ -7547,7 +7697,7 @@ pub(in crate::analysis) fn repo_seam_arm_direct_selections(
 /// selected by some related test, so a seam inside the arm (a `return`
 /// value, a field, an error variant) runs under it. A line in no arm is
 /// `true`: the owner's call reaches it as before. An arm is selected when
-/// the shared reading ([`repo_seam_arm_selected`]) says so at its head, or,
+/// the shared reading ([`repo_seam_arm_selected`]'s) says so at its head, or,
 /// for a `match (a.is_empty(), b.is_empty())` over string parameters, when a
 /// related test's literal arguments make that arm the first to match. An arm
 /// neither reading selects reads `false`: a call runs the `match`, not every
@@ -7571,14 +7721,9 @@ pub(in crate::analysis) fn repo_seam_enclosing_arms_selected(
             // arm after another on its line (`true => 1, false => 2,`) takes
             // only the emptiness reading below (#16945).
             if arm.first_on_head_line
-                && repo_seam_arm_selected(
-                    file,
-                    arm.head_line,
-                    owner,
-                    related_tests,
-                    index,
-                    pin_syntax,
-                )
+                && repo_line_arm_probe(file, arm.head_line, owner).is_some_and(|probe| {
+                    arm_probe_selected(&probe, owner, related_tests, index, pin_syntax)
+                })
             {
                 return true;
             }
@@ -7588,7 +7733,7 @@ pub(in crate::analysis) fn repo_seam_enclosing_arms_selected(
             let Some(unique) = arm_reading_owner_identity(owner, index) else {
                 return false;
             };
-            let Some(probe) = repo_seam_arm_probe(file, arm.head_line, owner) else {
+            let Some(probe) = repo_line_arm_probe(file, arm.head_line, owner) else {
                 return false;
             };
             let roots = super::arm_selection::owner_local_roots(owner, &index.package_names);
@@ -7656,7 +7801,7 @@ pub(in crate::analysis) fn repo_seam_enclosing_if_unentered(
     related_tests: &[&TestSummary],
     index: &crate::analysis::rust_index::RustIndex,
 ) -> Option<UnenteredIfBlock> {
-    let probe = repo_seam_arm_probe(file, line, owner)?;
+    let probe = repo_line_arm_probe(file, line, owner)?;
     // The cheap text reads first: most seams sit in no readable `if` block
     // and follow no readable early return.
     let resolve = |name: &str| super::arm_selection::named_integer_bound(index, owner, name);
@@ -7786,7 +7931,7 @@ pub(in crate::analysis) fn repo_seam_owner_named_by_a_test(
     let Some(unique) = arm_reading_owner_identity(owner, index) else {
         return false;
     };
-    let Some(probe) = repo_seam_arm_probe(file, line, owner) else {
+    let Some(probe) = repo_line_arm_probe(file, line, owner) else {
         return false;
     };
     let context =
@@ -7880,6 +8025,56 @@ fn arm_reading_test_names_owner(
     identity && !imports_foreign
 }
 
+/// The related tests whose calls of the owner's name run the owner (#22961),
+/// or `None` when one of them may run another function of that name.
+///
+/// A name no other function has settles every test. A method shares its name
+/// with methods of other types in most crates (`step`, `apply`, `next_state`),
+/// and there the receiver settles the call: every call of the name in the test
+/// must be on a value of the owner's type, and the type's name in the test
+/// must mean the one declared beside the owner's `impl`. A test that runs only
+/// another type's method of the name says nothing about the owner and is left
+/// out. A trait method of the name may be found before the inherent one, so it
+/// settles nothing.
+fn arm_reading_tests_of_owner<'t>(
+    owner: &FunctionSummary,
+    related_tests: &[&'t TestSummary],
+    index: &crate::analysis::rust_index::RustIndex,
+) -> Option<Vec<&'t TestSummary>> {
+    use crate::analysis::facts::FunctionContainer;
+    if super::helper_transfer::callee_is_unique(&owner.name, index) {
+        return Some(related_tests.to_vec());
+    }
+    let functions = index.functions();
+    if !matches!(owner.item.container, FunctionContainer::Inherent { .. })
+        || !owner.item.has_self_param
+        || index
+            .call_identity_memos
+            .function_positions_named(index, &owner.name)
+            .iter()
+            .filter_map(|&position| functions.get(position))
+            .any(|function| {
+                !matches!(
+                    function.item.container,
+                    FunctionContainer::Inherent { .. } | FunctionContainer::Free
+                )
+            })
+    {
+        return None;
+    }
+    let mut own = Vec::new();
+    for &test in related_tests {
+        if super::other_receiver_method::test_runs_only_another_type(index, test, owner) {
+            continue;
+        }
+        if !super::other_receiver_method::test_calls_only_the_owner(index, test, owner) {
+            return None;
+        }
+        own.push(test);
+    }
+    (!own.is_empty()).then_some(own)
+}
+
 /// The arm reading's answer when every related test's visible input selects
 /// another arm.
 #[derive(Debug)]
@@ -7947,16 +8142,14 @@ fn unselected_match_arm(
     ) {
         return None;
     }
-    // A same-named function elsewhere makes a direct call ambiguous, and a
-    // partial index cannot show that the name is unique.
-    if related_tests.is_empty()
-        || !workspace_complete
-        || !super::helper_transfer::callee_is_unique(&owner.name, index)
-    {
+    // A partial index cannot show which function a name means.
+    if related_tests.is_empty() || !workspace_complete {
         return None;
     }
-    let selector = super::arm_selection::ArmSelector::establish(probe, owner)?
-        .in_workspace(index, related_tests.iter().map(|test| test.file.as_path()));
+    let selector = super::arm_selection::ArmSelector::establish(probe, owner)?;
+    let related_tests = &arm_reading_tests_of_owner(owner, related_tests, index)?;
+    let selector =
+        selector.in_workspace(index, related_tests.iter().map(|test| test.file.as_path()));
     // Every test's inputs first: one test that selects the arm, or an input
     // that does not read, refuses before the workspace-wide lookups below.
     let mut inputs = Vec::new();
@@ -8015,6 +8208,18 @@ fn unselected_match_arm(
     {
         return None;
     }
+    // A test of another type's method of the name is read as well: its
+    // mentions of the name do not run the owner (#22961).
+    let mut read_tests = related_tests.clone();
+    if !super::helper_transfer::callee_is_unique(&owner.name, index) {
+        read_tests.extend(index.tests().iter().filter(|test| {
+            test.body.contains(owner.name.as_str())
+                && !related_tests.iter().any(|related| {
+                    related.file == test.file && related.start_line == test.start_line
+                })
+                && super::other_receiver_method::test_runs_only_another_type(index, test, owner)
+        }));
+    }
     // A call's input names the first arm it enters, not every arm it runs
     // (#12078 review): an owner that may run again from inside its own call
     // (`Size::Small => price_cents(Size::Medium)`, a helper or function value
@@ -8025,7 +8230,7 @@ fn unselected_match_arm(
         owner,
         &functions_by_name,
         index,
-        related_tests,
+        &read_tests,
         UnreadItems::Refuse,
     ) {
         return None;
@@ -8348,13 +8553,20 @@ fn may_reach_owner_unread(
     owner: &str,
     functions_by_name: &std::collections::BTreeMap<&str, Vec<&FunctionSummary>>,
 ) -> bool {
+    // The test's own `fn name()` header reads as a call to itself, and a test
+    // of the same name in another module is not what it runs (#22961).
+    let header = format!("fn {}", test.name);
+    let mut of_its_name = test.body_calls().filter(|call| call.name == test.name);
+    let only_its_header = of_its_name
+        .next()
+        .is_some_and(|call| call.text.contains(&header))
+        && of_its_name.next().is_none();
     // Follow helpers transitively: `check_none()` may call `inner(None)`,
-    // which calls the owner. The test's own `fn name()` header reads as a
-    // call to itself; only a different indexed function is a helper.
+    // which calls the owner. Only a different indexed function is a helper.
     let mut pending = test
         .body_calls()
         .map(|call| call.name.as_str())
-        .filter(|name| *name != owner)
+        .filter(|name| *name != owner && !(only_its_header && *name == test.name))
         .collect::<Vec<_>>();
     let mut visited = std::collections::BTreeSet::new();
     while let Some(name) = pending.pop() {
@@ -13844,6 +14056,18 @@ pub(in crate::analysis) fn returned_comparison_view(probe: &Probe) -> Option<Pro
     Some(view)
 }
 
+/// Whether a `return_value` seam's expression is one bare ordering comparison
+/// (`s.len() >= 8`, `return total > LIMIT;`). Its result is the same for every
+/// input on one side of the limit, so an exact check of it at any input says
+/// nothing about the limit itself (#23030). `==` and `!=`, a compound
+/// condition and a comparison nested in a call are not one.
+pub(in crate::analysis) fn returns_ordering_comparison(expression: &str) -> bool {
+    let (expression, _) = strip_explicit_return(expression);
+    is_top_level_comparison(&expression)
+        && single_comparison(&expression)
+            .is_some_and(|(operator, _, _)| !matches!(operator, "==" | "!="))
+}
+
 /// `return x > 1;` -> (`x > 1`, true); a text without a leading `return`
 /// keyword comes back unchanged and `false`. The keyword must be followed by
 /// whitespace (space, tab, newline), so `returnx > 1`, `return_x > 1` and
@@ -14492,6 +14716,7 @@ fn boundary_constant(
         crate::analysis::value_resolution::NamedConstant::Undeclared,
         |facts| {
             crate::analysis::value_resolution::owner_scoped_constant(
+                &owner.file,
                 &facts.source,
                 name,
                 owner.start_line,
@@ -14519,20 +14744,22 @@ pub(super) fn constant_boundary_literals(
     [left, right]
         .iter()
         .filter_map(|operand| {
-            let constant = boundary_constant(owner, operand, index);
-            let own = constant.as_ref().is_none_or(|constant| {
-                index.files().get(&owner.file).is_some_and(|file| {
-                    super::argument_fold::declared_beside(
-                        &file.data().source,
-                        owner,
-                        &constant.name,
-                    )
-                })
-            });
-            visible_operand(operand, constant.as_ref()).filter(|_| own)
+            constant_operand_literal(operand, owner, index).or_else(|| {
+                visible_operand(operand, None).map(|operand| operand.value.replace('_', ""))
+            })
         })
-        .map(|operand| operand.value.replace('_', ""))
         .collect()
+}
+
+/// The integer of the constant that one compared operand names, when the
+/// owner's own module or `impl` declares it.
+pub(super) fn constant_operand_literal(
+    operand: &str,
+    owner: &FunctionSummary,
+    index: &crate::analysis::rust_index::RustIndex,
+) -> Option<String> {
+    let constant = boundary_constant(owner, operand, index)?;
+    visible_operand(operand, Some(&constant)).map(|operand| operand.value.replace('_', ""))
 }
 
 /// The statically visible value of the right-hand boundary operand: its
@@ -14971,7 +15198,7 @@ fn owner_argument_values_in(test: &TestSummary, argument: &str, text_cells: bool
         return vec![argument.trim().to_string()];
     }
     let name = crate::analysis::syntax::dereferenced_identifier(argument);
-    if !is_plain_identifier(name) {
+    if !crate::analysis::syntax::is_row_access(name) {
         return Vec::new();
     }
     let let_bound: Vec<String> =
@@ -16108,7 +16335,11 @@ mod method_hop_rows;
 #[cfg(test)]
 mod receiver_boundary;
 
+mod past_the_limit;
+pub(in crate::analysis) use past_the_limit::clamp_boundary_probe;
+
 mod moved_threshold;
+pub(crate) use moved_threshold::{MovedLimitValues, moved_limit_values};
 
 mod branch_agreement;
 mod mirrored_comparison;

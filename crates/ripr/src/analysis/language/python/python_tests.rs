@@ -1367,6 +1367,7 @@ fn body_calls_owner_filters_comments_and_string_mentions() {
         parameters: Vec::new(),
         reexport_modules: Vec::new(),
         class_reexport_modules: Vec::new(),
+        constant_reexport_modules: Default::default(),
         importing_modules: Vec::new(),
         star_exported: false,
         ambiguous_src_modules: Vec::new(),
@@ -1375,6 +1376,7 @@ fn body_calls_owner_filters_comments_and_string_mentions() {
         used_otherwise: false,
         method_named_elsewhere: None,
         used_beyond_raises: false,
+        test_file_reach: None,
         module_constants: Vec::new(),
         same_class_callees: Vec::new(),
         same_class_dispatch: Vec::new(),
@@ -2044,6 +2046,86 @@ fn changed_line_owner_lookup_matches_divergent_spellings_of_the_same_file_only()
 }
 
 #[test]
+fn a_files_run_of_owners_gives_every_line_the_same_owner() -> Result<(), String> {
+    use super::workspace::{owner_for_changed_line, owners_around};
+
+    let source = "import os\n\n\nclass Box:\n    def get(self):\n        return 1\n\n\ndef free():\n    return 2\n";
+    let mut all = Vec::new();
+    // `src/svc.py` stands in two spellings with another file between them.
+    for file in [
+        "a/svc.py",
+        "./src/svc.py",
+        "src/mid.py",
+        "src/svc.py",
+        "z/svc.py",
+    ] {
+        all.extend(extract_owners(Path::new(file), source));
+    }
+    for file in [
+        "a/svc.py",
+        "src/svc.py",
+        "src\\svc.py",
+        "src/mid.py",
+        "z/svc.py",
+        "src/none.py",
+    ] {
+        let file = Path::new(file);
+        let run = owners_around(file, &all);
+        assert!(run.len() < all.len(), "{}", file.display());
+        for line in 1..=12 {
+            let read_whole = owner_for_changed_line(file, line, &all);
+            let read_run = owner_for_changed_line(file, line, run);
+            assert_eq!(read_whole.is_some(), read_run.is_some());
+            if let Some((whole, found)) = read_whole.zip(read_run) {
+                assert!(std::ptr::eq(whole, found), "{} {line}", file.display());
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn changed_lines_of_a_file_find_its_owners_once() -> Result<(), String> {
+    use super::classify::classify_change_with_value_origins;
+    use super::workspace::OWNER_RUN_SCANS;
+
+    let source = "def total(n):\n    low = n + 1\n    high = n + 2\n    return low + high\n";
+    let mut owners = extract_owners(Path::new("a.py"), source);
+    owners.extend(extract_owners(Path::new("b.py"), source));
+    let mut memo = super::related_tests::RelatedCandidateMemo::default();
+    let mut origins = crate::value_origins::ValueOrigins::default();
+    for (file, scans) in [("b.py", 1), ("a.py", 1), ("b.py", 1)] {
+        let before = OWNER_RUN_SCANS.with(std::cell::Cell::get);
+        for (line, new, old) in [
+            (2, "    low = n + 1", "    low = n + 5"),
+            (3, "    high = n + 2", "    high = n + 6"),
+            (4, "    return low + high", "    return low - high"),
+        ] {
+            let finding = classify_change_with_value_origins(
+                Path::new(file),
+                line,
+                new,
+                Some(old),
+                &owners,
+                &[],
+                PythonNoBehaviorContext::default(),
+                Some(source),
+                &mut origins,
+                Some(&mut memo),
+            )
+            .ok_or_else(|| format!("{file} line {line} should classify"))?;
+            assert_eq!(finding.probe.location.file, Path::new(file));
+        }
+        assert_eq!(
+            OWNER_RUN_SCANS.with(std::cell::Cell::get) - before,
+            scans,
+            "{file}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn decorator_argument_edit_raises_decorator_indirection() -> Result<(), String> {
     let owners = extract_owners(
         Path::new("src/svc.py"),
@@ -2083,6 +2165,7 @@ fn imported_module_matches_owner_compares_last_segment_to_owner_stem() {
         parameters: Vec::new(),
         reexport_modules: Vec::new(),
         class_reexport_modules: Vec::new(),
+        constant_reexport_modules: Default::default(),
         importing_modules: Vec::new(),
         star_exported: false,
         ambiguous_src_modules: Vec::new(),
@@ -2091,6 +2174,7 @@ fn imported_module_matches_owner_compares_last_segment_to_owner_stem() {
         used_otherwise: false,
         method_named_elsewhere: None,
         used_beyond_raises: false,
+        test_file_reach: None,
         module_constants: Vec::new(),
         same_class_callees: Vec::new(),
         same_class_dispatch: Vec::new(),
@@ -2177,6 +2261,7 @@ fn shared_src_layout_module_name_identifies_owner_only_from_its_project() -> Res
         parameters: Vec::new(),
         reexport_modules: Vec::new(),
         class_reexport_modules: Vec::new(),
+        constant_reexport_modules: Default::default(),
         importing_modules: Vec::new(),
         star_exported: false,
         ambiguous_src_modules: Vec::new(),
@@ -2185,6 +2270,7 @@ fn shared_src_layout_module_name_identifies_owner_only_from_its_project() -> Res
         used_otherwise: false,
         method_named_elsewhere: None,
         used_beyond_raises: false,
+        test_file_reach: None,
         module_constants: Vec::new(),
         same_class_callees: Vec::new(),
         same_class_dispatch: Vec::new(),
@@ -2293,6 +2379,7 @@ fn nested_src_layout_rival_claims_tests_under_its_own_root() {
         parameters: Vec::new(),
         reexport_modules: Vec::new(),
         class_reexport_modules: Vec::new(),
+        constant_reexport_modules: Default::default(),
         importing_modules: Vec::new(),
         star_exported: false,
         ambiguous_src_modules: Vec::new(),
@@ -2301,6 +2388,7 @@ fn nested_src_layout_rival_claims_tests_under_its_own_root() {
         used_otherwise: false,
         method_named_elsewhere: None,
         used_beyond_raises: false,
+        test_file_reach: None,
         module_constants: Vec::new(),
         same_class_callees: Vec::new(),
         same_class_dispatch: Vec::new(),
@@ -2379,6 +2467,7 @@ fn reexport_package_name_with_a_same_project_plain_module_identifies_neither() {
         parameters: Vec::new(),
         reexport_modules: vec!["core".to_string()],
         class_reexport_modules: Vec::new(),
+        constant_reexport_modules: Default::default(),
         importing_modules: Vec::new(),
         star_exported: false,
         ambiguous_src_modules: Vec::new(),
@@ -2387,6 +2476,7 @@ fn reexport_package_name_with_a_same_project_plain_module_identifies_neither() {
         used_otherwise: false,
         method_named_elsewhere: None,
         used_beyond_raises: false,
+        test_file_reach: None,
         module_constants: Vec::new(),
         same_class_callees: Vec::new(),
         same_class_dispatch: Vec::new(),
@@ -2469,6 +2559,7 @@ fn reexport_package_receiver_spelling_is_withheld_when_the_package_is_shadowed()
         parameters: Vec::new(),
         reexport_modules: vec!["core".to_string()],
         class_reexport_modules: Vec::new(),
+        constant_reexport_modules: Default::default(),
         importing_modules: Vec::new(),
         star_exported: false,
         ambiguous_src_modules: Vec::new(),
@@ -2477,6 +2568,7 @@ fn reexport_package_receiver_spelling_is_withheld_when_the_package_is_shadowed()
         used_otherwise: false,
         method_named_elsewhere: None,
         used_beyond_raises: false,
+        test_file_reach: None,
         module_constants: Vec::new(),
         same_class_callees: Vec::new(),
         same_class_dispatch: Vec::new(),
@@ -2554,6 +2646,7 @@ fn src_short_name_with_a_same_project_plain_module_identifies_neither() {
         parameters: Vec::new(),
         reexport_modules: Vec::new(),
         class_reexport_modules: Vec::new(),
+        constant_reexport_modules: Default::default(),
         importing_modules: Vec::new(),
         star_exported: false,
         ambiguous_src_modules: Vec::new(),
@@ -2562,6 +2655,7 @@ fn src_short_name_with_a_same_project_plain_module_identifies_neither() {
         used_otherwise: false,
         method_named_elsewhere: None,
         used_beyond_raises: false,
+        test_file_reach: None,
         module_constants: Vec::new(),
         same_class_callees: Vec::new(),
         same_class_dispatch: Vec::new(),
@@ -2695,6 +2789,7 @@ fn same_stem_related_handles_missing_stems() {
         parameters: Vec::new(),
         reexport_modules: Vec::new(),
         class_reexport_modules: Vec::new(),
+        constant_reexport_modules: Default::default(),
         importing_modules: Vec::new(),
         star_exported: false,
         ambiguous_src_modules: Vec::new(),
@@ -2703,6 +2798,7 @@ fn same_stem_related_handles_missing_stems() {
         used_otherwise: false,
         method_named_elsewhere: None,
         used_beyond_raises: false,
+        test_file_reach: None,
         module_constants: Vec::new(),
         same_class_callees: Vec::new(),
         same_class_dispatch: Vec::new(),
@@ -5501,6 +5597,7 @@ fn strong_oracle_observes_owner_distinguishes_aligned_from_orthogonal() {
         parameters: Vec::new(),
         reexport_modules: Vec::new(),
         class_reexport_modules: Vec::new(),
+        constant_reexport_modules: Default::default(),
         importing_modules: Vec::new(),
         star_exported: false,
         ambiguous_src_modules: Vec::new(),
@@ -5509,6 +5606,7 @@ fn strong_oracle_observes_owner_distinguishes_aligned_from_orthogonal() {
         used_otherwise: false,
         method_named_elsewhere: None,
         used_beyond_raises: false,
+        test_file_reach: None,
         module_constants: Vec::new(),
         same_class_callees: Vec::new(),
         same_class_dispatch: Vec::new(),
@@ -5612,6 +5710,7 @@ fn strong_oracle_observes_owner_resolves_import_alias() {
         parameters: Vec::new(),
         reexport_modules: Vec::new(),
         class_reexport_modules: Vec::new(),
+        constant_reexport_modules: Default::default(),
         importing_modules: Vec::new(),
         star_exported: false,
         ambiguous_src_modules: Vec::new(),
@@ -5620,6 +5719,7 @@ fn strong_oracle_observes_owner_resolves_import_alias() {
         used_otherwise: false,
         method_named_elsewhere: None,
         used_beyond_raises: false,
+        test_file_reach: None,
         module_constants: Vec::new(),
         same_class_callees: Vec::new(),
         same_class_dispatch: Vec::new(),
@@ -5739,6 +5839,7 @@ fn align_owner(name: &str, qualified: &str) -> PythonOwner {
         parameters: Vec::new(),
         reexport_modules: Vec::new(),
         class_reexport_modules: Vec::new(),
+        constant_reexport_modules: Default::default(),
         importing_modules: Vec::new(),
         star_exported: false,
         ambiguous_src_modules: Vec::new(),
@@ -5747,6 +5848,7 @@ fn align_owner(name: &str, qualified: &str) -> PythonOwner {
         used_otherwise: false,
         method_named_elsewhere: None,
         used_beyond_raises: false,
+        test_file_reach: None,
         module_constants: Vec::new(),
         same_class_callees: Vec::new(),
         same_class_dispatch: Vec::new(),
@@ -6609,6 +6711,7 @@ fn test_local_module_shadows_a_bare_owner_import_for_tests_it_precedes() {
         parameters: Vec::new(),
         reexport_modules: Vec::new(),
         class_reexport_modules: Vec::new(),
+        constant_reexport_modules: Default::default(),
         importing_modules: Vec::new(),
         star_exported: false,
         ambiguous_src_modules: Vec::new(),
@@ -6617,6 +6720,7 @@ fn test_local_module_shadows_a_bare_owner_import_for_tests_it_precedes() {
         used_otherwise: false,
         method_named_elsewhere: None,
         used_beyond_raises: false,
+        test_file_reach: None,
         module_constants: Vec::new(),
         same_class_callees: Vec::new(),
         same_class_dispatch: Vec::new(),
@@ -6739,6 +6843,7 @@ fn test_local_module_shadow_covers_project_names_import_forms_and_conftest_dirs(
         parameters: Vec::new(),
         reexport_modules: Vec::new(),
         class_reexport_modules: Vec::new(),
+        constant_reexport_modules: Default::default(),
         importing_modules: Vec::new(),
         star_exported: false,
         ambiguous_src_modules: Vec::new(),
@@ -6747,6 +6852,7 @@ fn test_local_module_shadow_covers_project_names_import_forms_and_conftest_dirs(
         used_otherwise: false,
         method_named_elsewhere: None,
         used_beyond_raises: false,
+        test_file_reach: None,
         module_constants: Vec::new(),
         same_class_callees: Vec::new(),
         same_class_dispatch: Vec::new(),

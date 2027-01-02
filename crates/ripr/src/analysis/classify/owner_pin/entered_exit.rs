@@ -606,7 +606,10 @@ fn literal_text(expression: &ast::Expr) -> Option<Value> {
 
 /// The arguments of `name(..)` when each is a literal.
 fn literal_arguments(call: &str, name: &str) -> Option<Vec<Value>> {
-    let ast::Expr::CallExpr(call) = parse_expression(call.trim())? else {
+    // Which function `krate::own(..)` names is settled by the gates that settle
+    // it for every pin; the runs only need the arguments.
+    let call = super::strip_module_path(call.trim(), name);
+    let ast::Expr::CallExpr(call) = parse_expression(call)? else {
         return None;
     };
     if call.expr()?.syntax().text() != name {

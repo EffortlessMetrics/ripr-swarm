@@ -6,6 +6,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 pub mod admission_incident_route;
 pub mod agent_skills;
+pub mod changelog_fragments;
 pub mod ci_scratch;
 pub mod coverage_diagnostics;
 pub mod doc_roles;
@@ -1077,11 +1078,13 @@ pub const ROUTED_RUST_DEADLINE_JOBS: [&str; 4] =
 pub const ROUTED_RUST_IMPLEMENTATION_JOBS: [&str; 1] = ["rust-github"];
 
 /// Jobs of the reusable workflow that run proof, each with its report upload
-/// step. Each must carry the runner and artifact contracts itself: a whole-file
+/// step if it writes reports. Each must carry the runner and artifact contracts itself: a whole-file
 /// search would let one job's or step's copy cover another's (#20606).
-pub const RUST_GATES_PROOF_JOBS: [(&str, &str); 2] = [
-    ("rust-gates", "Upload RIPR reports"),
-    ("pr-evidence", "Upload PR evidence"),
+pub const RUST_GATES_PROOF_JOBS: [(&str, Option<&str>); 3] = [
+    ("rust-gates", Some("Upload RIPR reports")),
+    ("pr-evidence", Some("Upload PR evidence")),
+    // The Perl library tests write no report; their job log is the record.
+    ("perl-lib-tests", None),
 ];
 
 pub const ROUTED_RUST_REUSABLE_WORKFLOW_PATH: &str = ".github/workflows/rust-gates.yml";
@@ -1801,7 +1804,10 @@ pub fn routed_rust_workflow_contract_violations_with_reusable(
             "rust-gates.yml advisory reports must require successful required proof and explicit opt-in".to_string(),
         );
     }
-    for (job, upload) in RUST_GATES_PROOF_JOBS {
+    for (job, upload) in RUST_GATES_PROOF_JOBS
+        .into_iter()
+        .filter_map(|(job, upload)| upload.map(|upload| (job, upload)))
+    {
         let header = format!("      - name: {upload}");
         let mut in_upload = false;
         if !routed_rust_job_block_any(implementation_workflow, job, |line| {

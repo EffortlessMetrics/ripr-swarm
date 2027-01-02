@@ -4399,7 +4399,7 @@ mod line_break_names {
         };
         let module = |bound: &str| {
             format!(
-                "pub fn cap(a: u32) -> u32 {{\n    if a {bound} 3 {{ 3 }} else {{ a }}\n}}\n\
+                "pub fn cap(a: u32) -> u32 {{\n    if a {bound} 3 {{ 0 }} else {{ a }}\n}}\n\
                  #[cfg(test)]\nmod tests {{\n    #[test]\n    fn t_other() {{ assert!(true); }}\n}}\n"
             )
         };
@@ -4568,7 +4568,7 @@ mod line_break_names {
             fs::write(root.join(rel), body).map_err(|e| format!("write {rel:?} failed: {e}"))
         };
         let module = |bound: &str| {
-            format!("pub fn cap(a: u32) -> u32 {{\n    if a {bound} 3 {{ 3 }} else {{ a }}\n}}\n")
+            format!("pub fn cap(a: u32) -> u32 {{\n    if a {bound} 3 {{ 1 }} else {{ a }}\n}}\n")
         };
         fs::create_dir_all(root.join("src")).map_err(|e| format!("mkdir failed: {e}"))?;
         fs::create_dir_all(root.join("tests")).map_err(|e| format!("mkdir failed: {e}"))?;
@@ -4644,11 +4644,11 @@ mod line_break_names {
             if started.code != Some(0) {
                 return Err(format!("repair did not start\n{}", started.stderr));
             }
-            // An exact assertion at a value both operators agree on: the gap
-            // stays open and status withholds the next start, naming the test.
+            // A range check at the boundary: the gap stays open and status
+            // withholds the next start, naming the test.
             append(
                 &root.join("tests").join(test),
-                "#[test]\nfn t_more() { assert_eq!(hx::extra::cap(3), 3); }\n",
+                "#[test]\nfn t_more() { assert!(hx::extra::cap(3) > 0); }\n",
             )?;
             run(&root, &["continue"])?;
             for args in [&["status"][..], &["agent", "status"]] {

@@ -1,0 +1,9 @@
+diff --git a/app/svc.py b/app/svc.py
+--- a/app/svc.py
++++ b/app/svc.py
+@@ -7,4 +7,4 @@
+ 
+ 
+ def total(price):
+-    return Total(net=price, lines=1)
++    return Total(net=price + 1, lines=1)

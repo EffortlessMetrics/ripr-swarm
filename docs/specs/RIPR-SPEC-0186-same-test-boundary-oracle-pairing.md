@@ -32,6 +32,8 @@ Linked issues:
   associated owner)
 - #19647 (a method call on another type supplies no boundary input of a
   method owner)
+- #22672 (a method's named constant pairs like its number; a binding of another
+  type pairs with nothing)
 
 Linked PRs:
 
@@ -112,6 +114,8 @@ threshold, for the returned comparison as for the predicate (#19799): after
 `score >= 70` becomes `score >= 71`, `assert_eq!(ok(69), false)` and
 `assert_eq!(ok(71), true)` hold on both lines, so the `return_value` finding
 reads `weakly_exposed` beside its `predicate` twin.
+A limit written on the left reads the same (#21954): `10 <= v` moved to
+`11 <= v` asks for `v == 10`, not for `v == 11`, where both versions agree.
 A test that names the owner exactly once, as `let got = gate(10);`, pairs
 through that call when every later read of `got` sits on the lines of one
 admitted owner pin (`assert_eq!(got, true)`, or a check helper's call
@@ -203,6 +207,30 @@ own `self` method of that name (`L.check(10)` beside a test-file `impl L` or
 type's method and supplies no boundary input (#19647); a receiver the line does
 not name (a binding, a call result) still settles by syntax. Free-function owners keep
 their own bare and module-path identity rules above.
+
+A binding does not lend its boundary either when the test builds it as another
+type: an assertion whose every call of the owner's name runs another workspace
+type's own inherent method (RIPR-SPEC-0197, #17875) pairs with nothing.
+`let other = Other { m: 1 }; assert_eq!(other.over(10), false);` beside
+`assert_eq!(limits.over(9), false);` leaves `Limits::over` unpaired (#22672).
+A receiver the test writes as a value is typed through a borrow, a `Box::new`, a
+module path and a unit struct's name. One whose type is not established keeps
+the syntax reading.
+Calls in one assertion or one binding are read the same way, each for its own
+receiver: `assert_eq!((other.over(10), limits.over(50)), (false, true))` feeds
+`Limits::over` only 50 and pairs with nothing, while
+`(other.over(10), limits.over(10))` pairs (#22672).
+Beside such a call, the owner's own input is also read through a one-parameter
+closure (`let run = |x| limits.over(x);`, then `run(10)`). A local declared
+without a value (`let got;`) is bound by the `got = limits.over(10);` that
+follows in the same block.
+
+A comparison operand that names a constant of the owner's own module or `impl`
+is read as that constant's number, with a bounded offset: `x > Self::LIMIT` and
+`x > LIMIT - 2` pair with the same calls as `x > 10` and `x > 8`, for methods
+as for free functions (#22672). An argument that names the constant
+(`limits.over(Limits::LIMIT)`) pairs when the asserted operand is that one
+method call and nothing around it. Underscores in a number do not matter.
 
 An owner-call argument is a boundary input only when it is the literal itself
 (including a type suffix such as `10u32`), a named local bound to that literal,
@@ -365,6 +393,19 @@ reach the call; so does an `if`, `match`, `while`, `loop`, nested `for`,
 for some rows alone (`if let Some(want) = want { .. }`), and so does any macro
 argument that names the column beside `|`, `let`, `for`, `fn` or `=>`, since
 the parser cannot see a rebinding there.
+
+The name may also stand for a part of the row (#23002): a field read from it
+(`row.0`), a name in a nested tuple pattern, or a name that plain `let`
+statements of the loop's own body take from the row (`let (amount, want) =
+row;`, `let amount = *row_amount;`), through any number of such steps up to
+eight. A name bound twice counts only when the later `let` holds the same part
+as the loop's own binding (`let amount = *amount;`). A `..` in the pattern, a
+`mut` or `ref` binding, `let .. else`, an attribute and any other initializer
+yield nothing. A `for` whose last statement is `break;` or `return;` runs its
+first row only. Under a last `if amount == 0 { break; }`, with an integer
+literal and integer cells, the rows up to the first equal cell run. Any other
+early exit still voids the column.
+
 Cells of one row stay together: a call with two table-bound arguments is one
 input row per table row, so `[(100, 99, ..), (99, 100, ..)]` never feeds
 `amount == threshold`. A literal or `let`-bound argument holds for every row
@@ -409,6 +450,29 @@ so a separating input written that way leaves the reading `infection_unknown`
 rather than credited. Rows come only from direct calls of the owner, so a
 separating input that reaches it through a wrapper function is not counted
 either.
+
+An equality-boundary input also credits nothing when both sides of the
+comparison give the same result there (#21839). A clamp does:
+`if min > 20 { return 20; } min` returns 20 for 20 with the guard, without it
+and with `>=`. The boundary reads unresolved, no equality input is asked for,
+and the repo seam grip withholds the same credit and the same request. The
+`if` must have the comparison as its whole condition, and its two sides must
+give values that read the same once one compared operand is written as the
+other. A bare `n = top;` is the same clamp. A call, other than `Some`, `Ok` or
+`Err` around such a value, keeps the reading, and so does any other shape.
+An owner that spells the comparison anywhere else (`let over = min > 20;`)
+keeps it too, because the changed line may be that one.
+
+When the diff has the old comparison, the clamp's boundary is read past the
+limit instead: at any other input for which the old and the new comparison
+disagree. `min > 10` to `min > 20` is observed by a test at 15, and
+`min < 20` to `min > 20` by a test at 25. With no such test input, two integer
+literal limits name one to ask for, and a limit that is a parameter or a
+constant leaves the reading unresolved. `min > 20` to `min >= 20` disagrees at
+the limit alone, so it stays `infection_unknown`. An edit that only turns the
+comparison round (`v < 10` to `v > 10`) or respells it (`v > cap` to
+`cap < v`) keeps its reading when tests pass inputs past the limit on both
+sides.
 
 One diff can move the constant a comparison names and change the comparison
 with it (`CAP` from 10 to 20 beside `n > CAP` to `n >= CAP`, #20541). The
@@ -587,6 +651,7 @@ boundary credit.
 - `crates/ripr/tests/owner_pin_execution/boundary_call_identity.rs`
 - `crates/ripr/tests/rival_name_boundary_input.rs` (#19638)
 - `crates/ripr/tests/trait_owner_rival_receiver.rs` (#19647)
+- `crates/ripr/tests/method_constant_boundary.rs` (#22672)
 - `fixtures/boundary_pairing_sibling_owner`
 - `fixtures/boundary_pairing_sibling_element`
 - `crates/ripr/src/analysis/classify/boundary_pairing.rs`

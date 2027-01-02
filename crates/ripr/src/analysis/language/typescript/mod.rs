@@ -96,6 +96,7 @@ mod call_removal_guard;
 #[cfg(test)]
 mod call_removal_tests;
 mod callback_argument;
+mod callback_written_local;
 mod caller_reach;
 #[cfg(test)]
 mod capability_disposition_tests;
@@ -151,6 +152,7 @@ mod discovery;
 mod dropped_operand_guard;
 mod dropped_term_guard;
 mod dropped_term_reach;
+mod effect_on_argument;
 mod effect_owner_result;
 mod effect_target;
 mod enclosing_member;
@@ -170,6 +172,7 @@ mod fast_check_tests;
 mod handed_object_writes;
 mod named_object_calls;
 mod one_value_check;
+mod owner_load_paths;
 mod parameter_stored_field_witness;
 mod passed_closure_guard;
 mod pending_promise_guard;
@@ -205,6 +208,9 @@ mod extend_plugin_reach;
 mod fact_prefetch_tests;
 #[cfg(test)]
 mod fact_store_tests;
+mod field_default_guard;
+#[cfg(test)]
+mod field_default_guard_tests;
 mod field_update_guard;
 mod fixture_receivers;
 mod focused_registration;
@@ -240,6 +246,9 @@ mod instance_class_guard;
 mod instance_factories;
 mod join_separator;
 mod jsx_render;
+mod leading_comments;
+#[cfg(test)]
+mod leading_comments_tests;
 #[cfg(test)]
 mod line_index_tests;
 mod literal_arm_return_guard;
@@ -285,6 +294,7 @@ mod omitted_default_flow;
 #[path = "tests/omitted_default_flow_tests.rs"]
 mod omitted_default_flow_tests;
 mod one_line_guard_throw;
+mod one_line_if_body;
 #[cfg(test)]
 mod one_line_method_shape_tests;
 #[cfg(test)]
@@ -452,6 +462,8 @@ mod vitest_context;
 mod workspace_packages;
 mod wrapped_identifier_write;
 mod zone_callbacks;
+
+mod prose_mention;
 
 mod vitest_reexport;
 
@@ -690,13 +702,18 @@ fn changed_owner_line_context<'a>(
             });
     }
     if context.untraced_reach.is_none() && context.related_candidates.is_empty() {
-        context.untraced_reach = unread_components
-            .reach(owner, reexport_index)
-            .map(|reach| classifier::UntracedReach::Component(reach.missing));
+        context.untraced_reach = unread_components.reach(owner, reexport_index).map(|reach| {
+            classifier::UntracedReach::Component {
+                own_test: reach.own_test,
+                missing: reach.missing,
+            }
+        });
     }
     // #21293: read only for an owner that would say "no test found".
     if context.related_candidates.is_empty() {
-        context.caller_reach = caller_reach.caller_reach_of(owner);
+        context.caller_reach = caller_reach
+            .caller_reach_of(owner)
+            .or_else(|| caller_reach.suite_handed_the_owner(owner));
     }
     context.untied_build_output =
         untied_build_loads.disclosure(workspace_root, &owner.file, &owner.name);
@@ -1112,13 +1129,19 @@ impl TypeScriptAdapter {
         // (bounded_read.rs, mirroring the edit_cage contract). Files over
         // either bound become named limitations; plain IO failures feed the
         // read-failure disclosure lane (#4099) as skipped files.
-        let workspace_read = read_diff_sources_capped(
+        let mut workspace_read = read_diff_sources_capped(
             &options.root,
             &workspace_files,
             &changed_sources,
             file_read_limit,
             workspace_read_budget,
         );
+        // #22886: a changed line is judged on its code and shown as written.
+        let (changed_files, written_lines) =
+            leading_comments::blank(&changed_sources, changed_files, &mut workspace_read.sources);
+        let changed_files = changed_files.as_ref();
+        let _judged =
+            leading_comments::Judged::of(&options.root, &written_lines, &workspace_read.sources);
         let source_cache = workspace_read.sources;
         let workspace_test_loads = workspace_test_loads::WorkspaceTestLoads::build(&source_cache);
         let consumed_sources = workspace_read.consumed;
@@ -1922,7 +1945,10 @@ impl TypeScriptAdapter {
         // module that component imports.
         let unread_components = unread_components::UnreadComponents::new(
             &module_graph,
-            all_tests.iter().map(|test| test.file.as_path()),
+            all_tests.iter().map(|test| {
+                let mocks = test.mocks_in_file.iter().map(|mock| mock.specifier());
+                (test.file.as_path(), mocks.collect())
+            }),
         );
 
         // #15924: a changed ordinary method or getter is also reached on an
@@ -2516,10 +2542,7 @@ impl TypeScriptAdapter {
                 {
                     continue;
                 }
-                let commented_header = guard_changes
-                    .as_ref()
-                    .and_then(|changes| changes.commented_header(added.line, &added.text));
-                if !is_probe_candidate(added.line, commented_header.unwrap_or(&added.text)) {
+                if !is_probe_candidate(added.line, &added.text) {
                     continue;
                 }
                 if wrapped_header_lines.contains(&added.line)
@@ -2773,16 +2796,6 @@ impl TypeScriptAdapter {
                             context.handwritten_files.clone_from(handwritten);
                             context
                         });
-                        // #22501: only the verified split/join may retain this
-                        // header. Keep the full source line for the finding.
-                        if commented_header.is_some()
-                            && !context
-                                .added_guard
-                                .as_ref()
-                                .is_some_and(|guard| guard.reflowed)
-                        {
-                            return None;
-                        }
                         classify_resolved_owner(
                             &changed.path,
                             added.line,
@@ -3523,6 +3536,7 @@ impl TypeScriptAdapter {
             }
         }
         dedup_typescript_probe_ids(&mut findings, &minted_owners);
+        leading_comments::show_as_written(&mut findings, &written_lines);
         limitations.extend(super::unparsed_test_files::limitation_for_unparsed_tests(
             &unparsed_tests,
             &findings,

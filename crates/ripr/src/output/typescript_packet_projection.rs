@@ -2096,6 +2096,18 @@ pub(crate) fn typescript_gap_record_for(finding: &Finding) -> Option<GapRecord> 
     let call_result = single_evidence_value(finding, "typescript_repair_call_result: ");
     let observed_result = single_evidence_value(finding, "typescript_repair_observed_result: ");
     let related_check = typescript_related_check(finding, related_test, callable, observed);
+    // #21886: the edit makes the call throw at this boundary, so a value
+    // comparison there cannot pass.
+    let boundary_throw = single_evidence_value(finding, "typescript_boundary_throws: ")
+        .and_then(|check| check.strip_prefix("toThrow(")?.strip_suffix(')'))
+        .filter(|_| call_result.is_none())
+        .zip(assertion_shape.as_deref())
+        .and_then(|(argument, shape)| {
+            assertion_style::throw_check(shape, style, argument, |value| {
+                parse_static_call_expression(value)
+                    .is_some_and(|call| call_callee_is_owner(&call.callee, callable))
+            })
+        });
     let has_shape = assertion_shape.is_some();
     let assertion_shape = assertion_shape.and_then(|shape| match call_result {
         None if rejection => Some(assertion_style::respell_rejection(&shape, style)),
@@ -2121,6 +2133,7 @@ pub(crate) fn typescript_gap_record_for(finding: &Finding) -> Option<GapRecord> 
         // An async iterator is not settled by `await`.
         Some(_) => None,
     });
+    let assertion_shape = boundary_throw.or(assertion_shape);
     let unawaitable = has_shape && assertion_shape.is_none();
     // A value comparison cannot hold where the call rejects, and which of the
     // two the boundary does is not decided.
@@ -2312,6 +2325,27 @@ pub(crate) fn typescript_gap_record_for(finding: &Finding) -> Option<GapRecord> 
         record.gap_state = "actionable".to_string();
     }
     Some(record)
+}
+
+/// The canonical gap id every check surface names for a finding (#17796):
+/// the producer's `FindingCanonicalGap` when present, else the
+/// content-addressed TypeScript-family preview id that `ripr agent repair
+/// --gap-id` and receipts accept. Check JSON, human, SARIF and GitHub all read
+/// this one accessor, so a gap id is never present on one surface and silently
+/// missing on another.
+pub(crate) fn finding_canonical_gap_id(finding: &Finding) -> Option<String> {
+    if let Some(gap) = &finding.canonical_gap {
+        return Some(gap.id.clone());
+    }
+    let typescript_family = matches!(
+        finding.language,
+        Some(crate::domain::LanguageId::TypeScript | crate::domain::LanguageId::JavaScript)
+    );
+    (typescript_family
+        && finding.id.starts_with("probe:")
+        && finding.id.contains(":typescript_preview:")
+        && crate::output::typescript_preview_card::typescript_preview_card(finding).is_some())
+    .then(|| typescript_canonical_gap_id(&finding.id))
 }
 
 /// Derive the content-addressed `gap:typescript:<probe_family>:<fp8>` canonical

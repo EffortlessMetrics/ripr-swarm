@@ -27,7 +27,6 @@
 //! for an element satisfying the comparison, so it never runs when every
 //! element of every observed literal sequence provably fails it.
 
-use super::PythonOwner;
 use super::arm_activation::strip_comment;
 use super::assertion_selection::PythonAssertionFocus;
 use super::boundary::{literals_equal, strong_owner_call_rows_with_gaps, unrebound_constants};
@@ -37,6 +36,7 @@ use super::guard_activation::{
 };
 use super::related_tests::PythonRelatedCandidate;
 use super::self_container_reader::builtin_is_unshadowed;
+use super::{PythonOwner, PythonTest};
 use crate::domain::ValueContext;
 use crate::value_origins::LocatedValueFact;
 
@@ -365,21 +365,18 @@ struct InLoopIf {
     element_on_left: bool,
 }
 
-/// Evidence that the changed line sits inside an `if` arm in a loop body
-/// that no strong related call enters: the arm runs only for an element
-/// satisfying its condition, and every element of every literal sequence
-/// a strong call binds provably fails it. Returns `None` when the line is
-/// not such an arm, when any observed element may satisfy the condition,
-/// or when static evidence cannot read the loop or the condition.
-pub(super) fn python_unentered_in_loop_if_gap(
+/// The strong related call rows whose literal sequences are the elements the
+/// loop of `in_loop` reads, or `None` when the owner may rebind the sequence
+/// or the element, may change the sequence in place, does not plainly iterate
+/// it, or when some strong call's arguments are unread.
+fn observed_element_rows(
     owner: &PythonOwner,
     owner_source: &str,
-    changed_line: usize,
+    lines: &[&str],
+    in_loop: &InLoopIf,
     related_candidates: &[PythonRelatedCandidate<'_>],
     focus: &PythonAssertionFocus,
-) -> Option<GuardedArmGap> {
-    let lines: Vec<&str> = owner_source.lines().collect();
-    let in_loop = enclosing_in_loop_if(owner, owner_source, &lines, changed_line)?;
+) -> Option<Vec<super::boundary::CallRow>> {
     if parameter_rebound_before(
         owner_source,
         owner.start_line,
@@ -426,8 +423,8 @@ pub(super) fn python_unentered_in_loop_if_gap(
     });
     if rebinds_in_loop
         || !reader.iterates_the_sequence(lines[in_loop.for_index])
-        || reader.may_change_in(&lines, body_start..in_loop.for_index)
-        || reader.may_change_in(&lines, in_loop.for_index + 1..scan_end)
+        || reader.may_change_in(lines, body_start..in_loop.for_index)
+        || reader.may_change_in(lines, in_loop.for_index + 1..scan_end)
     {
         return None;
     }
@@ -437,6 +434,32 @@ pub(super) fn python_unentered_in_loop_if_gap(
     if rows.is_empty() || gaps {
         return None;
     }
+    Some(rows)
+}
+
+/// Evidence that the changed line sits inside an `if` arm in a loop body
+/// that no strong related call enters: the arm runs only for an element
+/// satisfying its condition, and every element of every literal sequence
+/// a strong call binds provably fails it. Returns `None` when the line is
+/// not such an arm, when any observed element may satisfy the condition,
+/// or when static evidence cannot read the loop or the condition.
+pub(super) fn python_unentered_in_loop_if_gap(
+    owner: &PythonOwner,
+    owner_source: &str,
+    changed_line: usize,
+    related_candidates: &[PythonRelatedCandidate<'_>],
+    focus: &PythonAssertionFocus,
+) -> Option<GuardedArmGap> {
+    let lines: Vec<&str> = owner_source.lines().collect();
+    let in_loop = enclosing_in_loop_if(owner, owner_source, &lines, changed_line)?;
+    let rows = observed_element_rows(
+        owner,
+        owner_source,
+        &lines,
+        &in_loop,
+        related_candidates,
+        focus,
+    )?;
     for row in &rows {
         let elements = row.elements.get(&in_loop.sequence)?;
         for element in elements {
@@ -504,6 +527,208 @@ pub(super) fn python_unentered_in_loop_if_gap(
     })
 }
 
+/// How the reason of a changed-loop-condition gap starts; the classifier
+/// words the finding by it.
+pub(super) const LOOP_CONDITION_REASON: &str =
+    "every element the strong related test calls pass gets the same answer from";
+
+/// How the missing check of a changed-loop-condition gap starts when no
+/// element is named for it.
+pub(super) const LOOP_CONDITION_NO_ELEMENT: &str = "an element of ";
+
+/// Evidence that a changed `if` condition on a loop element gives every
+/// observed element the answer the old condition gave (#23715). The changed
+/// line is the `if` that opens the body of a `for` over an owner parameter,
+/// and both its old and its new text compare the element with one literal:
+/// `if x > 10:` edited to `if x >= 10:`. When every element of every literal
+/// sequence a strong call binds is decided the same way by both, the loop
+/// takes the same path for each, so no strong oracle can notice the edit.
+/// Returns `None`, keeping the verdict, when either side is another shape,
+/// when some element is decided differently or cannot be decided, and under
+/// every limit of [`observed_element_rows`].
+pub(super) fn python_in_loop_condition_same_answer_gap(
+    owner: &PythonOwner,
+    owner_source: &str,
+    changed_line: usize,
+    old_line_text: Option<&str>,
+    related_candidates: &[PythonRelatedCandidate<'_>],
+    focus: &PythonAssertionFocus,
+    tests: &[PythonTest],
+) -> Option<GuardedArmGap> {
+    // A call of the owner from its own body passes elements no row holds. A
+    // decorator may keep the owner for a caller that never names it (a
+    // registry) or run it with arguments of its own.
+    if owner.term_facts.calls_own_name() || !owner.decorators.is_empty() {
+        return None;
+    }
+    let lines: Vec<&str> = owner_source.lines().collect();
+    let if_index = changed_line.checked_sub(1)?;
+    let changed = lines.get(if_index)?;
+    let old = old_line_text?;
+    if owner.start_line == 0 || leading_whitespace(old) != leading_whitespace(changed) {
+        return None;
+    }
+    let body_start = owner_body_start(owner_source, owner);
+    let if_indent = leading_whitespace(changed);
+    let for_index = (body_start..if_index).rev().find(|index| {
+        let raw = lines[*index];
+        is_code(raw) && leading_whitespace(raw) < if_indent
+    })?;
+    if !strip_comment(lines[for_index].trim()).starts_with("for ") {
+        return None;
+    }
+    let in_loop = in_loop_if_between(owner, &lines, if_index, for_index)?;
+    let old_text = strip_comment(old.trim()).trim_end();
+    let old_condition = old_text.strip_prefix("if ")?.strip_suffix(':')?.trim();
+    let (old_operator, old_bound, old_on_left) =
+        element_comparison(old_condition, &in_loop.element)?;
+    if old_condition == in_loop.condition {
+        return None;
+    }
+    // The owner's own file may call it, wrap it or rebind it after the `def`.
+    let named_in_its_file = owner_source.lines().enumerate().any(|(index, line)| {
+        index + 1 != owner.start_line
+            && super::added_condition::mentions(strip_comment(line), &owner.name) > 0
+    });
+    if named_in_its_file {
+        return None;
+    }
+    let rows = observed_element_rows(
+        owner,
+        owner_source,
+        &lines,
+        &in_loop,
+        related_candidates,
+        focus,
+    )?;
+    let decide = |element: &str, operator: &str, bound: &str, on_left: bool| {
+        if on_left {
+            compare_literal_values(element, operator, bound)
+        } else {
+            compare_literal_values(bound, operator, element)
+        }
+    };
+    for row in &rows {
+        for element in row.elements.get(&in_loop.sequence)? {
+            let before = decide(element, &old_operator, &old_bound, old_on_left)?;
+            let after = decide(
+                element,
+                &in_loop.operator,
+                &in_loop.bound,
+                in_loop.element_on_left,
+            )?;
+            if before != after {
+                return None;
+            }
+        }
+    }
+    // A parametrized or looped case hands the test a name, and the test may
+    // change the list before the call (`xs.append(10)`), so only a call
+    // written with its display is read.
+    if rows.iter().any(|row| row.expansion.is_some()) {
+        return None;
+    }
+    // A test that names the owner anywhere but in a read call (a weaker
+    // assertion, a helper, a fixture, an alias, `partial`, `map`) may pass
+    // the very element the two conditions decide differently.
+    if !super::added_condition::every_test_mention_is_a_row(owner, tests, &rows) {
+        return None;
+    }
+    // Code outside the test functions runs too: a helper, a fixture, a
+    // `setUp`, a module-level value or a class attribute. A file whose code
+    // there names the owner, or that was not read, keeps the verdict.
+    let named_outside_tests = tests.iter().any(|test| {
+        test.constant_rebinding
+            .outside_test_names
+            .as_deref()
+            .is_none_or(|names| {
+                names.iter().any(|name| {
+                    name == &owner.name
+                        || test
+                            .imports
+                            .iter()
+                            .any(|import| import.imported == owner.name && &import.alias == name)
+                })
+            })
+    });
+    if named_outside_tests {
+        return None;
+    }
+    let subject = in_loop.sequence.as_str();
+    // The rows hold a display's items as elements, not as a scalar binding.
+    let display = |row: &super::boundary::CallRow| {
+        row.elements
+            .get(subject)
+            .map(|elements| format!("[{}]", elements.join(", ")))
+    };
+    let mut observed_values: Vec<LocatedValueFact> = rows
+        .iter()
+        .filter_map(|row| {
+            display(row).map(|value| LocatedValueFact {
+                file: Some(row.file.clone()),
+                line: row.line,
+                text: row.text.clone(),
+                value: format!("{subject} = {value}"),
+                context: ValueContext::FunctionArgument,
+            })
+        })
+        .collect();
+    observed_values.sort_by(|left, right| {
+        left.line
+            .cmp(&right.line)
+            .then(left.value.cmp(&right.value))
+            .then(left.text.cmp(&right.text))
+    });
+    observed_values.dedup();
+    let mut observed: Vec<String> = rows.iter().filter_map(display).collect();
+    observed.sort();
+    observed.dedup();
+    // An element the two comparisons provably decide differently, when one of
+    // the two literals or an integer beside them is such an element. Two
+    // conditions that no element tells apart (`x == 1` and `x == True`) name
+    // none.
+    let mut candidates = vec![old_bound.clone(), in_loop.bound.clone()];
+    for bound in [&old_bound, &in_loop.bound] {
+        if let Ok(number) = bound.parse::<i64>() {
+            candidates.extend(
+                [number.checked_sub(1), number.checked_add(1)]
+                    .into_iter()
+                    .flatten()
+                    .map(|near| near.to_string()),
+            );
+        }
+    }
+    let telling = candidates.into_iter().find(|candidate| {
+        let before = decide(candidate, &old_operator, &old_bound, old_on_left);
+        let after = decide(
+            candidate,
+            &in_loop.operator,
+            &in_loop.bound,
+            in_loop.element_on_left,
+        );
+        matches!((before, after), (Some(before), Some(after)) if before != after)
+    });
+    Some(GuardedArmGap {
+        discriminator: telling.map_or_else(
+            || {
+                format!(
+                    "{LOOP_CONDITION_NO_ELEMENT}{subject} the two conditions decide differently"
+                )
+            },
+            |element| format!("{element} in {subject}"),
+        ),
+        observed_values,
+        reason: format!(
+            "{LOOP_CONDITION_REASON} `{}` and the earlier `{old_condition}` (observed {subject} values: {})",
+            in_loop.condition,
+            observed.join(", ")
+        ),
+        chained_receiver: false,
+        no_input_runs: false,
+        some_call_raises: false,
+    })
+}
+
 /// The `if` arm directly inside a `for` loop that holds the changed line.
 /// `None` when the line is not directly in such an arm, when the `if` is
 /// not the loop body's first statement (an earlier statement may rebind
@@ -550,7 +775,17 @@ fn enclosing_in_loop_if(
         for_index = Some(index);
         break;
     }
-    let (if_index, for_index) = (if_index?, for_index?);
+    in_loop_if_between(owner, lines, if_index?, for_index?)
+}
+
+/// The readable `if` at `if_index` as the first statement of the `for` at
+/// `for_index`, both zero-based.
+fn in_loop_if_between(
+    owner: &PythonOwner,
+    lines: &[&str],
+    if_index: usize,
+    for_index: usize,
+) -> Option<InLoopIf> {
     // The `if` must be the loop body's first statement.
     let first_body = (for_index + 1..if_index).find(|index| {
         let trimmed = lines[*index].trim();
@@ -592,6 +827,22 @@ fn enclosing_in_loop_if(
     }
     let if_text = strip_comment(lines[if_index].trim()).trim_end();
     let condition = if_text.strip_prefix("if ")?.strip_suffix(':')?.trim();
+    let (operator, bound, element_on_left) = element_comparison(condition, element)?;
+    Some(InLoopIf {
+        for_index,
+        if_index,
+        sequence: sequence.to_string(),
+        element: element.to_string(),
+        condition: condition.to_string(),
+        operator,
+        bound,
+        element_on_left,
+    })
+}
+
+/// A condition that is one comparison of `element` with one literal: its
+/// operator, the literal, and whether the element is the left operand.
+fn element_comparison(condition: &str, element: &str) -> Option<(String, String, bool)> {
     if condition.contains(":=")
         || ["or", "and", "not", "if", "else"]
             .iter()
@@ -622,16 +873,7 @@ fn enclosing_in_loop_if(
     {
         return None;
     }
-    Some(InLoopIf {
-        for_index,
-        if_index,
-        sequence: sequence.to_string(),
-        element: element.to_string(),
-        condition: condition.to_string(),
-        operator: operator.to_string(),
-        bound: bound.to_string(),
-        element_on_left,
-    })
+    Some((operator.to_string(), bound.to_string(), element_on_left))
 }
 
 /// The condition's single comparison operator and its byte offset, when

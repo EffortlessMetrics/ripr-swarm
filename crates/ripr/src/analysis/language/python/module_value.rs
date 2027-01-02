@@ -16,9 +16,9 @@
 //!   constant itself (`from settings import LIMIT`) or calls a module function
 //!   with literal arguments (`over_limit(11)`) whose body is one `return
 //!   <expression>` over its parameters, literals and the constant;
-//! - ordinarily the assertion holds under the old value and fails under the
-//!   new one. A direct string reader comparison also establishes the reverse
-//!   distinction; only an exact current-side string pin may be newly edited.
+//! - the assertion holds under one of the two values and fails under the
+//!   other. A test the same diff edits was written for the new value, so it
+//!   counts only as an exact pin of that value (#23499).
 //!
 //! One pre-existing string membership assertion that accepts both distinct
 //! reader returns supplies weak observation and a concrete return-value gap.
@@ -32,8 +32,8 @@ use super::module_constants::{
     module_literal_constants, module_table_binding_at,
 };
 use super::related_tests::{
-    import_source_module_matches_owner, owner_module_callees, owner_module_paths,
-    submodule_receivers,
+    import_source_module_matches_owner, module_name_identifies_owner_for, owner_module_callees,
+    owner_module_paths, submodule_receivers,
 };
 use super::source_facts::parse_module_result;
 use super::source_utils::{SourceText, is_test_file};
@@ -41,7 +41,7 @@ use super::table_reads::{
     LexedSource, dict_literal_names, dict_literal_names_lexed, unsafe_foreign_table_uses,
     unsafe_table_uses,
 };
-use super::{PythonAssertion, PythonOwner, PythonTest, expr_full_name};
+use super::{PythonAssertion, PythonImport, PythonOwner, PythonTest, expr_full_name};
 use crate::analysis::committed_source::{file_presence_at, is_dir_at, read_bytes_at, read_dir_at};
 use crate::analysis::disk_spelling::{is_dir_exactly, is_file_exactly};
 use crate::domain::{FlowSinkFact, FlowSinkKind, OwnerKind};
@@ -2615,7 +2615,7 @@ pub(super) struct ModuleConstantEvidence<'a> {
     /// Fully evaluated direct string comparisons retain their oracle kind
     /// while gaining strong discrimination; other consumers keep their rows.
     pub(super) string_pins: Vec<ModuleStringPin<'a>>,
-    /// Current-side string assertions reject the old value. Only an exact
+    /// Current-side assertions reject the old value. Only an exact
     /// equality pin may be edited in the diff.
     pub(super) current_pins: Vec<&'a PythonAssertion>,
     pub(super) weak_reads: Vec<ModuleValueRead<'a>>,
@@ -2853,11 +2853,7 @@ fn credits<'a>(
             (&name, &parameters, &new_body),
             module_owner,
             all_tests,
-        )
-        .map(|credits| ModuleConstantEvidence {
-            credits,
-            ..ModuleConstantEvidence::default()
-        });
+        );
     }
     let (name, new_value) = constant_line(line_text)?;
     let (old_name, old_value) = constant_line(old_line_text?)?;
@@ -2962,8 +2958,8 @@ fn credits<'a>(
         }
     };
     for test in all_tests {
-        // An edited test can contribute only the current-side exact string
-        // pin below. It cannot lend a pre-existing oracle or weak repair route.
+        // An edited test can contribute only an exact pin of the new value. It
+        // cannot lend a pre-existing oracle or weak repair route.
         if super::test_activation::activation_control(test).is_some()
             || test.constant_rebinding.assigns_attribute(&name)
         {
@@ -2992,18 +2988,24 @@ fn credits<'a>(
                 continue;
             };
             // The constant read directly.
-            if !test.constant_rebinding.edited_in_diff
-                && !constant_spellings.is_empty()
-                && flips(
-                    &expression,
-                    &name,
-                    (&old_value, &new_value),
-                    &constant_spellings,
-                    &[],
-                    [(None, None), (None, None)],
-                    &preceding,
+            let edited = test.constant_rebinding.edited_in_diff;
+            if !constant_spellings.is_empty()
+                && let Some(side) = side_held(
+                    edited,
+                    outcomes(
+                        &expression,
+                        &name,
+                        (&old_value, &new_value),
+                        &constant_spellings,
+                        &[],
+                        [(None, None), (None, None)],
+                        &preceding,
+                    ),
                 )
             {
+                if side == Side::New {
+                    out.current_pins.push(assertion);
+                }
                 out.credits.push(credit(
                     test,
                     assertion,
@@ -3045,8 +3047,9 @@ fn credits<'a>(
                         && reading.new_holds
                         && (!test.constant_rebinding.edited_in_diff || reading.exact)
                 });
-                let old_pin = !test.constant_rebinding.edited_in_diff
-                    && (flips(
+                let held = side_held(
+                    edited,
+                    outcomes(
                         &expression,
                         &name,
                         (&old_value, &new_value),
@@ -3054,9 +3057,15 @@ fn credits<'a>(
                         &spellings,
                         [(Some(old_reader), None), (Some(new_reader), None)],
                         &preceding,
-                    ) || reading
-                        .as_ref()
-                        .is_some_and(|reading| reading.old_holds && !reading.new_holds));
+                    ),
+                );
+                // A string pin is read by `string_reader_assertion` alone.
+                let current_pin = current_pin || (held == Some(Side::New) && !string_values);
+                let old_pin = held == Some(Side::Old)
+                    || (!edited
+                        && reading
+                            .as_ref()
+                            .is_some_and(|reading| reading.old_holds && !reading.new_holds));
                 if !old_pin && !current_pin {
                     // A single, selected assertion avoids lending another
                     // row's oracle or repair placement to this read.
@@ -3117,7 +3126,7 @@ fn credits<'a>(
             for forwarder in &forwarders {
                 // The positive string-import fact covers the changed file,
                 // not this additional module's import identity.
-                if string_values || test.constant_rebinding.edited_in_diff {
+                if string_values {
                     continue;
                 }
                 let (_, old_reader, new_reader) = &readers[forwarder.reader];
@@ -3141,7 +3150,13 @@ fn credits<'a>(
                 // may be a name the package `__init__` rebinds.
                 if test.imports.iter().any(|import| {
                     (import_source_module_matches_owner(import, forwarder.owner, &test.file)
-                        || !submodule_receivers(import, forwarder.owner, &test.file).is_empty())
+                        || !submodule_receivers(import, forwarder.owner, &test.file).is_empty()
+                        || !super::related_tests::star_export_submodule_receivers(
+                            import,
+                            forwarder.owner,
+                            test,
+                        )
+                        .is_empty())
                         && !(import.imported == forwarder.owner.name
                             && import
                                 .source_module
@@ -3161,8 +3176,12 @@ fn credits<'a>(
                     constant: &name,
                     reader,
                 };
-                if spellings.is_empty()
-                    || !flips(
+                if spellings.is_empty() {
+                    continue;
+                }
+                let Some(side) = side_held(
+                    edited,
+                    outcomes(
                         &expression,
                         "",
                         (&old_value, &new_value),
@@ -3173,9 +3192,12 @@ fn credits<'a>(
                             (Some(&forwarder.body), Some(callee(new_reader))),
                         ],
                         &preceding,
-                    )
-                {
+                    ),
+                ) else {
                     continue;
+                };
+                if side == Side::New {
+                    out.current_pins.push(assertion);
                 }
                 out.credits.push(credit(
                     test,
@@ -3409,14 +3431,14 @@ fn inert_module(body: &[Stmt], relative: Option<&str>) -> bool {
 }
 
 /// The credits for a body-only edit of a top-level `NAME = lambda ...`
-/// binding: an assertion that holds with the old body and fails with the new
-/// one when the test calls the lambda with literal arguments.
+/// binding: an assertion that holds with one of the two bodies and fails with
+/// the other when the test calls the lambda with literal arguments.
 fn lambda_credits<'a>(
     edit: &ModuleEdit<'_>,
     (name, parameters, new_body): (&str, &[String], &Expr),
     module_owner: &PythonOwner,
     all_tests: &'a [PythonTest],
-) -> Option<Vec<ModuleValueCredit<'a>>> {
+) -> Option<ModuleConstantEvidence<'a>> {
     let ModuleEdit {
         file,
         line,
@@ -3472,10 +3494,9 @@ fn lambda_credits<'a>(
     callee.qualified_name = name.to_string();
     let unused = Value::Bool(false);
 
-    let mut out = Vec::new();
+    let mut out = ModuleConstantEvidence::default();
     for test in all_tests {
         if super::test_activation::activation_control(test).is_some()
-            || test.constant_rebinding.edited_in_diff
             || test.constant_rebinding.assigns_attribute(name)
         {
             continue;
@@ -3500,16 +3521,23 @@ fn lambda_credits<'a>(
             else {
                 continue;
             };
-            if flips(
-                &expression,
-                "",
-                (&unused, &unused),
-                &[],
-                &spellings,
-                [(Some(&old_reader), None), (Some(&new_reader), None)],
-                &preceding,
-            ) {
-                out.push(ModuleValueCredit {
+            let held = side_held(
+                test.constant_rebinding.edited_in_diff,
+                outcomes(
+                    &expression,
+                    "",
+                    (&unused, &unused),
+                    &[],
+                    &spellings,
+                    [(Some(&old_reader), None), (Some(&new_reader), None)],
+                    &preceding,
+                ),
+            );
+            if let Some(side) = held {
+                if side == Side::New {
+                    out.current_pins.push(assertion);
+                }
+                out.credits.push(ModuleValueCredit {
                     test,
                     assertion,
                     constant: name.to_string(),
@@ -3713,9 +3741,38 @@ fn module_condition(expression: &Expr, scope: &Scope<'_>) -> Option<bool> {
     Some(right.contains(&left) == (*operator == ast::CmpOp::In))
 }
 
-/// Whether the assertion holds under the old value and fails under the new
-/// one, with every part of both evaluations decided.
-fn flips(
+/// The version on which an assertion holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Side {
+    Old,
+    New,
+}
+
+/// An assertion's truth under the old and under the new value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Outcomes {
+    old: bool,
+    new: bool,
+    /// No second result passes: one `==` or `is`, or the truth of a `bool`.
+    exact: bool,
+}
+
+/// The one version on which the assertion holds, when it tells them apart.
+///
+/// A test the diff edits was written for the new value, so it can only pin
+/// that value, and only with an exact comparison (#23499).
+fn side_held(edited: bool, outcomes: Option<Outcomes>) -> Option<Side> {
+    let outcomes = outcomes?;
+    match (outcomes.old, outcomes.new) {
+        (true, false) if !edited => Some(Side::Old),
+        (false, true) if !edited || outcomes.exact => Some(Side::New),
+        _ => None,
+    }
+}
+
+/// The assertion's truth under the old and under the new value, when every
+/// part of both evaluations is decided.
+fn outcomes(
     expression: &Expr,
     name: &str,
     values: (&Value, &Value),
@@ -3723,7 +3780,7 @@ fn flips(
     reader_spellings: &[String],
     sides: [(Option<&Reader>, Option<Callee<'_>>); 2],
     preceding: &[Expr],
-) -> bool {
+) -> Option<Outcomes> {
     let outcome = |value: &Value, reader: Option<&Reader>, callee: Option<Callee<'_>>| {
         let scope = Scope {
             constant: name,
@@ -3743,11 +3800,29 @@ fn flips(
         {
             return None;
         }
-        evaluate(expression, &scope).map(|result| result.truthy())
+        let mut subject = expression;
+        while let Expr::UnaryOp(unary) = subject
+            && matches!(unary.op, ast::UnaryOp::Not)
+        {
+            subject = &unary.operand;
+        }
+        let exact = match (expression, subject) {
+            (Expr::Compare(compare), _) => {
+                matches!(compare.ops.as_slice(), [ast::CmpOp::Eq | ast::CmpOp::Is])
+            }
+            (_, Expr::Call(_)) => matches!(evaluate(subject, &scope), Some(Value::Bool(_))),
+            _ => false,
+        };
+        evaluate(expression, &scope).map(|result| (result.truthy(), exact))
     };
     let [(old_reader, old_callee), (new_reader, new_callee)] = sides;
-    outcome(values.0, old_reader, old_callee) == Some(true)
-        && outcome(values.1, new_reader, new_callee) == Some(false)
+    let (old, old_exact) = outcome(values.0, old_reader, old_callee)?;
+    let (new, new_exact) = outcome(values.1, new_reader, new_callee)?;
+    Some(Outcomes {
+        old,
+        new,
+        exact: old_exact && new_exact,
+    })
 }
 
 fn constant_line(text: &str) -> Option<(String, Value)> {
@@ -3961,17 +4036,42 @@ pub(super) fn constant_spellings(
     let mut spellings = Vec::new();
     for import in &test.imports {
         if import.imported == name
-            && import_source_module_matches_owner(import, module_owner, &test.file)
+            && (import_source_module_matches_owner(import, module_owner, &test.file)
+                || reexports_constant(import, module_owner, name, &test.file))
         {
             spellings.push(import.alias.clone());
         }
-        for receiver in submodule_receivers(import, module_owner, &test.file) {
+        for receiver in submodule_receivers(import, module_owner, &test.file)
+            .into_iter()
+            .chain(super::related_tests::star_export_submodule_receivers(
+                import,
+                module_owner,
+                test,
+            ))
+        {
             if !package_init_refuses_submodule(&module_owner.file, &module_owner.foreign_writes) {
                 spellings.push(format!("{receiver}.{name}"));
             }
         }
     }
     keep_unshadowed(test, spellings)
+}
+
+/// Whether `import` takes the module's constant `name` from a package or a
+/// module that imports it from the module under that name (#23643):
+/// `from pkg import LIMIT` with `from .m import LIMIT` in `pkg/__init__.py`.
+fn reexports_constant(
+    import: &PythonImport,
+    module_owner: &PythonOwner,
+    name: &str,
+    test_file: &Path,
+) -> bool {
+    !import.source_module.is_empty()
+        && module_owner
+            .constant_reexport_modules
+            .get(name)
+            .is_some_and(|modules| modules.contains(&import.source_module))
+        && module_name_identifies_owner_for(module_owner, &import.source_module, test_file)
 }
 
 pub(super) fn reader_spellings(
@@ -3984,7 +4084,13 @@ pub(super) fn reader_spellings(
         let blocked = test
             .imports
             .iter()
-            .flat_map(|import| submodule_receivers(import, owner, &test.file))
+            .flat_map(|import| {
+                submodule_receivers(import, owner, &test.file)
+                    .into_iter()
+                    .chain(super::related_tests::star_export_submodule_receivers(
+                        import, owner, test,
+                    ))
+            })
             .collect::<std::collections::BTreeSet<_>>();
         callees.retain(|callee| {
             blocked
@@ -4008,7 +4114,12 @@ fn direct_reader_spellings(
         if import.imported == owner.name && modules.contains(&import.source_module) {
             direct.insert(import.alias.clone());
         }
-        for receiver in submodule_receivers(import, owner, &test.file) {
+        for receiver in submodule_receivers(import, owner, &test.file)
+            .into_iter()
+            .chain(super::related_tests::star_export_submodule_receivers(
+                import, owner, test,
+            ))
+        {
             direct.insert(format!("{receiver}.{}", owner.name));
         }
     }
@@ -4534,6 +4645,13 @@ pub(super) fn comparison(
         ast::CmpOp::LtE => Some(ordering? != std::cmp::Ordering::Greater),
         ast::CmpOp::Gt => Some(ordering? == std::cmp::Ordering::Greater),
         ast::CmpOp::GtE => Some(ordering? != std::cmp::Ordering::Less),
+        // `True` and `False` are single objects, and no other value is one of
+        // them. Which other equal values are one object is up to Python.
+        ast::CmpOp::Is | ast::CmpOp::IsNot
+            if matches!(left, Value::Bool(_)) || matches!(right, Value::Bool(_)) =>
+        {
+            Some((left == right) == matches!(op, ast::CmpOp::Is))
+        }
         _ => None,
     }
 }

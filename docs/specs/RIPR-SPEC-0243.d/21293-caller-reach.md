@@ -98,6 +98,9 @@ statement of its own, as immer's suites do with `enableMapSet()`, is named too
 as `describe(..)` does, is no such call, and neither is one that passes the
 changed function as a value.
 
+`mini.Mini = Mini` hangs a class on another object and replaces nothing
+(#23608); `mini.Mini = Fake` may.
+
 Some code is not followed, and its function keeps `no_static_path`: a member
 picked by a computed name (`formatters[kind]`), one taken from a parameter
 (`[s].map((it) => it.save())`), an object used whole (`{ ...base }`),

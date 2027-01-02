@@ -219,6 +219,7 @@ pub(crate) fn render_agent_seam_packets_json_with_causal_and_outcome<'g>(
         analysis_outcome,
         analysis_outcome_required,
         PacketCommandContext::Portable,
+        None,
         &[],
         None,
         &[],
@@ -246,6 +247,7 @@ pub(crate) fn render_agent_seam_packets_json_for_root(
         None,
         false,
         PacketCommandContext::Standalone { root },
+        packet_manifest_command_root(PacketCommandContext::Standalone { root }),
         declined,
         bound,
         &[],
@@ -277,6 +279,16 @@ pub(crate) enum PacketCommandContext<'a> {
     },
 }
 
+/// Filesystem root for workspace-bound `suggested_test_command` manifests.
+fn packet_manifest_command_root(context: PacketCommandContext<'_>) -> Option<&Path> {
+    match context {
+        PacketCommandContext::Standalone { root } | PacketCommandContext::Prepared { root, .. } => {
+            Some(Path::new(root))
+        }
+        PacketCommandContext::Portable => None,
+    }
+}
+
 /// Render an agent-seam-packets refusal document (#7332) for a run that
 /// never analyzed. Keeps the format's own envelope conventions:
 /// `scope: "repo"`, the `run_status`/`limitations[]` pair (here `refused`
@@ -305,6 +317,7 @@ fn render_agent_seam_packets_json_with_root(
     analysis_outcome: Option<&AnalysisOutcome>,
     analysis_outcome_required: bool,
     context: PacketCommandContext<'_>,
+    command_root: Option<&Path>,
     declined: &[crate::analysis::DeclinedRustFile],
     bound: Option<PacketBound>,
     evidence_limitations: &[AnalysisLimitation],
@@ -451,14 +464,8 @@ fn render_agent_seam_packets_json_with_root(
             Some((workflow_snapshot_verify_command_for(root), root))
         }
     };
-    // Only root-bound packets may read the workspace to spell a manifest path;
-    // portable packets stay independent of the renderer's working directory.
-    let command_root: Option<&Path> = match context {
-        PacketCommandContext::Standalone { root } | PacketCommandContext::Prepared { root, .. } => {
-            Some(Path::new(root))
-        }
-        PacketCommandContext::Portable => None,
-    };
+    // `command_root` is `None` for portable and canonical card renders, so
+    // launch-directory manifests never enter their bytes or card digests.
     out.push_str("  \"packets\": [");
     for (idx, entry) in rendered.iter().enumerate() {
         if idx == 0 {
@@ -650,6 +657,27 @@ pub(crate) fn render_agent_seam_packet_json_with_context(
         None,
         false,
         context,
+        packet_manifest_command_root(context),
+        &[],
+        None,
+        &[],
+        None.into(),
+    )
+}
+
+/// Canonical packet bytes content-hashed by a repair card's identity
+/// (`card_packet_json`, RIPR-SPEC-0192 authority 4). Keeps the `.` root spelling
+/// in `next` commands while leaving `suggested_test_command` rootless so the
+/// process launch directory never enters card identity (#23864).
+pub(crate) fn render_card_canonical_packet_json(entry: &ClassifiedSeam) -> String {
+    render_agent_seam_packets_json_with_root(
+        std::slice::from_ref(entry),
+        None,
+        None,
+        None,
+        false,
+        PacketCommandContext::Standalone { root: "." },
+        None,
         &[],
         None,
         &[],
@@ -3996,7 +4024,7 @@ fn assertion_kind_for(kind: SeamKind) -> AssertionKind {
 
 pub(crate) fn assertion_guidance_json(shape: &AssertionShape) -> serde_json::Value {
     let guidance = shape.guidance();
-    json!({
+    let mut value = json!({
         "state": guidance.state().as_str(),
         "example": guidance.example(),
         "kind": guidance.kind().map(AssertionKind::as_str),
@@ -4004,7 +4032,18 @@ pub(crate) fn assertion_guidance_json(shape: &AssertionShape) -> serde_json::Val
         "observer_kind": guidance.observer_kind().map(ObserverKind::as_str),
         "reason": guidance.reason().map(GuidanceReason::as_str),
         "recovery": guidance.recovery().map(GuidanceRecovery::as_str),
-    })
+    });
+    // #20774: the literal is what the code returns today. Say so beside it, so
+    // a consumer does not have to know what `drafted_static_fold` means. An
+    // example that still holds a placeholder names no value to doubt.
+    if guidance.basis() == Some(AssertionBasis::DraftedStaticFold)
+        && guidance
+            .example()
+            .is_some_and(|example| !super::placeholder_assertion::has_placeholders(example))
+    {
+        value["note"] = json!(super::placeholder_assertion::DRAFTED_ASSERTION_NOTE);
+    }
+    value
 }
 
 fn patterns_to_imitate_for(evidence: &TestGripEvidence) -> Vec<ImitationPattern<'_>> {

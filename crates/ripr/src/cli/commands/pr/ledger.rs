@@ -180,6 +180,29 @@ fn record(args: &[String]) -> Result<(), String> {
 pub(crate) fn parse_pr_evidence_ledger_options(
     args: &[String],
 ) -> Result<PrEvidenceLedgerOptions, String> {
+    // #23746: a repeat of one of these with a different value is refused.
+    crate::cli::parse::refuse_conflicting_repeats(
+        args,
+        "pr-ledger record",
+        &[
+            "--pr-number",
+            "--base",
+            "--head",
+            "--gate",
+            "--baseline-delta",
+            "--zero-status",
+            "--pr-guidance",
+            "--gap-ledger",
+            "--recommendation-calibration",
+            "--agent-receipt",
+            "--coverage",
+            "--history",
+            "--out",
+            "--out-md",
+            "--out-jsonl",
+        ],
+        &["--root", "--label"],
+    )?;
     let mut root = PathBuf::from(".");
     let mut root_explicit = false;
     let mut pr_number = None;

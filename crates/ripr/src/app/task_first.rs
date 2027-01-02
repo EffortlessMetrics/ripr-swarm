@@ -7,6 +7,8 @@
 //! selection reuses the attempt inventory. Nothing here mints lifecycle,
 //! currentness, cage, or receipt facts: the attempt authority keeps those.
 
+mod unparsed_change;
+
 use std::path::Path;
 
 use crate::agent::artifact::current_git_head;
@@ -76,6 +78,9 @@ pub(crate) enum NoEligibleChange {
     AlreadyChecked,
     /// The changed Rust lines touch no code a repair can start on.
     NoRepairableCode,
+    /// The changed Rust lines are in a file with a syntax error, so no spot in
+    /// it could be read and no test can run yet (#23085).
+    Unparsed,
     /// A spot on the changed lines is still open but cannot start a repair;
     /// each reason says what it needs, so the next step is to write that test
     /// by hand (#12861).
@@ -1422,8 +1427,16 @@ fn resolve_repair_start_with_progress_uncached(
             .filter(|entry| !off_change(entry))
             .all(loop_header_range_bound_probe)
         && classified.iter().any(|entry| !off_change(entry));
+    let unparsed_files = match (&scope, diff.as_deref()) {
+        (Some(ChangeScope::TouchesNoSeam(_)), Some(files)) => {
+            unparsed_change::unparsed_changed_files(root, files)
+        }
+        _ => Vec::new(),
+    };
     let mut change = if all_changed_checked {
         NoEligibleChange::AlreadyChecked
+    } else if !unparsed_files.is_empty() {
+        NoEligibleChange::Unparsed
     } else if matches!(scope, Some(ChangeScope::TouchesNoSeam(_))) || loop_range_only_on_change {
         NoEligibleChange::NoRepairableCode
     } else if matches!(scope, Some(ChangeScope::TouchesSeams(_))) && open_on_change > 0 {
@@ -1489,6 +1502,7 @@ fn resolve_repair_start_with_progress_uncached(
                 ("spots", "are")
             };
             let lead = match &scope {
+                _ if !unparsed_files.is_empty() => String::new(),
                 Some(ChangeScope::TouchesNoSeam(lines)) => format!(
                     "your changed lines ({lines}) touch no code ripr can start a repair on, the same as `ripr check`; "
                 ),
@@ -1533,7 +1547,20 @@ fn resolve_repair_start_with_progress_uncached(
         }
         // A change on lines with no repairable code says so first, even when
         // no repairable spot elsewhere carries that lead (#11111 burn-down).
-        if (eligible_off_change == 0 || loop_range_only_on_change)
+        if !unparsed_files.is_empty() {
+            let (verb, them) = if unparsed_files.len() == 1 {
+                ("does", "it")
+            } else {
+                ("do", "them")
+            };
+            lead_reasons.insert(
+                0,
+                format!(
+                    "{} {verb} not parse, so ripr cannot read your changes in {them}",
+                    unparsed_files.join(", ")
+                ),
+            );
+        } else if (eligible_off_change == 0 || loop_range_only_on_change)
             && let Some(lines) = scope.as_ref().and_then(|scope| match scope {
                 ChangeScope::TouchesNoSeam(lines) => Some(lines.clone()),
                 ChangeScope::TouchesSeams(files) if loop_range_only_on_change => {
@@ -4540,6 +4567,15 @@ fn repair_route_lookup(
         // same screen is the whole story and no advisory is added.
         return CheckRepairRoute::Silent;
     }
+    // #22981: the seam is read from the new line alone, so for a moved limit
+    // it asks for the new limit, which may not tell the two versions apart.
+    if matches!(
+        entry.seam.required_discriminator(),
+        crate::analysis::seams::RequiredDiscriminator::BoundaryValue { .. }
+    ) && let Some(values) = moved_limit(root, &gap_file, &output.findings, finding)
+    {
+        return CheckRepairRoute::Refused(RepairRouteRefusal::MovedLimit(values));
+    }
     // `ripr repair` confines a production-file target to its inline test
     // module and starts only from the committed file. Ask the edit cage's own
     // predicate so the check screen never offers a start the attempt refuses.
@@ -4592,6 +4628,26 @@ fn repair_route_lookup(
         uncommitted_target,
         uncommitted_files,
     })
+}
+
+/// [`crate::analysis::moved_limit_values`] of `finding`, read from the changed
+/// file `file` below `root`.
+fn moved_limit(
+    root: &Path,
+    file: &Path,
+    findings: &[crate::domain::Finding],
+    finding: &crate::domain::Finding,
+) -> Option<crate::analysis::MovedLimitValues> {
+    let bytes = std::fs::read(root.join(file)).ok();
+    let source = bytes
+        .as_deref()
+        .map(|bytes| crate::analysis::rust_source_text(bytes).text);
+    let only_change = !findings.iter().any(|other| {
+        other.id != finding.id
+            && other.probe.owner == finding.probe.owner
+            && other.probe.location.file == finding.probe.location.file
+    });
+    crate::analysis::moved_limit_values(finding, source.as_deref(), only_change)
 }
 
 /// The refusal for a commit step that would not record `uncommitted_files`

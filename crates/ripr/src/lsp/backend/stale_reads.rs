@@ -6,7 +6,7 @@
 //! so the answer itself has to say that it is older than the latest refresh.
 
 use super::Backend;
-use crate::lsp::lens::lens_view_identity;
+use crate::lsp::lens::{LensViewIdentity, lens_view_identity};
 use crate::lsp::state::{AnalysisHealth, AnalysisSnapshot};
 use tower_lsp_server::ls_types::{CodeLens, LSPAny};
 
@@ -74,11 +74,10 @@ impl Backend {
                 .is_ok_and(|marked| *marked == snapshot.refresh.snapshot_id)
     }
 
-    /// Mark the retained snapshot's lenses stale once refreshing has settled
-    /// without a result, and ask the client to fetch them again: an editor
-    /// keeps a rendered lens until it is told to. Lenses are left alone while
-    /// a refresh is queued or running, so they do not flicker on every save.
-    pub(super) async fn mark_retained_lenses_stale(&self) {
+    /// Key the retained snapshot's lenses as stale when a refresh settled
+    /// without a published result (#20781, RIPR-SPEC-0100). Returns the stale
+    /// lens view when the marker was recorded.
+    pub(super) fn record_retained_lens_stale_marker(&self) -> Option<LensViewIdentity> {
         let health = self.analysis_health_for_currentness();
         if health.allows_current_repairs()
             || health
@@ -86,16 +85,52 @@ impl Backend {
                 .0
                 != "terminal"
         {
-            return;
+            return None;
         }
-        let Some((snapshot, _)) = self.latest_pull_snapshot() else {
-            return;
-        };
+        let (snapshot, _) = self.latest_pull_snapshot()?;
         if let Ok(mut marked) = self.stale_lens_snapshot.lock() {
             marked.clone_from(&snapshot.refresh.snapshot_id);
         }
-        self.request_code_lens_refresh_if_view_changed(lens_view_identity(&snapshot).into_stale())
+        Some(lens_view_identity(&snapshot).into_stale())
+    }
+
+    /// Mark the retained snapshot's lenses stale once refreshing has settled
+    /// without a result, and ask the client to fetch them again: an editor
+    /// keeps a rendered lens until it is told to. Lenses are left alone while
+    /// a refresh is queued or running, so they do not flicker on every save.
+    pub(super) async fn mark_retained_lenses_stale(&self) {
+        let Some(stale_identity) = self.record_retained_lens_stale_marker() else {
+            return;
+        };
+        self.request_code_lens_refresh_if_view_changed(stale_identity)
             .await;
+    }
+
+    /// Best-effort `workspace/codeLens/refresh` after a terminal refresh end
+    /// when the handler cannot await (`Drop`). The caller asks
+    /// `note_lens_view_for_refresh` first whether the view changed.
+    pub(super) fn spawn_code_lens_refresh_if_armed(&self) {
+        use std::sync::atomic::Ordering;
+        if !self.code_lens_refresh_support_enabled()
+            || !self.code_lens_refresh_armed.load(Ordering::SeqCst)
+        {
+            return;
+        }
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let client = self.client.clone();
+        runtime.spawn(async move {
+            let _ = client.code_lens_refresh().await;
+        });
+    }
+
+    #[cfg(test)]
+    pub(super) fn retained_lens_stale_snapshot_id_for_test(&self) -> Option<String> {
+        self.stale_lens_snapshot
+            .lock()
+            .ok()
+            .and_then(|marked| marked.clone())
     }
 }
 

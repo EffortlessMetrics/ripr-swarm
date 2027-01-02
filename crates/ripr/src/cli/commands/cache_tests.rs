@@ -1710,7 +1710,7 @@ fn concurrent_layer_removal_succeeds_when_layers_race() -> Result<(), String> {
             let start = Arc::clone(&start);
             handles.push(scope.spawn(move || {
                 start.wait();
-                remove_owned_layers_for_host(&cache, &plan, false)
+                remove_owned_layers_for_host(&cache, &plan, cfg!(windows))
             }));
         }
         for handle in handles {
@@ -1727,6 +1727,31 @@ fn concurrent_layer_removal_succeeds_when_layers_race() -> Result<(), String> {
     }
     remove_base(&base)?;
     Ok(())
+}
+
+/// Windows refuses a file that another process is deleting. A short refusal is
+/// waited out there; a lasting one, and any on another host, is reported.
+#[test]
+fn a_short_removal_refusal_is_waited_out_on_windows() {
+    let refused_times = |windows: bool, times: usize| {
+        let mut calls = 0;
+        let result = remove_layer(windows, || {
+            calls += 1;
+            if calls <= times {
+                Err(std::io::ErrorKind::PermissionDenied.into())
+            } else {
+                Err(std::io::ErrorKind::NotFound.into())
+            }
+        });
+        (result.map_err(|error| error.kind()), calls)
+    };
+    let refused = Err(std::io::ErrorKind::PermissionDenied);
+    assert_eq!(refused_times(true, 2), (Ok(()), 3));
+    assert_eq!(
+        refused_times(true, usize::MAX),
+        (refused, REMOVAL_RETRIES + 1)
+    );
+    assert_eq!(refused_times(false, 2), (refused, 1));
 }
 
 /// `target/ripr/cache` with only foreign content stays fail-closed for clear,

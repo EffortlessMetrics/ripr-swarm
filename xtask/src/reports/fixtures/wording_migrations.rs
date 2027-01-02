@@ -8,7 +8,9 @@
 //! A golden written before the change therefore matches the new output, in
 //! whichever order the wording PR and the queued fixture PRs land, and every
 //! other difference (including output that regresses to `old`) is still drift.
-//! JSON surfaces never migrate: their text is a contract. Migration is check
+//! JSON surfaces never migrate as text: they are a contract. The one narrow
+//! exception is the list of `check.json` prose fields in `json_prose.rs`
+//! (#20800). Migration is check
 //! equivalence only; bless planning still sees the canonical-byte change so an
 //! explicit bless can drain old wording without first deleting the entry.
 //!
@@ -27,6 +29,10 @@
 //! Lift rule (#20589): a selected gap's `Next step` line moved up into the
 //! place of the pointer line that named it. The new line is another line of
 //! the same golden, so `next_step_lift.rs` rewrites the block itself.
+//!
+//! Combined wording rules (#20800): `combined_wording.rs` holds the rules for
+//! wrapped sentences, whole `Hidden:` reasons, the TypeScript gap id line and
+//! the withheld stub block.
 //!
 //! Compaction rule (#20589): several report-wide lines lost the parts another
 //! line already states. `human_compaction.rs` rewrites them from the numbers
@@ -51,6 +57,27 @@ pub(super) struct WordingMigration {
 #[cfg(test)]
 const MIN_OLD_LEN: usize = 24;
 
+// Texts #20800 rewords on the human surfaces and, in named fields only, in
+// `check.json` (`json_prose.rs`).
+
+/// #19729: the TypeScript preview card's fixed limits line.
+pub(super) const RUNNER_LIMIT_OLD: &str = "No tsc, tsserver, package graph, Jest/Vitest runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.";
+pub(super) const RUNNER_LIMIT_NEW: &str = "No tsc, tsserver, package graph, test runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.";
+/// #17342: the static guard sentences no longer claim what runs.
+pub(super) const GUARD_ENTERS_OLD: &str = "The changed line never runs under the tests, so no assertion can observe it. Add a test input that enters the guard";
+pub(super) const GUARD_ENTERS_NEW: &str = "No related test input is statically seen to enter the guard, so no assertion is seen to observe the changed line. Add a test input that enters the guard";
+pub(super) const GUARD_EXIT_OLD: &str = "The changed line never runs under the tests, so no assertion can observe it. Add a test input that gets past the early exit";
+pub(super) const GUARD_EXIT_NEW: &str = "No related test input is statically seen to get past the early exit, so no assertion is seen to observe the changed line. Add a test input that gets past the early exit";
+pub(super) const GUARD_CATCH_OLD: &str = "so the catch arm is never exercised by the related tests. The changed line never runs under the tests, so no assertion can observe it.";
+pub(super) const GUARD_CATCH_NEW: &str = "so no related test is seen to make the catch arm run. No assertion is seen to observe the changed line.";
+/// #20835: the complete-packet note of a TypeScript or JavaScript finding names
+/// the `ripr agent repair` start. Shared with `json_prose.rs`.
+pub(super) const PACKET_START_OLD: &str = "prints it; `ripr repair` covers Rust files only)";
+pub(super) const PACKET_START_NEW: &str = "prints it; when `ripr check` prints a `ripr agent repair` start, that start runs it; `ripr repair` covers Rust files only)";
+pub(super) const GUARD_THROW_OLD: &str =
+    "The changed throw never runs. Add a test input that enters the guard";
+pub(super) const GUARD_THROW_NEW: &str = "No related test input is statically seen to reach the changed throw. Add a test input that enters the guard";
+
 /// Active migrations, oldest first.
 pub(super) const WORDING_MIGRATIONS: &[WordingMigration] = &[
     // #17731 (PR #18169): the withheld-start line of a JavaScript finding
@@ -68,6 +95,12 @@ pub(super) const WORDING_MIGRATIONS: &[WordingMigration] = &[
         issue: 17731,
         old: "this JavaScript finding (no trusted related test or observer is available for a bounded TypeScript repair route)",
         new: "this JavaScript finding (no trusted related test or observer is available for a bounded JavaScript repair route)",
+    },
+    // The #18347 advice below, for a JavaScript line the entry above moved.
+    WordingMigration {
+        issue: 18347,
+        old: "bounded JavaScript repair route); add or strengthen the test by hand as the Next step above says, then rerun `ripr check`",
+        new: "bounded JavaScript repair route); inspect existing test calls as the Next step above says; add a test only if none observes this change, then rerun `ripr check`",
     },
     // #17683: a removed-code-only run says what to check instead of
     // "never an edit target".
@@ -125,6 +158,51 @@ pub(super) const WORDING_MIGRATIONS: &[WordingMigration] = &[
         old: "(transitive_reach_unresolved)\n    Next: Call the changed owner directly from a test if tests can name it; if it is private or reached only through private helpers, ripr cannot finish the call chain, so the edge can stay unresolved even with an exact assertion.\n",
         new: "(transitive_reach_unresolved)\n",
     },
+    // #19729: the TypeScript preview card's fixed limits line names no
+    // runner, so non-Jest/Vitest projects are not told otherwise.
+    WordingMigration {
+        issue: 19729,
+        old: RUNNER_LIMIT_OLD,
+        new: RUNNER_LIMIT_NEW,
+    },
+    // #17342: the static guard sentences. They wrap on `human.txt`, so
+    // `combined_wording.rs` applies these entries to the joined paragraph.
+    WordingMigration {
+        issue: 17342,
+        old: GUARD_ENTERS_OLD,
+        new: GUARD_ENTERS_NEW,
+    },
+    WordingMigration {
+        issue: 17342,
+        old: GUARD_EXIT_OLD,
+        new: GUARD_EXIT_NEW,
+    },
+    WordingMigration {
+        issue: 17342,
+        old: GUARD_CATCH_OLD,
+        new: GUARD_CATCH_NEW,
+    },
+    WordingMigration {
+        issue: 17342,
+        old: GUARD_THROW_OLD,
+        new: GUARD_THROW_NEW,
+    },
+    // #12907: the headline when no related test checks the change.
+    WordingMigration {
+        issue: 12907,
+        old: "No discriminating test identified: only name or file matches were retained, with no established test path (",
+        new: "ripr found no test that checks this change: related tests match it only by name or file, with no established call path (",
+    },
+    WordingMigration {
+        issue: 12907,
+        old: "No discriminating test identified: the retained rows do not identify an observer (",
+        new: "ripr found no test that checks this change: no related test is seen observing the changed behavior (",
+    },
+    WordingMigration {
+        issue: 12907,
+        old: " matched before the display limit).",
+        new: " matched).",
+    },
     // #18347: a finding with no test path asks for inspection of existing test
     // calls first, as its Next step does.
     WordingMigration {
@@ -145,6 +223,17 @@ pub(super) const WORDING_MIGRATIONS: &[WordingMigration] = &[
         issue: 11619,
         old: "No exact error variant discriminator was detected",
         new: "No assertion of the exact error variant was detected",
+    },
+    // #20835 (PR #21111, carried in #22737): the complete-packet note of a
+    // TypeScript or JavaScript finding names the `ripr agent repair` start.
+    // A Perl finding keeps the old sentence and matches as written. Without
+    // this entry every fixture with a complete TypeScript packet needed a
+    // re-bless, and each one a queued PR added or changed threw one of the
+    // two out of the queue.
+    WordingMigration {
+        issue: 20835,
+        old: PACKET_START_OLD,
+        new: PACKET_START_NEW,
     },
 ];
 
@@ -190,7 +279,7 @@ pub(super) const VERIFY_CONFIDENCE_SPLIT_MIGRATIONS: &[VerifyConfidenceSplitMigr
     VerifyConfidenceSplitMigration { issue: 17363 },
 ];
 
-fn migrate_with(migrations: &[WordingMigration], expected: &str) -> Option<String> {
+pub(super) fn migrate_with(migrations: &[WordingMigration], expected: &str) -> Option<String> {
     let mut text: Option<String> = None;
     for migration in migrations {
         // An entry that names no issue cannot be swept, so it never applies.
@@ -270,15 +359,51 @@ pub(super) fn in_current_wording(surface: &str, expected: &str) -> String {
 }
 
 /// Whether `expected` (already normalized) matches `actual` only through the
-/// table. JSON surfaces never migrate.
+/// tables. JSON surfaces never migrate as text; `check.json` has its own list
+/// of prose fields (`json_prose.rs`).
 pub(super) fn matches_after_migration(surface: &str, expected: &str, actual: &str) -> bool {
-    matches_with(
+    if matches_with(
         WORDING_MIGRATIONS,
         LINE_MIGRATIONS,
         surface,
         expected,
         actual,
-    )
+    ) {
+        return true;
+    }
+    if surface == "check.json" {
+        return super::json_prose::matches(expected, actual);
+    }
+    matches_combined_wording(surface, expected, actual)
+}
+
+/// #20800: the golden, as written or after the whole-text rules, against the
+/// output, one paragraph at a time (`combined_wording.rs`).
+fn matches_combined_wording(surface: &str, expected: &str, actual: &str) -> bool {
+    let mut readings = vec![expected.to_string()];
+    let plain = migrate_with(WORDING_MIGRATIONS, expected);
+    readings.extend(migrate_verify_confidence_splits_with(
+        VERIFY_CONFIDENCE_SPLIT_MIGRATIONS,
+        expected,
+    ));
+    if let Some(plain) = plain {
+        readings.extend(migrate_verify_confidence_splits_with(
+            VERIFY_CONFIDENCE_SPLIT_MIGRATIONS,
+            &plain,
+        ));
+        readings.push(plain);
+    }
+    readings.iter().any(|reading| {
+        // #20589: the reading in the current default-screen wording.
+        let current = in_current_wording(surface, reading);
+        super::combined_wording::matches(
+            WORDING_MIGRATIONS,
+            LINE_MIGRATIONS,
+            surface,
+            &current,
+            actual,
+        )
+    })
 }
 
 fn matches_with(
@@ -367,7 +492,7 @@ fn lines_match_with_rules(rules: &[LineMigration], expected: &str, actual: &str)
     applied
 }
 
-fn line_rule_matches(rule: &LineMigration, old_line: &str, new_line: &str) -> bool {
+pub(super) fn line_rule_matches(rule: &LineMigration, old_line: &str, new_line: &str) -> bool {
     // An entry that names no issue cannot be swept, so it never applies.
     if rule.issue == 0 {
         return false;

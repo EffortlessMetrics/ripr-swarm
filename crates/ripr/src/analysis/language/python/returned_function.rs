@@ -295,12 +295,22 @@ fn defines_returning_decorator(
     source: &str,
     sources: &HashMap<PathBuf, String>,
 ) -> Option<bool> {
-    if !source.contains(&format!("def {name}(")) {
+    // A module without the definition may still hand a typing marker on.
+    if !source.contains(&format!("def {name}(")) && !source.contains("typing") {
         return None;
     }
     let Ok(Mod::Module(module)) = parse_module_result(home, source) else {
         return None;
     };
+    if super::typing_marker_reexport::hands_on_typing_marker(
+        name,
+        source,
+        &module.body,
+        bindings_in_any_scope(&module.body, name),
+        sources.keys(),
+    ) {
+        return Some(false);
+    }
     if !ModuleBindingFacts::of(source, &module.body).bound_once(name) {
         return None;
     }

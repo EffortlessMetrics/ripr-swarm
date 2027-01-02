@@ -3007,6 +3007,43 @@ fn an_unconfirmed_strong_assertion_is_not_called_blind() -> Result<(), String> {
     Ok(())
 }
 
+/// #22151: a changed branch condition can alter anything the test reads later,
+/// so an assertion with no reason of its own is not called blind either. The
+/// same assertion after a changed store keeps the plain request.
+#[test]
+fn a_changed_condition_never_calls_a_strong_assertion_blind() -> Result<(), String> {
+    let source = "class Cache:\n    def __init__(self):\n        self.count = 0\n        self.saved = []\n\n    def write(self, row):\n        self.count += 1\n        if self.count >= 2:\n            self.saved.append(row)\n";
+    let test = "from src.subject import Cache\n\ndef test_write():\n    cache = Cache()\n    cache.write(1)\n    cache.write(2)\n    assert list(cache.saved) == [2]\n";
+    let condition = classify_case(
+        source,
+        test,
+        8,
+        "        if self.count > 2:",
+        "        if self.count >= 2:",
+    )?;
+    assert_eq!(condition.class, ExposureClass::WeaklyExposed);
+    assert_eq!(condition.related_tests[0].miss, None);
+    assert_eq!(
+        condition.missing[0],
+        "A strong Python oracle reaches `write`, but ripr cannot tell whether it would notice this change. Break the changed line and run `test_write` (tests/test_subject.py:3); if it still passes, check that a test runs `write`, and add an assertion that fails when the line is wrong."
+    );
+
+    let store = classify_case(
+        source,
+        test,
+        7,
+        "        self.count += 2",
+        "        self.count += 1",
+    )?;
+    assert_eq!(store.class, ExposureClass::WeaklyExposed);
+    assert!(
+        store.missing[0].contains("does not observe the changed owner's output"),
+        "{:?}",
+        store.missing
+    );
+    Ok(())
+}
+
 /// Discriminating negatives for #4567. The boundary gate still applies to a
 /// module-qualified call (off-boundary input stays weak and names the
 /// boundary), a result local that is rebound is not the owner's output, and a
@@ -4922,12 +4959,14 @@ fn reversing_flip_with_unequal_inputs_is_not_a_boundary_gap() -> Result<(), Stri
 // requirement even with unequal inputs.
 #[test]
 fn adjacent_flip_with_unequal_inputs_stays_a_boundary_gap() -> Result<(), String> {
+    // The two sides differ at the limit: for `a if a >= b else b` they agree
+    // there, and no test is asked for (#21910).
     let finding = classify_edit_case(
-        "def biggest(a, b):\n    return a if a >= b else b\n",
-        "from src.subject import biggest\n\ndef test_biggest():\n    assert biggest(2, 9) == 9\n",
+        "def biggest(a, b):\n    return a if a >= b else 0\n",
+        "from src.subject import biggest\n\ndef test_biggest():\n    assert biggest(2, 9) == 0\n",
         2,
-        "    return a if a > b else b",
-        "    return a if a >= b else b",
+        "    return a if a > b else 0",
+        "    return a if a >= b else 0",
     )?;
     assert_owner(&finding, "biggest");
     assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");

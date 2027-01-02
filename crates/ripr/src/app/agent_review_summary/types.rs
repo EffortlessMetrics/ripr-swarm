@@ -39,6 +39,9 @@ pub(crate) struct AgentReviewStaticMovement {
     pub(crate) verify_artifact: Option<String>,
     pub(crate) summary: String,
     pub(crate) next_action: Option<AgentReviewNextAction>,
+    /// The receipt's seam-file scope statement (#23777), also the tail of
+    /// `summary`; `None` for a whole-repository comparison.
+    pub(crate) scope_statement: Option<String>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]

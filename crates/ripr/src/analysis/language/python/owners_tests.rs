@@ -926,13 +926,19 @@ fn owner_from_function(
         );
     // #18358: a parameter or local named `getattr` is not the builtin. A module
     // binding of the name is refused for the whole file after extraction.
+    // A walrus that rebinds `getattr` or the receiver is refused from the
+    // syntax tree as well (#21643).
+    let dispatch_receiver =
+        super::same_class_callees::method_receiver_name(&parameters, &decorators);
     if !same_class_dispatch.is_empty()
-        && super::module_constants::closure_owner_scope_names(
+        && (super::module_constants::closure_owner_may_bind(
             args,
             body,
             &text_for_range(context.source, range),
-        )
-        .is_none_or(|names| names.iter().any(|name| name == "getattr"))
+            "getattr",
+        ) || super::same_class_callees::walrus_binds(body, "getattr")
+            || dispatch_receiver
+                .is_some_and(|receiver| super::same_class_callees::walrus_binds(body, receiver)))
     {
         same_class_dispatch.clear();
     }
@@ -1035,6 +1041,7 @@ fn owner_from_function(
         parameters,
         reexport_modules: Vec::new(),
         class_reexport_modules: Vec::new(),
+        constant_reexport_modules: Default::default(),
         importing_modules: Vec::new(),
         star_exported: false,
         ambiguous_src_modules: Vec::new(),
@@ -1043,6 +1050,7 @@ fn owner_from_function(
         used_otherwise: false,
         method_named_elsewhere: None,
         used_beyond_raises: false,
+        test_file_reach: None,
         module_constants: constants_visible_in_function(
             context.module_constants,
             args,
@@ -1218,6 +1226,7 @@ fn owner_from_class(
         parameters: Vec::new(),
         reexport_modules: Vec::new(),
         class_reexport_modules: Vec::new(),
+        constant_reexport_modules: Default::default(),
         importing_modules: Vec::new(),
         star_exported: false,
         ambiguous_src_modules: Vec::new(),
@@ -1226,6 +1235,7 @@ fn owner_from_class(
         used_otherwise: false,
         method_named_elsewhere: None,
         used_beyond_raises: false,
+        test_file_reach: None,
         module_constants: Vec::new(),
         same_class_callees: Vec::new(),
         same_class_dispatch: Vec::new(),
@@ -1284,6 +1294,7 @@ pub(super) fn module_owner(
         parameters: Vec::new(),
         reexport_modules: Vec::new(),
         class_reexport_modules: Vec::new(),
+        constant_reexport_modules: Default::default(),
         importing_modules: Vec::new(),
         star_exported: false,
         ambiguous_src_modules: Vec::new(),
@@ -1292,6 +1303,7 @@ pub(super) fn module_owner(
         used_otherwise: false,
         method_named_elsewhere: None,
         used_beyond_raises: false,
+        test_file_reach: None,
         module_constants: Vec::new(),
         same_class_callees: Vec::new(),
         same_class_dispatch: Vec::new(),
@@ -1692,16 +1704,18 @@ pub(super) fn collect_tests_from_statements(
                 let pytest_cases = (framework == PythonFramework::Pytest)
                     .then(|| parametrize_cases(source, &function.decorator_list, parametrize_scope))
                     .flatten();
+                let takes_parametrize_value = |name: &str| {
+                    direct_parametrized.iter().any(|direct| direct == name)
+                        && !unsettled_indirect.iter().any(|unsettled| unsettled == name)
+                        && !generated_inputs.iter().any(|generated| generated == name)
+                };
+                let function_text = text_for_range(source, function.range);
                 super::bool_oracle::settle_parametrized_names(
                     &mut assertions,
                     &function.body,
-                    &text_for_range(source, function.range),
+                    &function_text,
                     pytest_cases.as_ref(),
-                    |name| {
-                        direct_parametrized.iter().any(|direct| direct == name)
-                            && !unsettled_indirect.iter().any(|unsettled| unsettled == name)
-                            && !generated_inputs.iter().any(|generated| generated == name)
-                    },
+                    takes_parametrize_value,
                 );
                 // The function text is only read to settle a method receiver.
                 if assertions.iter().any(|assertion| {
@@ -1715,7 +1729,7 @@ pub(super) fn collect_tests_from_statements(
                         &function.body,
                         &function.args,
                         function.range,
-                        &text_for_range(source, function.range),
+                        &function_text,
                     );
                 }
                 let parametrize = pytest_cases.or_else(|| {
@@ -1902,16 +1916,18 @@ pub(super) fn collect_tests_from_statements(
                 let pytest_cases = (framework == PythonFramework::Pytest)
                     .then(|| parametrize_cases(source, &function.decorator_list, parametrize_scope))
                     .flatten();
+                let takes_parametrize_value = |name: &str| {
+                    direct_parametrized.iter().any(|direct| direct == name)
+                        && !unsettled_indirect.iter().any(|unsettled| unsettled == name)
+                        && !generated_inputs.iter().any(|generated| generated == name)
+                };
+                let function_text = text_for_range(source, function.range);
                 super::bool_oracle::settle_parametrized_names(
                     &mut assertions,
                     &function.body,
-                    &text_for_range(source, function.range),
+                    &function_text,
                     pytest_cases.as_ref(),
-                    |name| {
-                        direct_parametrized.iter().any(|direct| direct == name)
-                            && !unsettled_indirect.iter().any(|unsettled| unsettled == name)
-                            && !generated_inputs.iter().any(|generated| generated == name)
-                    },
+                    takes_parametrize_value,
                 );
                 // The function text is only read to settle a method receiver.
                 if assertions.iter().any(|assertion| {
@@ -1925,7 +1941,7 @@ pub(super) fn collect_tests_from_statements(
                         &function.body,
                         &function.args,
                         function.range,
-                        &text_for_range(source, function.range),
+                        &function_text,
                     );
                 }
                 let parametrize = pytest_cases.or_else(|| {
@@ -3247,7 +3263,7 @@ pub(super) fn imported_mixin_uses(
 /// (`replaced_checks.rs`, #20122).
 pub(super) fn apply_replaced_checks(source: &str, statements: &[Stmt], tests: &mut [PythonTest]) {
     let scope = ScopeClasses::of(statements);
-    let mut before_case: BTreeMap<&str, Vec<&ast::StmtClassDef>> = BTreeMap::new();
+    let mut before_case = BTreeMap::new();
     for test in tests {
         // Nothing to withhold: a class that replaces the one `assertTrue` its
         // test calls already grades it as a smoke check (#17331).
@@ -3265,11 +3281,11 @@ pub(super) fn apply_replaced_checks(source: &str, statements: &[Stmt], tests: &m
         let Some((&class, _)) = scope.defs.get_key_value(class) else {
             continue;
         };
-        let classes = before_case
-            .entry(class)
-            .or_insert_with(|| scope.classes_before_case(class));
+        let class = before_case.entry(class).or_insert_with(|| {
+            super::replaced_checks::TestClass::new(scope.classes_before_case(class))
+        });
         if super::replaced_checks::may_replace_the_check(
-            classes,
+            class,
             statements,
             source,
             &test.body_text,

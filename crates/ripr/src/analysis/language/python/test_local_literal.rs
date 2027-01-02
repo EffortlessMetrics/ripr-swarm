@@ -281,8 +281,9 @@ const LOOP_VALUE_LIMIT: usize = 64;
 /// The literal values `name` takes at the call whose argument list starts at
 /// `call_start` when `name` is the target of one enclosing `for` loop over a
 /// closed literal sequence: a list/tuple/set display of scalar literals, a
-/// string literal, `range(<ints>)`, or `enumerate(<such sequence>[, <int>])`
-/// under a two-name target (#18201). The values are a superset of what the
+/// string literal, `range(<ints>)`, `enumerate(<such sequence>[, <int>])`
+/// under a two-name target (#18201), or a display of same-length tuple or
+/// list rows under a tuple target (#23254). The values are a superset of what the
 /// call sees (the body may skip iterations), which is the safe direction for
 /// a rule that proves every input misses a guard. Fails closed: any other
 /// binding of `name` anywhere in the test, a call outside the loop body, an
@@ -401,10 +402,55 @@ fn loop_sequence(
         };
     }
     // A bare target reads the element itself; a tuple target unpacks it.
-    if tuple_len.is_some() || position != 0 {
+    match tuple_len {
+        Some(len) => unpacked_sequence(test, iter, position, len),
+        None if position == 0 => plain_sequence(test, iter),
+        None => None,
+    }
+}
+
+/// The literals a tuple target's name at `position` takes over a display of
+/// rows written in place: `for word, expected in (("cats", "cat"), ("dogs",
+/// "dog"))` gives `word` the values `"cats"` and `"dogs"` (#23254). Every row
+/// must be a tuple or list display of exactly `len` elements with none
+/// starred, so the unpacking is the one Python performs; only the element at
+/// `position` has to be a literal.
+fn unpacked_sequence(
+    test: &PythonTest,
+    iter: &Expr,
+    position: usize,
+    len: usize,
+) -> Option<Vec<String>> {
+    let rows = match iter {
+        Expr::List(list) => &list.elts,
+        Expr::Tuple(tuple) => &tuple.elts,
+        Expr::Set(set) => &set.elts,
+        _ => return None,
+    };
+    if rows.len() > LOOP_VALUE_LIMIT {
         return None;
     }
-    plain_sequence(test, iter)
+    rows.iter()
+        .map(|row| {
+            let elements = match row {
+                Expr::Tuple(tuple) => &tuple.elts,
+                Expr::List(list) => &list.elts,
+                _ => return None,
+            };
+            if elements.len() != len
+                || elements
+                    .iter()
+                    .any(|element| matches!(element, Expr::Starred(_)))
+            {
+                return None;
+            }
+            let element = elements.get(position)?;
+            let text = test
+                .body_text
+                .get(usize::from(element.range().start())..usize::from(element.range().end()))?;
+            literal_value(text)
+        })
+        .collect()
 }
 
 fn plain_sequence(test: &PythonTest, iter: &Expr) -> Option<Vec<String>> {

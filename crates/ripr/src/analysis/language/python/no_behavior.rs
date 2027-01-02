@@ -1645,7 +1645,7 @@ fn is_inert_type_expression(expr: &Expr) -> bool {
 /// bodies, which this suppression does not reach (it is module-scope only).
 type VariableAnnotationSkeleton = (String, Option<String>); // (target name, value source)
 
-fn variable_annotation_skeleton(line: &str) -> Option<VariableAnnotationSkeleton> {
+fn variable_annotation_skeleton(line: &str, local: bool) -> Option<VariableAnnotationSkeleton> {
     let trimmed = line.trim();
     // Cheap reject: must contain a `:` before any `=` (or no `=` at all) and
     // start with an identifier char. This avoids parsing plain assignments.
@@ -1664,10 +1664,22 @@ fn variable_annotation_skeleton(line: &str) -> Option<VariableAnnotationSkeleton
     else {
         return None;
     };
-    let stmt = module.body.first()?;
-    let Stmt::AnnAssign(assign) = stmt else {
+    // The line is one statement: after a `;` a second one could change with
+    // nothing here to compare it (#23256).
+    let [Stmt::AnnAssign(assign)] = module.body.as_slice() else {
         return None;
     };
+    // A walrus, `yield`, `await` or call in the annotation is more than a
+    // type: it can bind a name or change what the function is, even where
+    // Python does not evaluate it.
+    let inert = if local {
+        is_unevaluated_type_expression(&assign.annotation)
+    } else {
+        is_inert_type_expression(&assign.annotation)
+    };
+    if !inert {
+        return None;
+    }
     // Simple-name target only; an attribute target (`obj.attr: int`) is not a
     // bare module-scope variable and is left to classify normally.
     let Expr::Name(target) = &*assign.target else {
@@ -1688,18 +1700,132 @@ fn variable_annotation_skeleton(line: &str) -> Option<VariableAnnotationSkeleton
 /// leaving the runtime binding (target name and value) unchanged. Python does
 /// not enforce annotations at runtime at module scope, so such a change has no
 /// behavior delta (#1289). Fails closed: returns false when either line is not
-/// a parseable bare-variable annotation, when the lines are identical, or when
+/// a parseable bare-variable annotation, when the lines are identical, when
 /// anything beyond the annotation differs (a value change, a target rename, an
-/// added/removed value, or an attribute target).
+/// added/removed value, or an attribute target), when the line holds a second
+/// statement after a `;`, or when either annotation is more than names,
+/// dotted names, constants, subscripts, tuples, lists and `|`.
 pub(super) fn is_annotation_only_var_change(old_line: &str, new_line: &str) -> bool {
+    annotation_only_var_change(old_line, new_line, false)
+}
+
+/// [`is_annotation_only_var_change`] for a line the caller has shown to be a
+/// local of a function (#21137, the packaging `Pylock.select` instance).
+/// Python never evaluates that annotation, so an operator in it is never
+/// applied and `dict | None` to `dict & None` changes nothing; at module or
+/// class level the same edit can raise. A walrus, `yield`, `await`, call,
+/// `lambda` or comprehension still keeps its finding.
+pub(super) fn is_annotation_only_local_change(old_line: &str, new_line: &str) -> bool {
+    annotation_only_var_change(old_line, new_line, true)
+}
+
+fn annotation_only_var_change(old_line: &str, new_line: &str, local: bool) -> bool {
     if old_line.trim() == new_line.trim() {
         return false;
     }
     match (
-        variable_annotation_skeleton(old_line),
-        variable_annotation_skeleton(new_line),
+        variable_annotation_skeleton(old_line, local),
+        variable_annotation_skeleton(new_line, local),
     ) {
         (Some(old), Some(new)) => old == new,
+        _ => false,
+    }
+}
+
+/// [`is_inert_type_expression`] where nothing evaluates the annotation: any
+/// binary or unary operator between inert parts.
+fn is_unevaluated_type_expression(expr: &Expr) -> bool {
+    match expr {
+        Expr::Name(_) | Expr::Constant(_) => true,
+        Expr::Attribute(attribute) => is_unevaluated_type_expression(&attribute.value),
+        Expr::Subscript(subscript) => {
+            is_unevaluated_type_expression(&subscript.value)
+                && is_unevaluated_type_expression(&subscript.slice)
+        }
+        Expr::Tuple(tuple) => tuple.elts.iter().all(is_unevaluated_type_expression),
+        Expr::List(list) => list.elts.iter().all(is_unevaluated_type_expression),
+        Expr::BinOp(binop) => {
+            is_unevaluated_type_expression(&binop.left)
+                && is_unevaluated_type_expression(&binop.right)
+        }
+        Expr::UnaryOp(unary) => is_unevaluated_type_expression(&unary.operand),
+        _ => false,
+    }
+}
+
+/// Whether the 1-based `line` of `source` holds, as its first statement, an
+/// annotated plain name that is a statement of a function body (#23256). The
+/// file is parsed, so text inside a string, a bracket or a line continued
+/// with `\` never counts, and a multi-line `def` header is read as one.
+/// Python does not evaluate or store such an annotation. A class body written
+/// inside a function does, so the nearest `def` or `class` around the
+/// statement must be a `def`. A statement that runs past the line, an
+/// attribute or subscript target, a `match` arm and a file that does not
+/// parse all answer `false`.
+pub(super) fn is_function_local_annotation_line(source: &str, line: usize) -> bool {
+    let Some(index) = line.checked_sub(1) else {
+        return false;
+    };
+    let mut start = 0;
+    let mut own = None;
+    for (at, text) in source.split_inclusive('\n').enumerate() {
+        if at == index {
+            own = Some(text);
+            break;
+        }
+        start += text.len();
+    }
+    let Some(own) = own else {
+        return false;
+    };
+    let first = start + (own.len() - own.trim_start().len());
+    let end = start + own.len();
+    let Ok(module) = super::module_parse::parse_module_shared(Path::new("<annotation>"), source)
+    else {
+        return false;
+    };
+    let Mod::Module(module) = &*module else {
+        return false;
+    };
+    local_annotation_starts_at(&module.body, first, end, false)
+}
+
+/// The walk of [`is_function_local_annotation_line`]: `in_def` says whether
+/// the nearest `def` or `class` around `statements` is a `def`.
+fn local_annotation_starts_at(statements: &[Stmt], first: usize, end: usize, in_def: bool) -> bool {
+    let Some(stmt) = statements.iter().find(|stmt| {
+        let range = stmt.range();
+        usize::from(range.start()) <= first && first < usize::from(range.end())
+    }) else {
+        return false;
+    };
+    let inside = |body: &[Stmt], in_def: bool| local_annotation_starts_at(body, first, end, in_def);
+    match stmt {
+        Stmt::AnnAssign(assign) => {
+            in_def
+                && usize::from(stmt.range().start()) == first
+                && usize::from(stmt.range().end()) <= end
+                && matches!(&*assign.target, Expr::Name(_))
+        }
+        Stmt::FunctionDef(def) => inside(&def.body, true),
+        Stmt::AsyncFunctionDef(def) => inside(&def.body, true),
+        Stmt::ClassDef(class) => inside(&class.body, false),
+        Stmt::If(stmt) => inside(&stmt.body, in_def) || inside(&stmt.orelse, in_def),
+        Stmt::For(stmt) => inside(&stmt.body, in_def) || inside(&stmt.orelse, in_def),
+        Stmt::AsyncFor(stmt) => inside(&stmt.body, in_def) || inside(&stmt.orelse, in_def),
+        Stmt::While(stmt) => inside(&stmt.body, in_def) || inside(&stmt.orelse, in_def),
+        Stmt::With(stmt) => inside(&stmt.body, in_def),
+        Stmt::AsyncWith(stmt) => inside(&stmt.body, in_def),
+        Stmt::Try(stmt) => {
+            inside(&stmt.body, in_def)
+                || inside(&stmt.orelse, in_def)
+                || inside(&stmt.finalbody, in_def)
+                || stmt.handlers.iter().any(
+                    |rustpython_parser::ast::ExceptHandler::ExceptHandler(handler)| {
+                        inside(&handler.body, in_def)
+                    },
+                )
+        }
         _ => false,
     }
 }

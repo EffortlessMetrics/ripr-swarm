@@ -40,19 +40,19 @@ fn spelled_values_come_before_their_neighbours_up_to_a_limit() -> Result<(), Str
     let current = owner("a > 0 && n > 50")?;
     let baseline = owner("a > 0 && n >= 50")?;
     let small = [0, 1, 2, 3, 5, 6, 7, 10];
-    let grid = separation_grid(2, &current, &baseline);
+    let grid = separation_grid(2, &current, &baseline, None);
     assert_eq!(grid[..8], small);
     assert_eq!(grid[8..], [50, 51, -1, 49]);
     // One parameter keeps the wider fixed values.
     assert_eq!(
-        separation_grid(1, &current, &baseline)[8..],
+        separation_grid(1, &current, &baseline, None)[8..],
         [16, 31, 64, 100, 255, 1000, 4096, 65536, 50, 51, -1, 49]
     );
 
     let many = owner(
         "a > 20 && n > 30 && a < 40 && n < 50 && a != 60 && n != 70 && a != 80 && n != 90 && a != 99",
     )?;
-    let grid = separation_grid(2, &many, &many);
+    let grid = separation_grid(2, &many, &many, None);
     assert_eq!(grid[8..], [20, 30, 40, 50, 60, 70, 80, 90]);
     Ok(())
 }
@@ -68,7 +68,7 @@ fn four_parameters_take_the_values_that_the_versions_spell() -> Result<(), Strin
     let current = owner("a > b && c > 0 && n > 50")?;
     let baseline = owner("a > b && c > 0 && n >= 50")?;
     assert_eq!(
-        separation_grid(4, &current, &baseline),
+        separation_grid(4, &current, &baseline, None),
         [0, 1, 50, 2, 51, 3, -1, 49]
     );
     assert!(versions_differ_on_small_inputs(&current, &baseline));
@@ -78,7 +78,7 @@ fn four_parameters_take_the_values_that_the_versions_spell() -> Result<(), Strin
     ));
     let many = owner("a > 20 && b > 30 && c < 40 && n < 50 && a != 60 && n != 70 && b != 80")?;
     assert_eq!(
-        separation_grid(4, &many, &many),
+        separation_grid(4, &many, &many, None),
         [0, 1, 20, 30, 40, 50, 60, 70]
     );
     Ok(())

@@ -499,8 +499,8 @@ error: could not compile `ripr` (test \"cli_smoke\") due to 1 previous error\n";
     /// `xtask` binary, so it builds lib and bin test targets only, a subset
     /// of the workspace runs' selection: an integration target that does not
     /// compile on Windows must not delete the real-ACL observation (#17202).
-    /// `--lib` alone would silently skip the sweep test, because `xtask` has
-    /// no lib target and `--workspace --lib` drops packages without one.
+    /// `--lib` alone would silently skip the sweep test: it is in the module
+    /// tree of the `xtask` binary (`reports`), not in the `xtask` lib target.
     #[test]
     fn the_step_builds_lib_and_bin_test_targets_only() {
         let workflow = include_str!("../../.github/workflows/windows-advisory.yml");
@@ -527,13 +527,9 @@ error: could not compile `ripr` (test \"cli_smoke\") due to 1 previous error\n";
             SWEEP.starts_with("reports::") && flags.contains(&"--bins"),
             "the sweep test lives in the xtask binary's unit tests, which only --bins selects: {selection}"
         );
-        let xtask_manifest = include_str!("../Cargo.toml");
         assert!(
-            !xtask_manifest.contains("[lib]")
-                && !std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                    .join("src/lib.rs")
-                    .exists(),
-            "xtask gained a lib target; revisit whether the step still needs --bins"
+            !include_str!("lib.rs").contains("mod reports"),
+            "the sweep test moved into the xtask lib target; revisit whether the step still needs --bins"
         );
         for widening in ["--tests", "--all-targets", "--test", "--examples"] {
             assert!(

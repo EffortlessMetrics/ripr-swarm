@@ -285,8 +285,9 @@ pub struct OwnedProcess {
     #[cfg(target_os = "linux")]
     group_settlement_deadline: Option<Instant>,
     /// Unix, ungrouped owners only: before the direct kill in
-    /// [`Self::terminate_tree`], stop and kill the primary's descendants
-    /// (#19412, #19417). Set by [`Self::sweep_descendants_on_terminate`].
+    /// [`Self::terminate_tree`], and in `Drop` while the primary still runs
+    /// (#23708), stop and kill the primary's descendants (#19412, #19417).
+    /// Set by [`Self::sweep_descendants_on_terminate`].
     #[cfg(unix)]
     sweep_descendants: bool,
     /// Model a persistently nonterminal snapshot without creating an
@@ -441,7 +442,7 @@ impl OwnedProcess {
     }
 
     /// Also terminate the primary's descendants when an ungrouped owner is
-    /// terminated (#19412).
+    /// terminated (#19412), or dropped while the primary still runs (#23708).
     ///
     /// An owner that stays in ripr's own process group, so that a terminal
     /// Ctrl-C reaches it directly, can only kill its direct child on a
@@ -1301,7 +1302,8 @@ impl Drop for OwnedProcess {
         // termination path uses. An already-reaped child is left alone on
         // platforms without tree containment, and a failed kill is not
         // followed by an unbounded wait on a process that refused to die.
-        if self.primary_try_wait().is_ok_and(|status| status.is_some()) {
+        let probe = self.primary_try_wait();
+        if probe.as_ref().is_ok_and(|status| status.is_some()) {
             // Even though the primary exited, the containment boundary does
             // not kill on close: descendants it spawned may still hold the
             // job, so ownership release still issues the termination
@@ -1314,6 +1316,16 @@ impl Drop for OwnedProcess {
                 }
             }
             return;
+        }
+        // An owner released while its child still runs (an early `?` return
+        // past a long-lived session) is a termination too, so it sweeps the
+        // same descendants `terminate_tree` would (#23708). Like
+        // `terminate_tree`, it sweeps only after the probe confirmed the
+        // primary is still this owner's running child: a failed probe leaves
+        // the process id unconfirmed, and the sweep walks by process id.
+        #[cfg(unix)]
+        if self.sweep_descendants && probe.is_ok() {
+            stop_and_kill_descendants(self.child.id(), platform_parent_links);
         }
         if self.request_kill().is_ok() {
             let _ = self.wait();

@@ -50,26 +50,32 @@ pub(in crate::analysis) use both_diff_versions::{BaselineOwner, test_fails_on_bo
 use local_operand_alias::boundary_local_operand_parameter_index;
 pub(crate) use moved_threshold::ChangedLineReading;
 pub(crate) use value_contradiction::CONTRADICTION_DISCLOSURE;
+pub(in crate::analysis) use value_contradiction::exact_separating_assertion;
 use value_contradiction::{
     ExactValueVerdict, boolean_assertion_verdict_for_test, contradiction_summary,
     exact_value_assertion_verdict_for_test,
 };
 pub(in crate::analysis) use value_contradiction::{
     InvisibilityReason, PointerReturnChange, RangeChangeVisibility, ReceiverConstructors,
-    ReceiverDiscriminants, ReceiverReadings, SEPARATION_WIDE_GRID,
-    asserted_operand_collapses_change, asserted_operand_separates_change,
+    ReceiverDiscriminants, ReceiverReadings, ReturnedValueChange, SEPARATION_WIDE_GRID,
+    SoleVariantExit, asserted_operand_collapses_change, asserted_operand_separates_change,
     change_is_invisible_at_receiver, change_is_invisible_through_wrapper,
     change_is_invisible_with_module_constants, every_call_zeroes_a_factor_of_the_product,
     every_owner_call_separates, fold_owner_body_at, owner_change_visibility,
     owner_change_visibility_at_receiver, range_change_visibility, reached_tail_pin_operands,
-    return_seam_tail_reached_by_call, returned_tuple_tail_reached_by_call, skipped_branch_change,
-    tuple_branch_reached, versions_agree_at_arguments, versions_differ_somewhere,
+    return_seam_tail_reached_by_call, returned_tuple_tail_reached_by_call, sign_test_notices,
+    skipped_branch_change, tuple_branch_reached, versions_agree_at_arguments,
+    versions_differ_somewhere,
 };
 
-pub(in crate::analysis) use value_contradiction::compared_owner_call_arguments;
+pub(in crate::analysis) use value_contradiction::{
+    compared_owner_call_arguments, matched_owner_call_arguments,
+};
 
 pub(in crate::analysis) use value_contradiction::FoldHelpers;
-pub(in crate::analysis) use value_contradiction::std_call_change_is_invisible;
+pub(in crate::analysis) use value_contradiction::{
+    flagged_change_is_invisible, std_call_change_is_invisible,
+};
 use whole_value_field_pin::WholeValueFieldPin;
 
 pub(in crate::analysis) use value_contradiction::NeutralStateOperand;
@@ -403,6 +409,9 @@ std::thread_local! {
     /// scoped repair start proves it did not evaluate.
     pub(crate) static EVIDENCE_SEAMS_EVALUATED: std::cell::Cell<usize> =
         const { std::cell::Cell::new(0) };
+    /// Seams whose evidence this thread computed itself (tests only).
+    static SEAMS_EVALUATED_ON_THREAD: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(0) };
 }
 
 /// [`evidence_for_seams`] plus the pass's limitations: the one pass-wide
@@ -440,6 +449,59 @@ pub(crate) fn evidence_for_seams_reporting_failure_with_shared_context<'index>(
     }
     let limitations = pass.limitations()?;
     Ok((evidence, limitations))
+}
+
+/// Runs `build`, the fill of one shared memo, ahead of the evidence pass
+/// that will read it, under the caller's cancellation token and
+/// committed-source overlay. A panic leaves the memo unset and is swallowed
+/// here: the pass that reads the memo then meets it as it would have without
+/// the head start (#11524).
+fn build_ahead_of_pass(
+    phase: &'static str,
+    token: Option<&cancellation::AnalysisCancellationToken>,
+    overlay: &Option<Arc<crate::analysis::committed_source::CommittedSourceOverlay>>,
+    build: impl FnOnce(),
+) {
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        cancellation::with_optional_token(token, || {
+            crate::analysis::committed_source::with_overlay(overlay.clone(), || {
+                if cancellation::checkpoint().is_err() {
+                    return;
+                }
+                let started = Instant::now();
+                build();
+                trace_latency_phase(phase, "primed", started.elapsed());
+            });
+        });
+    }));
+}
+
+/// Builds `context`'s trait-reach table ahead of the evidence pass. The
+/// table is a keyed memo of the index, so a seam's evidence does not depend
+/// on which thread built it.
+pub(crate) fn prime_type_mentions(
+    context: &CompactGripContext<'_>,
+    token: Option<&cancellation::AnalysisCancellationToken>,
+    overlay: &Option<Arc<crate::analysis::committed_source::CommittedSourceOverlay>>,
+) {
+    build_ahead_of_pass("evidence_type_mentions", token, overlay, || {
+        context.type_mentions();
+    });
+}
+
+/// Builds `index`'s owner-side macro binding sites ahead of the evidence
+/// pass. In a pass too small to warm its shared tables, the first seam to
+/// ask whether an owner's `vec!` or `format!` may be rebound would otherwise
+/// scan every candidate file in line while the other workers wait on the
+/// memo (#18222).
+pub(crate) fn prime_owner_macro_binding_sites(
+    index: &RustIndex,
+    token: Option<&cancellation::AnalysisCancellationToken>,
+    overlay: &Option<Arc<crate::analysis::committed_source::CommittedSourceOverlay>>,
+) {
+    build_ahead_of_pass("evidence_owner_macro_sites", token, overlay, || {
+        crate::analysis::classify::prime_owner_macro_binding_sites(index);
+    });
 }
 
 /// Whether `evidence` is the fail-closed stand-in of [`EvidencePass::incomplete_evidence`]
@@ -1198,51 +1260,74 @@ impl<'index> EvidencePass<'index> {
         // pure per-source product (the shadow check's item-syntax scan of a
         // test body) is computed once per distinct source on that worker, not
         // once per (seam, test, oracle) ask (#13577).
-        let mut out: Vec<TestGripEvidence> = ordered_seams
-            .par_iter()
-            .map_init(crate::analysis::syntax::run_memo::enter, |_scope, &seam| {
-                crate::analysis::seam_cache::with_cache_base_answer_scope(
-                    &cache_base_answers,
-                    || {
-                        cancellation::with_optional_token(token.as_ref(), || {
-                            crate::analysis::committed_source::with_overlay(overlay.clone(), || {
-                                cancellation::checkpoint().ok()?;
-                                let seam_started = cost_trace.as_ref().map(|_| Instant::now());
-                                let related = find_related_tests_with_context(seam, context);
-                                cancellation::checkpoint().ok()?;
-                                let evidence =
-                                    evidence_for_seam_with_context(seam, context, related);
-                                cancellation::checkpoint().ok()?;
-                                if let (Some(trace), Some(started)) = (&cost_trace, seam_started) {
-                                    trace.record(
-                                        seam.id().as_str(),
-                                        started.elapsed(),
-                                        rayon::current_thread_index(),
-                                    );
-                                }
-                                let processed = processed.fetch_add(1, Ordering::Relaxed) + 1;
-                                if processed.is_multiple_of(EVIDENCE_PROGRESS_CHUNK)
-                                    || processed == seams.len()
-                                {
-                                    trace_latency_phase(
-                                        "evidence_for_seams_progress",
-                                        &format!("processed_{processed}_of_{}", seams.len()),
-                                        evidence_started.elapsed(),
-                                    );
-                                    if let Some(listener) = units_listener.as_ref() {
-                                        let completed =
-                                            u64::try_from(processed).unwrap_or(u64::MAX);
-                                        listener(completed, total_units);
-                                    }
-                                }
-                                Some(evidence)
-                            })
-                        })
-                    },
-                )
+        let evaluate = |seam: &RepoSeam| -> Option<TestGripEvidence> {
+            #[cfg(test)]
+            SEAMS_EVALUATED_ON_THREAD.with(|count| count.set(count.get() + 1));
+            crate::analysis::seam_cache::with_cache_base_answer_scope(&cache_base_answers, || {
+                cancellation::with_optional_token(token.as_ref(), || {
+                    crate::analysis::committed_source::with_overlay(overlay.clone(), || {
+                        cancellation::checkpoint().ok()?;
+                        let seam_started = cost_trace.as_ref().map(|_| Instant::now());
+                        let related = find_related_tests_with_context(seam, context);
+                        cancellation::checkpoint().ok()?;
+                        let evidence = evidence_for_seam_with_context(seam, context, related);
+                        cancellation::checkpoint().ok()?;
+                        if let (Some(trace), Some(started)) = (&cost_trace, seam_started) {
+                            trace.record(
+                                seam.id().as_str(),
+                                started.elapsed(),
+                                rayon::current_thread_index(),
+                            );
+                        }
+                        let processed = processed.fetch_add(1, Ordering::Relaxed) + 1;
+                        if processed.is_multiple_of(EVIDENCE_PROGRESS_CHUNK)
+                            || processed == seams.len()
+                        {
+                            trace_latency_phase(
+                                "evidence_for_seams_progress",
+                                &format!("processed_{processed}_of_{}", seams.len()),
+                                evidence_started.elapsed(),
+                            );
+                            if let Some(listener) = units_listener.as_ref() {
+                                let completed = u64::try_from(processed).unwrap_or(u64::MAX);
+                                listener(completed, total_units);
+                            }
+                        }
+                        Some(evidence)
+                    })
+                })
             })
-            .flatten()
-            .collect();
+        };
+        // A small stage skipped the warm above, and its seams are usually
+        // alternatives inside one function (the choices of a stub route), so
+        // each worker would run the same whole-index scans in line beside the
+        // others. The heaviest seam goes first on this thread, where those
+        // scans may use the pool, and the rest read its answers (#8629). With
+        // one worker there is nothing to share out, and parses are kept per
+        // thread, so a second thread would only parse the same files again.
+        let mut out: Vec<TestGripEvidence> = Vec::with_capacity(seams.len());
+        let mut queued = ordered_seams.as_slice();
+        if seams.len() < WARM_MIN_SEAMS
+            && rayon::current_num_threads() > 1
+            && crate::analysis::classify::nested_parallelism_allowed()
+            && let Some((first, rest)) = ordered_seams.split_first()
+            && !rest.is_empty()
+            && rest
+                .iter()
+                .all(|seam| seam.owner() == first.owner() && seam.file() == first.file())
+        {
+            let _scope = crate::analysis::syntax::run_memo::enter();
+            out.extend(evaluate(first));
+            queued = rest;
+        }
+        out.par_extend(
+            queued
+                .par_iter()
+                .map_init(crate::analysis::syntax::run_memo::enter, |_scope, seam| {
+                    evaluate(seam)
+                })
+                .flatten(),
+        );
         out.sort_by(|a, b| a.seam_id.as_str().cmp(b.seam_id.as_str()));
         if out.is_empty()
             && cancellation::current_token()
@@ -1465,7 +1550,7 @@ fn credited_related_tests<'a>(
     // wrapped over several lines exempts them the same way.
     .then(|| owner_fn.map(super::classifier::owner_parameter_names))
     .flatten();
-    related
+    let mut views: Vec<std::borrow::Cow<'a, TestSummary>> = related
         .iter()
         .map(|(test, reason)| {
             let mut view = std::borrow::Cow::Borrowed(*test);
@@ -1560,15 +1645,21 @@ fn credited_related_tests<'a>(
                     view.to_mut().assertions = assertions;
                 }
             }
-            // #19208: a pin beside a statement that always fails.
-            if let Some(assertions) =
-                always_failing_pin::demoted_view(&view, context.index, context.pin_syntax())
-            {
-                view.to_mut().assertions = assertions;
-            }
             view
         })
-        .collect()
+        .collect();
+    // #19208: a pin beside a statement that always fails. The check reads the
+    // test's own file, and an owner may have tests in hundreds of them, so the
+    // files are read together before the views are asked one by one (#8629).
+    always_failing_pin::prime(&views, context.index, context.pin_syntax());
+    for view in &mut views {
+        if let Some(assertions) =
+            always_failing_pin::demoted_view(view, context.index, context.pin_syntax())
+        {
+            view.to_mut().assertions = assertions;
+        }
+    }
+    views
 }
 
 /// Cheap lock-free cost estimate for LPT scheduling before `par_iter()` (#5363).
@@ -3809,7 +3900,7 @@ fn reach_evidence(
             related,
             owner_fn,
             None,
-            crate::analysis::classify::ProximityMacros(&rebound),
+            crate::analysis::classify::ProximityMacros(&rebound, Some(context.index)),
             || {
                 owner_fn.is_none_or(|owner| {
                     context
@@ -3853,6 +3944,24 @@ fn reach_evidence(
     )
 }
 
+/// #21834: whether `test` has assertions and none of them can fail it. Such a
+/// test runs the owner, if at all, without checking anything.
+fn only_unheard_assertions(test: &TestSummary, context: &CompactGripContext<'_>) -> bool {
+    !test.assertions.is_empty()
+        && context
+            .pin_syntax()
+            .unheard_part(test, context.index)
+            .assertions
+            .len()
+            == test.assertions.len()
+}
+
+/// #21834: the lines of `test` whose inputs reach the owner in no run, or in
+/// one whose failure nobody hears.
+fn unheard_lines(test: &TestSummary, context: &CompactGripContext<'_>) -> BTreeSet<usize> {
+    context.pin_syntax().unheard_part(test, context.index).lines
+}
+
 /// Activation evidence.
 ///
 /// Returns `(stage, observed_values, missing_discriminators)`. The
@@ -3881,6 +3990,10 @@ fn activate_evidence(
         .filter(|indexed| !test_has_contradicted_assertion(indexed.test, owner_fn, context.index))
         .collect();
     let withheld_activation_tests = related.len() - activation_credited.len();
+    let activation_credited: Vec<&CompactTest<'_>> = activation_credited
+        .into_iter()
+        .filter(|indexed| !only_unheard_assertions(indexed.test, context))
+        .collect();
     let observed_argument_selection = owner_fn
         .filter(|owner| !owner.name.is_empty())
         .map(|owner| observed_argument_selection(seam, owner));
@@ -3955,7 +4068,15 @@ fn activate_evidence(
             boundary_row_credited,
         )
     });
-    let boundary_equality_observed = boundary_equality_observed && boundary_guard_unheld.is_none();
+    // #21839: a clamp gives its limit on both sides there, so a test at the
+    // limit does not check the comparison and none is asked for.
+    let boundary_sides_agree = seam.kind() == SeamKind::PredicateBoundary
+        && !related.is_empty()
+        && owner_fn.is_some_and(|owner_fn| {
+            super::classify::sides_agree_at_the_limit(owner_fn.body.as_str(), seam.expression())
+        });
+    let boundary_equality_observed =
+        boundary_equality_observed && boundary_guard_unheld.is_none() && !boundary_sides_agree;
     // A constant whose value ripr cannot see and whose declaration it
     // cannot pin to the owner's file can never be matched by a test, so
     // it routes to the unresolved-operand limitation instead of an
@@ -3973,6 +4094,7 @@ fn activate_evidence(
     let boundary_activation_operands_unresolved = boundary_constant_unresolved
         || boundary_local_unresolved
         || boundary_guard_unheld.is_some()
+        || boundary_sides_agree
         || observed_argument_selection
             .as_ref()
             .is_some_and(|selection| {
@@ -4045,6 +4167,7 @@ fn activate_evidence(
         || boundary_constant_unresolved
         || boundary_local_unresolved
         || boundary_guard_unheld.is_some()
+        || boundary_sides_agree
     {
         StageState::Unknown
     } else if !observed.is_empty()
@@ -4063,6 +4186,7 @@ fn activate_evidence(
         if !boundary_constant_unresolved
             && !boundary_local_unresolved
             && boundary_guard_unheld.is_none()
+            && !boundary_sides_agree
             && (!observed.is_empty()
                 || direct_value_insensitive_owner_call
                 || helper_value_insensitive_owner_call)
@@ -4087,6 +4211,17 @@ fn activate_evidence(
                     .next()
                     .unwrap_or(seam.expression()),
                 constant.1
+            )
+        } else if boundary_sides_agree {
+            static_limit_kind = Some(BOUNDARY_INPUT_LIMIT);
+            format!(
+                "{}: `{}` {}, so a test there checks nothing; ripr can't judge one past it yet",
+                BOUNDARY_INPUT_LIMIT.as_str(),
+                seam.expression()
+                    .lines()
+                    .next()
+                    .unwrap_or(seam.expression()),
+                super::classify::SIDES_AGREE_AT_THE_LIMIT
             )
         } else if boundary_local_unresolved && !related.is_empty() {
             static_limit_kind = Some(BOUNDARY_INPUT_LIMIT);
@@ -4209,13 +4344,7 @@ fn weaken_unselected_arm(
     let Some(owner) = owner_fn else {
         return;
     };
-    match super::classify::repo_seam_unselected_arm(
-        seam.file(),
-        seam.display_line(),
-        owner,
-        related,
-        context.index,
-    ) {
+    match super::classify::repo_seam_unselected_arm(seam, owner, related, context.index) {
         Some(super::classify::UnselectedArm::Named(fact)) => {
             *activate =
                 StageEvidence::new(StageState::Weak, Confidence::Medium, fact.reason.clone());
@@ -4239,8 +4368,7 @@ fn weaken_unselected_arm(
         .unwrap_or(seam.expression());
     if seam.expression().trim_end().ends_with("=>")
         && !super::classify::repo_seam_arm_selected(
-            seam.file(),
-            seam.display_line(),
+            seam,
             owner,
             related,
             context.index,
@@ -4485,7 +4613,11 @@ fn observed_value_facts_for_test(
     let value_facts = indexed.value_facts(index);
     let env = super::value_resolution::ValueEnv::new(seam, value_facts);
     let mut expanded_lines: Vec<usize> = Vec::new();
+    let unheard = unheard_lines(indexed.test, context);
     for call in indexed.test.body_calls() {
+        if unheard.contains(&call.line) {
+            continue;
+        }
         if expanded_lines.contains(&call.line) {
             continue;
         }
@@ -5147,7 +5279,11 @@ fn boundary_equality_overlap_score(
     };
 
     let mut score = 0;
+    let unheard = unheard_lines(indexed.test, context);
     for call in indexed.test.body_calls() {
+        if unheard.contains(&call.line) {
+            continue;
+        }
         let is_alias = call.name != owner_fn.name;
         // The alias names a free function; an associated owner's boundary
         // can only be closed by its own calls (#14508 review).
@@ -5285,6 +5421,7 @@ fn compact_activate_evidence(
         .iter()
         .copied()
         .filter(|indexed| !test_has_contradicted_assertion(indexed.test, owner_fn, context.index))
+        .filter(|indexed| !only_unheard_assertions(indexed.test, context))
         .collect();
     let target_affinity_tokens =
         (!requires_concrete_activation_values(seam)).then(|| assertion_target_tokens(seam));
@@ -5528,6 +5665,7 @@ fn boundary_constant_operand(
         super::value_resolution::NamedConstant::Undeclared,
         |facts| {
             super::value_resolution::owner_scoped_constant(
+                &owner_fn.file,
                 &facts.source,
                 name,
                 owner_fn.start_line,
@@ -7177,6 +7315,15 @@ pub(crate) fn pins_other_arm(kind: &OracleKind, strength: &OracleStrength) -> bo
 /// Whether a related-test row may be named as an example for the reader to follow.
 pub(crate) fn related_test_is_example_to_follow(test: &RelatedTestGrip) -> bool {
     !pins_other_arm(&test.oracle_kind, &test.oracle_strength)
+}
+
+/// Whether a related-test row may be offered as a model assertion: it has a
+/// credited oracle. A row at strength `none` has nothing to imitate, whether
+/// the test asserts nothing, its assertion's credit was withheld, or it pins
+/// a different arm. Such a row can still be named as a place to work in
+/// ([`related_test_is_example_to_follow`]) (#12824).
+pub(crate) fn related_test_has_oracle_to_imitate(test: &RelatedTestGrip) -> bool {
+    test.oracle_strength != OracleStrength::None
 }
 
 pub(crate) fn first_related_test_to_follow<'a, I>(tests: I) -> Option<&'a RelatedTestGrip>

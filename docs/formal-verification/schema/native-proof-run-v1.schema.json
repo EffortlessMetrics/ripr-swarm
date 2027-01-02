@@ -181,7 +181,7 @@
             "unreachable": {"type": "integer", "minimum": 0}
           }
         },
-        "assumptions_digest": {"anyOf": [{"type": "string", "pattern": "^sha256:[0-9a-fA-F]{64}$"}, {"type": "null"}]},
+        "assumptions_digest": {"anyOf": [{"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"}, {"type": "null"}]},
         "bounds_digest": {"type": "string", "pattern": "^sha256:[0-9a-fA-F]{64}$"},
         "duration_ms": {"type": ["integer", "null"], "minimum": 0},
         "peak_memory_bytes": {"type": ["integer", "null"], "minimum": 0},
@@ -198,7 +198,7 @@
             "properties": {
               "native_verdict": {"const": "verified"},
               "current": {"const": true},
-              "assumptions_digest": {"type": "string", "pattern": "^sha256:[0-9a-fA-F]{64}$"},
+              "assumptions_digest": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
               "raw_block_digest": {"type": "string", "pattern": "^sha256:[0-9a-fA-F]{64}$"},
               "duration_ms": {"type": "integer", "minimum": 0},
               "covers": {"properties": {"unreachable": {"const": 0}}}
@@ -212,7 +212,7 @@
             "properties": {
               "native_verdict": {"enum": ["counterexample", "unreachable_cover"]},
               "current": {"const": true},
-              "assumptions_digest": {"type": "string", "pattern": "^sha256:[0-9a-fA-F]{64}$"},
+              "assumptions_digest": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
               "raw_block_digest": {"type": "string", "pattern": "^sha256:[0-9a-fA-F]{64}$"},
               "duration_ms": {"type": "integer", "minimum": 0}
             }

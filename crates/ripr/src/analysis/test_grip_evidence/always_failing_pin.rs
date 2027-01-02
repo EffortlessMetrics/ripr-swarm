@@ -33,20 +33,35 @@ use crate::analysis::classify::{AssertionRefusal, OwnerPinSyntax};
 use crate::analysis::rust_index::{OracleFact, RustIndex, TestSummary};
 use crate::domain::OracleStrength;
 
+fn credited(oracle: &OracleFact) -> bool {
+    !matches!(
+        oracle.strength,
+        OracleStrength::Smoke | OracleStrength::None
+    )
+}
+
+/// Reads the files of the `views` that [`demoted_view`] will read, on the pool
+/// where the caller may use it, so that it then answers from the memo.
+pub(super) fn prime(
+    views: &[std::borrow::Cow<'_, TestSummary>],
+    index: &RustIndex,
+    pin_syntax: &OwnerPinSyntax,
+) {
+    let asking = views
+        .iter()
+        .map(AsRef::as_ref)
+        .filter(|view: &&TestSummary| view.assertions.iter().any(credited));
+    pin_syntax.prime_file_admissions(asking, index);
+}
+
 /// `view`'s assertions without the credited ones the shared gate refuses
 /// for a reason that settles the test's outcome; `None` when nothing
 /// changes.
-pub(super) fn demoted_view(
+fn settled_view(
     view: &TestSummary,
     index: &RustIndex,
     pin_syntax: &OwnerPinSyntax,
 ) -> Option<Vec<OracleFact>> {
-    let credited = |oracle: &OracleFact| {
-        !matches!(
-            oracle.strength,
-            OracleStrength::Smoke | OracleStrength::None
-        )
-    };
     let first = view.assertions.iter().find(|oracle| credited(oracle))?;
     // The shared gate reads the workspace macro-site tables (#9211); a test
     // whose own file gives it no withholding reason asks nothing more.
@@ -74,4 +89,43 @@ pub(super) fn demoted_view(
         .cloned()
         .collect();
     changed.then_some(assertions)
+}
+
+/// #21834: `view` without the assertions that never run or whose panic the
+/// test discards; `None` when it holds none. Such an assertion is no oracle.
+fn without_unheard(
+    view: &TestSummary,
+    index: &RustIndex,
+    pin_syntax: &OwnerPinSyntax,
+) -> Option<TestSummary> {
+    if view.assertions.is_empty() {
+        return None;
+    }
+    let unheard = pin_syntax.unheard_part(view, index).assertions;
+    if unheard.is_empty() {
+        return None;
+    }
+    let heard = view
+        .assertions
+        .iter()
+        .filter(|oracle| !unheard.contains(oracle))
+        .cloned()
+        .collect();
+    let mut view = view.clone();
+    view.assertions = heard;
+    Some(view)
+}
+
+/// `view`'s assertions without the ones [`without_unheard`] and
+/// [`settled_view`] take away; `None` when nothing changes.
+pub(super) fn demoted_view(
+    view: &TestSummary,
+    index: &RustIndex,
+    pin_syntax: &OwnerPinSyntax,
+) -> Option<Vec<OracleFact>> {
+    let Some(heard) = without_unheard(view, index, pin_syntax) else {
+        return settled_view(view, index, pin_syntax);
+    };
+    let settled = settled_view(&heard, index, pin_syntax);
+    Some(settled.unwrap_or(heard.assertions))
 }

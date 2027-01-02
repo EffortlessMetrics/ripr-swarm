@@ -63,23 +63,25 @@ pub(in super::super) fn mark_unrun_case_bodies(
     tests: &mut [PythonTest],
     sources: &HashMap<PathBuf, String>,
 ) {
-    let files: BTreeSet<PathBuf> = tests
+    // Each file once: it may hold thousands of tests.
+    let files: BTreeSet<&Path> = tests
         .iter()
         .filter(|test| test.framework == PythonFramework::Unittest)
-        .map(|test| test.collected_file().to_path_buf())
+        .map(|test| test.collected_file())
+        .collect();
+    let files: BTreeSet<PathBuf> = files
+        .into_iter()
         .filter(|file| {
             sources
-                .get(file)
+                .get(*file)
                 .is_some_and(|text| text.contains("async def test") || text.contains("yield"))
         })
+        .map(Path::to_path_buf)
         .collect();
     if files.is_empty() {
         return;
     }
-    let mut modules = Modules {
-        sources,
-        parsed: BTreeMap::new(),
-    };
+    let mut modules = Modules::with_parsed(sources, &files);
     let candidates: Vec<Candidate> = files
         .iter()
         .flat_map(|file| candidates(file, &mut modules))

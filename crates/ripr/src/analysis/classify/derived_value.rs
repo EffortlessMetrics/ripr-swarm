@@ -50,7 +50,11 @@ pub(super) fn asserted_value_may_derive(
     let operands = operands.as_deref().unwrap_or(assertion);
     let read = format!("fn read() {{ {operands}; }}");
     let read = SourceFile::parse(&read, Edition::CURRENT).tree();
-    carries(read.syntax(), carrying, is_source)
+    // The block alone: the name of the function around it is no call (#21739).
+    read.syntax()
+        .descendants()
+        .find_map(ast::BlockExpr::cast)
+        .is_some_and(|block| carries(block.syntax(), carrying, is_source))
 }
 
 /// Names that take the value of any of the source nodes.

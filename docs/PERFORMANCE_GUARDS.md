@@ -187,18 +187,18 @@ to 23.7 seconds (#20592). The parse budget did not see it, because it counts
 parses and a one-line snippet counts the same as the file. So this guard counts
 text. One file of 200 functions is checked with 10 and with 40 changed lines,
 cold and on one worker, and `python_text_bytes_read` is compared. It fails when
-an extra changed line reads more than 4.5 times the file, or when the smaller
-run reads its source more than 120 times over, or fewer than 4, which means the
-counter stopped. Measured on 2026-12-30 on main: 4.05 times the file per extra
-line and 66 times over, the same on every run. With the open fixes of #20592
-it is 0.05 times the file; the limit drops to half a file per line when they
-have landed. Negative experiment, red: with the lex for strings that cross a
-line run once more per call, an extra line read 8.05 times the file.
+an extra changed line reads more than half of the file, or when the smaller
+run reads its source more than 60 times over, or fewer than 4, which means the
+counter stopped. Measured on 2026-12-31 on main: 5% of the file per extra
+line and 28 times over, the same on every run. On 30 December, before #22734,
+it was 405% and 66 times over. Negative experiment, red: with one lex for
+strings that cross a line added to the "can a raise follow" reading, an extra
+line read 105% of the file.
 
-Limits: parses, the string lex, the module-constant scan for namespace writes
-and the reach name walk are counted. Any other whole-file pass per line is not,
-and neither is time spent on text already read, such as a walk of every
-function of the project per caller.
+Limits: parses, the string lex, the two scans for namespace writes and the
+reach name walk are counted. Any other whole-file pass per line is not, and
+neither is time spent on text already read, such as a walk of every function
+of the project per caller.
 
 ## Parse work budget
 

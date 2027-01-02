@@ -16,6 +16,7 @@
 
 use super::*;
 
+pub(super) mod own_error_message;
 mod payload_call;
 
 pub(crate) use payload_call::{
@@ -541,6 +542,9 @@ pub(crate) struct ErrorChangeFacts {
     pub(crate) old_message: Option<String>,
     /// The new thrown message, read the same way.
     pub(crate) new_message: Option<String>,
+    /// Both sides construct the same class of the project, which was read and
+    /// gives them the same message (#23134).
+    own_message_kept: bool,
     /// Both sides throw under the same guard, one a primitive literal and
     /// the other a built-in error (`throw "bad"` to `throw new Error("bad")`,
     /// or back): a bare `Error` class check passes on one side only.
@@ -699,6 +703,7 @@ impl ErrorChangeFacts {
             builtin_class_only,
             old_message,
             new_message,
+            own_message_kept: false,
             primitive_throw_flips,
             old_string_form,
             new_string_form,
@@ -886,6 +891,25 @@ impl ErrorChangeFacts {
                 rest.strip_prefix(class.as_str())
                     .is_some_and(|tail| tail.starts_with(':'))
             })
+    }
+
+    /// Read both messages through the project's own error class (#23134).
+    /// Changes nothing when the class cannot be followed.
+    pub(crate) fn with_own_error_class(
+        mut self,
+        file: &Path,
+        old_line: Option<&str>,
+        new_line: &str,
+        workspace_root: Option<&Path>,
+    ) -> Self {
+        if let (true, Some(old_line), Some(root)) = (self.message_only, old_line, workspace_root)
+            && let Some((old, new)) = own_error_messages(root, file, old_line, new_line)
+        {
+            self.own_message_kept = old == new;
+            self.old_message = Some(old);
+            self.new_message = Some(new);
+        }
+        self
     }
 
     /// Record whether the changed line is the owner's only throw site, read
@@ -1389,6 +1413,22 @@ fn thrown_string_form(throw: &[LineToken]) -> Option<String> {
     }
 }
 
+/// The messages of the errors that two `throw` statements of the project's own
+/// error class construct (#23134).
+pub(super) fn own_error_messages(
+    root: &Path,
+    file: &Path,
+    old: &str,
+    new: &str,
+) -> Option<(String, String)> {
+    own_error_message::own_error_messages(file, old, new, &|path| {
+        crate::analysis::committed_source::read_source_bytes(root, path)
+            .ok()
+            .flatten()
+            .and_then(super::decode_source_bytes)
+    })
+}
+
 /// Whether an `exact_error_variant` assertion still pins the change under
 /// rule 4 (and rule 10's message guard). `false` means it reads
 /// `broad_error` / weak for this change.
@@ -1397,6 +1437,12 @@ pub(crate) fn error_payload_credits(
     facts: &ErrorChangeFacts,
 ) -> bool {
     use TypeScriptErrorPayloadKind as Kind;
+    // Jest and Vitest compare an object payload of `toThrow` by `message`.
+    if facts.own_message_kept
+        && matches!(payload.kind, Kind::ThrowsObject | Kind::RejectsThrowObject)
+    {
+        return false;
+    }
     match payload.kind {
         Kind::ThrowsClass | Kind::RejectsThrowClass | Kind::ChaiThrowClass => {
             // Every thrown error is an `Error`, so this payload is a bare
@@ -1505,6 +1551,10 @@ pub(crate) fn error_payload_credits(
                     _ => false,
                 };
             }
+            // A pattern without anchors searches the message (#23515).
+            if let Some(part) = plain_unanchored_regex_text(&payload.expected) {
+                return facts.separates(|message| message.contains(&part));
+            }
             let Some(literal) = plain_anchored_regex_text(&payload.expected) else {
                 return false;
             };
@@ -1551,7 +1601,7 @@ pub(crate) fn matched_object_misses_edit(
 }
 
 /// The value of a single string-literal source text.
-fn string_literal_value(text: &str) -> Option<String> {
+pub(crate) fn string_literal_value(text: &str) -> Option<String> {
     match tokenize(text)?.as_slice() {
         [LineToken::Literal(value)] => Some(value.clone()),
         _ => None,
@@ -1610,21 +1660,14 @@ fn object_message_value(text: &str) -> Option<String> {
 }
 
 /// The literal text an unanchored regex `/text/` searches for: no flags but
-/// `u` and no metacharacter or escape, so it is a plain substring test.
+/// `u` and no metacharacters other than escapes, so it is a plain substring
+/// test.
 pub(crate) fn plain_unanchored_regex_text(text: &str) -> Option<String> {
     let (pattern, flags) = split_regex_literal(text)?;
     if !flags.chars().all(|flag| flag == 'u') || pattern.is_empty() {
         return None;
     }
-    pattern
-        .chars()
-        .all(|ch| {
-            !matches!(
-                ch,
-                '\\' | '.' | '*' | '+' | '?' | '(' | ')' | '[' | ']' | '{' | '}' | '|' | '^' | '$'
-            ) && !ch.is_control()
-        })
-        .then(|| pattern.to_string())
+    plain_pattern_text(pattern)
 }
 
 /// The literal text an anchored regex matches when its pattern between `^`
@@ -1637,8 +1680,14 @@ pub(crate) fn plain_anchored_regex_text(text: &str) -> Option<String> {
         return None;
     }
     let inner = pattern.strip_prefix('^')?.strip_suffix('$')?;
+    plain_pattern_text(inner)
+}
+
+/// The text a pattern spells when it holds no metacharacters other than
+/// escapes: `/up to \d/` is no such pattern, `/v1\.2/` is `v1.2`.
+fn plain_pattern_text(pattern: &str) -> Option<String> {
     let mut literal = String::new();
-    let mut chars = inner.chars();
+    let mut chars = pattern.chars();
     while let Some(ch) = chars.next() {
         match ch {
             '\\' => {

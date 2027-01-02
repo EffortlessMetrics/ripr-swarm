@@ -1,0 +1,7 @@
+# Wrapper chains and name walks have a bounded cost (#22021, #22019).
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/src/analysis/classifier/evidence/tests.rs::a_chain_of_doubling_wrappers_stops_at_the_growth_limit",
+  "crates/ripr/src/analysis/classify/related_tests/tests.rs::a_name_ends_at_punctuation_of_any_script",
+]

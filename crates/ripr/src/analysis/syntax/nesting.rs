@@ -60,6 +60,12 @@ pub(crate) fn parse_clean_source_file(text: &str) -> Option<Parse<SourceFile>> {
     (error_count == 0).then_some(parse)
 }
 
+/// Whether `text` is within the nesting budget and still does not parse as a
+/// Rust source file. A refused text is no syntax error (#13660).
+pub(crate) fn rust_source_has_syntax_error(text: &str) -> bool {
+    rust_nesting_refusal(text).is_none() && parse_clean_source_file(text).is_none()
+}
+
 /// Parse `text` as one whole Rust expression when it is within the nesting
 /// budget and parses without errors; `None` otherwise.
 ///

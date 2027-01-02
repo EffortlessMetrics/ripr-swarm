@@ -34,8 +34,8 @@
 //! case then calls the owner with that row's value, as a literal call would.
 //!
 //! `assert f(x) is want` pins the result the way `is True` does when `want` is
-//! such an argname and every recorded case gives it `True` or `False`
-//! ([`pin_parametrized_bool_identity`], #21441); it needs no `bool` owner.
+//! such an argname and every recorded case gives it `True`, `False`, or `None`
+//! on an inline parametrize table (#21441, #21865); it needs no `bool` owner.
 //!
 //! A `bool` operand may also be a call of a known-bool builtin (`isinstance`,
 //! `callable`, `hasattr`, `issubclass`, while no binding shadows it) or of a
@@ -66,6 +66,7 @@ use super::import_source_module_matches_owner;
 use super::module_constants::walk_expr;
 use super::module_value::assertion_expression;
 use super::parametrize::PythonParametrizeCases;
+use super::parametrized_singleton_identity::singleton_identity_equality_gate;
 use super::related_tests::related_test_relation;
 use super::sink_alignment::{binds_by_walrus, pattern_binds_name};
 use super::source_facts::parse_module_result;
@@ -178,12 +179,12 @@ pub(super) fn settle_parametrized_names(
             .clone()
     };
     for assertion in assertions {
-        if cases.is_some()
+        if cases.is_some_and(|cases| cases.inline_only)
             && let Some(expected) = identity_expected_name(assertion)
         {
             let pinned = takes_value(&expected)
                 && !may_walrus_bind(function_text, &expected)
-                && unbound().is_some_and(|unbound| binds_only_bools(&unbound, &expected));
+                && unbound().is_some_and(|unbound| binds_bool_none_singletons(&unbound, &expected));
             if pinned {
                 pin_parametrized_bool_identity(assertion);
             }
@@ -231,17 +232,20 @@ fn identity_expected_name(assertion: &PythonAssertion) -> Option<String> {
     (!reads_expected).then(|| expected.id.to_string())
 }
 
-fn binds_only_bools(cases: &PythonParametrizeCases, name: &str) -> bool {
+fn binds_bool_none_singletons(cases: &PythonParametrizeCases, name: &str) -> bool {
     cases.binds(name)
         && cases.cases.iter().all(|case| {
             case.get(name)
-                .is_some_and(|value| matches!(value.trim(), "True" | "False"))
+                .is_some_and(|value| matches!(value.trim(), "True" | "False" | "None"))
         })
 }
 
-/// `True` and `False` are singletons, so `is` against one of them in every
-/// recorded case accepts exactly one result per case, as `is True` does.
+/// `True`, `False`, and `None` are singletons, so `is` against one of them in
+/// every recorded case accepts exactly one result per case, as `is True` does.
 fn pin_parametrized_bool_identity(assertion: &mut PythonAssertion) {
+    if let Some(gate) = singleton_identity_equality_gate(&assertion.gate_text) {
+        assertion.gate_text = gate;
+    }
     assertion.oracle_kind = OracleKind::ExactValue;
     assertion.oracle_strength = OracleStrength::Strong;
     if assertion.oracle_shape == PythonOracleShape::BoundaryAssertion {

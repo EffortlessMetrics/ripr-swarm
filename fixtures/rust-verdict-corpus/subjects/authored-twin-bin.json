@@ -1,0 +1,25 @@
+{
+  "subject_id": "authored-twin-bin",
+  "origin": "authored",
+  "version_label": "authored 2026-12-24 for an un-called wrapper beside a same-named tested function (#20729)",
+  "license": "MIT OR Apache-2.0",
+  "shared_corpus": null,
+  "retained_files": [
+    {
+      "path": "Cargo.toml",
+      "sha256": "4304a8e2197e02949a38f1d5d63489feef40b0b46266ba10fd09392698b732a9"
+    },
+    {
+      "path": "src/lib.rs",
+      "sha256": "5cbc41da4ff9c68a42c89727c667ecda5a72301b27e8e84d53a79bcef575d1ab"
+    },
+    {
+      "path": "src/main.rs",
+      "sha256": "a73ff83d467fc0282360b2947460c21db3030da0c3f123876bfe43e2c4a5002d"
+    },
+    {
+      "path": "src/wasm.rs",
+      "sha256": "8fa439ac5c00e11ae73a23c3e001d7c13235a6b6444cc46580d87b3bc5d2438e"
+    }
+  ]
+}

@@ -135,7 +135,7 @@ A different head, extra content, a merge conflict, a moved PR ref or missing
 history refuses. Admission is per constituent PR in `merge_group.base_sha..merge_group.head_sha` (#8082): every constituent commit must form a linear single-parent squash chain, bind to its live PR head (`git merge-tree --write-tree <prev> <head>`) and `mergeQueueEntry`, pass candidate/cut/review/thread admission, and belong to the base repository before hosted product jobs are allocated. The
 `merge-ready` label request remains the H entrypoint. With the protected-base
 `native-h-admission-v1` capability it produces H admission (metadata checks plus
-formatting and product-independent workflow and agent-skill checks, #17709). Without
+formatting and product-independent policy checks, #17709 and #22519). Without
 that capability it retains full PR qualification. G always retains full selected
 qualification. See the [phase contract, rollout and rollback](MERGE_FLOW.md#native-h-admission-and-g-qualification).
 
@@ -201,14 +201,14 @@ fails any other way, returns several frames or answers with another ref or a
 non-commit leaves that run alone, a refused
 cancel is skipped, and nothing is cancelled unless the run's own live ref first
 reads back exactly. Each case still succeeds. A queue edit rebuilds every later
-composition under new refs, so this stops the old compositions' four hosted
+composition under new refs, so this stops the old compositions' five hosted
 jobs within about a minute instead of at their next guard boundary (3 to 20
 minutes later). The main-health observer accepts the job as optional
 housekeeping outside the required checks.
 
 #### Queue API bounds for merge groups
 
-Use the row for the PR evidence layout in `rust-gates.yml`. The totals
+Use the row for the job layout in `rust-gates.yml`. The totals
 include both admission checks, goldens and Perl. They bound aggregate
 runner time waiting for the API. Local validation takes extra time.
 
@@ -216,6 +216,7 @@ runner time waiting for the API. Local validation takes extra time.
 | --- | ---: | ---: |
 | PR evidence in the gates job | 28 reads in 168 s | 32 reads in 288 s |
 | PR evidence in a separate job with its own setup guard | 30 reads in 180 s | 36 reads in 324 s |
+| Perl library tests also in a separate job with its own setup guard | 32 reads in 192 s | 40 reads in 360 s |
 
 **Product subtotal excluding admission, goldens and Perl**
 
@@ -229,9 +230,9 @@ twenty-two reads and 132 raw runner-seconds of API wait; local validation is
 additional. Logs and step summaries report the decision, reason, call count
 and measured API seconds.
 
-Four other ref checks run on this route. Two run in admission, one before
-goldens and one in the PR evidence job before Perl. These add at
-most eight reads and 48 runner-seconds. A depth-one checkout has no parent
+Five other ref checks run on this route. Two run in admission, one before
+goldens and two in the Perl library test job, before its setup and before the
+tests. These add at most ten reads and 60 runner-seconds. A depth-one checkout has no parent
 to inspect, so its first admission check only reads the queue namespace.
 The docs route uses the two admission checks and a check before precommit.
 Measure actual savings on the native queue.
@@ -251,9 +252,10 @@ For the predecessor subtotal below, count each product stage once by name.
 Each shard runs both its build and its test check. Admission has its own
 predecessor check after history resolution.
 
-Six of those checkpoints also read the groups ahead (#17438): repository
+Seven of those checkpoints also read the groups ahead (#17438): repository
 policy, goldens and Clippy in the gates job, the producers in the PR evidence
-job, and the build and the tests in each shard. Under the ALLGREEN queue a group that contains a failed entry cannot
+job, the tests in the Perl library test job, and the build and the tests in
+each shard. Under the ALLGREEN queue a group that contains a failed entry cannot
 land, yet it used to run for 20 to 40 more minutes: on December 10, 2026, 17
 runs behind an entry refused at admission at 17:46Z ran until 18:06Z to 18:15Z.
 The second step of `queue-group-current`, enabled with `predecessors: 'true'`,
@@ -279,7 +281,7 @@ head, a failed or partial read and malformed metadata report
 `unknown` and retain the existing proof. The step adds at most two GETs per
 enabled checkpoint and up to two more when a candidate exists, each limited to
 eight seconds plus one second of termination grace, so a two-shard
-qualification adds up to 32 reads; the first group of a window adds one per
+qualification adds up to 36 reads; the first group of a window adds one per
 checkpoint and a run whose ref check already failed adds none. It reads only, and like the ref check it
 can fail its own job without cancelling other work.
 
@@ -474,8 +476,11 @@ retired subscribers cannot be replaced with job guards that still allocate runs.
 
 The source retirement under #4842 removes 41 automatic event roots from 28
 workflow files. Auxiliary PR subscriptions and duplicate auxiliary main-push
-builds are gone. Callable qualification leaves remain available to the existing
-#8082 owner; explicit manual proof and separately purposed security, corpus and
+builds are gone. The routed caller on `main` calls the Rust gates, the test
+shards and the VS Code e2e leaf. The printed-command, Python-wheel and
+Windows-subset leaves stay callable but have no caller: that wiring was staged
+in PR #8082, which was closed unmerged on 2027-01-01 (its landed slices stay).
+Explicit manual proof and separately purposed security, corpus and
 maintenance schedules retain their declared scope. #14500 retires main product
 replay and makes the sentinel a native-proof observer. The protected-base
 generation selects cheap H admission, with full G qualification retained;
@@ -491,7 +496,7 @@ Native activation remains incomplete; these event edges are bootstrap debt:
 
 Do not convert the protected PR result into a cheap success while a direct merge
 could consume it. #4834/#4838 own the reviewed source/settings delta, readback and
-rollback. Preserve #8082's caller implementation; do not create a parallel
+rollback. Keep the caller implementation on `main`; do not create a parallel
 controller. The existing label route remains the bounded bootstrap interface
 until its replacement is qualified. After verified activation, admission is
 conditional authorization to land, actual G is qualified once, and the owning
@@ -858,8 +863,8 @@ budget/risk-pack policy files in the same PR.
 
 These labels are the documented target vocabulary. Callable qualification consumes
 explicit selection. A label alone starts no auxiliary workflow; legacy
-label-consumer branches are retained only until the existing caller migration is
-reconciled. The retained Rust release-surface proof includes package list,
+label-consumer branches are retained until a caller migration replaces them;
+the staged one (PR #8082) was closed unmerged on 2027-01-01. The retained Rust release-surface proof includes package list,
 publish dry-run (lockstep rehearsal, including unlocked install resolution), and
 release-readiness. Other label effects remain target vocabulary until a later PR
 wires them into a PR plan or workflow condition. The GitHub Settings App
@@ -893,7 +898,12 @@ and single-platform CI was the root cause enabling both.
   institutionalize the #2337 drift it exists to catch. There is one required
   `cargo xtask` step, `windows-advisory-summary`, which validates the two run
   logs and their captured exit statuses; it is evidence validation, not a test
-  gate, and it fails the job when the evidence is missing or unusable.
+  gate, and it fails the job when the evidence is missing or unusable. It also
+  compares the failures with `policy/windows-known-failures.txt` (#19665): a
+  test that failed in both runs and is not on the list fails the job, and so
+  does a listed test that passed in both or that neither run started. The job
+  still gates no merge. Run a new failure down first; list it only with the
+  issue that owns the repair.
 - **Case-insensitive host controls (#18027).** Linux CI runs on a
   case-sensitive filesystem. There the Python control
   `python_case_variant_sibling` still passes if the analyzer probes the disk
@@ -906,6 +916,12 @@ and single-platform CI was the root cause enabling both.
   mount a `ciopfs` directory and run the built test executable directly with
   `TMPDIR` pointing into it: `.cargo/config.toml` forces `TMPDIR=target` for
   every `cargo test`.
+- **Second build pass (#20633).** When the workspace test-binary build ends
+  with a nonzero or missing status, one more pass runs
+  `cargo test --workspace --no-run --jobs 2` under a 30-minute deadline,
+  reusing the artifacts the first pass finished. The first log and status are
+  uploaded as `windows-build-pass1.*`. If the second pass also fails, both
+  samples are still incomplete evidence.
 - **Real-ACL tests.** The three `doctor` cache probes and the xtask
   unreadable-subtree sweep need a real directory deny, which Git for Windows
   bash bypasses (it enables backup and restore privileges). The bash test steps
@@ -927,7 +943,7 @@ and single-platform CI was the root cause enabling both.
   checkout head, sidecar report-byte SHA-256, and packet oracle agree (#5044).
   The warm-up has the Cargo selection the facade step copies its executable
   from: a test-name filter chooses tests to run, not what Cargo compiles, and
-  `xtask` has no lib target so there are no doctests. Every `--workspace` step
+  `--no-run` compiles no doctests. Every `--workspace` step
   here selects a different test-mode feature graph (for example `tokio`
   `process` and `test-util` from `ripr` dev-dependencies; #12245), so a cold
   package selection builds outside the facade's wrapper instead of
@@ -1016,8 +1032,8 @@ and single-platform CI was the root cause enabling both.
   `cargo xtask windows-advisory-run`, which owns the cargo process tree (a Job
   Object on Windows). It streams output to the job log as it arrives and into
   the log file, ends the whole tree at its own deadline (40 minutes for the
-  `--no-default-features` unit targets and for each integration part, 15 for
-  its doctests, 70 for each workspace run), and on a timeout
+  `--no-default-features` unit targets, 60 for each of its integration parts,
+  15 for its doctests, 70 for each workspace run), and on a timeout
   names every test libtest reported as running for over 60 seconds with no
   result, so a stuck run points at a test. It records cargo's exit code in the
   status file (124 when it enforced the deadline, 127 when the command could
@@ -1486,8 +1502,10 @@ on the preview with the protected scanner before allocating the policy job
 on the admitted PR preview (#17709).
 It checks out the preview at depth two to verify its second parent, then runs
 `cargo fmt --check` followed by `cargo run --locked -p repo-policy -- preflight`.
-It checks workflow and agent-skill policy and test-file layout without
-restoring a product cache or building RIPR or native tests. Product-scoped G requires complete policy
+It checks workflow and agent-skill policy, test-file layout and the
+[changelog fragments and Unreleased entries](MERGE_FLOW.md#native-h-admission-and-g-qualification)
+without restoring a product cache or building RIPR or native tests.
+Product-scoped G requires complete policy
 and native file-policy coverage. Docs-only G retains its selected qualification.
 H does not claim either qualification passed. On the Docs route, deletion, rename, unreadable input or invalid UTF-8
 forfeits the unaffected-change-set listing skip. A skipped listing supplies no fresh evidence.
@@ -1677,22 +1695,24 @@ admitted-subject check and build, validates the `pr-evidence` and
 them as `<artifact-name>-pr-evidence`. It restores the gates job's cache domain
 and never saves it. It does not use the self-hosted scratch trees, whose names
 and lease belong to one job per run attempt. `routed-rust.yml` reads one
-`rust-github` result for both jobs, so either failing fails `Ripr Rust Small
-Result`. That result exists only when both have ended: a gate failure stops the
-merge group no earlier than the evidence job finishes. The guard directly before
+`rust-github` result for the whole workflow, so any job failing fails `Ripr Rust Small
+Result`. That result exists only when all jobs have ended: a gate failure stops the
+merge group no earlier than the evidence and Perl jobs finish. The guard directly before
 the producers also reads the groups ahead (#17438), so evidence does not start
 behind an entry whose required result has already failed. Evidence that has
 started runs to its end: an entry ahead that fails later, or a gate failure in
 its own group, does not interrupt it.
 
-The same job then runs the Perl adapter library tests, `cargo test -p ripr --lib
---locked --features lang-perl -- perl` (#17207), behind a queue check of its own.
-The feature needs a separate library test build in whatever job runs it. As the
-last step of shard 1 it took 9 to 15 minutes, and shard 1 was often the longest
-job of the run, while the evidence job ended about half an hour earlier (#20418).
-It runs on every event. A queue run skips it after failed evidence; PR and
-manual runs still execute it. A gate failure can wait for it as it waits for the
-evidence.
+The Perl adapter library tests, `cargo test -p ripr --lib --locked --features
+lang-perl -- perl` (#17207), run in a third job, `Perl library tests`, beside
+the other two (#20606). The feature needs a separate library test build in
+whatever job runs it. As the last step of shard 1 it took 9 to 15 minutes, and
+shard 1 was often the longest job of the run (#20418). At the end of the
+evidence job it took 10 to 18 minutes and made that job the longest in 13 of 60
+green merge-queue runs on December 31, 2026. It runs on every event and uploads
+nothing. Its guard directly before the tests reads the groups ahead (#17438). A
+queue run no longer waits for the evidence before these tests, so failed
+evidence does not skip them. The separate job costs one more hosted job per run.
 
 `<artifact-name>` keeps its `target/` root (`ripr/reports/`, `ripr/receipts/`).
 The files of `target/ripr/pr/`, `target/ripr/review/`,
@@ -1793,15 +1813,24 @@ The legacy workflow's `Rust-only feature lane` job (#4252) runs the Rust-only
 feature set (#2400, #3128) on Linux:
 
 ```bash
-cargo test -p ripr --locked --no-default-features --features lang-rust --no-fail-fast
+cargo nextest run -p ripr --locked --no-default-features --features lang-rust --no-fail-fast --profile ci
+cargo test -p ripr --locked --no-default-features --features lang-rust --no-fail-fast --doc
 ```
+
+The doctest step runs even when a test failed, because nextest runs no
+doctests. The job's limit is 60 minutes (#20634): with one test binary at a
+time, run 51703902944 needed 11m49s to build, 5.6 minutes of library tests and
+about 27 minutes of integration targets, and the former 45-minute limit
+cancelled it before the doctests finished. Under nextest, run 51725777519 took
+30.5 minutes; the `ci` profile ends a hung test only after 20 minutes, so the
+limit leaves room for that named diagnostic.
 
 It runs on manual dispatch or a validated frozen-subject call selecting
 `run_rust_only`. It is not a required check. The required run lints the
 Rust-only library with warnings denied (#14263, see
 [Clippy policy](CLIPPY_POLICY.md#required-feature-coverage)); it does not
 run the Rust-only tests. The Windows advisory lane runs the
-same command on Windows. The retained PR diff selector is legacy handling,
+same feature set on Windows with `cargo test`. The retained PR diff selector is legacy handling,
 not an active subscription: callable selection comes from explicit admitted
 inputs, and manual dispatch runs the lane unconditionally.
 The CI workflow also has an explicit MSRV job that sets
@@ -2341,7 +2370,9 @@ an H admission Result cannot open or heal the monitor.
 current attempt, complete jobs, the authenticated Actions Result and local
 workflow sources at M. Result owns applicability; hosted two-shard and docs-only
 layouts are supported. A hosted run needs its green `PR evidence` job, or, from
-before #20606, the green `PR evidence` step in its gates job. Ambiguous, missing, stale, unreadable, incomplete or
+before #20606, the green `PR evidence` step in its gates job. It also needs its
+green `Perl library tests` job, or, from before that job, the green Perl step in
+the evidence job or in test shard 1. Ambiguous, missing, stale, unreadable, incomplete or
 unsupported evidence is **unknown**, fails the monitor and cannot open or heal
 the tracker. G≠M is unknown. A failed unlanded G does not diagnose current main.
 

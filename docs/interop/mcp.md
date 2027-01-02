@@ -188,7 +188,8 @@ When the repository's default branch is not `main` or `master` (for example
 `"source": "committed"` to keep committed input on a dirty tree): it is
 the only way to choose a base from inside MCP, since `ripr mcp` has no `--base`
 flag. Each refresh states its own base, so omitting `base` returns to the
-default branch. The additions are explicit-base-only so a base-less caller
+default branch. A `base` that is empty, longer than 256 bytes or holds a NUL
+byte is refused as `invalid_argument` before an attempt starts. The additions are explicit-base-only so a base-less caller
 sees the unchanged v1 shapes: `ripr_refresh` adds `requested_base` and
 `ripr_workspace_status` reports `session.current_desired_input.base:
 explicit` with `base_revision` only after a refresh named a base, and the
@@ -484,8 +485,13 @@ files, so an edit that lands after the check is caught by a later call. The chec
 seam's evidence files plus, for every item, its own file, its fix-site file
 and its related test files (#21582). A Rust item keeps at most 8 related
 tests, so a file that only a dropped one lives in is compared for a Rust item
-bound to a seam and not for one bound to none; Python, TypeScript and
-JavaScript items compare every related test file.
+bound to a seam only where the seam's own evidence files hold it, and not for
+one bound to none; Python, TypeScript and
+JavaScript items compare every related test file. An item bound to no seam
+whose finding matched more related-test rows than it kept therefore reads
+`not_checked` (below), since a test outside the kept rows can change unseen.
+The count is of rows, not files, so such an item reads `not_checked` even when
+every dropped row sits in a compared file, and a refresh does not clear it.
 Seam evidence paths are compared in their native spelling; rendered item and
 fix-site paths drop a leading `./` and decode stable path text, so on Unix a
 literal backslash stays a file-name byte (`src/a\b.rs` is not `src/a/b.rs`)
@@ -505,7 +511,9 @@ An item with a file that no read compares is served, and its gap document says
 The files looked at are the item's own file, the existing file its fix site
 names and its related test files (for a Rust item, those of the at most 8
 related tests it keeps). A Rust item compares them whether or not it is bound
-to a seam (#21582). A file has nothing to
+to a seam (#21582). An item bound to no seam whose finding matched more
+related-test rows than it kept reads `not_checked` as well, and the limitation
+and prepare documents say how many rows are kept. A file has nothing to
 compare with when a committed refresh found it different on disk from the
 `HEAD` content it analyzed (or it changed during that refresh), and for a Rust
 item when the snapshot bound no Rust custody (for example a committed refresh
@@ -1061,7 +1069,10 @@ MCP can resolve; it does not substitute the CLI-only projected id. Prepare only
 offers this hint when the CLI would still select committed history, not
 when saved tracked edits make it select the worktree. MCP does not run the
 command: `seam_not_found`, `repair_packet_ready: false` and `attempt: null`
-still describe the MCP refusal. `terminal_static_limit` marks an `infection_unknown` predicate
+still describe the MCP refusal. On a committed snapshot, a TypeScript preview
+item gets `write_test_by_hand` even when `ripr check` offers a gap-bound
+`ripr agent repair --gap-id` start; take that start from `ripr check`.
+`terminal_static_limit` marks an `infection_unknown` predicate
 item that carries a typed producer static limit: `static_limit` holds the limit,
 `mcp` names `ripr_get_top_limitation` and there is no edit-and-recheck route. It
 applies only where the route would have been `write_test_by_hand` or

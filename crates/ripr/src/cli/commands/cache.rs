@@ -647,15 +647,38 @@ fn remove_owned_layers_for_host(
         verify_layer_before_delete(cache_dir, layer)?;
     }
     for layer in &plan.layers {
-        match std::fs::remove_dir_all(&layer.path) {
-            Ok(()) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => {
-                return Err(layer_removal_failure_message(&layer.path, &error, windows));
-            }
-        }
+        remove_layer(windows, || std::fs::remove_dir_all(&layer.path))
+            .map_err(|error| layer_removal_failure_message(&layer.path, &error, windows))?;
     }
     Ok(())
+}
+
+/// Times a refused removal is tried again on Windows, [`REMOVAL_PAUSE`] apart.
+const REMOVAL_RETRIES: usize = 20;
+const REMOVAL_PAUSE: std::time::Duration = std::time::Duration::from_millis(50);
+
+/// Run `remove` until the layer is gone. Windows keeps the name of a deleted
+/// file until its last handle closes and refuses it as "Access is denied", so
+/// two clears at once, or a virus scanner, could fail a removal that was
+/// already under way (#19665). A refusal that lasts is an error.
+fn remove_layer(
+    windows: bool,
+    mut remove: impl FnMut() -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    use std::io::ErrorKind::{DirectoryNotEmpty, NotFound, PermissionDenied};
+    let mut retries = if windows { REMOVAL_RETRIES } else { 0 };
+    loop {
+        match remove() {
+            Err(error) if error.kind() == NotFound => return Ok(()),
+            Err(error)
+                if retries > 0 && matches!(error.kind(), PermissionDenied | DirectoryNotEmpty) =>
+            {
+                retries -= 1;
+                std::thread::sleep(REMOVAL_PAUSE);
+            }
+            result => return result,
+        }
+    }
 }
 
 /// Remove only independently recognized cache-layer children of `cache_dir`.

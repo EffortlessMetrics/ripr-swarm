@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Rust owner pins now admit ordinary `assert_eq!` spellings for a new field-reading getter that shares its field name, including locals, UFCS, wrappers, and helper-built receivers, while partial and homonym checks stay uncredited (#22217).

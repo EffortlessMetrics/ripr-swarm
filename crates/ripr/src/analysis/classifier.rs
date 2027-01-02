@@ -170,6 +170,35 @@ pub(in crate::analysis) fn classify_probe_with_candidate_index_and_origins_with_
         whole_function_arm,
         changed_file,
     );
+    // #23563: the changed line of a wrapped tail is one piece of the returned
+    // expression. Read on one line, the change may be one a test observes.
+    if reading.finding.class == ExposureClass::WeaklyExposed
+        && whole_function_arm.is_none()
+        && let Some(tail) = owner_fn
+            .zip(changed_file)
+            .and_then(|(owner, changed)| super::classify::one_line_tail(probe, owner, changed))
+    {
+        let mut joined = classify_with_settled_credit(
+            super::probe_read_trace::Scope::begin(probe),
+            &tail.probe,
+            Some(&tail.owner),
+            index,
+            workspace_complete,
+            dependency_edges,
+            candidate_index,
+            transitive_reach,
+            propagation_origin.map(|_| &tail.line),
+            value_origins,
+            scip_bindings,
+            workspace_root,
+            None,
+            Some(&tail.changed),
+        );
+        if joined.finding.class == ExposureClass::Exposed {
+            joined.finding.probe = probe.clone();
+            return (joined.finding, joined.pre_cap_syntax_only);
+        }
+    }
     (reading.finding, reading.pre_cap_syntax_only)
 }
 
@@ -1100,6 +1129,24 @@ fn classify_with_owner(
             context.moved_threshold_agrees = true;
         }
         None => {}
+    }
+    // #21839: at a clamp's own limit both sides give one result, so its
+    // boundary is read at an input past it.
+    if let Some(((owner, changed), old_line)) = owner_fn
+        .zip(changed_file)
+        .zip(context.owner_sole_change.as_deref())
+    {
+        let tests = context.related_test_summaries();
+        let past = super::classify::clamp_boundary_probe(
+            probe,
+            owner,
+            &tests,
+            (old_line, &changed.added_lines),
+            index,
+        );
+        if past.is_some() {
+            context.moved_threshold_probe = past;
+        }
     }
     context.owner_file_changed_lines = changed_file.map(|changed| {
         changed

@@ -1,0 +1,11 @@
+[[extend]]
+id = "RIPR-SPEC-0265"
+tests = [
+  "crates/ripr/tests/iterator_adaptor_propagation.rs::a_chain_over_several_lines_reads_like_one_line",
+  "crates/ripr/tests/iterator_adaptor_propagation.rs::a_wrapped_chain_is_not_credited_where_one_line_is_not",
+  "crates/ripr/src/analysis/classify/wrapped_tail/tests.rs::a_wrapped_chain_is_joined_and_every_other_line_keeps_its_number",
+  "crates/ripr/src/analysis/classify/wrapped_tail/tests.rs::a_tail_that_may_run_in_part_is_left_alone",
+]
+code = [
+  "crates/ripr/src/analysis/classify/wrapped_tail.rs",
+]

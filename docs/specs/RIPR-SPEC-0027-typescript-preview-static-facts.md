@@ -1344,7 +1344,8 @@ boundary without changing the guards (#4104 E):
   when all of these hold, and otherwise the line keeps its previous reading.
   - Both throws are `throw new X("...")` or `throw X("...")` with exactly one
     string literal and no other argument.
-  - `X` on both sides is one of `Error`, `TypeError`, `RangeError`,
+  - `X` on both sides is the project's own class whose message ripr can work
+    out (RIPR-SPEC-0243, #23134), or one of `Error`, `TypeError`, `RangeError`,
     `SyntaxError`, `ReferenceError`, `EvalError`, `URIError`, the built-ins
     whose first argument is the message. Neither the owner's module nor the
     test file declares, imports or assigns that name anywhere, and the owner's
@@ -1353,8 +1354,9 @@ boundary without changing the guards (#4104 E):
     semicolon, spacing, parenthesis, escape or `new`-only respelling, a
     `cause` or other argument edit, and an edit of both message and class give
     no credit.
-  - The owner is a declared function or a block-bodied arrow function, neither
-    `async` nor a generator, every parameter is a plain identifier (no
+  - The owner is a declared function, a block-bodied arrow function, or a
+    method or constructor of a top-level class (#23159), not a
+    generator, every parameter is a plain identifier (no
     destructuring, default, rest or `this`), and no function declaration in
     the body reuses a parameter name.
   - The `if` is a direct statement of the body. Before it there are only
@@ -1370,7 +1372,10 @@ boundary without changing the guards (#4104 E):
   - One related exact error assertion calls the owner, and nothing else, with
     literal arguments that provably make the changed condition hold and take
     no earlier exit. The call is wrapped in `() => ...`, or in an `async`
-    arrow for a rejection matcher.
+    arrow for a rejection matcher. An `async` owner rejects and never throws at
+    the call, so only a rejection matcher counts for it, on the call itself or
+    on an arrow that returns it (`expect(load(-1)).rejects`,
+    `assert.rejects(() => load(-1), ...)`), not on a block body.
   - That same assertion passes on exactly one of the old and new errors:
     - a string payload is a substring of the message;
     - a class payload names one of the built-ins above and is read as
@@ -1390,19 +1395,30 @@ boundary without changing the guards (#4104 E):
   refuses, and neither `typescript_error_message_pin` nor
   `typescript_error_class_pin`. A line that keeps its previous reading carries
   no such fact and gets no packet, as before.
-  Receiver calls, methods, `const` function expressions and variable arguments
-  are not read. A comment naming the owner does not count as a second use in
+  A method is called on an object the test builds from the class, in the check
+  or before it, or on the class when it is `static`. Three things refuse it:
+  the class is decorated or assigns the method itself (`this.add = ..`); the
+  test hands the object to a function other than `expect`; or the object is
+  built inside the checked call and that could throw too, because of a base
+  class, a field or constructor that does more than store values, a setter, or
+  an argument that is no literal. A changed constructor is called as
+  `new C(..)`, and the fields of its class only store values.
+  Object-literal methods, getters, setters, `const` function expressions and
+  variable arguments are not read. A comment naming the owner does not count as a second use in
   the guard-entry rule, for either spelling.
   `crates/ripr/tests/typescript_inline_guard_throw.rs` checks these rules.
 - **Unreadable changed `if` withholds** (#10776): the dead-expectation check
   folds the two branch returns of the changed `if` and withholds a boundary
   witness whose numeric expectation equals neither. When the changed line is a
-  plain `if (` that opens a brace but the scan cannot read its pair (a one-line
-  `if (c) { return 1; }`, which would hand it the enclosing block's returns, or
-  an `if` nested in an arrow, a `function` or an object-literal or class
-  method such as `pick(n) {` or `async pick(n): T {`, whose returns belong to
-  that function), the check withholds as well: a pin that cannot be shown live does
-  not witness the boundary, live or dead. The rule applies after the existing
+  plain `if (` that opens a brace but the scan cannot read its pair (an
+  `if` nested in an arrow, a `function` or an object-literal or class method
+  such as `pick(n) {` or `async pick(n): T {`, whose returns belong to that
+  function), the check withholds as well: a pin that cannot be shown live does
+  not witness the boundary, live or dead. A one-line `if (c) { return 1; }`,
+  with or without an `else { ... }` on the line, is first laid out over several
+  lines and then read like that guard (#23388), when its body returns, throws,
+  breaks, continues or writes; a body that only calls stays withheld. The rule
+  applies after the existing
   gates (an owner body, a numeric expectation, a unique changed line); where one
   of those fails, the witness decision stands as before. A changed ternary,
   `else if` head, brace-less one-line `if` (#10463) or a condition that

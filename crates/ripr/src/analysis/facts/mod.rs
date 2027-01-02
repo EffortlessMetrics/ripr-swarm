@@ -71,6 +71,7 @@ mod proptest_tests;
 mod role_composition;
 pub(crate) mod skipped_sources;
 mod stray_files;
+pub(in crate::analysis) mod template_text;
 
 #[cfg(test)]
 pub(crate) fn compose_fixture_source_roles(index: &mut RustIndex, root: &Path) {

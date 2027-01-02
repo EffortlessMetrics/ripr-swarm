@@ -870,8 +870,19 @@ fn related_test_from_agent(agent_seam: &Value) -> Option<String> {
 }
 
 fn related_test_from_record(record: &Value) -> Option<String> {
-    let related =
-        path_value(record, &["recommendation", "nearest_test_to_imitate"]).or_else(|| {
+    // The producer's place to work comes first: it passes over a different-arm
+    // error pin that can lead `related_tests[]` (#12734, #12824). A proposed
+    // `recommended_test_target` is not an existing test.
+    let related = path_value(record, &["canonical_item", "related_test"])
+        .filter(|test| {
+            !test.is_null()
+                && string_path(test, &["reason"]).as_deref() != Some("recommended_test_target")
+        })
+        .or_else(|| {
+            path_value(record, &["recommendation", "nearest_test_to_imitate"])
+                .filter(|test| !test.is_null())
+        })
+        .or_else(|| {
             record
                 .get("related_tests")
                 .and_then(Value::as_array)

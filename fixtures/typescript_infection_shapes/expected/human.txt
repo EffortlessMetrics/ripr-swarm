@@ -24,13 +24,14 @@ Analysis outcome: findings below (analysis complete)
 
 Start here:
   State: preview language, advisory only
-  Safe next action: this TypeScript preview finding's repair packet is not ready (TypeScript preview found related test evidence but cannot name a safe target check or observer shape); `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it; add a test input that exercises the changed behavior, then rerun `ripr check`
+  Safe next action: add a test input that exercises the changed behavior, then rerun `ripr check`. No repair is started for this finding (TypeScript preview found related test evidence but cannot name a safe target check or observer shape): `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it
   File: src/pricing.ts:32
   Language: typescript
   Language status: preview
   Static exposure: unrevealed (severity: warning, confidence 0.40)
   Why capped: preview adapter: infection/propagation not modeled (TypeScript); syntax-first, no type or import resolution; no observed call supplies the changed boundary input. Preview score, not on the same scale as Rust confidence.
   Why unrevealed: No related call lets the default of `loud` apply: observed `say` calls: `("a", true)`
+  Gap ID (for scripts): gap:typescript:typescript_preview:7d52efbc
   Changed behavior: export function say(msg: string, loud = true): string {
   Missing check: The change to `say` only moves the default value of `loud`, and every related call
     passes that argument: observed `say` calls: `("a", true)`. The default never applies under the

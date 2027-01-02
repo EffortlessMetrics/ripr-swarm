@@ -1,6 +1,7 @@
 mod baseline_change;
 mod baseline_match;
 mod causal;
+mod console;
 mod exception_policy;
 mod guidance_currentness;
 mod input;
@@ -14,13 +15,15 @@ use super::review_comments::SUMMARY_REASON_NO_SAFE_PLACEMENT;
 use crate::domain::DeltaAttribution;
 use baseline_match::{BaselineIndex, BaselineMatch, BaselineRelocationContext, match_baseline};
 use causal::CausalDeltaAuthority;
+pub(crate) use console::gate_decision_console_lines;
 use model::*;
 pub(crate) use model::{GateEvaluateInput, GateMode, GuidanceOrigin};
 pub(crate) use presentation::gate_decision_baseline_change;
 pub(crate) use presentation::{
-    gate_decision_inline_detail, gate_decision_other_commit_warning, gate_decision_should_fail,
-    gate_decision_status, gate_decision_unavailable_inputs, markdown_path_for,
-    render_gate_decision_json, render_gate_decision_markdown,
+    GATE_DECISION_MARKDOWN_TITLE, gate_decision_inline_detail, gate_decision_other_commit_warning,
+    gate_decision_should_fail, gate_decision_status, gate_decision_unavailable_inputs,
+    gate_decision_unjudged_files, markdown_path_for, render_gate_decision_json,
+    render_gate_decision_markdown,
 };
 use repair_route::{
     GateRouteSource, build_gate_repair_route, gate_repair_route_is_complete, normalize_route_source,
@@ -57,7 +60,7 @@ pub(crate) const ABSENT_BLOCK_WARNING: &str = "gate mode calibrated-gate blocks 
 
 /// The warning that marks a calibrated-gate block caused by guidance that was
 /// read from files other than the head commit's (#21184).
-pub(crate) const HEAD_UNBOUND_BLOCK_WARNING: &str = "gate mode calibrated-gate blocks while the PR guidance was not shown to be read from the head commit: a gap in that commit can be missing from it, so the listed decisions are not evidence that the change is tested; check out the head commit with no uncommitted changes to tracked files and rerun, or run in a mode that does not block on unjudged changes";
+pub(crate) const HEAD_UNBOUND_BLOCK_WARNING: &str = "gate mode calibrated-gate blocks while the PR guidance was not shown to be read from the head commit: a gap in that commit can be missing from it, so the listed decisions are not evidence that the change is tested; check out the head commit with no uncommitted changes to tracked files and no untracked source files and rerun, or run in a mode that does not block on unjudged changes";
 
 /// The warning that marks a calibrated-gate block caused by the review cap
 /// dropping seams that a card would place on a changed line (#21204).
@@ -506,6 +509,10 @@ pub(crate) fn build_gate_decision_report_for(
             warnings.push(ABSENT_BLOCK_WARNING.to_string());
         }
         warnings.extend(absent);
+        // #21218: ripr has no adapter for these files. Warning-only in every
+        // mode: making the change judgeable is not in the author's hands, so a
+        // block would stop every change to them for good.
+        warnings.extend(excluded_language_scope_warning(scope));
         // #21216: files `ripr.toml` left out, and a `ripr.toml` the range
         // itself changes. Configured scope never blocks, but it is not a
         // clean result either.
@@ -567,7 +574,12 @@ pub(crate) fn build_gate_decision_report_for(
     let baseline_matches = match_baseline(&candidates, &baseline, &baseline_relocation);
     let mut decisions = candidates
         .iter()
-        .zip(&baseline_matches)
+        .zip(&baseline_match::follow_moved_files(
+            &candidates,
+            &baseline,
+            baseline_matches,
+            &input.root,
+        ))
         .map(|(candidate, baseline_match)| {
             gate_decision(
                 candidate,
@@ -1661,6 +1673,7 @@ fn gate_decision(
         changed_line_anchored,
         is_baseline_new,
         baseline_match_kind,
+        moved_from_gap_id: baseline_match.moved_from_gap_id().map(str::to_string),
         delta_attribution: causal_attribution,
         causal_delta: causal_projection
             .and_then(|projection| projection.delta_for(candidate.canonical_gap_id.as_deref()))
@@ -2009,6 +2022,11 @@ fn gate_reason(
         _ if context.mode == GateMode::VisibleOnly => {
             "visible-only mode records evidence without blocking".to_string()
         }
+        _ if let Some(gap_id) = context.baseline_match.moved_from_gap_id() => {
+            format!(
+                "the explicit baseline lists this gap as {gap_id}, in the file its function moved from"
+            )
+        }
         _ if !context.baseline_match.is_new() => {
             "candidate identity is already present in the explicit baseline".to_string()
         }
@@ -2180,6 +2198,36 @@ fn absent_changed_scope_warning(scope: &Value) -> Option<String> {
         None => "analysis_scope has a malformed absent_changed_files, so which changed files \
                  were read is not established and the absence of a gate candidate is not \
                  evidence that the changes are tested; regenerate the gate input, then rerun"
+            .to_string(),
+    })
+}
+
+/// The gate warning for an analysis scope that discloses changed files in a
+/// language ripr does not read (`excluded_languages`, #6589, #21218). `None`
+/// when the key is absent or an empty list; a malformed value warns too, by
+/// the `parser_declined_files` rule.
+fn excluded_language_scope_warning(scope: &Value) -> Option<String> {
+    let languages = match scope.get("excluded_languages")? {
+        Value::Array(rows) if rows.is_empty() => return None,
+        Value::Array(rows) => rows
+            .iter()
+            .map(|row| {
+                let language = row.get("language")?.as_str()?.trim();
+                (!language.is_empty()).then(|| format!("`{language}`"))
+            })
+            .collect::<Option<Vec<_>>>(),
+        _ => None,
+    };
+    Some(match languages {
+        Some(languages) => format!(
+            "analysis_scope lists excluded_languages: {}; ripr does not read these languages, \
+             so nothing was judged in the changed files and the absence of a gate candidate \
+             there is not evidence that their changes are tested; review them by hand",
+            languages.join(", ")
+        ),
+        None => "analysis_scope has a malformed excluded_languages, so which changed files were \
+                 left out is not established and the absence of a gate candidate is not evidence \
+                 that the changes are tested; regenerate the gate input, then rerun"
             .to_string(),
     })
 }
