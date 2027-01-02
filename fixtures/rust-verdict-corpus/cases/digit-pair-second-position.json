@@ -1,0 +1,47 @@
+{
+  "case_id": "digit-pair-second-position",
+  "subject_id": "authored-digit-pair-index",
+  "diff": "cases/digit-pair-second-position.diff",
+  "anchor": {
+    "file": "src/lib.rs",
+    "line": 17
+  },
+  "edit_kind": "behavior_change",
+  "behavior_family": "field_construction",
+  "test_shape": "exact_error_position_through_helper",
+  "hard_case": "Both tests receive BadDigit for the same byte. Only the second input activates the edited return and compares the resulting position.",
+  "truth": {
+    "state": "discriminated",
+    "method": "runtime_mutant_kill",
+    "test_command": "cargo test --lib",
+    "toolchain": "rustc 1.100.0 (0ef1bc386 2026-11-09), x86_64-unknown-linux-gnu",
+    "mutants": [
+      {
+        "replacement": "position: start,",
+        "mutated_line": null,
+        "outcome": "tests_failed",
+        "failing_test": "tests::second_digit_position",
+        "equivalence_review": "For 123x, position changes from 3 to 2. Only tests::second_digit_position fails at src/lib.rs:41. Replacing its equality check with is_err() in an isolated copy lets both tests pass on the edit."
+      }
+    ]
+  },
+  "expected": {
+    "ideal_verdict": "credited",
+    "acceptable_verdicts": [
+      "credited",
+      "limited",
+      "silent"
+    ]
+  },
+  "reasoning": "The retained rust-hex subject (subjects/rust-hex.json, e25a8701f7f6b5ec4acedffcb4a45cfb69cc34eb) reports a bad second digit at src/lib.rs:207. This case keeps the whole-error check in test_invalid_char at line 543. Both inputs reach check_pair on the second pair. Only 123x takes this return. The altered position propagates through ? to second_digit_position, which compares the entire BadDigit after unwrap_err(). The call on 12x3 returns before the changed line.",
+  "labeling_observation": {
+    "ripr_commit": "5218f8290cc4ff332ecf92a850f247a302976c91",
+    "full_checkout_verdict": "limited",
+    "full_checkout_classifications": [
+      "infection_unknown"
+    ],
+    "excerpt_parity": "matched"
+  },
+  "record_evidence": true,
+  "record_reach": true
+}

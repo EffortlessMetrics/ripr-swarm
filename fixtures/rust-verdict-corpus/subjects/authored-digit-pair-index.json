@@ -1,0 +1,17 @@
+{
+  "subject_id": "authored-digit-pair-index",
+  "origin": "authored",
+  "version_label": "Independent decimal reproduction of rust-hex e25a870 without the lookup table or Vec conversion (#9619)",
+  "license": "MIT OR Apache-2.0",
+  "shared_corpus": null,
+  "retained_files": [
+    {
+      "path": "Cargo.toml",
+      "sha256": "76517b63f00df628f7b393c807c98efd3d80e3e6f5bc00c37cc06333a623a58c"
+    },
+    {
+      "path": "src/lib.rs",
+      "sha256": "607a104a8c2c7cf6a6fc1c84b4d32b358f6f0f7687649c572856200649fb718d"
+    }
+  ]
+}

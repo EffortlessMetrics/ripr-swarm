@@ -56,6 +56,13 @@ with what the crate's own test suite discriminates, established by running
 the listed mutants of the edited expression against the full pinned
 checkout (for an authored crate, the whole stored crate).
 
+`authored-digit-pair-index` models a helper called in a loop. Two paths
+return the same error variant. One test checks only that the input was
+rejected. The other checks the exact position on the second path. The
+[runtime transcript](evidence/9619-rust-hex-runtime.txt) records this
+independent example and the original `rust-hex` library observations
+(#9619). Only the authored pair contributes new rows.
+
 ## Layout
 
 `corpus.json` holds only the corpus header. Each subject is

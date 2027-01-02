@@ -57,6 +57,10 @@ case = "debug-assert-eq-test-oracle"
 reason = "Tests discriminate the change but ripr abstains because assertion execution/macro binding unestablished or no assertion observes (#12776; parent #12766). Delete this entry when the row credits."
 
 [[entry]]
+case = "digit-pair-second-position"
+reason = "The exact check on 123x fails when the second digit's position changes from 3 to 2. Both tests reach check_pair through check_code, but ripr cannot bind the loop's pair argument to an exact input (infection_unknown, #5352 and #9619). Delete this entry when the row credits."
+
+[[entry]]
 case = "grid-bindings-reassigned"
 reason = "Tests discriminate the change but ripr abstains because the changed syntax is not mapped to a probe family, so the infection stage is static_unknown (#12770; parent #12766). Delete this entry when the row credits."
 

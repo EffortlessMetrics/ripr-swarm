@@ -357,6 +357,8 @@ fn oracle_scores_stay_out_of_the_verdict_rates() -> Result<(), String> {
             let mut f = finding(&[(test, "exact_value", "strong")]);
             f["probe"] = json!({"file": case.anchor.file, "line": case.anchor.line});
             f["source_currentness"] = json!("candidate_current");
+            f["related_tests_total"] = json!(1);
+            f["ripr"] = json!({"reach": {"state": "yes", "summary": "one related test"}});
             (case.case_id.clone(), json!({"findings": [f]}))
         })
         .collect();

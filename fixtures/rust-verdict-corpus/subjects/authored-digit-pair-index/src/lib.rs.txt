@@ -1,0 +1,49 @@
+//! A bad digit in either position returns the same error variant.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Fault {
+    BadDigit { found: u8, position: usize },
+}
+
+fn check_pair(pair: &[u8], start: usize) -> Result<(), Fault> {
+    if !pair[0].is_ascii_digit() {
+        return Err(Fault::BadDigit {
+            found: pair[0],
+            position: start,
+        });
+    }
+    if !pair[1].is_ascii_digit() {
+        return Err(Fault::BadDigit {
+            found: pair[1],
+            position: start + 1,
+        });
+    }
+    Ok(())
+}
+
+pub fn check_code(input: &[u8; 4]) -> Result<(), Fault> {
+    for (number, pair) in input.chunks_exact(2).enumerate() {
+        check_pair(pair, 2 * number)?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn first_digit_rejected() {
+        assert!(check_code(b"12x3").is_err());
+    }
+
+    #[test]
+    fn second_digit_position() {
+        assert_eq!(
+            check_code(b"123x").unwrap_err(),
+            Fault::BadDigit {
+                found: b'x',
+                position: 3,
+            }
+        );
+    }
+}
