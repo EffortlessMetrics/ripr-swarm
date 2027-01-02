@@ -1,0 +1,19 @@
+# Other ways to write a stand-in that ignores the changed argument (#23350), RIPR-SPEC-0238.
+[[extend]]
+id = "RIPR-SPEC-0238"
+tests = [
+  "crates/ripr/src/analysis/language/python/result_unread_store/deaf_stand_in/form_tests.rs::a_mock_under_a_type_or_a_second_name_earns_no_credit",
+  "crates/ripr/src/analysis/language/python/result_unread_store/deaf_stand_in/form_tests.rs::a_second_name_that_reads_the_argument_keeps_the_credit",
+  "crates/ripr/src/analysis/language/python/result_unread_store/deaf_stand_in/form_tests.rs::a_changed_sign_raises_only_for_what_is_no_number",
+  "crates/ripr/src/analysis/language/python/result_unread_store/deaf_stand_in/form_tests.rs::a_default_for_a_missing_object_leaves_the_stand_in",
+]
+fixtures = [
+  "fixtures/python_mock_under_a_second_name_ignores_the_changed_argument",
+  "fixtures/python_mock_under_a_second_name_checks_the_changed_argument_control",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/python_mock_under_a_second_name_ignores_the_changed_argument",
+]
