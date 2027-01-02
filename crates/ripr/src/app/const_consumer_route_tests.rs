@@ -1,5 +1,3 @@
-#![cfg(not(ripr_lib_test_skip = "app"))]
-
 use super::*;
 use crate::app::CheckInput;
 use crate::app::check_workspace;
