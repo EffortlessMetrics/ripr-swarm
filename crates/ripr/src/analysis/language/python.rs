@@ -816,6 +816,14 @@ struct PythonOwner {
     /// fills it.
     #[serde(default)]
     class_reexport_modules: Vec<String>,
+    /// For a module owner: per top-level name that is not a function or a
+    /// class (a module constant), the dotted paths of the packages and
+    /// modules that import it from here under its own name, so that
+    /// `from pkg import LIMIT` means this module's `LIMIT` (#23643,
+    /// `reexports.rs`). Empty for other owners and until the workspace pass
+    /// fills it.
+    #[serde(default)]
+    constant_reexport_modules: BTreeMap<String, Vec<String>>,
     /// Those of `reexport_modules` and `class_reexport_modules` that are plain
     /// modules (`app/http.py`), which `from app import http` binds. Empty until
     /// the workspace pass fills it.

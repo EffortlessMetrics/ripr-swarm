@@ -48,6 +48,13 @@ use std::sync::OnceLock;
 /// Maximum number of package `__init__.py` hops followed from the owner module.
 const MAX_REEXPORT_HOPS: usize = 3;
 
+/// The longest import list of a module whose imports of constants are
+/// followed (#23643).
+const MAX_CONSTANT_EXPORTER_IMPORTS: usize = 2_000;
+
+/// The most modules importing one constant that are read for it (#23643).
+const MAX_CONSTANT_IMPORTERS: usize = 200;
+
 /// One module that may re-export names, and the imports it declares.
 struct PackageExporter<'a> {
     file: &'a Path,
@@ -63,8 +70,9 @@ struct PackageExporter<'a> {
     /// [`replaced_in_package`], which asks nothing about the name an owner
     /// wants, so one answer serves every owner.
     replaced: OnceLock<bool>,
-    /// [`global_declarations`] of the source, read once for every name.
-    globals: OnceLock<Vec<&'a str>>,
+    /// Every name a `global` statement of the module lists: a call of a
+    /// function that declares a name global may replace the module's binding.
+    globals: OnceLock<Vec<String>>,
     /// [`walrus_names`] of the statements, read once for every name.
     walrus_names: OnceLock<HashSet<String>>,
     /// The nested project holding the initializer, when project-relative
@@ -139,9 +147,19 @@ impl PackageExporter<'_> {
             .is_none_or(|body| body.iter().any(|stmt| stmt_binds(stmt, name, false)))
             || self.source.is_some_and(|source| {
                 self.globals
-                    .get_or_init(|| global_declarations(source).collect())
+                    .get_or_init(|| {
+                        // Read from the statements: a line reading misses
+                        // `def f(): global x` and a continued line, and
+                        // takes prose in a comment for a declaration.
+                        let mut names = Vec::new();
+                        super::module_constants::collect_global_declarations(
+                            self.body().unwrap_or_default(),
+                            &mut names,
+                        );
+                        names
+                    })
                     .iter()
-                    .any(|names| super::module_constants::mentions_identifier(names, name))
+                    .any(|declared| declared == name)
                     || (source.contains(":=")
                         && self
                             .walrus_names
@@ -388,7 +406,239 @@ fn apply_with<'s>(
             .cloned()
             .collect();
     }
+    apply_constant_reexports(
+        owners,
+        &ExporterIndex {
+            exporters: &exporters,
+            stored: &stored,
+            initializers: &initializers,
+        },
+        definitions,
+        &mut star_exports,
+        project,
+    );
     apply_class_reexports(owners, &star_exports.source_of);
+}
+
+/// The exporters of one pass and what the owner loop worked out about them.
+#[derive(Clone, Copy)]
+struct ExporterIndex<'a, 'e> {
+    exporters: &'a [PackageExporter<'e>],
+    /// Names some exporter stores as an attribute.
+    stored: &'a HashSet<&'a str>,
+    /// Package directory -> its initializer.
+    initializers: &'a HashMap<&'a Path, &'a PackageExporter<'e>>,
+}
+
+/// Sets `constant_reexport_modules` on each module owner (#23643): for a
+/// top-level name of the module that is no function or class, the modules
+/// that import it from there by that name. Only a name some exporter imports
+/// explicitly from the module's own path is asked about, and only one the
+/// module binds exactly once, and only through explicit imports.
+fn apply_constant_reexports<'s, F: Fn(&Path) -> Option<&'s str>>(
+    owners: &mut [PythonOwner],
+    index: &ExporterIndex<'_, '_>,
+    definitions: &TopLevelDefinitions,
+    star_exports: &mut StarExports<'s, F>,
+    project: Option<&ProjectNameIndex>,
+) {
+    let ExporterIndex {
+        exporters,
+        stored,
+        initializers,
+    } = *index;
+    // (source module path, name) -> the exporters that import the name from
+    // that path as itself. An exporter with a very long import list is left
+    // out: its bindings are scanned once per name, which would make a
+    // generated initializer cost its imports squared.
+    let mut importers: HashMap<(&str, &str), Vec<usize>> = HashMap::new();
+    let mut asked: HashMap<&str, Vec<&str>> = HashMap::new();
+    for (at, exporter) in exporters.iter().enumerate() {
+        if exporter.imports.len() > MAX_CONSTANT_EXPORTER_IMPORTS {
+            continue;
+        }
+        for import in exporter.imports {
+            if import.imported != "*" && import.alias == import.imported {
+                let source = import.source_module.as_str();
+                let name = import.imported.as_str();
+                let at_source = importers.entry((source, name)).or_default();
+                if at_source.last() != Some(&at) {
+                    at_source.push(at);
+                }
+                let names = asked.entry(source).or_default();
+                if !names.contains(&name) {
+                    names.push(name);
+                }
+            }
+        }
+    }
+    if asked.is_empty() {
+        return;
+    }
+    let defined: HashSet<(&Path, &str)> = owners
+        .iter()
+        .filter(|owner| !owner.is_module_owner())
+        .map(|owner| (owner.file.as_path(), owner.name.as_str()))
+        .collect();
+    // First name of a dotted path -> every known file that is a module or
+    // package of that name, wherever it lies.
+    let mut top_level: HashMap<&str, Vec<&Path>> = HashMap::new();
+    for file in definitions.files_by_module.values().flatten() {
+        let stem = file.file_stem().and_then(|stem| stem.to_str());
+        let name = if stem == Some("__init__") {
+            file.parent()
+                .and_then(Path::file_name)
+                .and_then(|name| name.to_str())
+        } else {
+            stem
+        };
+        if let Some(name) = name {
+            let files = top_level.entry(name).or_default();
+            if !files.contains(&file.as_path()) {
+                files.push(file.as_path());
+            }
+        }
+    }
+    let mut found: Vec<(usize, String, Vec<String>)> = Vec::new();
+    for (owner_at, owner) in owners.iter().enumerate() {
+        if !owner.is_module_owner() || super::is_test_file(&owner.file) {
+            continue;
+        }
+        let own_paths = owner_module_paths(&owner.file);
+        let mut names: Vec<&str> = own_paths
+            .iter()
+            .filter_map(|path| asked.get(path.as_str()))
+            .flatten()
+            .copied()
+            .collect();
+        names.sort_unstable();
+        names.dedup();
+        for name in names {
+            // A name some module stores as an attribute (`pkg.LIMIT = 9`)
+            // may be another value by the time a test reads it.
+            if stored.contains(name)
+                || defined.contains(&(owner.file.as_path(), name))
+                || !star_exports.binds_once(&owner.file, name)
+            {
+                continue;
+            }
+            // Only the exporters that import the name from the module, or
+            // from one of those, and so on: each step is one lookup.
+            let mut chain: Vec<usize> = Vec::new();
+            let mut followed: Vec<&str> = Vec::new();
+            let mut frontier: Vec<&str> = own_paths.iter().map(String::as_str).collect();
+            for _ in 0..MAX_REEXPORT_HOPS {
+                let mut next: Vec<&str> = Vec::new();
+                for path in frontier {
+                    // A module path that a second file of the workspace also
+                    // answers to (another project's `core.m`) may be that
+                    // file for the importing module.
+                    if definitions.module_files(path).len() > 1 {
+                        continue;
+                    }
+                    if importers.contains_key(&(path, name)) && !followed.contains(&path) {
+                        followed.push(path);
+                    }
+                    for &at in importers.get(&(path, name)).into_iter().flatten() {
+                        if !chain.contains(&at) {
+                            chain.push(at);
+                            next.extend(exporters[at].module_paths.iter().map(String::as_str));
+                        }
+                    }
+                }
+                if next.is_empty() {
+                    break;
+                }
+                frontier = next;
+            }
+            // A name that very many modules import is not followed: each
+            // importer is read for its other bindings of the name.
+            if chain.len() > MAX_CONSTANT_IMPORTERS {
+                continue;
+            }
+            chain.sort_unstable();
+            let candidates: Vec<&PackageExporter<'_>> = chain
+                .into_iter()
+                .map(|at| &exporters[at])
+                .filter(|exporter| {
+                    exporter.is_init
+                        || !*exporter
+                            .replaced
+                            .get_or_init(|| replaced_in_package(exporter, initializers))
+                })
+                .collect();
+            let modules = name_reexport_modules(
+                name,
+                &owner.file,
+                &candidates,
+                definitions,
+                star_exports,
+                project,
+            );
+            // A path that a second file of the workspace also answers to
+            // (another project's `pkg`, a `pkg.py` beside a `src/pkg`) may
+            // be that file for the test: nothing is followed then. The same
+            // holds for a module or package anywhere in the workspace that
+            // has the first name of a followed path and is not on the
+            // followed chain itself (`tests/pkg.py` beside the test).
+            // Only an exporter the walk accepted is on the chain: one it
+            // refused (a second `pkg` that imports the name and then binds
+            // it again) names none of the resulting modules.
+            let on_chain: Vec<&Path> = std::iter::once(owner.file.as_path())
+                .chain(
+                    candidates
+                        .iter()
+                        .filter(|exporter| {
+                            exporter
+                                .module_paths
+                                .iter()
+                                .any(|path| modules.contains(path))
+                        })
+                        .map(|exporter| exporter.file),
+                )
+                .collect();
+            let mut roots: Vec<&str> = modules
+                .iter()
+                .map(String::as_str)
+                .chain(followed.iter().copied())
+                .filter_map(|module| module.split('.').next())
+                .collect();
+            roots.sort_unstable();
+            roots.dedup();
+            if !modules.is_empty()
+                && modules
+                    .iter()
+                    .all(|module| definitions.module_files(module).len() <= 1)
+                && roots.iter().all(|root| {
+                    top_level.get(root).is_none_or(|files| {
+                        files.iter().all(|file| {
+                            on_chain
+                                .iter()
+                                .any(|chained| is_module_above(file, chained, root))
+                        })
+                    })
+                })
+            {
+                found.push((owner_at, name.to_string(), modules));
+            }
+        }
+    }
+    for (owner_at, name, modules) in found {
+        owners[owner_at]
+            .constant_reexport_modules
+            .insert(name, modules);
+    }
+}
+
+/// Whether `file` is `on_chain` itself, or a package `__init__.py` above it
+/// that answers to `root` alone (`pkg/__init__.py`, `src/pkg/__init__.py`).
+/// A package that only a longer path names (`fakes/pkg/__init__.py`) is
+/// another `pkg`, even when a module of the chain lies inside it.
+fn is_module_above(file: &Path, on_chain: &Path, root: &str) -> bool {
+    file == on_chain
+        || (file.file_name().and_then(|name| name.to_str()) == Some("__init__.py")
+            && file.parent().is_some_and(|dir| on_chain.starts_with(dir))
+            && owner_module_paths(file).iter().any(|path| path == root))
 }
 
 /// Whether the initializer beside a plain module may bind the module's name to
@@ -466,14 +716,6 @@ fn stores_attribute_of(source: &str, module: &str) -> bool {
                 .replace(">=", "")
                 .contains('=')
     })
-}
-
-/// What each `global` statement of `source` lists. A call of a function that
-/// declares a name global may replace the module's binding.
-fn global_declarations(source: &str) -> impl Iterator<Item = &str> {
-    source
-        .lines()
-        .filter_map(|line| line.trim_start().strip_prefix("global "))
 }
 
 /// Sets `class_reexport_modules` on each method of a top-level class to that
@@ -667,15 +909,34 @@ fn package_reexport_modules<'s, F: Fn(&Path) -> Option<&'s str>>(
     {
         return Vec::new();
     }
-    let name = owner.name.as_str();
+    name_reexport_modules(
+        owner.name.as_str(),
+        &owner.file,
+        exporters,
+        definitions,
+        star_exports,
+        project,
+    )
+}
+
+/// The dotted module paths that import the top-level `name` of `file` under
+/// its own name, through at most [`MAX_REEXPORT_HOPS`] modules.
+fn name_reexport_modules<'s, F: Fn(&Path) -> Option<&'s str>>(
+    name: &str,
+    file: &Path,
+    exporters: &[&PackageExporter<'_>],
+    definitions: &TopLevelDefinitions,
+    star_exports: &mut StarExports<'s, F>,
+    project: Option<&ProjectNameIndex>,
+) -> Vec<String> {
     let mut frontier: Vec<(Vec<String>, PathBuf)> =
-        vec![(owner_module_paths(&owner.file), owner.file.clone())];
+        vec![(owner_module_paths(file), file.to_path_buf())];
     let mut visited: Vec<&Path> = Vec::new();
     let mut out: Vec<String> = Vec::new();
     for _ in 0..MAX_REEXPORT_HOPS {
         let mut next: Vec<(Vec<String>, PathBuf)> = Vec::new();
         for exporter in exporters {
-            if visited.contains(&exporter.file) || exporter.file == owner.file.as_path() {
+            if visited.contains(&exporter.file) || exporter.file == file {
                 continue;
             }
             let spelled = frontier_for(&frontier, exporter, project);
