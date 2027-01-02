@@ -104,7 +104,7 @@ pub(super) struct Selection {
     /// `test.exclude`; empty when the config has none.
     exclude: Vec<String>,
     /// `test.globals` is the literal `true`.
-    globals: bool,
+    pub(super) globals: bool,
     /// Workspace-relative paths named in `test.setupFiles` / `setupFilesAfterEnv`.
     setup_files: Vec<String>,
 }

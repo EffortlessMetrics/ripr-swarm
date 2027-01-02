@@ -104,11 +104,11 @@ impl PnpmRootVitest {
         let config = root_config(root)?;
         let (selection, globals, projects) = match &config {
             Some((_, text)) if text.contains("passWithNoTests") => return None,
-            Some((path, text)) => (
-                config_selection(path, text),
-                turns_globals_on(text),
-                text.contains("projects"),
-            ),
+            Some((path, text)) => {
+                let selection = config_selection(path, text);
+                let globals = turns_globals_on(selection.as_ref(), text);
+                (selection, globals, text.contains("projects"))
+            }
             None if has_config_above(root) => return None,
             None => (Some(Selection::default()), false, false),
         };
@@ -176,14 +176,17 @@ impl PnpmRootVitest {
             // Without `projects` the root run ignores the member's config.
             let in_member = normalized_path(file.strip_prefix(member).ok()?);
             let (config, text) = root_config(&dir)?.filter(|_| self.projects)?;
-            if has_jest_config(&dir)
-                || text.contains("passWithNoTests")
-                || config_selection(&config, &text)
-                    .is_some_and(|selection| !selects(&selection, &in_member))
+            if has_jest_config(&dir) || text.contains("passWithNoTests") {
+                return None;
+            }
+            let selection = config_selection(&config, &text);
+            if selection
+                .as_ref()
+                .is_some_and(|selection| !selects(selection, &in_member))
             {
                 return None;
             }
-            globals |= turns_globals_on(&text);
+            globals |= turns_globals_on(selection.as_ref(), &text);
         }
         match imports() {
             TestRunnerImport::Vitest => Some(&self.discovery),
@@ -229,7 +232,12 @@ fn selects_another_config(script: &serde_json::Value) -> bool {
     })
 }
 
-fn turns_globals_on(config: &str) -> bool {
+fn turns_globals_on(selection: Option<&Selection>, config: &str) -> bool {
+    // Only fall back to the existing hint for opaque configs (e.g. projects).
+    // In readable configs a comment or string cannot enable test globals.
+    if let Some(selection) = selection {
+        return selection.globals;
+    }
     config
         .split_whitespace()
         .collect::<String>()
