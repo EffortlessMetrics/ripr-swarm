@@ -862,6 +862,7 @@ test = [
   { name = "typescript_replaced_methods", path = "tests/typescript_replaced_methods.rs", test = false },
   { name = "typescript_replaced_owner_function", path = "tests/typescript_replaced_owner_function.rs", test = false },
   { name = "typescript_response_body", path = "tests/typescript_response_body.rs", test = false },
+  { name = "typescript_result_local_repair", path = "tests/typescript_result_local_repair.rs", test = false },
   { name = "typescript_returned_member_effect", path = "tests/typescript_returned_member_effect.rs", test = false },
   { name = "typescript_rewritten_owner", path = "tests/typescript_rewritten_owner.rs", test = false },
   { name = "typescript_runner_alias_stubs", path = "tests/typescript_runner_alias_stubs.rs", test = false },

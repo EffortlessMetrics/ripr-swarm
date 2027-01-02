@@ -152,6 +152,15 @@ fn projected_evidence_replaces_blocked_lines_for_packet_ready_finding() -> Resul
     finding
         .evidence
         .push("typescript_oracle_observed: result".to_string());
+    // The call behind `result` hits the boundary.
+    finding.evidence.extend(
+        [
+            "typescript_oracle_local_call: applyDiscount(100, 100)",
+            "typescript_oracle_evidence_ref: tests/discount.test.ts:5",
+            "typescript_boundary_parameters: parameter=amount;index=0;operand=threshold;operand_index=1",
+        ]
+        .map(str::to_string),
+    );
     finding
         .evidence
         .push("typescript_oracle_expected: 50".to_string());
