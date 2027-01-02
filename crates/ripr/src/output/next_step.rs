@@ -10,8 +10,11 @@
 ///
 /// RIPR-SPEC-0088 §PR8: the correction happens at render time in the output
 /// layer. The analysis layer stays clean.
+use std::path::Path;
+
 use crate::domain::{ASSERTION_NOT_CREDITED_PREFIX, ExposureClass, Finding};
 use crate::output::gap_vocabulary::unresolved_expected_value_site;
+use crate::output::path::{LineBreakNames, prose_path_text};
 use crate::output::preview_actionability::preview_actionability_for;
 
 /// Opening of the TypeScript producer's generic "add an assertion" step.
@@ -138,6 +141,36 @@ pub(crate) fn reconcile_next_step(finding: &Finding) -> String {
     format!(
         "{head}; the repair packet is complete (advisory: `ripr context --at <finding-id>` prints it; `ripr repair` covers Rust files only)."
     )
+}
+
+/// `text`, one sentence about `finding`, with each file name it quotes that
+/// holds a line break or tab spelled on one line (#17514). A human renderer
+/// calls this before it collapses or wraps the sentence, which would otherwise
+/// take the name apart. JSON and SARIF keep the raw sentence.
+pub(crate) fn with_names_on_one_line(root: &Path, finding: &Finding, text: &str) -> String {
+    let mut text = text.to_string();
+    // Some producers trim a quoted site, `file:line`, and so drop the start of
+    // a name that begins with a line break or tab. Put it back, spelled,
+    // unless another related test already has the trimmed name: the sentence
+    // alone cannot say which of the two files it means.
+    let files: Vec<String> = finding
+        .related_tests
+        .iter()
+        .map(|test| crate::output::path::display_path(&test.file))
+        .collect();
+    for file in &files {
+        let kept = file.trim_start();
+        let trimmed_name_is_another_file = files.iter().any(|other| other == kept);
+        if !trimmed_name_is_another_file
+            && file[..file.len() - kept.len()].contains(['\r', '\n', '\t'])
+        {
+            text = text.replace(
+                &format!("`{kept}:"),
+                &format!("`{}:", prose_path_text(file)),
+            );
+        }
+    }
+    LineBreakNames::of_findings(root, [finding]).spell_in(&text)
 }
 
 /// The caller search stopped before it covered every candidate file.

@@ -865,11 +865,10 @@ fn render_pilot_summary_md_with_target(
     prerequisite: RepairPrerequisite<'_>,
 ) -> String {
     // The body returns from many places; every one of them passes here.
-    line_break_names(classified, context.root).keep_on_one_line(render_pilot_summary_md_unescaped(
-        classified,
-        context,
-        top,
-        prerequisite,
+    // #17514: the same escape as the terminal summary, so a control character
+    // in a path is spelled in the written report too.
+    terminal_safe(line_break_names(classified, context.root).keep_on_one_line(
+        render_pilot_summary_md_unescaped(classified, context, top, prerequisite),
     ))
 }
 

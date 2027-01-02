@@ -5218,4 +5218,230 @@ mod line_break_names {
         }
         Ok(())
     }
+
+    /// The wrapped next step that asks for a test to be read by hand keeps the
+    /// test's path on one line.
+    #[test]
+    fn path_line_breaks_stay_inside_wrapped_next_step() -> Result<(), String> {
+        let scratch = Scratch::new("linebreak-nextstep")?;
+        for (dir, directory, spelled) in [
+            ("middle", "a\nZZMARK", "a\\nZZMARK"),
+            ("first", "\nZZMARK", "\\nZZMARK"),
+            ("tab", "\tZZMARK", "\\tZZMARK"),
+        ] {
+            let root = scratch.path.join(dir);
+            let module = format!("{directory}/pricing.ts");
+            let package = "{\"name\":\"x\",\"devDependencies\":{\"vitest\":\"1\"}}\n";
+            let source = TS_CAP.replace("return 3", "return 10");
+            preview_repo(
+                &root,
+                "typescript",
+                &[
+                    ("package.json", package),
+                    (&module, &source),
+                    (
+                        &format!("{directory}/tests/cap.test.ts"),
+                        "import { test, expect } from \"vitest\";\nimport { cap } from \"../pricing\";\nconst expected = Number(process.env.X);\ntest(\"t\", () => { expect(cap(9)).toBe(expected); });\n",
+                    ),
+                ],
+                &[(&module, &source.replace("> 3", ">= 3"))],
+            )?;
+            let site = format!("`{spelled}/tests/cap.test.ts:4`");
+            for args in [
+                &["check"][..],
+                &["check", "--verbose"],
+                &["check", "--format", "human-full"],
+            ] {
+                let ran = run(&root, args)?;
+                // The safe next action on the same screen quotes the same site.
+                if let Some(action) = terminal_rows(&ran.stdout)
+                    .find(|row| row.trim_start().starts_with("Safe next action:"))
+                {
+                    assert!(action.contains(&site), "{dir} {args:?}: {action:?}");
+                } else {
+                    assert_eq!(args.len(), 3, "{dir} {args:?}\n{}", ran.stdout);
+                }
+                // The repair footer either points at that row or quotes the site.
+                if let Some(refusal) = terminal_rows(&ran.stdout)
+                    .find(|row| row.contains("no repair start offered:") && row.contains("test at"))
+                {
+                    assert!(refusal.contains(&site), "{dir} {args:?}: {refusal:?}");
+                }
+                // The next step is the row, or wrapped rows, after its label.
+                let mut rows = terminal_rows(&ran.stdout)
+                    .skip_while(|row| !row.trim_start().starts_with("Next step"));
+                let step: Vec<&str> = rows.by_ref().take(4).collect();
+                assert!(
+                    step.join(" ").contains("check by hand whether the test at"),
+                    "{dir} {args:?}\n{}",
+                    ran.stdout
+                );
+                assert!(
+                    step.iter().any(|row| row.contains(&site)),
+                    "{dir} {args:?}: {site:?}\n{}",
+                    ran.stdout
+                );
+            }
+        }
+        Ok(())
+    }
+
+    /// A Python project with one unchecked boundary and its test at
+    /// `test_file`, with `pilot` already run.
+    fn piloted_python_repo(root: &Path, test_file: &str) -> Result<(String, String), String> {
+        preview_repo(
+            root,
+            "python",
+            &[
+                (
+                    "pyproject.toml",
+                    "[project]\nname = \"x\"\nversion = \"1\"\n",
+                ),
+                ("pricing.py", PY_CAP),
+                (
+                    test_file,
+                    "from pricing import cap\n\ndef test_cap():\n    assert cap(9)\n",
+                ),
+            ],
+            &[("pricing.py", &PY_CAP.replace('>', ">="))],
+        )?;
+        pilot_reports(root)
+    }
+
+    /// Where the hand route's command would hold a control character, `status`
+    /// prints none, in the words `pilot` uses.
+    #[test]
+    fn status_withholds_a_hand_command_holding_a_control_character() -> Result<(), String> {
+        let scratch = Scratch::new("linebreak-status")?;
+        for (dir, test_file) in [
+            ("line", "tests/test_a\nZZMARK.py"),
+            ("escape", "tests/test_a\u{1b}ZZMARK.py"),
+        ] {
+            let root = scratch.path.join(dir);
+            piloted_python_repo(&root, test_file)?;
+            let status = run(&root, &["status"])?;
+            assert!(
+                status.stdout.contains(
+                    "by hand (no verified command; select and run a project test from the selected root)"
+                ),
+                "{dir}\n{}",
+                status.stdout
+            );
+            assert!(!status.stdout.contains("-m pytest"), "{}", status.stdout);
+            assert!(!status.stdout.contains('\u{1b}'), "{:?}", status.stdout);
+            // The JSON document keeps the command.
+            let json = run(&root, &["status", "--json"])?;
+            assert!(json.stdout.contains("-m pytest"), "{}", json.stdout);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn path_control_characters_are_spelled_in_pilot_and_check_rows() -> Result<(), String> {
+        let scratch = Scratch::new("linebreak-controls")?;
+        for (dir, control, spelled) in [
+            ("escape", "\u{1b}", "\\u{1b}"),
+            ("delete", "\u{7f}", "\\u{7f}"),
+            ("tab", "\t", "\\t"),
+        ] {
+            let root = scratch.path.join(dir);
+            let test_file = format!("tests/test_a{control}ZZMARK.py");
+            let shown = format!("tests/test_a{spelled}ZZMARK.py");
+            let (terminal, summary) = piloted_python_repo(&root, &test_file)?;
+            let row = format!("Suggested test target: `test_cap` in `{shown}`");
+            assert!(summary.contains(&row), "{row:?}\n{summary:?}");
+            let check = run(&root, &["check"])?;
+            let row = format!("Suggested test file: {shown}");
+            assert!(check.stdout.contains(&row), "{row:?}\n{}", check.stdout);
+            for report in [&terminal, &summary, &check.stdout] {
+                assert!(!report.contains(control), "{dir}\n{report:?}");
+            }
+            // The JSON summary keeps the name as the file system spells it.
+            let json = fs::read_to_string(root.join("target/ripr/pilot/pilot-summary.json"))
+                .map_err(|e| format!("read summary failed: {e}"))?;
+            let parsed: serde_json::Value =
+                serde_json::from_str(&json).map_err(|e| format!("not JSON: {e}"))?;
+            assert_eq!(
+                parsed["python_first_use"]["top_repair_card"]["suggested_test_file"],
+                test_file.as_str(),
+                "{dir}"
+            );
+        }
+        Ok(())
+    }
+
+    /// A character that a report respells, though it is not a control
+    /// character, leaves no command to type: `status` and the written pilot
+    /// summary say so.
+    #[test]
+    fn hand_command_holding_a_control_character_or_format_character_is_withheld()
+    -> Result<(), String> {
+        let scratch = Scratch::new("linebreak-format")?;
+        for (dir, character) in [("override", "\u{202e}"), ("zero-width", "\u{200b}")] {
+            let root = scratch.path.join(dir);
+            let test_file = format!("tests/test_a{character}ZZMARK.py");
+            let (terminal, summary) = piloted_python_repo(&root, &test_file)?;
+            let none = "no verified command; select and run a project test from the selected root";
+            assert!(
+                summary.contains(&format!("Verify: {none}")),
+                "{dir}\n{summary}"
+            );
+            let status = run(&root, &["status"])?;
+            assert!(
+                status.stdout.contains(&format!("by hand ({none})")),
+                "{dir}\n{}",
+                status.stdout
+            );
+            for report in [&terminal, &summary, &status.stdout] {
+                assert!(!report.contains("-m pytest"), "{dir}\n{report}");
+            }
+            let json = run(&root, &["status", "--json"])?;
+            assert!(json.stdout.contains("-m pytest"), "{}", json.stdout);
+        }
+        Ok(())
+    }
+
+    /// The reason an assertion was not credited keeps the test's path on one
+    /// line where it is collapsed.
+    #[test]
+    fn path_line_breaks_stay_inside_not_credited_rows() -> Result<(), String> {
+        let scratch = Scratch::new("linebreak-notcredited")?;
+        let module = "pub fn cap(a: u32) -> u32 { if a > 3 { 10 } else { a } }\n";
+        for (dir, name, spelled) in [
+            ("middle", "a\nZZMARK.rs", "tests/a\\nZZMARK.rs:2"),
+            ("first", "\nZZMARK.rs", "tests/\\nZZMARK.rs:2"),
+        ] {
+            let root = scratch.path.join(dir);
+            preview_repo(
+                &root,
+                "rust",
+                &[
+                    ("Cargo.toml", MANIFEST),
+                    ("src/lib.rs", "pub mod m;\n"),
+                    ("src/m.rs", module),
+                    (
+                        &format!("tests/{name}"),
+                        "#[test]\nfn t() { assert_eq!(hx::m::cap(3), todo!()); }\n",
+                    ),
+                ],
+                &[("src/m.rs", &module.replace('>', ">="))],
+            )?;
+            for (args, label) in [
+                (&["check"][..], "Not credited:"),
+                (
+                    &["check", "--format", "human-full"],
+                    "assertion not credited:",
+                ),
+            ] {
+                let ran = run(&root, args)?;
+                assert!(
+                    terminal_rows(&ran.stdout)
+                        .any(|row| row.contains(label) && row.contains(spelled)),
+                    "{dir} {args:?}\n{}",
+                    ran.stdout
+                );
+            }
+        }
+        Ok(())
+    }
 }

@@ -196,7 +196,17 @@ were declined. Where a Python preview verify command in `pilot`, or a
 TypeScript preview card's verify command, would hold a line break or other
 control character, no command is printed and the report says there is no
 verified command; a command that spells such a character as a shell escape is
-printed. JSON
+printed. `status` does the same for the command it names on the route by hand
+for a Python preview repair card. In `status` and `pilot`, and on the
+TypeScript preview card, a command is also withheld when it holds a format
+character that a terminal report respells, such as a bidirectional control. A
+finding's next step and not-credited reason spell the finding's file names
+before the sentence is collapsed or wrapped, so a wrapped next step keeps such
+a name whole across its line break. The next step and the TypeScript safe next
+action also keep a line break or tab that starts a test file's path. `status`,
+the attempt status and the written pilot summary spell other control characters
+as `\u{XX}`, as `check` and the terminal `pilot` report do; a tab in a file
+name these finding and pilot rows quote is spelled `\t`. JSON
 documents keep the raw value. The `check` notices on standard
 error do the same for each name they list: the `--verbose` verdict and file
 listing, the deleted-file sentence and the changed-elsewhere sentence. A control
@@ -214,7 +224,7 @@ the prose is printed as its fragments composed it and names not yet read keep
 their spelling. The time and memory of the step grow with the text and the
 listing, not with their product.
 
-Not covered: a line break in the `--root` directory name itself; U+2028, U+2029
+Not covered: a tab in a `--format github` annotation; a line break in the `--root` directory name itself; U+2028, U+2029
 or NEL in paths quoted by repair refusals and other prose outside the
 terminal-escaped reports; and, in that prose, a name without an extension or
 with only whitespace before its break that no fragment spells. A file name that
