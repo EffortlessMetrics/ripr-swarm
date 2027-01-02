@@ -48,7 +48,7 @@ Evidence
   - related test tests/test_ver.py:4 test_bump_pre_is_repeatable uses strong exact value oracle: assert first == second
 
 Weakness
-  - A strong Python oracle reaches `bump_pre`, but its assertion does not observe the changed owner's output; static evidence cannot confirm the changed behavior is discriminated. Add an assertion on the changed owner's output
+  - A strong Python oracle reaches `bump_pre`, but ripr cannot tell whether it would notice this change. Break the changed line and run `test_bump_pre_is_repeatable` (tests/test_ver.py:4); if it still passes, check that a test runs `bump_pre`, and add an assertion that fails when the line is wrong
 
 Repair placement
   suggested file: tests/test_ver.py
@@ -61,4 +61,4 @@ Drill in:
   ripr explain --root <cwd>/fixtures/python_method_result_self_comparison_no_exposed_credit/input --diff <cwd>/fixtures/python_method_result_self_comparison_no_exposed_credit/diff.patch --mode fast probe:src_ver.py:python_preview:89036195
   ripr context --root <cwd>/fixtures/python_method_result_self_comparison_no_exposed_credit/input --diff <cwd>/fixtures/python_method_result_self_comparison_no_exposed_credit/diff.patch --mode fast --at probe:src_ver.py:python_preview:89036195
 
-Note: 1 Python file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.
+Note: 1 Python file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.

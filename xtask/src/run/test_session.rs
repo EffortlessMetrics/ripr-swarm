@@ -80,6 +80,17 @@ mod tests {
         Ok(())
     }
 
+    /// #23355: the line Linux 6.18 returned for a child reaped during the read.
+    #[test]
+    fn isolated_member_read_treats_a_process_reaped_during_the_read_as_absent() -> Result<(), String>
+    {
+        let reaped = "42 (worker) X 0 -1 -1 0 -1 4227148 56 0 0 0 0 0 0 0 20 0 0 0 9202513 0";
+        if member_from_stat_read(42, Ok(reaped.to_string()))?.is_some() {
+            return Err("a reaped process must not stay a session member".into());
+        }
+        Ok(())
+    }
+
     #[test]
     fn isolated_member_read_preserves_non_disappearance_errors() -> Result<(), String> {
         for error in [
@@ -115,6 +126,7 @@ mod tests {
             "no closing parenthesis",
             "42 (worker) S",
             "42 (worker) S 1 42 invalid",
+            "42 (worker) S 1 42 -2 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 12345",
             "42 (worker) S 1 42 7",
         ] {
             if member_from_stat_read(42, Ok(malformed.to_string())).is_ok() {

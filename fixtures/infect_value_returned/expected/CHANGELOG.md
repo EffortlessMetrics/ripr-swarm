@@ -669,3 +669,15 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — infect_value_returned (56)
+
+Reason:
+RIPR-SPEC-0157: a changed let read only on covered changed lines has no finding of its own (#21212)
+
+Command:
+`cargo xtask goldens bless infect_value_returned --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`

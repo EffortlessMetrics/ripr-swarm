@@ -160,6 +160,14 @@ fn a_function_nothing_runs_passes_no_input() -> Result<(), String> {
         // Two of them, and one that is never awaited.
         format!("def spare():\n{APART}\n\ndef other():\n{APART}\n\n{BLIND}"),
         format!("async def spare():\n{APART}\n\n{BLIND}"),
+        // Functions that only call each other, in a chain, in a ring, and
+        // one that calls itself.
+        format!("def one():\n    two()\n\n\ndef two():\n{APART}\n\n{BLIND}"),
+        format!("def one():\n    two()\n{APART}\n\ndef two():\n    one()\n\n\n{BLIND}"),
+        format!("def one(n=0):\n{APART}    if n:\n        one(n - 1)\n\n\n{BLIND}"),
+        // A longer name is not the lookup it ends in, called or not.
+        format!("def spare(tmp_dir):\n    is_dir = tmp_dir\n{APART}\n\n{BLIND}"),
+        format!("import os\n\n\ndef spare(tmp):\n    os.mkdir(tmp)\n{APART}\n\n{BLIND}"),
     ] {
         let class = class_of(&module)?;
         if class != "weakly_exposed" {
@@ -179,6 +187,42 @@ fn a_function_something_may_run_keeps_credit() -> Result<(), String> {
         format!("def check():\n{APART}\n\ncheck()\n\n\n{BLIND}"),
         format!("def check():\n{APART}\n\nrun = check\n\n\n{BLIND}    run()\n"),
         format!("def check():\n{APART}\n\n{BLIND}    def inner():\n        check()\n    inner()\n"),
+        // The end of a chain that a test, a default or a decorator runs.
+        format!("def one():\n    two()\n\n\ndef two():\n{APART}\n\n{BLIND}    one()\n"),
+        format!("def one():\n    two()\n\n\ndef two():\n{APART}\n\n{BLIND}    two()\n"),
+        format!("def two():\n{APART}    return 1\n\n\ndef one(x=two()):\n    pass\n\n\n{BLIND}"),
+        format!("def two(f):\n{APART}    return f\n\n\n@two\ndef one():\n    pass\n\n\n{BLIND}"),
+        format!(
+            "def one():\n    two()\n\n\ndef two():\n{APART}\n\nclass TestMore:\n    def test_more(self):\n        one()\n\n\n{BLIND}"
+        ),
+        // A doctest example in an unused function's docstring runs under
+        // `--doctest-modules`.
+        format!("def two():\n    \"\"\"\n    >>> two()\n    \"\"\"\n{APART}\n\n{BLIND}"),
+        format!(
+            "def one():\n    \"\"\"\n    >>> two()\n    \"\"\"\n\n\ndef two():\n{APART}\n\n{BLIND}"
+        ),
+        // The same with the example on the docstring's opening line.
+        format!("def one():\n    \"\"\">>> two()\"\"\"\n\n\ndef two():\n{APART}\n\n{BLIND}"),
+        format!(
+            "def one():\n    r\"\"\" >>> two()\n    \"\"\"\n\n\ndef two():\n{APART}\n\n{BLIND}"
+        ),
+        // The prompt line ends in a backslash, so the name is on the next.
+        format!(
+            "def one():\n    \"\"\">>> \\\ntwo()\n    \"\"\"\n\n\ndef two():\n{APART}\n\n{BLIND}"
+        ),
+        // A lookup imported or bound under another name.
+        format!(
+            "from builtins import vars as myvars\n\n\ndef check():\n{APART}\n\n{BLIND}    myvars()\n"
+        ),
+        format!("look = vars\n\n\ndef check():\n{APART}\n\n{BLIND}    look()\n"),
+        // An imported lookup under a private name.
+        format!(
+            "from builtins import vars as _vars\n\n\ndef check():\n{APART}\n\n{BLIND}    _vars()\n"
+        ),
+        // A real lookup after a dot or a bracket.
+        format!(
+            "import builtins\n\n\ndef check():\n{APART}\n\n{BLIND}    builtins.eval('che' + 'ck()')\n"
+        ),
         // Run by its name or its decorator.
         format!("def test_other():\n{APART}\n\n{BLIND}"),
         format!("def setup_module():\n{APART}\n\n{BLIND}"),

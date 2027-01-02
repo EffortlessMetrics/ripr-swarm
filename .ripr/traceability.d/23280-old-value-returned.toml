@@ -1,0 +1,19 @@
+# A changed argument of a call that hands back the old value (#23280).
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/tests/old_value_returned.rs::a_test_of_the_first_returned_value_earns_no_credit",
+  "crates/ripr/tests/old_value_returned.rs::a_test_that_can_see_the_new_value_keeps_the_credit",
+  "crates/ripr/tests/old_value_returned.rs::another_method_of_the_name_keeps_the_credit",
+]
+fixtures = [
+  "fixtures/old_value_returned_agreeing",
+  "fixtures/old_value_returned_separating",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/old_value_returned_agreeing",
+  "fixtures/old_value_returned_separating",
+]

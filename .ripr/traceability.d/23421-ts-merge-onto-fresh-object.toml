@@ -1,0 +1,11 @@
+# Registers the #23421 proofs under RIPR-SPEC-0243.
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/instance_assign_guard/tests.rs::a_fresh_object_of_another_kind_writes_nothing_held",
+  "crates/ripr/src/analysis/language/typescript/instance_assign_guard/tests.rs::a_new_object_that_may_be_the_class_under_test_keeps_the_limit",
+  "crates/ripr/tests/typescript_replaced_methods.rs::members_merged_onto_a_fresh_object_replace_no_method_of_another_class",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/instance_assign_guard.rs",
+]

@@ -355,6 +355,9 @@ fn assertion_passes(
         }
         // Jest and Vitest test the regex against `error.message`.
         Kind::ThrowsRegex | Kind::RejectsThrowRegex => {
+            if let Some(part) = plain_unanchored_regex_text(expected) {
+                return Some(message.contains(&part));
+            }
             Some(message == plain_anchored_regex_text(expected)?)
         }
         Kind::AssertThrowsRegex | Kind::AssertRejectsRegex => {
@@ -512,11 +515,7 @@ fn rebinds_any(
             walk::walk_simple_assignment_target(self, target);
         }
     }
-    let Some(source) = crate::analysis::committed_source::read_source_bytes(root, file)
-        .ok()
-        .flatten()
-        .and_then(super::decode_source_bytes)
-    else {
+    let Some(source) = super::read_judged_source(root, file) else {
         return true;
     };
     let names = names.to_vec();

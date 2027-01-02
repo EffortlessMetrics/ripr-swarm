@@ -489,7 +489,9 @@ official SDK transport:
     (a cross-language item). Every Rust item, bound to a seam or not, compares
     the files of the related tests it lists (at most 8) with the bytes the
     seam inventory read, refuses on a difference, and reads `not_checked`
-    where the inventory holds none (#21582).
+    where the inventory holds none (#21582). An item bound to no seam whose
+    finding matched more related-test rows than it kept reads `not_checked`
+    too: the tests outside the kept rows are compared by no read.
   - Residuals under #7357 / #1765 / #1602, worktree mode: a Rust file
     that only the inventory read and the findings producer did not (a new file
     or one the findings scope did not select) is bound into the commitment but

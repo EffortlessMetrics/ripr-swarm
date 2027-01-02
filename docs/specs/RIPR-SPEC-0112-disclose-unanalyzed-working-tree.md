@@ -308,6 +308,10 @@ required per the additive field policy in [`docs/OUTPUT_SCHEMA.md`](../OUTPUT_SC
 - `crates/ripr/tests/cli_smoke.rs::check_default_base_with_clean_worktree_names_the_empty_range`
 - `crates/ripr/tests/cli_smoke.rs::check_base_head_with_uncommitted_edit_shows_unanalyzed_working_tree_disclosure`
 - `crates/ripr/src/output/human/agent_tests.rs::empty_report_over_unanalyzed_files_stops_instead_of_done`
+- `crates/ripr/tests/doctor_git_timeout_probe.rs` (#20785, #23708): the change
+  probe's Git call honours `RIPR_GIT_TIMEOUT`, and a timed-out Git does not
+  outlive `ripr doctor`, `ripr check` or an MCP refresh, including the Git
+  behind a `git` wrapper script (process survival is read from `/proc`, Linux).
 - `crates/ripr/src/output/human/agent_tests.rs::exposed_only_run_with_unanalyzed_files_stops_instead_of_done`
 
 ## Implementation Mapping

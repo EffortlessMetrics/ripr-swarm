@@ -39,6 +39,9 @@ The Python preview adapter emits a preview finding with
 `probe.owner = "python:src/constants.py::<module>"` and
 `owner_kind = "module_function"`.
 
+The finding reads `exposed`: `test_base_discount` asserts `BASE_DISCOUNT == 12`, the value
+the constant has now, so it fails on the old line (#23499).
+
 ## Must Not
 
 - Guess a function owner for a module-level constant.

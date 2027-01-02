@@ -1,0 +1,10 @@
+diff --git a/src/fits.ts b/src/fits.ts
+index 0000000..1111111 100644
+--- a/src/fits.ts
++++ b/src/fits.ts
+@@ -1,4 +1,4 @@
+ export function fits(size: number, limit: number) {
+-  return size < limit;
++  return size <= limit;
+ }
+ export const allowed = fits;

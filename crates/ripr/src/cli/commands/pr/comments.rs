@@ -108,6 +108,22 @@ fn plan(args: &[String]) -> Result<(), String> {
 pub(crate) fn parse_pr_comments_plan_options(
     args: &[String],
 ) -> Result<PrCommentsPlanOptions, String> {
+    // #23746: a repeat of one of these with a different value is refused.
+    crate::cli::parse::refuse_conflicting_repeats(
+        args,
+        "pr-comments plan",
+        &[
+            "--pr-guidance",
+            "--existing-comments",
+            "--pull-request",
+            "--event-name",
+            "--head-repo",
+            "--base-repo",
+            "--out",
+            "--out-md",
+        ],
+        &["--root", "--mode", "--max-inline-comments"],
+    )?;
     let mut root = ".".to_string();
     let mut root_explicit = false;
     let mut pr_guidance = None;

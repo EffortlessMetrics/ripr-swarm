@@ -209,7 +209,7 @@ fn separating_pins_and_first_observer(
                         workspace_root,
                     )
             });
-            aliases.extend(import_alias_owner_locals(
+            aliases.extend(imported_owner_locals(
                 test,
                 owner,
                 alias_map,

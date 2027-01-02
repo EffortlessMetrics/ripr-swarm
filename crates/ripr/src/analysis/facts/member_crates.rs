@@ -114,6 +114,7 @@ pub(crate) struct LibraryExportSummary {
     pub(crate) value_names: OnceLock<BTreeSet<String>>,
 }
 
+mod own_harness;
 mod test_profile;
 pub(crate) use test_profile::TestProfileOption;
 
@@ -148,6 +149,8 @@ pub(crate) struct MemberCrates {
     /// library export summary asks it for every indexed file of every owner
     /// crate root, so without the memo each question re-reads a manifest.
     declared_target_entries: Arc<Mutex<BTreeMap<PathBuf, bool>>>,
+    /// Per root-relative crate root: [`Self::brings_own_harness`] (#23344).
+    own_harness_roots: Arc<Mutex<BTreeMap<PathBuf, bool>>>,
     /// Per root-relative crate root: [`Self::is_custom_lib_path_root`],
     /// asked once per indexed file like the entry above.
     custom_lib_path_roots: Arc<Mutex<BTreeMap<PathBuf, bool>>>,
@@ -189,6 +192,7 @@ impl MemberCrates {
             imported_macro_exports: Arc::default(),
             declared_test_only_entries: Arc::default(),
             declared_target_entries: Arc::default(),
+            own_harness_roots: Arc::default(),
             custom_lib_path_roots: Arc::default(),
             custom_lib_roots: Arc::default(),
             foreign_dependencies: Arc::default(),
@@ -469,13 +473,35 @@ impl MemberCrates {
             .map(|line| (exports.0.clone(), *line))
     }
 
-    fn local_library_macro_exports(
+    /// The root file of the library this consumer imports as `krate`, absolute
+    /// and below the workspace root, when it
+    /// is a package of this repository (#23184).
+    pub(crate) fn imported_library_root(
+        &self,
+        consumer: &Path,
+        krate: &str,
+    ) -> Option<(PathBuf, PathBuf)> {
+        let read_root = self.root.as_deref()?;
+        let root = snapshot_root(read_root)?;
+        let consumer = lexical(&root.join(consumer));
+        let library = self.selected_local_library(
+            read_root,
+            &root,
+            consumer.parent()?,
+            krate.trim_start_matches("r#"),
+        )?;
+        Some((root.join(&library), library))
+    }
+
+    /// The root-relative library root that a file in `consumer_directory`
+    /// imports as `krate`, when exactly one package of this repository fits.
+    fn selected_local_library(
         &self,
         read_root: &Path,
         root: &Path,
         consumer_directory: &Path,
         krate: &str,
-    ) -> Option<LibraryMacroExports> {
+    ) -> Option<PathBuf> {
         let listed_root = lexical(read_root);
         let libraries = self
             .library_roots
@@ -510,7 +536,17 @@ impl MemberCrates {
                 selected = Some(relative.to_path_buf());
             }
         }
-        let relative = selected?;
+        selected
+    }
+
+    fn local_library_macro_exports(
+        &self,
+        read_root: &Path,
+        root: &Path,
+        consumer_directory: &Path,
+        krate: &str,
+    ) -> Option<LibraryMacroExports> {
+        let relative = self.selected_local_library(read_root, root, consumer_directory, krate)?;
         let bytes =
             crate::analysis::committed_source::read_source_bytes(root, &relative).ok()??;
         // Bound the auxiliary syntax query, not a dependency source index.
@@ -1006,6 +1042,73 @@ impl MemberCrates {
         self.is_explicit_target_root(crate_root, &["bin"], true)
     }
 
+    /// Whether `file` lies in a package that builds a Cargo binary integration
+    /// tests may invoke through `CARGO_BIN_EXE_*` (#21526 extends
+    /// RIPR-SPEC-0166 beyond `src/main.rs` / `src/bin/**` source roots alone).
+    pub(crate) fn package_has_invocable_binary(&self, file: &Path) -> bool {
+        let Some(read_root) = &self.root else {
+            return false;
+        };
+        let root_lex = lexical(read_root);
+        let Some(package_dir) = self.package_directory(file) else {
+            return false;
+        };
+        let package_dir = lexical(
+            package_dir
+                .strip_prefix(&root_lex)
+                .unwrap_or(package_dir.as_path()),
+        );
+        let main_rs = root_lex.join(&package_dir).join("src/main.rs");
+        if main_rs.is_file() && self.is_binary_target_root(&package_dir.join("src/main.rs")) {
+            return true;
+        }
+        let package_lex = root_lex.join(&package_dir);
+        if let Some((package, _)) = nearest_package(&root_lex, &package_lex)
+            && let Some(bins) = package.manifest.get("bin").and_then(toml::Value::as_array)
+        {
+            for target in bins {
+                if let Some(text) = target.get("path").and_then(toml::Value::as_str)
+                    && Self::manifest_relative_path(&package.directory, text).is_some_and(|path| {
+                        path != package.directory && self.is_binary_target_root(&path)
+                    })
+                {
+                    return true;
+                }
+            }
+        }
+        let bin_dir = root_lex.join(&package_dir).join("src/bin");
+        let Ok(entries) = std::fs::read_dir(bin_dir) else {
+            return false;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|extension| extension.to_str()) != Some("rs") {
+                continue;
+            }
+            let Ok(relative) = path.strip_prefix(read_root) else {
+                continue;
+            };
+            if self.is_binary_target_root(relative) {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Resolve a manifest `path =` value relative to the package directory.
+    fn manifest_relative_path(package_dir: &Path, text: &str) -> Option<PathBuf> {
+        let path = Path::new(text);
+        let mut joined = package_dir.to_path_buf();
+        for part in path.components() {
+            match part {
+                Component::Normal(name) => joined.push(name),
+                Component::CurDir => {}
+                _ => return None,
+            }
+        }
+        Some(joined)
+    }
+
     /// Whether the nearest package manifest in the selected source epoch
     /// names `crate_root` as the `path` of a target in one of the `kinds`
     /// arrays (`bin`, `test`, `bench`, `example`), or, with
@@ -1472,7 +1575,10 @@ fn rust_files_indexed(directory: &Path, indexed: &std::collections::BTreeSet<Pat
                 return false;
             }
             if kind.is_dir() {
-                if !(current == directory && entry.file_name() == "target") {
+                if !(current == directory
+                    && entry.file_name() == "target"
+                    && crate::analysis::committed_source::is_file_at(&readable.join("Cargo.toml")))
+                {
                     pending.push(path);
                 }
             } else if path.extension().is_some_and(|extension| extension == "rs")

@@ -1,4 +1,4 @@
-use super::{LOADS_RESOLVED, loaded_writes, module_facts};
+use super::{ChangedMembers, LOADS_RESOLVED, loaded_writes, module_facts};
 
 fn writes(source: &str) -> Vec<String> {
     module_facts("src/plugin.ts", source)
@@ -109,10 +109,17 @@ fn a_static_write_keeps_the_exported_name_it_was_made_on() {
         assert_eq!(static_writes(source), [expected], "{source}");
         assert!(writes(source).is_empty(), "{source}");
     }
-    // A read, a local object and a computed key replace nothing named here.
-    assert!(
+    // A read and a local object replace nothing. A computed key, or the object
+    // handed to a call, may replace any member.
+    assert_eq!(
         static_writes(
             "import { Cart } from './cart';\nconst local = { total: 1 };\nlocal.total = Cart.total;\nCart[local.total] = 1;\nObject.assign({}, Cart);\n'a'.replace(Cart, 'total');\n"
+        ),
+        ["Cart.*"]
+    );
+    assert!(
+        static_writes(
+            "import { Cart } from './cart';\nimport api from './api';\nconst local = { total: 1 };\nlocal.total = Cart.total;\napi.run(local.total);\n"
         )
         .is_empty()
     );
@@ -129,7 +136,7 @@ fn loads_keep_relative_literal_specifiers_at_any_depth() {
 
 #[test]
 fn a_module_many_tests_load_is_resolved_once() {
-    use std::collections::{BTreeMap, HashMap};
+    use std::collections::HashMap;
     let mut sources = HashMap::from([
         (
             "src/cart.js".to_string(),
@@ -159,7 +166,7 @@ fn a_module_many_tests_load_is_resolved_once() {
             &mut entries,
             test,
             Vec::new(),
-            &BTreeMap::new(),
+            &ChangedMembers::default(),
         );
         assert_eq!(written.into_iter().collect::<Vec<_>>(), ["first"]);
     }

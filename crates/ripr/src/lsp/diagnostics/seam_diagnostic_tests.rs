@@ -1000,6 +1000,15 @@ fn load_gap_ledger_records_types_every_failure_mode() -> Result<(), String> {
         ));
     }
 
+    // The same ledger under Git: no run in this checkout has to have written it.
+    crate::testing::fixture_git::fixture_git_ok(&root, &["init"])?;
+    crate::testing::fixture_git::fixture_git_ok(&root, &["add", "--force", "."])?;
+    let tracked = ledger_outcome(&root)?;
+    if tracked.kind != Some("tracked_by_git") || tracked.recovery != Some(TRACKED_REPORT_RECOVERY) {
+        return Err(format!("expected a tracked_by_git outcome: {tracked:?}"));
+    }
+    crate::testing::fixture_git::fixture_git_ok(&root, &["rm", "-r", "--cached", "--quiet", "."])?;
+
     // Malformed JSON: failed outcome with the parse kind, a bounded
     // message, and the recovery route — no records.
     fs::write(&ledger_path, "{not json")

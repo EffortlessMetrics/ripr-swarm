@@ -421,6 +421,14 @@ calls the owner and differs from the owner side at most in owner-call
 arguments, order or grouping). A same-named local, a field, a struct literal or
 a value built by another receiver keeps its credit.
 
+The value of either side is written out before it is compared (#23087): a name
+bound once stands for its initializer (`let want = first();` where `first` runs
+the owner), a `format!` of placeholders only stands for what it prints
+(`format!("{k}")`), and a call of a test closure for the closure. A template with
+text of its own (`format!("item-{n}")`) keeps its credit. An assertion that reads
+only the length of a returned text is capped when the old and new text are
+equally long.
+
 Given an expected value the same diff changes, the assertion is capped the
 same way (#20854): both sides may have moved together, so it can hold before
 and after. The expected side is followed from its names through a test `let`,

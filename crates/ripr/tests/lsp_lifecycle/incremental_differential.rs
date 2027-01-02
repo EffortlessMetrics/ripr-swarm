@@ -1140,3 +1140,168 @@ fn python_doctest_configuration_and_conftest_changes_refresh_the_owner() -> Resu
     }
     shutdown_exit_and_wait(&mut live)
 }
+
+/// #13754. A fresh and a long-lived server must agree even when a
+/// same-length macro edit changes the value sent to the changed predicate.
+#[test]
+fn warm_saves_follow_the_generated_boundary_test() -> Result<(), String> {
+    const EDGE: &str = "tests/edge.rs";
+    const LIB: &str = "src/lib.rs";
+    const NEAR: &str = r"use read_gate::gate;
+
+macro_rules! case {
+    ($name:ident, $item:expr) => {
+        #[test]
+        fn $name() {
+            assert_eq!(gate($item), 1);
+        }
+    };
+}
+
+case!(boundary, 11);
+";
+    let forward = NEAR.replace("boundary, 11", "boundary, 10");
+    let ignore = forward.replace("gate($item)", "gate(11u32)");
+    let gate = |pulse| {
+        format!(
+            "pub fn gate(input: u32) -> u32 {{\n    if input >= 10 {{ 1 }} else {{ 0 }}\n}}\n// pulse {pulse}\n"
+        )
+    };
+    let mut ws = Workspace {
+        owned: unique_compat_fixture_root("warm-case")?,
+        next_cache: 0,
+    };
+    ws.write(
+        "Cargo.toml",
+        "[package]\nname = \"read_gate\"\nversion = \"0.0.0\"\nedition = \"2024\"\n[workspace]\n",
+    )?;
+    ws.write(LIB, &gate(0).replace(">= 10", "> 10"))?;
+    ws.write(EDGE, NEAR)?;
+    ws.commit_base()?;
+    ws.write(LIB, &gate(0))?;
+    let owner = ws.uri(LIB)?;
+    let edge = ws.uri(EDGE)?;
+    let open = |s: &mut LspSession, uri: &str, text: &str, version: usize| {
+        s.notify(
+            "textDocument/didOpen",
+            Some(json!({"textDocument": {
+                "uri": uri, "languageId": "rust", "version": version, "text": text
+            }})),
+        )
+    };
+    // Keep the entire document, including every diagnostic field. Only
+    // the per-snapshot resultId may differ between distinct sessions.
+    let pull = |s: &mut LspSession| -> Result<Value, String> {
+        let method = "workspace/diagnostic";
+        let response =
+            s.request_with_timeout(method, json!({"previousResultIds": []}), ANALYSIS_TIMEOUT)?;
+        let result = expect_result(&response, method)?;
+        assert_eq!(result["items"].as_array().map(Vec::len), Some(1));
+        let mut doc = result["items"][0].clone();
+        assert!(doc["resultId"].is_string());
+        doc.as_object_mut()
+            .ok_or("expected document")?
+            .remove("resultId");
+        Ok(doc)
+    };
+    let live_cache = ws.fresh_cache()?;
+    let mut live = start_session(&ws.root(), &live_cache)?;
+    open(&mut live, &owner, &gate(0), 1)?;
+    let mut current = await_refresh(&mut live, "", "did_open")?;
+    let mut previous = 0;
+    let mut prior_text = NEAR;
+    // Edit only the comment between test edits to force a real refresh
+    // with identical test bytes. A repeated save alone is deduplicated.
+    let cases = [
+        (NEAR, 0, "weakly_exposed"),
+        (NEAR, 1, "weakly_exposed"),
+        (&forward, 1, "exposed"),
+        (&forward, 2, "exposed"),
+        (&ignore, 2, "weakly_exposed"),
+        (&ignore, 3, "weakly_exposed"),
+        (&forward, 3, "exposed"),
+        (&forward, 4, "exposed"),
+    ];
+    for (i, (text, pulse, expected)) in cases.into_iter().enumerate() {
+        let step = i + 1;
+        let source = gate(pulse);
+        if step > 1 {
+            if step == 2 {
+                open(&mut live, &edge, NEAR, 1)?;
+                assert_eq!(refresh_generation(&status(&mut live)?)?, previous);
+            }
+            let (path, uri, saved, version) = if prior_text == text {
+                (LIB, &owner, source.as_str(), pulse + 1)
+            } else {
+                (EDGE, &edge, text, step)
+            };
+            assert_ne!(ws.read(path)?, saved);
+            live.notify("textDocument/didChange", Some(json!({
+                "textDocument": {"uri": uri, "version": version}, "contentChanges": [{"text": saved}]
+            })))?;
+            // A buffer already matching disk can register an external save.
+            // Observe the dirty buffer before updating persisted bytes.
+            let dirty = status(&mut live)?;
+            assert_eq!(refresh_generation(&dirty)?, previous);
+            assert_eq!(dirty["analysis_status"]["pending"], false);
+            ws.write(path, saved)?;
+            live.notify(
+                "textDocument/didSave",
+                Some(json!({"textDocument": {"uri": uri}})),
+            )?;
+            current = await_refresh(
+                &mut live,
+                status_text(&current, "/analysis_status/attempt_id"),
+                "did_save",
+            )?;
+        }
+        prior_text = text;
+        assert_eq!(ws.read(EDGE)?, text);
+        assert_eq!(ws.read(LIB)?, source);
+        assert_eq!(text.len(), NEAR.len());
+        let generation = refresh_generation(&current)?;
+        assert!(generation > previous);
+        previous = generation;
+        assert_eq!(current["run_status"], "seams_deferred");
+        let report = pull(&mut live)?;
+        assert_eq!(report["kind"], "full");
+        assert!(super::same_fixture_file_uri(
+            report["uri"].as_str().unwrap_or(""),
+            &owner
+        ));
+        assert_eq!(report["items"].as_array().map(Vec::len), Some(1));
+        let d = &report["items"][0];
+        let data = &d["data"];
+        assert!(is_finding(d));
+        assert_eq!(
+            data["primary_anchor"],
+            json!({"file":"src/lib.rs","line":2,"owner":"gate"})
+        );
+        assert_eq!(
+            data["diagnostic_id"],
+            "gap:rust:src/lib.rs:gate:predicate_boundary:predicate:input==10"
+        );
+        assert_eq!(
+            d["range"],
+            json!({"start":{"line":1,"character":7},"end":{"line":1,"character":18}})
+        );
+        assert_eq!(data["related_tests_total"], 1);
+        assert_eq!(data["related_tests"].as_array().map(Vec::len), Some(1));
+        let test = &data["related_tests"][0];
+        assert_eq!(test["file"], EDGE);
+        assert_eq!(test["name"], "boundary");
+        assert_eq!(test["line"], 12);
+        assert_eq!(test["oracle_kind"], "exact_value");
+        assert_eq!(d["code"], expected, "step {step}");
+        assert_eq!(data["classification"], expected, "step {step}");
+        assert_eq!(d["severity"], if expected == "exposed" { 3 } else { 2 });
+        let mut fresh = start_session(&ws.root(), &ws.fresh_cache()?)?;
+        open(&mut fresh, &owner, &source, pulse + 1)?;
+        let fresh_status = await_refresh(&mut fresh, "", "did_open")?;
+        let comparison = pull(&mut fresh)?;
+        shutdown_exit_and_wait(&mut fresh)?;
+        assert_eq!(fresh_status["run_status"], "seams_deferred");
+        assert_eq!(report, comparison, "step {step}");
+    }
+    shutdown_exit_and_wait(&mut live)
+}

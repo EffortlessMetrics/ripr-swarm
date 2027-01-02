@@ -50,10 +50,14 @@ except its own `target/`. A file read that way needs no module edge to be seen,
 so a default-layout `mod child;`, a `#[path]` that stays inside the member and
 an `include!` of a member file compile nothing ripr has not read. Then:
 
-1. Each `#[path]` must be exactly one plain string literal on a top-level
-   out-of-line `mod name;`, and every `#[path` in the file must be such an
-   attribute. Its target is resolved from the declaring file's directory with
-   symlinks followed and must be an existing file.
+1. Each `#[path]` must be exactly one plain string literal on an out-of-line
+   `mod name;`, and every `#[path` in the file must be such an attribute. A
+   top-level target is resolved from the declaring file's directory with
+   symlinks followed and must be an existing file. For an item of an inline
+   module (#23569) the literal starts below the directory that module owns:
+   `store/` beside a crate root or a `mod.rs`, `foo/store/` for `foo.rs`. Each
+   of the two that exists is read, and one must exist. An inline module with a
+   `#[path]` of its own is not resolved.
 2. A target inside the member's directory is the member's own file, read
    under the same rules even when it is not `.rs`. A target outside it is a
    **mounted** file.

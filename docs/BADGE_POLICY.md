@@ -423,6 +423,9 @@ The same holds for a root with nothing to analyze, and for a root with no
 analyzed seam where ripr could not parse a Rust file: both render `limited`,
 with the reason and the next step in `limited_reason` (#20380).
 
+A measured repo `ripr+` badge takes its exposure half from the same walk, so
+it renders `limited` on those roots too and lists the same languages (#23536).
+
 A non-empty value is not a clean Rust-grade result. When the count would
 otherwise be zero, the badge is downgraded to a warning state such as:
 

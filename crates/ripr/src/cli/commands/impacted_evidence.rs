@@ -24,6 +24,13 @@ pub fn run_impacted_evidence_at(repo: &std::path::Path, args: &[String]) -> Resu
 }
 
 pub(crate) fn parse_options(args: &[String]) -> Result<ImpactedEvidenceOptions, String> {
+    // #23746: a repeat of one of these with a different value is refused.
+    crate::cli::parse::refuse_conflicting_repeats(
+        args,
+        "impacted-evidence",
+        &["--pr-evidence"],
+        &["--label", "--labels"],
+    )?;
     let mut options = ImpactedEvidenceOptions::default();
     let mut i = 0usize;
     while i < args.len() {

@@ -93,12 +93,12 @@ fn only_assertions_follow(masked: &str, call_at: usize) -> bool {
             .is_none_or(|at| line[at + 1..].trim().is_empty());
         let bytes = line.as_bytes();
         let assigns = bytes.iter().enumerate().any(|(at, byte)| {
+            let before = |back: usize| at.checked_sub(back).and_then(|at| bytes.get(at));
+            // `<<=` and `>>=` assign; `<=` and `>=` compare.
+            let shift_assign = matches!(before(1), Some(b'<' | b'>')) && before(2) == before(1);
             *byte == b'='
                 && !matches!(bytes.get(at + 1), Some(b'=' | b'>'))
-                && !matches!(
-                    at.checked_sub(1).and_then(|before| bytes.get(before)),
-                    Some(b'=' | b'!' | b'<' | b'>')
-                )
+                && (shift_assign || !matches!(before(1), Some(b'=' | b'!' | b'<' | b'>')))
         });
         one_statement
             && !assigns
@@ -107,8 +107,13 @@ fn only_assertions_follow(masked: &str, call_at: usize) -> bool {
             && !line.contains("--")
             && bare_occurrences(line, "function").is_empty()
             && bare_occurrences(line, "delete").is_empty()
+            // A wait, a construction or a tagged template runs code with
+            // no call parentheses of its own.
+            && bare_occurrences(line, "await").is_empty()
+            && bare_occurrences(line, "new").is_empty()
+            && !line.contains('`')
             && (plain_assertion_line(line)
-                || line.starts_with('.') && no_top_level_comma(line)
+                || line.starts_with('.') && matcher_chain(line)
                 || line
                     .chars()
                     .all(|c| matches!(c, ')' | '}' | ']' | ';' | ',')))
@@ -116,8 +121,9 @@ fn only_assertions_follow(masked: &str, call_at: usize) -> bool {
 }
 
 /// `true` when `line` is `expect(<argument>)` followed by nothing or by a
-/// matcher chain, the argument makes no call (a call there, `act(flush)`,
-/// can drive the hook), and no comma joins a second expression to it.
+/// matcher chain, neither the argument nor a matcher's argument makes a call
+/// (a call there, `act(flush)`, can drive the hook), and no comma joins a
+/// second expression to it.
 fn plain_assertion_line(line: &str) -> bool {
     let Some(argument) = line.strip_prefix("expect(") else {
         return false;
@@ -144,21 +150,76 @@ fn plain_assertion_line(line: &str) -> bool {
         return false;
     };
     let chain = &argument[close + 1..];
-    (chain.is_empty() || chain.starts_with('.') || chain == ";") && no_top_level_comma(chain)
+    matcher_chain(chain)
 }
 
-/// `true` when no comma of `text` sits outside every bracket.
-fn no_top_level_comma(text: &str) -> bool {
-    let mut depth = 0usize;
-    for c in text.chars() {
-        match c {
-            '(' | '[' | '{' => depth += 1,
-            ')' | ']' | '}' => depth = depth.saturating_sub(1),
-            ',' if depth == 0 => return false,
-            _ => {}
+/// `true` when `chain` is nothing but members and calls (`.not.toBe(1)`)
+/// with an optional closing `;`: each call closes on this line, no call sits
+/// inside a call's argument (`.toBe((act(flush), 1))` can drive the hook
+/// before the next read), and nothing joins another expression to the chain
+/// (`.toBe(1) || act(flush)`).
+fn matcher_chain(chain: &str) -> bool {
+    let mut rest = chain.trim();
+    loop {
+        rest = rest.trim_start();
+        if rest.is_empty() || rest == ";" {
+            return true;
+        }
+        if let Some(member) = rest.strip_prefix('.') {
+            let member = member.trim_start();
+            let name_len = member
+                .find(|c: char| !is_ident_char(c))
+                .unwrap_or(member.len());
+            if name_len == 0 {
+                return false;
+            }
+            rest = &member[name_len..];
+        } else if let Some(arguments) = rest.strip_prefix('(') {
+            let Some(close) = arguments.find(')') else {
+                return false;
+            };
+            // The first `)` closes the call only when no `(` precedes it.
+            if arguments[..close].contains('(') || !brackets_balance(arguments, close) {
+                return false;
+            }
+            rest = &arguments[close + 1..];
+        } else {
+            return false;
         }
     }
-    true
+}
+
+/// `true` when the brackets of `arguments[..close]` balance, so `close` is
+/// the end of the call's own argument list.
+fn brackets_balance(arguments: &str, close: usize) -> bool {
+    let mut depth = 0i32;
+    for c in arguments[..close].chars() {
+        match c {
+            '[' | '{' => depth += 1,
+            ']' | '}' => depth -= 1,
+            _ => {}
+        }
+        if depth < 0 {
+            return false;
+        }
+    }
+    depth == 0
+}
+
+/// The masked form of `text` with every byte in its place, so an offset
+/// found in the result is the same offset in `text`. `None` when the mask
+/// could not keep the bytes in place.
+fn aligned_mask(text: &str) -> Option<String> {
+    let masked = super::classifier::ts_mask_keeping_byte_offsets(text);
+    // Equal lengths alone can hide two shifts that cancel: each character
+    // must be itself or blanks over its own bytes.
+    let in_place = masked.len() == text.len()
+        && text.char_indices().all(|(at, c)| {
+            masked
+                .get(at..at + c.len_utf8())
+                .is_some_and(|kept| kept.starts_with(c) || kept.bytes().all(|byte| byte == b' '))
+        });
+    in_place.then_some(masked)
 }
 
 /// The length of a pure read path at the start of `rest`, the text after an
@@ -309,8 +370,10 @@ struct Reading<'a> {
 ///   `current`, a returned function called or a handed-off result keeps the
 ///   assertions' own spelling.
 fn reading(body: &str) -> Option<Reading<'_>> {
-    let masked = ts_mask_literals_and_comments(body);
-    let &[call_at] = bare_occurrences(&masked, "renderHook").as_slice() else {
+    // Every offset below is read from the masked text and used in the body.
+    let masked = aligned_mask(body)?;
+    let masked = masked.as_str();
+    let &[call_at] = bare_occurrences(masked, "renderHook").as_slice() else {
         return None;
     };
     if !masked[call_at + "renderHook".len()..]
@@ -319,29 +382,22 @@ fn reading(body: &str) -> Option<Reading<'_>> {
     {
         return None;
     }
-    let (binding, pattern_at) = binding_before(&masked, call_at)?;
-    // A matcher that runs the test's own function on the value can write it.
-    if masked.contains(".toSatisfy(") {
+    let (binding, pattern_at) = binding_before(masked, call_at)?;
+    // A matcher that runs the test's own function on the value can write
+    // it, and a throw or rejection matcher calls the function `expect` was
+    // handed (`expect(result.current.reset).not.toThrow()`, `.rejects`,
+    // chai's `.to.throw()`).
+    if masked.match_indices('.').any(|(at, _)| {
+        let member = masked[at + 1..].trim_start();
+        let name = &member[..member
+            .find(|c: char| !is_ident_char(c))
+            .unwrap_or(member.len())];
+        let lower = name.to_ascii_lowercase();
+        name == "rejects" || lower.contains("satisf") || lower.contains("throw")
+    }) {
         return None;
     }
-    // The callback and the bound name are read from the test's own text.
-    // The masked text can differ from it in length, so the call is located
-    // again there, and only when the name occurs once in both.
-    let raw_at = if masked.len() == body.len()
-        && body
-            .get(call_at..)
-            .is_some_and(|rest| rest.starts_with("renderHook"))
-    {
-        // The mask kept every byte in place (a title or a comment may name
-        // `renderHook` too).
-        call_at
-    } else {
-        let mut raw_calls = body.match_indices("renderHook");
-        let (Some((raw_at, _)), None) = (raw_calls.next(), raw_calls.next()) else {
-            return None;
-        };
-        raw_at
-    };
+    let raw_at = call_at;
     let raw_arguments = body[raw_at + "renderHook".len()..]
         .trim_start()
         .strip_prefix('(')?;
@@ -356,7 +412,7 @@ fn reading(body: &str) -> Option<Reading<'_>> {
     };
     // The declaration binds the result alone: a destructured `rerender` or
     // `unmount` would be a way to change it inside an assertion line.
-    if masked[pattern_at..call_at].contains(',') || !only_assertions_follow(&masked, call_at) {
+    if masked[pattern_at..call_at].contains(',') || !only_assertions_follow(masked, call_at) {
         return None;
     }
     // The hook is called by the callback alone. A second call (a value to
@@ -366,11 +422,11 @@ fn reading(body: &str) -> Option<Reading<'_>> {
         .split(|c: char| !is_ident_char(c))
         .next()
         .filter(|name| !name.is_empty())?;
-    if bare_occurrences(&masked, callee).len() != 1 {
+    if bare_occurrences(masked, callee).len() != 1 {
         return None;
     }
     let mut asserted_reads = 0;
-    for at in bare_occurrences(&masked, masked_local) {
+    for at in bare_occurrences(masked, masked_local) {
         if (pattern_at..call_at).contains(&at) {
             continue;
         }
@@ -407,15 +463,13 @@ fn top_level_argument_end(inner: &str) -> Option<usize> {
 /// `text` with every asserted `<local>.current` read replaced by the hook
 /// call, and the callback's own copy of the call dropped.
 fn rewrite(text: &str, reading: &Reading<'_>) -> String {
-    // Offsets are read from the masked text when it keeps every byte in
-    // place, so a comment, a string or a title that repeats the test's own
-    // words is left alone.
-    let masked = ts_mask_literals_and_comments(text);
-    let code: &str = if masked.len() == text.len() {
-        &masked
-    } else {
-        text
+    // Offsets are read from the masked text, so a comment, a string or a
+    // title that repeats the test's own words is left alone, and the reads
+    // found here are the ones the reading accepted.
+    let Some(masked) = aligned_mask(text) else {
+        return text.to_string();
     };
+    let code: &str = &masked;
     // Each edit is a byte range of `text` and what replaces it.
     let mut edits: Vec<(usize, usize, &str)> = Vec::new();
     for at in bare_occurrences(code, reading.local) {
@@ -432,8 +486,7 @@ fn rewrite(text: &str, reading: &Reading<'_>) -> String {
         };
         edits.push((at, code.len() - after_read.len(), reading.hook_call));
     }
-    // With no read rewritten (a fallback scan that disagrees with the
-    // reading), the test stays as written.
+    // With no read rewritten, the test stays as written.
     if edits.is_empty() {
         return text.to_string();
     }
@@ -512,6 +565,11 @@ pub(super) fn apply(root: &Path, sources: &HashMap<PathBuf, String>, tests: &mut
             continue;
         };
         let body = rewrite(&test.body_text, &reading);
+        // All the accepted reads are rewritten, or the test stays as
+        // written, its assertions included.
+        if body == test.body_text {
+            continue;
+        }
         // The reach view must prove the same reading, or the two would
         // disagree about what the test calls.
         let reach = match test.reach_body_text.as_deref() {
@@ -661,50 +719,259 @@ fn runner_config_maps_library(
     false
 }
 
+/// `true` when the mapping value that starts at byte `at` may name Testing
+/// Library. `code` is `text` with comments and string contents blanked in
+/// place. A literal object or array is read; a number or keyword is no
+/// mapping; ts-jest's `pathsToModuleNameMapper(compilerOptions.paths, ..)`
+/// builds its entries from the `paths` of a tsconfig, which is read as a
+/// file of its own (see `ts_jest_paths_mapper`); a name is
+/// followed once to its `const` in the same file (`follow_names`). Anything
+/// else (another call, an imported value) cannot be read and refuses.
+fn value_names_library(text: &str, code: &str, at: usize, follow_names: bool) -> bool {
+    const PATHS_MAPPER: &str = "pathsToModuleNameMapper";
+    let (Some(value), Some(value_code)) = (text.get(at..), code.get(at..)) else {
+        return true;
+    };
+    if value_code.starts_with(['{', '[']) {
+        let mut depth = 0usize;
+        let mut end = value_code.len();
+        for (offset, c) in value_code.char_indices() {
+            match c {
+                '{' | '[' => depth += 1,
+                '}' | ']' => {
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 {
+                        end = offset;
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        let (Some(literal), literal_code) = (value.get(..end), &value_code[..end]) else {
+            return true;
+        };
+        // An array of anything but object or string entries (`[lib]`)
+        // and a value built on from the literal (`[].concat(more)`)
+        // hold entries this text does not show; so does a spread of
+        // anything but the tsconfig mapper.
+        let opaque_array = literal_code.strip_prefix('[').is_some_and(|entries| {
+            let mut depth = 0usize;
+            entries
+                .split(|c: char| {
+                    match c {
+                        '{' | '[' | '(' => depth += 1,
+                        '}' | ']' | ')' => depth = depth.saturating_sub(1),
+                        _ => {}
+                    }
+                    c == ',' && depth == 0
+                })
+                .map(str::trim)
+                .any(|entry| !entry.is_empty() && !entry.starts_with(['{', '"', '\'']))
+        });
+        let opaque_spread = literal_code.match_indices("...").any(|(spread, _)| {
+            !literal_code[spread + 3..]
+                .trim_start()
+                .strip_prefix(PATHS_MAPPER)
+                .is_some_and(|rest| ts_jest_paths_mapper(text, code, rest))
+        });
+        // Anything joined to the literal (`[].concat(more)`, `{} && lib`):
+        // a member on a later line, or more code on the closing line.
+        let tail = &value_code[(end + 1).min(value_code.len())..];
+        let closing_line = tail.lines().next().unwrap_or_default().trim();
+        let built_on = tail.trim_start().starts_with('.')
+            || !(closing_line.is_empty()
+                || closing_line.starts_with([',', '}', ']', ')', ';'])
+                || closing_line.starts_with("as const"));
+        return literal.contains("testing-library") || opaque_spread || opaque_array || built_on;
+    }
+    let name_len = value_code
+        .find(|c: char| !is_ident_char(c))
+        .unwrap_or(value_code.len());
+    let (name, after) = value_code.split_at(name_len);
+    let after = after.trim_start();
+    if name == PATHS_MAPPER && ts_jest_paths_mapper(text, code, after) {
+        return false;
+    }
+    // The value must end with its first word: `aliases,` or `1 }`, not
+    // `aliases.concat(more)` or `make()`.
+    if !(after.is_empty() || after.starts_with([',', '}', ';', ')'])) || name.is_empty() {
+        return true;
+    }
+    if name.starts_with(|c: char| c.is_ascii_digit())
+        || matches!(name, "true" | "false" | "null" | "undefined")
+    {
+        return false;
+    }
+    !follow_names || same_file_const_names_library(text, code, name)
+}
+
+/// `true` when `after_name`, the code after a `pathsToModuleNameMapper`
+/// name, calls ts-jest's function on the `paths` of a tsconfig this module
+/// reads as a config of its own: the file binds the name from the `ts-jest`
+/// package and declares no function of that name itself, the first argument
+/// is `compilerOptions.paths`, and `compilerOptions` is bound once, from
+/// `./tsconfig`, `./tsconfig.json` or `./tsconfig.base.json`.
+fn ts_jest_paths_mapper(text: &str, code: &str, after_name: &str) -> bool {
+    const NAME: &str = "pathsToModuleNameMapper";
+    let first_argument = after_name
+        .trim_start()
+        .strip_prefix('(')
+        .and_then(|arguments| arguments.trim_start().strip_prefix("compilerOptions"))
+        .and_then(|rest| rest.trim_start().strip_prefix('.'))
+        .and_then(|rest| rest.trim_start().strip_prefix("paths"))
+        .is_some_and(|rest| rest.trim_start().starts_with([',', ')']));
+    let from_ts_jest = bound_from(text, code, NAME, &["ts-jest"]);
+    let options_from_tsconfig = bound_from(
+        text,
+        code,
+        "compilerOptions",
+        &["./tsconfig", "./tsconfig.json", "./tsconfig.base.json"],
+    );
+    // Every mention is the import binding or a call; none declares it.
+    let only_imported = bare_occurrences(code, NAME).iter().all(|&at| {
+        let after = code[at + NAME.len()..].trim_start();
+        (after.starts_with(['(', '}', ',']))
+            && !code[..at].trim_end().ends_with("function")
+            && (!code[..at].ends_with('.') || code[..at].ends_with("..."))
+    });
+    // Bound once and read once, by this call: nothing else can write its
+    // `paths`.
+    let options_declared_once = bare_occurrences(code, "compilerOptions").len() == 2;
+    first_argument
+        && from_ts_jest
+        && only_imported
+        && options_declared_once
+        && options_from_tsconfig
+}
+
+/// `true` when the file binds `name` in a destructuring or named import
+/// directly from one of `sources`: `const { name } = require('source')` or
+/// `import { name } from 'source'`, other names in the braces allowed. The
+/// statement is found in `code` (comments and strings blanked in place) and
+/// only the source string is read from `text`.
+fn bound_from(text: &str, code: &str, name: &str, sources: &[&str]) -> bool {
+    bare_occurrences(code, name).into_iter().any(|at| {
+        if !code[..at].trim_end().ends_with(['{', ',']) {
+            return false;
+        }
+        let rest = &code[at + name.len()..];
+        let Some(close) = rest.find('}') else {
+            return false;
+        };
+        if !rest[..close]
+            .chars()
+            .all(|c| is_ident_char(c) || c == ',' || c.is_whitespace())
+        {
+            return false;
+        }
+        let after = rest[close + 1..].trim_start();
+        let source_code = after
+            .strip_prefix('=')
+            .map(str::trim_start)
+            .and_then(|call| call.strip_prefix("require"))
+            .map(str::trim_start)
+            .and_then(|call| call.strip_prefix('('))
+            .or_else(|| after.strip_prefix("from"))
+            .map(str::trim_start);
+        let Some(source_code) = source_code else {
+            return false;
+        };
+        // The same offset in the raw text holds the quoted source.
+        let Some(quoted) = text.get(text.len() - source_code.len()..) else {
+            return false;
+        };
+        sources.iter().any(|source| {
+            ['\'', '"']
+                .iter()
+                .any(|quote| quoted.starts_with(&format!("{quote}{source}{quote}")))
+        })
+    })
+}
+
+/// `true` unless `name` is declared once in the file, as a `const` with a
+/// readable literal that does not name Testing Library, and is used once.
+/// A second use could write to it, and an imported name has no literal here.
+fn same_file_const_names_library(text: &str, code: &str, name: &str) -> bool {
+    let uses = bare_occurrences(code, name);
+    let mut declarations = uses.iter().filter_map(|&at| {
+        let declared = code[..at].trim_end().strip_suffix("const")?;
+        if declared.ends_with(is_ident_char) {
+            return None;
+        }
+        let value = code[at + name.len()..].trim_start().strip_prefix('=')?;
+        (!value.starts_with('=')).then(|| code.len() - value.trim_start().len())
+    });
+    let (Some(value_at), None) = (declarations.next(), declarations.next()) else {
+        return true;
+    };
+    uses.len() != 2 || value_names_library(text, code, value_at, false)
+}
+
 /// `true` when the bracketed value after a mapping key of `text` mentions
 /// Testing Library.
 fn mapping_names_library(text: &str) -> bool {
+    // The shape around a key is read with comments and string contents
+    // blanked in place, so `//` in a URL or a brace in a string is not
+    // structure; the key and the library's name are read from the text.
+    // A config the mask cannot keep in place (malformed text) is not read:
+    // any mention of a mapping key refuses.
+    let Some(masked) = aligned_mask(text) else {
+        return ["moduleNameMapper", "alias", "paths"]
+            .iter()
+            .any(|key| text.contains(key));
+    };
+    let code = masked.as_str();
     ["moduleNameMapper", "alias", "paths"].iter().any(|key| {
         text.match_indices(key).any(|(at, _)| {
-            let rest = &text[at + key.len()..];
+            let rest_code = &code[at + key.len()..];
             // A whole key only: `tsconfig-paths` or `tsc-alias` in a
             // dependency list is not a mapping.
             let starts_word = text[..at]
                 .chars()
                 .next_back()
                 .is_none_or(|c| !is_ident_char(c) && !matches!(c, '-' | '/' | '.' | '@'));
-            let after_key = rest.strip_prefix(['"', '\'']).unwrap_or(rest).trim_start();
-            if !starts_word || !after_key.starts_with([':', '=', ',', '}']) {
-                return false;
-            }
-            // A value that is not a literal object or array here (a
-            // variable, a call) cannot be read: any mention of the library
-            // in the file then counts.
-            let value = rest.trim_start_matches(|c: char| {
-                c.is_whitespace() || matches!(c, '"' | '\'' | ':' | '=')
+            // What follows the key, past a closing quote and any comment.
+            let after_key = rest_code
+                .strip_prefix(['"', '\''])
+                .unwrap_or(rest_code)
+                .trim_start();
+            // A member written through the key (`config.alias[..] = ..`,
+            // `config.alias = more`) is a mapping this text cannot read.
+            let member = text[..at].ends_with('.') && !text[..at].ends_with("..");
+            // `config.alias.push(more)`: a method called on the member.
+            let method_call = after_key.strip_prefix('.').is_some_and(|method| {
+                method
+                    .trim_start_matches(is_ident_char)
+                    .trim_start()
+                    .starts_with('(')
             });
-            if !value.starts_with(['{', '[']) {
-                return text.contains("testing-library");
+            if (member || starts_word) && after_key.starts_with('[')
+                || member && after_key.starts_with('=') && !after_key.starts_with("==")
+                || member && method_call
+            {
+                return true;
             }
-            let Some(open) = rest.find(['{', '[']) else {
+            if !starts_word {
                 return false;
-            };
-            let mut depth = 0usize;
-            let mut end = rest.len();
-            for (offset, c) in rest[open..].char_indices() {
-                match c {
-                    '{' | '[' => depth += 1,
-                    '}' | ']' => {
-                        depth = depth.saturating_sub(1);
-                        if depth == 0 {
-                            end = open + offset;
-                            break;
-                        }
-                    }
-                    _ => {}
-                }
             }
-            rest[open..end].contains("testing-library")
+            // A shorthand property (`{ alias }`, `{ alias, plugins }`), not
+            // the word in a sentence.
+            let shorthand =
+                after_key.starts_with([',', '}']) && code[..at].trim_end().ends_with(['{', ',']);
+            if !shorthand && !after_key.starts_with([':', '=']) {
+                return false;
+            }
+            if shorthand {
+                // The value is the binding of the key's own name.
+                return same_file_const_names_library(text, code, key);
+            }
+            let value_at = text.len() - after_key.len();
+            let value_at = value_at
+                + after_key
+                    .find(|c: char| !c.is_whitespace() && !matches!(c, ':' | '='))
+                    .unwrap_or(after_key.len());
+            value_names_library(text, code, value_at, true)
         })
     })
 }

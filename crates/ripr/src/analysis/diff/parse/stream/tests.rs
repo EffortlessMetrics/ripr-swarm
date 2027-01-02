@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 
 use super::{ParsedDiff, parse_bounded_lines, parse_bounded_lines_scoped, parse_unbounded};
 use crate::analysis_outcome::AnalysisLimitationKind;
+use crate::diff_scope_guard::DiffScopeOversized;
 
 const FIRST_FILE: &str =
     "diff --git a/src/a.rs b/src/a.rs\n--- a/src/a.rs\n+++ b/src/a.rs\n@@ -1 +1 @@\n-old\n+new\n";
@@ -24,11 +25,9 @@ fn assert_stops_at_header(prefix: &str, limit: usize, observed: usize) -> Result
         return Err("over-limit scope returned a partial successful parse".to_string());
     };
     if error.diff_scope_oversized()
-        != Some(
-            &crate::diff_scope_guard::DiffScopeOversized::parser_at_least_changed_files(
-                limit, observed,
-            ),
-        )
+        != Some(&DiffScopeOversized::parser_at_least_changed_files(
+            limit, observed,
+        ))
     {
         return Err(format!("incorrect parser file-budget facts: {error:?}"));
     }
@@ -605,15 +604,49 @@ fn oversized_single_file_stops_at_the_first_line_past_the_ceiling_in_every_langu
             "{error}"
         );
         if error.diff_scope_oversized()
-            != Some(
-                &crate::diff_scope_guard::DiffScopeOversized::parser_at_least_changed_lines(5, 6),
-            )
+            != Some(&DiffScopeOversized::parser_at_least_changed_lines(5, 6))
         {
             return Err(format!("incorrect parser line-budget facts: {error:?}"));
         }
         // The sixth payload line is the last one read; the tail stays unread.
         assert_eq!(tail_reads.get(), 6, "{path}: the oversized tail was read");
     }
+    Ok(())
+}
+
+/// #23517: lines of files ripr does not analyze have a ceiling of their own,
+/// ten times the limit, and take nothing from the source files beside them.
+#[test]
+fn files_ripr_does_not_analyze_do_not_use_up_the_source_line_budget() -> Result<(), String> {
+    let file = |path: &str, lines: usize| one_file_header(path, lines) + &"+line\n".repeat(lines);
+    let data = file("web/de.json", 30) + &file("Cargo.lock", 19);
+    let kept = parse_with_line_limit((data.clone() + &file("src/a.rs", 5)).lines(), 5)?;
+    let mut lines: Vec<_> = kept
+        .changed_files
+        .iter()
+        .map(|file| (file.path.display().to_string(), file.added_lines.len()))
+        .collect();
+    lines.sort();
+    let expected = [("Cargo.lock", 19), ("src/a.rs", 5), ("web/de.json", 30)];
+    assert_eq!(
+        lines,
+        expected.map(|(path, count)| (path.to_string(), count))
+    );
+
+    let refusal = |input: String| {
+        let refused = parse_with_line_limit(input.lines(), 5).err();
+        refused.and_then(|error| error.diff_scope_oversized().cloned())
+    };
+    assert_eq!(
+        refusal(data.clone() + &file("src/a.rs", 6)),
+        Some(DiffScopeOversized::parser_at_least_changed_lines(5, 6)),
+        "the source files keep their limit"
+    );
+    assert_eq!(
+        refusal(data + &file("web/fr.json", 2)),
+        Some(DiffScopeOversized::at_least_other_changed_lines(50, 51)),
+        "the other files together have ten times the limit"
+    );
     Ok(())
 }
 

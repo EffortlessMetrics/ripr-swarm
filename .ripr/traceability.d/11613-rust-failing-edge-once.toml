@@ -1,0 +1,6 @@
+# Where the helper chain above an owner stops is resolved once per owner (#11613).
+[[extend]]
+id = "RIPR-SPEC-0114"
+tests = [
+  "crates/ripr/src/analysis/classify/transitive_reach/tests.rs::the_failing_edge_of_an_owner_is_resolved_once_for_all_its_findings",
+]

@@ -237,6 +237,15 @@ owner returns:
 Whether a test's input runs the closure is rules 1 and 2's question, not
 this edge's.
 
+A tail written over several lines is read a second time when its
+`return_value` finding is `weakly_exposed` (#23563). The reading puts the
+owner's returned expression on one line, in the old and the new version, and
+is kept only when it is `exposed`; the finding still names the changed line.
+This covers any returned method chain, call or binary expression, admitted
+adaptor or not. The diff must replace exactly one line of the owner, and the
+expression may hold no block, `if`, `match`, loop, `return` or `?`, and no `&&`
+or `||` outside a closure.
+
 Outside the admitted tail, the propagation witness still reads closure
 syntax as an opaque path. Only code counts as closure syntax: a `|` inside
 a string, character literal or comment does not, and neither does a binary

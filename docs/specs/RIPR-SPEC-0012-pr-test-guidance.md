@@ -207,8 +207,21 @@ non-claim, and a `null` `reusable_cache_identity`; the guidance `warnings`
 and stderr say the same. When the comparison cannot be made the limitation is
 `worktree_head_unverified`, with the same `null` identity: an unanswered
 comparison is never read as a match. A receipt without the identity is not a
-completed producer receipt for readers that require one. The comparison is
-git's own: untracked files are not compared, and paths git was told to skip
+completed producer receipt for readers that require one. When the tracked
+files match, the command also lists the Rust source files this run reads from
+disk that no commit holds: an untracked `.rs` file, including a gitignored
+one when the ignore rule leaves it inside a directory the workspace walk
+still enters. Any such file is evidence the head commit does not contain, so
+the run records the same `worktree_differs_from_head` limitation, with a
+repair route that names the files (at most five, then a count), and stderr
+names them too (#20354). Other files are not listed: notes and data, a link,
+a Python or TypeScript file (this guidance is projected from Rust evidence,
+and a changed file in those languages already keeps the gate from `pass`),
+and anything under a directory the walk skips, such as build output or a
+gitignored directory no Cargo target or module declaration points into. Git does not report files added inside a
+submodule, so those are not listed either. The tracked
+comparison is
+git's own: paths git was told to skip
 (`assume-unchanged`, `skip-worktree`) or normalizes (line endings) read as
 unchanged. Edits to files inside a submodule are also not compared: only the
 submodule commit the superproject records is, so a submodule with uncommitted

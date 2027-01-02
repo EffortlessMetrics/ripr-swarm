@@ -1,0 +1,11 @@
+# Registers the #23209 proofs under RIPR-SPEC-0243.
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/tests/guard_entry_tests/other_exits.rs::an_input_that_takes_the_earlier_exit_gets_no_credit",
+  "crates/ripr/src/analysis/language/typescript/tests/guard_entry_tests/other_exits.rs::an_input_that_passes_the_earlier_exit_keeps_exposed",
+  "crates/ripr/src/analysis/language/typescript/tests/guard_entry_tests/other_exits.rs::an_exit_that_may_not_run_keeps_exposed",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/guard_entry_guard/other_exits.rs",
+]

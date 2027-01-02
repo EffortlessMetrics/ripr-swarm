@@ -27,7 +27,6 @@ mod override_tests;
 mod overrides;
 #[cfg(test)]
 mod perl_executable_tests;
-mod preview_excluded;
 mod python;
 #[cfg(test)]
 mod schema_parity_tests;
@@ -39,6 +38,7 @@ mod toolchain_file;
 #[cfg(test)]
 mod value_hint_tests;
 pub(crate) mod verification_contract;
+use ripr_contract::config::preview_excluded;
 // The exclusion path authorities are pure predicates, needed by the
 // diff-scope guard's admission counting in every feature lane (mirroring the
 // always-compiled Python authorities), so the module compiles unconditionally.
@@ -76,9 +76,10 @@ pub(crate) use python::{
     NESTED_PYTHON_PACKAGE_MARKERS, PYTEST_CONFIG_FILE_NAMES, PYTHON_PROJECT_MARKERS,
     PYTHON_SOURCE_DIR_MARKERS, detect_python_project, is_declared_handwritten_python_path,
     is_detectable_excluded_python_path, is_detectable_generated_python_path,
-    is_detectable_python_source_name, is_python_excluded_dir_everywhere,
-    is_python_non_product_path, python_project_marker_name, python_source_dir_marker_name,
-    root_contains_detectable_python, source_dir_contains_detectable_python,
+    is_detectable_python_source_name, is_nested_python_detection_input,
+    is_python_excluded_dir_everywhere, is_python_non_product_path, python_project_marker_name,
+    python_source_dir_marker_name, root_contains_detectable_python,
+    source_dir_contains_detectable_python,
 };
 #[cfg(test)]
 pub(crate) use python::{PYTHON_EXCLUDED_DIRS, PYTHON_VENDOR_DIR};
@@ -86,6 +87,7 @@ pub(crate) use python::{PYTHON_EXCLUDED_DIRS, PYTHON_VENDOR_DIR};
 pub(crate) use python::{
     declared_python_handwritten_under, is_python_dir_pruned_from_repo_discovery,
 };
+pub(crate) use ripr_contract::config::package_json_declares_workspace;
 pub(crate) use toolchain_file::{repository_toolchain_path_pin, toolchain_path_pin_refusal};
 #[cfg(feature = "lang-typescript")]
 pub(crate) use typescript::{
@@ -434,15 +436,6 @@ fn config_link_leaves_repository(entry: &Path) -> bool {
         .find(|ancestor| std::fs::symlink_metadata(ancestor.join(".git")).is_ok())
         .unwrap_or(&directory);
     !target.starts_with(tree)
-}
-
-/// Structural package workspace marker shared by CLI roots and TypeScript
-/// package discovery. Arrays and objects (including Yarn's object form) mark
-/// workspaces; scalars do not. This does not validate members, globs, or schemas.
-pub(crate) fn package_json_declares_workspace(manifest: &serde_json::Value) -> bool {
-    manifest
-        .get("workspaces")
-        .is_some_and(|workspaces| workspaces.is_array() || workspaces.is_object())
 }
 
 fn is_repository_boundary(directory: &Path) -> bool {
@@ -1011,7 +1004,8 @@ pub(crate) fn generated_init_config_for_root(root: &Path) -> String {
 /// [`crate::domain::enablement_tip_keeps_rust`]). In a repository with no
 /// Rust, the preview languages whose source is present are added to the
 /// detected ones ([`init_census_preview_languages`]). An empty list keeps the
-/// built-in `["rust"]`.
+/// built-in `["rust"]`. Whatever a check with no config file analyzes stays in
+/// the list, so writing the file switches nothing off (#22083).
 pub(crate) fn init_enabled_languages(root: &Path) -> Vec<LanguageId> {
     let detected = init_detected_preview_languages(root);
     if crate::domain::enablement_tip_keeps_rust(root) {
@@ -1020,15 +1014,22 @@ pub(crate) fn init_enabled_languages(root: &Path) -> Vec<LanguageId> {
         return enabled;
     }
     let present = init_census_preview_languages(root);
-    let enabled: Vec<LanguageId> = [LanguageId::Python, LanguageId::TypeScript]
+    let nested_python = LanguageId::Python.is_available()
+        && language_detection::nested_python_turns_adapter_on(root);
+    let mut enabled: Vec<LanguageId> = [LanguageId::Python, LanguageId::TypeScript]
         .into_iter()
-        .filter(|language| detected.contains(language) || present.contains(language))
+        .filter(|language| {
+            detected.contains(language)
+                || present.contains(language)
+                || (*language == LanguageId::Python && nested_python)
+        })
         .collect();
-    if enabled.is_empty() {
-        vec![LanguageId::Rust]
-    } else {
-        enabled
+    // A crate deeper than the shallow markers read (`services/x/core/`) is
+    // still analyzed with no config file, so the list keeps it (#22083).
+    if enabled.is_empty() || crate::analysis::workspace_has_rust_source(root) {
+        enabled.insert(0, LanguageId::Rust);
     }
+    enabled
 }
 
 /// Directory entries the [`init_census_preview_languages`] walk may visit.

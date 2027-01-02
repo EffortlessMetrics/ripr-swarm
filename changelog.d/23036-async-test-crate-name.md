@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Rust: a `#[tokio::test]` keeps its assertions when the same file also holds a `#[derive(Serialize)]`, a macro call such as `thread_local!`, an attribute macro or a glob import. RIPR gave such tests no credit, because any of these could in theory bring in something else named `tokio`; it now checks whether any source of the workspace does. The same holds for `serial_test`, `test_log`, `tracing_test`, `rstest`, `test_case`, `async_std` and Actix tests. (#23036)

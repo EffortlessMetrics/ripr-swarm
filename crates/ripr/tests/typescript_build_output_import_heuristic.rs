@@ -88,7 +88,7 @@ impl Subject {
         Ok(Self(root))
     }
 
-    fn missing(&self) -> Result<Vec<String>, String> {
+    fn finding(&self) -> Result<serde_json::Value, String> {
         let output = std::process::Command::new(env!("CARGO_BIN_EXE_ripr"))
             .args(["check", "--quiet", "--format", "json", "--root"])
             .arg(&self.0)
@@ -102,8 +102,11 @@ impl Subject {
                 String::from_utf8_lossy(&output.stderr)
             ));
         }
-        let doc: serde_json::Value =
-            serde_json::from_slice(&output.stdout).map_err(|e| e.to_string())?;
+        serde_json::from_slice(&output.stdout).map_err(|e| e.to_string())
+    }
+
+    fn missing(&self) -> Result<Vec<String>, String> {
+        let doc = self.finding()?;
         Ok(doc["findings"]
             .as_array()
             .into_iter()
@@ -122,7 +125,8 @@ impl Drop for Subject {
 
 #[test]
 fn a_package_root_import_built_to_dist_names_the_build_output() -> Result<(), String> {
-    let missing = Subject::create("..")?.missing()?;
+    let subject = Subject::create("..")?;
+    let missing = subject.missing()?;
     let line = missing
         .iter()
         .find(|line| line.starts_with("Only heuristic TypeScript test links"))
@@ -138,6 +142,20 @@ fn a_package_root_import_built_to_dist_names_the_build_output() -> Result<(), St
     }
     if line.contains("add a direct Jest/Vitest owner call") {
         return Err(format!("the test already calls the owner: {line}"));
+    }
+    let doc = subject.finding()?;
+    let next = doc
+        .get("findings")
+        .and_then(|v| v.as_array())
+        .and_then(|rows| rows.first())
+        .and_then(|row| row.get("recommended_next_step"))
+        .and_then(|v| v.as_str())
+        .unwrap_or_default();
+    if next.contains("add a direct owner call") {
+        return Err(format!("next step should name the source import: {next}"));
+    }
+    if !next.contains("imports the tracked source file directly") {
+        return Err(format!("expected source-import next step: {next}"));
     }
     Ok(())
 }

@@ -9,20 +9,26 @@
 //!
 //! It is an estimate, not the upload: Cargo also writes a normalized manifest
 //! and a VCS record, which are small. The rehearsal stays the authority for
-//! the exact byte count. The budget leaves the same headroom below the limit
-//! at which `release-readiness` starts to warn.
+//! the exact byte count, and `release-readiness` warns from 1 MiB below the
+//! limit, before this gate refuses a merge.
 
 use std::collections::BTreeMap;
 use std::io::Write as _;
 
-use crate::reports::release::{CRATES_IO_DEFAULT_MAX_UPLOAD_BYTES, UPLOAD_HEADROOM_WARN_BYTES};
+use crate::reports::release::CRATES_IO_DEFAULT_MAX_UPLOAD_BYTES;
 
 /// The package whose source the publish stage transforms.
 pub(super) const SIZED_PACKAGE: &str = "ripr";
 
+/// Room the budget keeps below the registry limit. It has to cover what the
+/// estimate leaves out: on 2026-12-31 the crate `cargo package` wrote was
+/// 29,475 bytes larger than the estimate (9,004,486 against 8,975,011). It was
+/// 1 MiB until the merge queue grew to within 20 KB of that budget (#14198).
+const BUDGET_HEADROOM_BYTES: u64 = 512 * 1024;
+
 /// An estimate above this fails the gate.
 pub(super) const PACKAGED_SIZE_BUDGET_BYTES: u64 =
-    CRATES_IO_DEFAULT_MAX_UPLOAD_BYTES - UPLOAD_HEADROOM_WARN_BYTES;
+    CRATES_IO_DEFAULT_MAX_UPLOAD_BYTES - BUDGET_HEADROOM_BYTES;
 
 /// The compressed size of `members` as the publish stage would package them.
 /// A `src` Rust file the transform refuses is an error: the stage would
@@ -136,7 +142,7 @@ mod tests {
     #[test]
     fn the_budget_sits_below_the_registry_limit() {
         assert_eq!(CRATES_IO_DEFAULT_MAX_UPLOAD_BYTES, 10_485_760);
-        assert_eq!(PACKAGED_SIZE_BUDGET_BYTES, 9_437_184);
+        assert_eq!(PACKAGED_SIZE_BUDGET_BYTES, 9_961_472);
     }
 
     #[test]

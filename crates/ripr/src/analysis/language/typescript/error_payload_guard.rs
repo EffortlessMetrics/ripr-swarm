@@ -1551,6 +1551,10 @@ pub(crate) fn error_payload_credits(
                     _ => false,
                 };
             }
+            // A pattern without anchors searches the message (#23515).
+            if let Some(part) = plain_unanchored_regex_text(&payload.expected) {
+                return facts.separates(|message| message.contains(&part));
+            }
             let Some(literal) = plain_anchored_regex_text(&payload.expected) else {
                 return false;
             };
@@ -1597,7 +1601,7 @@ pub(crate) fn matched_object_misses_edit(
 }
 
 /// The value of a single string-literal source text.
-fn string_literal_value(text: &str) -> Option<String> {
+pub(crate) fn string_literal_value(text: &str) -> Option<String> {
     match tokenize(text)?.as_slice() {
         [LineToken::Literal(value)] => Some(value.clone()),
         _ => None,
@@ -1656,21 +1660,14 @@ fn object_message_value(text: &str) -> Option<String> {
 }
 
 /// The literal text an unanchored regex `/text/` searches for: no flags but
-/// `u` and no metacharacter or escape, so it is a plain substring test.
+/// `u` and no metacharacters other than escapes, so it is a plain substring
+/// test.
 pub(crate) fn plain_unanchored_regex_text(text: &str) -> Option<String> {
     let (pattern, flags) = split_regex_literal(text)?;
     if !flags.chars().all(|flag| flag == 'u') || pattern.is_empty() {
         return None;
     }
-    pattern
-        .chars()
-        .all(|ch| {
-            !matches!(
-                ch,
-                '\\' | '.' | '*' | '+' | '?' | '(' | ')' | '[' | ']' | '{' | '}' | '|' | '^' | '$'
-            ) && !ch.is_control()
-        })
-        .then(|| pattern.to_string())
+    plain_pattern_text(pattern)
 }
 
 /// The literal text an anchored regex matches when its pattern between `^`
@@ -1683,8 +1680,14 @@ pub(crate) fn plain_anchored_regex_text(text: &str) -> Option<String> {
         return None;
     }
     let inner = pattern.strip_prefix('^')?.strip_suffix('$')?;
+    plain_pattern_text(inner)
+}
+
+/// The text a pattern spells when it holds no metacharacters other than
+/// escapes: `/up to \d/` is no such pattern, `/v1\.2/` is `v1.2`.
+fn plain_pattern_text(pattern: &str) -> Option<String> {
     let mut literal = String::new();
-    let mut chars = inner.chars();
+    let mut chars = pattern.chars();
     while let Some(ch) = chars.next() {
         match ch {
             '\\' => {
