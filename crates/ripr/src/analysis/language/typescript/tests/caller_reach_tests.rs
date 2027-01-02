@@ -10,6 +10,7 @@ type Files<'a> = &'a [(&'a str, &'a str)];
 
 const UNKNOWN: ExposureClass = ExposureClass::StaticUnknown;
 const GAP: ExposureClass = ExposureClass::NoStaticPath;
+const EXPOSED: ExposureClass = ExposureClass::Exposed;
 const CODE: &str = "return n + 1;";
 const CHANGED: &str = "export function width(n: number): number {\n  return n + 1;\n}\n";
 const TEST_PERSIST: &str = "import { expect, it } from \"vitest\";\nimport { persist } from \"../src/persist\";\nit(\"persists\", () => {\n  expect(persist(1)).toBe(2);\n});\n";
@@ -411,7 +412,9 @@ fn code_that_only_throws_takes_a_test_that_looks_for_an_error() -> Result<(), St
 }
 
 /// `const r = lib.width(1)` around the tests is a value of the changed function
-/// under any of its names (#21293).
+/// under any of its names (#21293). A helper that only returns the call is read
+/// as the call itself, like `function get()` (#21528); under a name ripr does
+/// not resolve it stays the test graph's to read.
 #[test]
 fn a_value_of_an_alias_is_the_test_graphs_to_read() -> Result<(), String> {
     let source =
@@ -421,7 +424,9 @@ fn a_value_of_an_alias_is_the_test_graphs_to_read() -> Result<(), String> {
     for (code, checked, expected) in [
         ("let r = lib.width(1);", "r", &GAP),
         ("const o = { r: same(1) };", "o.r", &GAP),
-        ("const get = () => lib.width(1);", "get()", &UNKNOWN),
+        ("function get() { return lib.width(1); }", "get()", &EXPOSED),
+        ("const get = () => lib.width(1);", "get()", &EXPOSED),
+        ("const get = () => lib.width(1);", "get", &GAP),
         ("const get = () => same(1);", "get()", &UNKNOWN),
     ] {
         let test = format!("{import}{code}\nit(\"a\", () => {{ expect({checked}).toBe(2); }});\n");

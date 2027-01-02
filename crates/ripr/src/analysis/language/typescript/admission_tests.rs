@@ -415,9 +415,16 @@ fn assertion_admission_separates_no_assertion_from_unresolved_assertion_like_for
             unresolved,
         ),
         (
-            "same-file arrow helper with a neutral name",
-            "const run = (n) => checkout(n);\ntest('x', () => { run(1); });",
+            "same-file arrow helper that may be replaced",
+            "let run = (n) => checkout(n);\ntest('x', () => { run(1); });",
             unresolved,
+        ),
+        // #21528: this helper is read as the call it returns, as the
+        // `function` form is, so the test plainly holds no assertion.
+        (
+            "same-file arrow helper that only returns the owner call",
+            "const run = (n) => checkout(n);\ntest('x', () => { run(1); });",
+            none,
         ),
         (
             "describe-level helper",

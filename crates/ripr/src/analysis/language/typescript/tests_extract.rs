@@ -280,6 +280,64 @@ fn hoist_suite_values_and_requires(
     hoisted.filter(parses).or(copied)
 }
 
+/// Rewrites a parsed file, `None` when nothing in it qualifies.
+type Rewrite = fn(&[Statement<'_>], &str) -> Option<String>;
+
+/// `source` with rethrowing wrappers unwrapped, then the loops over forwarding
+/// generators written out (#20485), and then `expand` applied, when any of them
+/// changes it.
+fn assertion_calls_expanded(
+    file: &Path,
+    source: &str,
+    allocator: &Allocator,
+    expand: Rewrite,
+) -> Option<String> {
+    let steps: [Rewrite; 3] = [
+        super::rethrow_wrapper::expand_rethrow_wrappers,
+        super::generator_yield_forward::expand_generator_yield_for_of,
+        expand,
+    ];
+    let mut parsed = Parser::new(allocator, source, source_type_for(file)).parse();
+    let mut changed: Option<String> = None;
+    for step in steps {
+        if !parsed.errors.is_empty() {
+            return changed;
+        }
+        let text = changed.as_deref().unwrap_or(source);
+        if let Some(next) = step(&parsed.program.body, text) {
+            let kept = allocator.alloc_str(&next);
+            parsed = Parser::new(allocator, kept, source_type_for(file)).parse();
+            changed = Some(next);
+        }
+    }
+    changed
+}
+
+/// The text the tests of `file` are read from, without the helpers whose
+/// assertions now stand in the tests that call them (#9636, #21474, #21528).
+pub(crate) fn source_with_helpers_inlined(file: &Path, source: String) -> String {
+    let parsed_as = |text: &str, read: fn(&Path, &str, &Allocator) -> Option<String>| {
+        parse_on_worker(file, text, read).ok().flatten()
+    };
+    let expanded = parsed_as(&source, |file, text, allocator| {
+        assertion_calls_expanded(
+            file,
+            text,
+            allocator,
+            super::assertion_helper::expanded_source_without_helpers,
+        )
+    })
+    .unwrap_or(source);
+    parsed_as(&expanded, |file, text, allocator| {
+        let ret = Parser::new(allocator, text, source_type_for(file)).parse();
+        ret.errors
+            .is_empty()
+            .then(|| super::helper_inline::inlined_source_without_helpers(&ret.program.body, text))
+            .flatten()
+    })
+    .unwrap_or(expanded)
+}
+
 fn try_extract_tests_without_hoisting(file: &Path, source: &str) -> Result<Extraction, String> {
     // RIPR-SPEC-0243 decision 19: a same-file assertion helper's call is
     // replaced by its assertion, on the same line, before extraction. One pass
@@ -287,65 +345,16 @@ fn try_extract_tests_without_hoisting(file: &Path, source: &str) -> Result<Extra
     // A wrapper that only rethrows its callback's failure is unwrapped the
     // same way (decision 20), first, so a helper call inside the callback is
     // still seen by the helper pass.
-    let prepass = if source.contains("function ") {
-        Some(parse_on_worker(
-            file,
-            source,
-            move |file, source, allocator| {
-                let ret = Parser::new(allocator, source, source_type_for(file)).parse();
-                if !ret.errors.is_empty() {
-                    return None;
-                }
-                let unwrapped =
-                    super::rethrow_wrapper::expand_rethrow_wrappers(&ret.program.body, source);
-                let Some(unwrapped) = unwrapped else {
-                    if let Some(expanded) =
-                        super::generator_yield_forward::expand_generator_yield_for_of(
-                            &ret.program.body,
-                            source,
-                        )
-                    {
-                        let reparsed =
-                            Parser::new(allocator, &expanded, source_type_for(file)).parse();
-                        if reparsed.errors.is_empty() {
-                            return super::assertion_helper::expand_assertion_helpers(
-                                &reparsed.program.body,
-                                &expanded,
-                            )
-                            .or(Some(expanded));
-                        }
-                        return Some(expanded);
-                    }
-                    return super::assertion_helper::expand_assertion_helpers(
-                        &ret.program.body,
-                        source,
-                    );
-                };
-                let reparsed = Parser::new(allocator, &unwrapped, source_type_for(file)).parse();
-                if !reparsed.errors.is_empty() {
-                    return Some(unwrapped);
-                }
-                let expanded = super::generator_yield_forward::expand_generator_yield_for_of(
-                    &reparsed.program.body,
-                    &unwrapped,
-                )
-                .unwrap_or(unwrapped);
-                let reparsed = Parser::new(allocator, &expanded, source_type_for(file)).parse();
-                if !reparsed.errors.is_empty() {
-                    return Some(expanded);
-                }
-                Some(
-                    super::assertion_helper::expand_assertion_helpers(
-                        &reparsed.program.body,
-                        &expanded,
-                    )
-                    .unwrap_or(expanded),
-                )
-            },
-        ))
-    } else {
-        None
-    };
+    let prepass = super::named_helper::may_declare_helper(source).then(|| {
+        parse_on_worker(file, source, |file, source, allocator| {
+            assertion_calls_expanded(
+                file,
+                source,
+                allocator,
+                super::assertion_helper::expand_assertion_helpers,
+            )
+        })
+    });
     match prepass {
         Some(Err(reason)) if super::parse::is_worker_failure(&reason) => return Err(reason),
         Some(Ok(Some(expanded))) if expanded != source => {

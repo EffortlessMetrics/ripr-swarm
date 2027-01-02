@@ -111,13 +111,27 @@ fn a_file_whose_tests_check_nothing_of_the_function_keeps_the_gap() -> Result<()
         (
             "helper-asserts-nothing",
             format!(
-                "const run = (n: number) => {{\n  width(n);\n}};\n// expect(\n{}",
+                "const run = async (n: number) => {{\n  width(n);\n}};\n// expect(\n{}",
                 CALL.replace("check(1, 2)", "run(1)")
             ),
         ),
     ] {
         let (class, said) = read(label, &test, "")?;
         assert_eq!(class, ExposureClass::NoStaticPath, "{label}: {said}");
+    }
+    // A helper ripr reads as a call of the function (#21528) is reach without
+    // a check, in every way of writing it: the gap stays and nothing is
+    // credited.
+    for (label, head) in [
+        ("helper-reaches-function", "function run(n: number)"),
+        ("helper-reaches-arrow", "const run = (n: number) =>"),
+    ] {
+        let test = format!(
+            "{head} {{\n  width(n);\n}}\n// expect(\n{}",
+            CALL.replace("check(1, 2)", "run(1)")
+        );
+        let (class, said) = read(label, &test, "")?;
+        assert_eq!(class, ExposureClass::WeaklyExposed, "{label}: {said}");
     }
     Ok(())
 }

@@ -214,9 +214,75 @@ fn a_test_file_that_loads_the_module_its_own_way_may_run_the_owner() {
     ] {
         let sources = HashMap::from([(PathBuf::from(path), text.to_string())]);
         assert_eq!(
-            another_test_may_run_owner(&owner, &[(judged.as_path(), Vec::new())], &sources, None),
+            another_test_may_run_owner(
+                &owner,
+                &[JudgedFile {
+                    path: &judged,
+                    source: None,
+                    reads: Vec::new()
+                }],
+                &sources,
+                None,
+                &|_| None
+            ),
             expected,
             "{path}: {text}"
+        );
+    }
+}
+
+#[test]
+fn a_loop_over_the_module_hides_no_use_of_the_name_beside_it() {
+    let owner = TypeScriptOwner {
+        name: "f".to_string(),
+        ..super::super::super::tests::test_owner("f", "src/m.ts")
+    };
+    let judged = PathBuf::from("tests/m.test.ts");
+    // The versions differ for 5 alone.
+    let tells_apart = |arguments: &[String]| Some(arguments == ["5".to_string()]);
+    for (check, expected) in [
+        (
+            "for (const k in lib) expect((lib as any)[k](0)).toBe(1);",
+            false,
+        ),
+        (
+            "for (const k in lib) expect((lib as any)[k](5)).toBe(1);",
+            true,
+        ),
+        (
+            "for (const k in lib) expect((lib as any)[k](0)).toBe(1);\nexpect(lib.f(5)).toBe(1);",
+            true,
+        ),
+        (
+            "for (const k in lib) expect((lib as any)[k](0)).toBe(1);\nconst { f } = lib;\nexpect(f(5)).toBe(1);",
+            true,
+        ),
+        (
+            "const n = 0;\nfor (const k in lib) expect((lib as any)[k](n)).toBe(1);",
+            false,
+        ),
+        (
+            "const n = 5;\nfor (const k in lib) expect((lib as any)[k](n)).toBe(1);",
+            true,
+        ),
+    ] {
+        let text = format!("import * as lib from '../src/m';\n{check}\n");
+        let sources = HashMap::from([
+            (
+                PathBuf::from("src/m.ts"),
+                "export const f = (n: number) => n > 5;".to_string(),
+            ),
+            (PathBuf::from("tests/o.test.ts"), text),
+        ]);
+        let judged = [JudgedFile {
+            path: judged.as_path(),
+            source: None,
+            reads: Vec::new(),
+        }];
+        assert_eq!(
+            another_test_may_run_owner(&owner, &judged, &sources, None, &tells_apart),
+            expected,
+            "{check}"
         );
     }
 }
@@ -484,7 +550,17 @@ fn a_test_file_may_run_the_owner_under_the_name_its_module_gives_it() {
                 .push_str(text);
         }
         assert_eq!(
-            another_test_may_run_owner(&owner, &[(judged.as_path(), Vec::new())], &sources, None),
+            another_test_may_run_owner(
+                &owner,
+                &[JudgedFile {
+                    path: &judged,
+                    source: None,
+                    reads: Vec::new()
+                }],
+                &sources,
+                None,
+                &|_| None
+            ),
             expected,
             "{name}"
         );
