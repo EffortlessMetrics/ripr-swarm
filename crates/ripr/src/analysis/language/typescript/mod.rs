@@ -481,6 +481,7 @@ pub(crate) use asserted_binding_guard::asserted_binding_demotions;
 pub(crate) use assertion_selection::{
     TypeScriptAssertionSelection, row_projection_move, select_family_relevant_assertion,
 };
+use assertion_selection::{best_check_key, oracle_kind_precedence};
 pub(crate) use boolean_pin_guard::*;
 pub(crate) use boolean_projection_guard::*;
 pub(crate) use boundary_arm_guard::*;

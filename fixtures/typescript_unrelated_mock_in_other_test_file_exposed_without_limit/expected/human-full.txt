@@ -89,4 +89,4 @@ Drill in:
   ripr explain --root <cwd>/fixtures/typescript_unrelated_mock_in_other_test_file_exposed_without_limit/input --diff <cwd>/fixtures/typescript_unrelated_mock_in_other_test_file_exposed_without_limit/diff.patch --mode fast probe:src_gate.ts:typescript_preview:e982975b
   ripr context --root <cwd>/fixtures/typescript_unrelated_mock_in_other_test_file_exposed_without_limit/input --diff <cwd>/fixtures/typescript_unrelated_mock_in_other_test_file_exposed_without_limit/diff.patch --mode fast --at probe:src_gate.ts:typescript_preview:e982975b
 
-Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.
+Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.

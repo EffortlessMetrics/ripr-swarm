@@ -12180,10 +12180,16 @@ pub(crate) struct OwnerImportScope<'a> {
 /// overall-strongest assertion is wrong-family — the anti-over-correction
 /// invariant (RIPR-SPEC-0104 control 4).
 ///
-/// Returns `(rank: u8, kind: OracleKind)` where rank is the
-/// `oracle_strength.rank()` of the best matching assertion, and kind is its
-/// `oracle_kind`. Returns `(0, OracleKind::Unknown)` when there are no
-/// candidates observing an owner call or no family-matching assertion.
+/// Returns the `oracle_strength.rank()` of the best matching assertion, the
+/// `oracle_kind` that speaks for that rank, and whether any kind at that rank
+/// leaves the check open to the unread-assertion reading. Rank 0 and
+/// `OracleKind::Unknown` mean no candidate observes an owner call or no
+/// assertion matches the family.
+///
+/// #23792: tied assertions are read as a set, so neither candidate order nor
+/// assertion order decides: the kind is the first by
+/// [`oracle_kind_precedence`], and the unread reading is kept when any tied
+/// kind allows it.
 ///
 /// Candidates qualify via `candidate_observes_owner_call`: trusted relations
 /// by construction, and gate-denied relations whose test still contains an
@@ -12198,9 +12204,10 @@ pub(crate) fn strongest_family_matching_oracle(
     mock_facts: &MockCallFacts,
     pin_facts: &PinFacts,
     push_facts: &super::push_argument_guard::PushArgumentFacts,
-) -> (u8, OracleKind) {
+) -> StrongestOracle {
     let mut best_rank: u8 = 0;
     let mut best_kind = OracleKind::Unknown;
+    let mut unread_may_apply = true;
     // RIPR-SPEC-0247 rule 1 reads only effect families; a value seam still
     // excludes `mock_expectation` below.
     let effect_family = matches!(
@@ -12350,14 +12357,39 @@ pub(crate) fn strongest_family_matching_oracle(
                 continue;
             }
             let rank = strength.rank();
+            let leaves_open = matches!(
+                kind,
+                OracleKind::Unknown | OracleKind::SmokeOnly | OracleKind::RelationalCheck
+            );
             if rank > best_rank {
                 best_rank = rank;
                 best_kind = kind;
+                unread_may_apply = leaves_open;
+            } else if rank == best_rank && rank > 0 {
+                unread_may_apply |= leaves_open;
+                if oracle_kind_precedence(&kind, Some(probe_family))
+                    < oracle_kind_precedence(&best_kind, Some(probe_family))
+                {
+                    best_kind = kind;
+                }
             }
         }
     }
 
-    (best_rank, best_kind)
+    StrongestOracle {
+        rank: best_rank,
+        kind: best_kind,
+        unread_may_apply,
+    }
+}
+
+/// What [`strongest_family_matching_oracle`] read from the related tests.
+pub(crate) struct StrongestOracle {
+    pub(crate) rank: u8,
+    pub(crate) kind: OracleKind,
+    /// Some assertion kind at `rank` does not show what the test checks, or no
+    /// assertion was read at all.
+    pub(crate) unread_may_apply: bool,
 }
 
 /// RIPR-SPEC-0247 rule 1: a related row whose test holds a credited mock
@@ -14349,7 +14381,11 @@ fn classify_resolved_owner_once(
     };
     let push_raw_eligible =
         ts_push_raw_eligible(related_candidates, &push_facts, &probe_shape.family);
-    let (strongest_strength, strongest_kind) = strongest_family_matching_oracle(
+    let StrongestOracle {
+        rank: strongest_strength,
+        kind: strongest_kind,
+        unread_may_apply,
+    } = strongest_family_matching_oracle(
         &probe_shape.family,
         OwnerImportScope {
             owner,
@@ -16496,10 +16532,7 @@ fn classify_resolved_owner_once(
                 ) == TypeScriptPredicateActivation::MissedBoundary
         });
     let unread_check = (matches!(class, ExposureClass::WeaklyExposed)
-        && matches!(
-            strongest_kind,
-            OracleKind::Unknown | OracleKind::SmokeOnly | OracleKind::RelationalCheck
-        )
+        && unread_may_apply
         && render_reading.is_none()
         && !push_raw_eligible
         && closure_count.is_none()
@@ -17563,7 +17596,10 @@ fn classify_resolved_owner_once(
         // unchecked promise assertion must not become its oracle (#22431).
         (refusal.get().is_some()
             || (checks.is_some() && separating_observer == Some(index))
-            || argument_witnesses.callback_observer == Some(index))
+            || argument_witnesses.callback_observer == Some(index)
+            // #23792: the card's file is the one the verify command runs, so
+            // it must be the witness's, wherever the tied files sort.
+            || related.first().is_some_and(|first| first.file != row.file))
         .then_some(index)
     } else if callback_runner_unknown
         && class == ExposureClass::StaticUnknown
@@ -23189,7 +23225,7 @@ fn ts_rule8_mocked_changed_callee(
             .iter()
             .filter(|candidate| candidate.relation.uses_oracle())
             .all(|candidate| candidate.relation == TypeScriptRelationKind::ModuleEntryCall);
-        let (strength, _) = strongest_family_matching_oracle(
+        let StrongestOracle { rank: strength, .. } = strongest_family_matching_oracle(
             &probe_shape.family,
             OwnerImportScope {
                 owner,

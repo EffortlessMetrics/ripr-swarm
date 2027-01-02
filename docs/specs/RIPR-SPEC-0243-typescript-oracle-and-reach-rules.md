@@ -1888,7 +1888,46 @@ passes on the old code reaches it and fails on the edit. Both cases need the cha
 
 - The class reads the strongest assertion, over every oracle-eligible
   related test that observes an owner call, whose kind matches the seam
-  family under RIPR-SPEC-0104. Ties keep the first one seen.
+  family under RIPR-SPEC-0104. Tied assertions are read as a set (#23792),
+  as below.
+- Tied related tests (#23792, added 2027-01-01). Tests tie when they are
+  equal on relation, strongest assertion rank and the number of directories
+  shared with the owner.
+  - What a test file's name, a test's name, a comment or a blank line does not
+    change: the class, the stop reasons, and which tied test body supplies the
+    packet. A test's position among the tests of its own file is source order,
+    and reordering those tests can change which one supplies the metadata.
+    Directory depth still decides before any of this.
+  - Kind precedence, used wherever equal ranks must pick one kind: exact
+    value, whole-object equality, guarded result match, exact error variant,
+    snapshot, mock expectation, relational check, broad error, smoke,
+    unknown. On a changed `throw` the exact error variant and then the broad
+    error come before all of them. A check of a value comes before
+    `toThrow()`, which says nothing about a returned value or a side effect.
+  - The finding's `oracle_kind` is the first kind by that precedence at the
+    strongest rank. The unread-assertion reading (`static_unknown`,
+    `gap_evidence_unresolved`) applies when any tied kind is one it applies
+    to (unknown, smoke or relational). This is the cautious side: a tied
+    `toThrow()` elsewhere does not show that the unread check misses the
+    change, so no gap is claimed.
+  - Order. Tied tests are ordered by their check (rank, then kind
+    precedence), then file, then source line. Files are ordered by what their
+    tied tests hold: each body without its title, comments and the space
+    outside quotes. The path only separates files that hold the same.
+  - Rows. The card and the verify command take the first tied row. The oracle
+    metadata takes the last tied test in that row's file (#21728), so both
+    come from one file. They can be different tests of that file.
+    An `exposed` finding whose witness is in another file than the first row
+    moves the witness row first, so the card, the verify command and the
+    metadata name the test that separates the two versions.
+  - Tests with the same check and the same body differ only in what their
+    files bring. When the repair read from each differs (the observed call,
+    the callable or its import binding, the promise facts, the imports the
+    body names, or the package, runner and framework of the file), ripr
+    records `typescript_tied_repair_unsettled` and offers no packet. File
+    content that changes none of these, such as a module constant the
+    repair does not use, does not withhold it. The row shown and the verify
+    command can still follow the path.
 - Under RIPR-SPEC-0224, `related_tests[].oracle_kind` and
   `oracle_strength` describe the strongest assertion in the relevant
   family. Ties prefer the later source line. If none matches, the row

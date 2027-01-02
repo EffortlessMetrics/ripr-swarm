@@ -3998,27 +3998,99 @@ pub(super) fn candidate_rank(candidate: &TypeScriptRelatedCandidate<'_>) -> (u8,
     )
 }
 
+/// What a test holds, without what a rename or a blank line changes: its body
+/// with the registration title, the comments and the space outside quotes
+/// removed (#23792).
+pub(super) fn test_content_key(test: &TypeScriptTest) -> String {
+    let mut key = String::with_capacity(test.body_text.len());
+    let mut quote: Option<char> = None;
+    let mut literal = 0usize;
+    let mut title_seen = false;
+    let mut chars = test.body_text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if let Some(open) = quote {
+            key.push(ch);
+            if ch == '\\' {
+                key.extend(chars.next());
+            } else if ch == open {
+                quote = None;
+                // The title is the first string that follows a `(` and is
+                // followed by a `,`.
+                while chars.peek().is_some_and(|next| next.is_whitespace()) {
+                    chars.next();
+                }
+                if !title_seen && chars.peek() == Some(&',') && key[..literal].ends_with('(') {
+                    key.truncate(literal);
+                    title_seen = true;
+                }
+            }
+        } else if matches!(ch, '"' | '\'' | '`') {
+            quote = Some(ch);
+            literal = key.len();
+            key.push(ch);
+        } else if ch == '/' && chars.peek() == Some(&'/') {
+            while chars.peek().is_some_and(|next| *next != '\n') {
+                chars.next();
+            }
+        } else if ch == '/' && chars.peek() == Some(&'*') {
+            chars.next();
+            let mut previous = ' ';
+            for next in chars.by_ref() {
+                if previous == '*' && next == '/' {
+                    break;
+                }
+                previous = next;
+            }
+        } else if !ch.is_whitespace() {
+            key.push(ch);
+        }
+    }
+    key
+}
+
 pub(crate) fn sort_related_candidates(
     candidates: &mut [TypeScriptRelatedCandidate<'_>],
     owner_file: &Path,
 ) {
-    candidates.sort_by(|left, right| {
-        // Candidate ordering has no changed line here, so it keeps the
-        // strength-only rank (#5525 changes the row projection, not the
-        // related-test ranking).
-        candidate_rank(right)
-            .cmp(&candidate_rank(left))
+    // What ranks a candidate before its place among the tests that tie.
+    let tie = |candidate: &TypeScriptRelatedCandidate<'_>| {
+        (
+            // Candidate ordering has no changed line here, so it keeps the
+            // strength-only rank (#5525 changes the row projection, not the
+            // related-test ranking).
+            std::cmp::Reverse(candidate_rank(candidate)),
             // #15626: among equally related, equally strong tests, the
             // owner's own module directory comes before a sibling module's
             // tests, so the first row and the `verify:` target name the
             // owner's tests rather than the alphabetically first directory.
-            .then_with(|| {
-                shared_directory_depth(owner_file, &right.test.file)
-                    .cmp(&shared_directory_depth(owner_file, &left.test.file))
-            })
-            .then_with(|| left.test.file.cmp(&right.test.file))
-            .then_with(|| left.test.line.cmp(&right.test.line))
-            .then_with(|| left.test.name.cmp(&right.test.name))
+            std::cmp::Reverse(shared_directory_depth(owner_file, &candidate.test.file)),
+            best_check_key(&candidate.test.assertions),
+        )
+    };
+    // #23792: tests that tie keep their source order inside a file, which a
+    // rename, a blank line or a comment cannot change. Files are ordered by
+    // what their tied tests hold, not by their names or line numbers; the
+    // path only separates files that hold the same.
+    candidates.sort_by_cached_key(|candidate| {
+        let test = candidate.test;
+        (
+            tie(candidate),
+            test.file.clone(),
+            test.line,
+            test_content_key(test),
+            test.name.clone(),
+        )
+    });
+    let mut held = std::collections::HashMap::new();
+    for candidate in candidates.iter() {
+        held.entry((tie(candidate), candidate.test.file.clone()))
+            .or_insert_with(Vec::new)
+            .push(test_content_key(candidate.test));
+    }
+    candidates.sort_by_cached_key(|candidate| {
+        let tie = tie(candidate);
+        let file = candidate.test.file.clone();
+        (tie, held.get(&(tie, file.clone())), file)
     });
 }
 

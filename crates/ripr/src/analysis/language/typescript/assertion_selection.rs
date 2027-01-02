@@ -37,8 +37,8 @@
 use super::{
     TypeScriptAssertion, assertion_oracle_text, strongest_assertion, ts_oracle_kind_matches_seam,
 };
-use crate::domain::ProbeFamily;
-use std::cmp::Ordering;
+use crate::domain::{OracleKind, ProbeFamily};
+use std::cmp::{Ordering, Reverse};
 
 /// The selected assertion of one test, or why there is none.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -132,6 +132,45 @@ pub(crate) fn row_projection_move(
         }
         TypeScriptAssertionSelection::NoAssertion => None,
     }
+}
+
+/// Which of two oracle kinds of equal strength speaks for a finding: the lower
+/// value wins (RIPR-SPEC-0243, tied related tests).
+///
+/// A check of a value comes before a check that only something was thrown,
+/// which says nothing about a returned value or a side effect. On a changed
+/// `throw` (`ErrorPath`) the error checks come first instead.
+pub(super) fn oracle_kind_precedence(kind: &OracleKind, probe_family: Option<&ProbeFamily>) -> u8 {
+    let error_path = matches!(probe_family, Some(ProbeFamily::ErrorPath));
+    match kind {
+        OracleKind::ExactErrorVariant if error_path => 0,
+        OracleKind::BroadError if error_path => 1,
+        OracleKind::ExactValue => 2,
+        OracleKind::WholeObjectEquality => 3,
+        OracleKind::GuardedResultMatch => 4,
+        OracleKind::ExactErrorVariant => 5,
+        OracleKind::Snapshot => 6,
+        OracleKind::MockExpectation => 7,
+        OracleKind::RelationalCheck => 8,
+        OracleKind::BroadError => 9,
+        OracleKind::SmokeOnly => 10,
+        OracleKind::Unknown => 11,
+    }
+}
+
+/// How the strongest assertion of a test checks, without anything that names
+/// the test's file: strength, then kind precedence. The smaller key is the
+/// preferred check.
+pub(super) fn best_check_key(assertions: &[TypeScriptAssertion]) -> Option<(Reverse<u8>, u8)> {
+    assertions
+        .iter()
+        .map(|assertion| {
+            (
+                Reverse(assertion.oracle_strength.rank()),
+                oracle_kind_precedence(&assertion.oracle_kind, None),
+            )
+        })
+        .min()
 }
 
 /// Total order where the selected assertion sorts first: strength, then the

@@ -5198,83 +5198,148 @@ pub(crate) fn collect_oracle_metadata_evidence_lines(
     alias_map: Option<&TsAliasMap>,
     workspace_root: Option<&Path>,
 ) -> Vec<String> {
+    let tied = tied_metadata_candidates(probe_family, candidates);
+    // The card reads the first tied row. The metadata stays in that row's
+    // file and takes its last tied test there (#21728).
+    let Some(&(assertion, chosen)) = tied.first().and_then(|(_, first)| {
+        tied.iter()
+            .rev()
+            .find(|(_, candidate)| candidate.test.file == first.test.file)
+    }) else {
+        return Vec::new();
+    };
+    let lines_for = |assertion: &TypeScriptAssertion,
+                     candidate: &TypeScriptRelatedCandidate<'_>| {
+        let test = candidate.test;
+        let mut lines =
+            oracle_metadata_evidence_lines(assertion, &test.file, test.evidence_line(assertion));
+        let repair_lines = repair_callable_evidence(
+            assertion,
+            test,
+            owner,
+            reexport_index,
+            sources,
+            alias_map,
+            workspace_root,
+        );
+        // RIPR-SPEC-0243 rule 9c (#21887): a repair shape that calls an
+        // `async` owner has to await the call. A value held in a local
+        // needs this even when no callable is established for the shape.
+        if let Some(result) = super::pending_promise_guard::owner_async_result(owner, sources) {
+            lines.push(format!(
+                "typescript_repair_call_result: {}",
+                result.evidence_value()
+            ));
+            if let Some(state) = super::pending_promise_guard::observed_value_state(
+                candidate,
+                assertion,
+                owner,
+                reexport_index,
+                alias_map,
+                workspace_root,
+            ) {
+                lines.push(format!("typescript_repair_observed_result: {state}"));
+            }
+        }
+        lines.extend(repair_lines);
+        if *probe_family == ProbeFamily::Predicate
+            && candidate.relation.uses_oracle()
+            && let Some(observed) = assertion.observed_expression.as_deref()
+            && observed.matches('(').nth(1).is_some()
+            && selected_calls_nested_owner(
+                observed,
+                test,
+                owner,
+                reexport_index,
+                alias_map,
+                workspace_root,
+            )
+        {
+            lines.push(format!(
+                "typescript_oracle_nested_owner_call: {}",
+                owner.name
+            ));
+        }
+        lines
+    };
+    let mut lines = lines_for(assertion, chosen);
+    // #23792: tests that check and hold the same are told apart only by line,
+    // name and path. When their files would give a different repair, none of
+    // those may pick it, so no repair is offered.
+    let content = super::related_tests::test_content_key(chosen.test);
+    let mut twins = tied
+        .iter()
+        .filter(|(_, candidate)| !std::ptr::eq(*candidate, chosen))
+        .filter(|(_, candidate)| super::related_tests::test_content_key(candidate.test) == content)
+        .peekable();
+    if twins.peek().is_some() {
+        let repair_inputs = |mut lines: Vec<String>, test: &TypeScriptTest| {
+            lines.retain(|line| !line.starts_with("typescript_oracle_evidence_ref: "));
+            let mut imports: Vec<String> = test
+                .imports_in_file
+                .iter()
+                .filter(|import| test.body_text.contains(import.local.as_str()))
+                .map(|import| format!("{} from {}", import.local, import.source))
+                .collect();
+            imports.sort();
+            lines.extend(imports);
+            if let Some(root) = workspace_root {
+                lines.extend(
+                    super::package::resolve_package_discovery(&test.file, root).evidence_lines(),
+                );
+            }
+            lines
+        };
+        let expected = repair_inputs(lines.clone(), chosen.test);
+        if twins.any(|(assertion, candidate)| {
+            repair_inputs(lines_for(assertion, candidate), candidate.test) != expected
+        }) {
+            lines.push(
+                "typescript_tied_repair_unsettled: tests with the same check give different \
+                 repairs"
+                    .to_string(),
+            );
+        }
+    }
+    lines
+}
+
+/// The tests whose assertion ties for the metadata, in candidate order.
+fn tied_metadata_candidates<'c, 't>(
+    probe_family: &ProbeFamily,
+    candidates: &'c [TypeScriptRelatedCandidate<'t>],
+) -> Vec<(&'c TypeScriptAssertion, &'c TypeScriptRelatedCandidate<'t>)>
+where
+    't: 'c,
+{
     // Candidates observing an owner-name call: trusted relations by
     // construction, plus gate-denied relations whose test still calls the
     // owner by name — assertion classification is independent of relation
-    // credit (see `candidate_observes_owner_call`).
-    let strongest_assertion_with_file = candidates
+    // credit (see `candidate_observes_owner_call`). Each test contributes the
+    // assertion its related-test row shows (#5525), so the metadata and the
+    // row never describe different assertions of one test.
+    let read: Vec<_> = candidates
         .iter()
         .filter(|candidate| candidate_observes_owner_call(candidate))
-        // Each test contributes the assertion its related-test row shows
-        // (#5525), so the metadata and the row never describe different
-        // assertions of one test; across tests the last strongest wins, the
-        // same rule the repair packet uses to pick its target row.
         .filter_map(|candidate| {
             select_family_relevant_assertion(&candidate.test.assertions, Some(probe_family))
                 .assertion()
                 .map(|assertion| (assertion, candidate))
         })
-        .max_by_key(|(assertion, _)| assertion.oracle_strength.rank());
-
-    match strongest_assertion_with_file {
-        Some((assertion, candidate)) => {
-            let test = candidate.test;
-            let mut lines = oracle_metadata_evidence_lines(
-                assertion,
-                &test.file,
-                test.evidence_line(assertion),
-            );
-            let repair_lines = repair_callable_evidence(
-                assertion,
-                test,
-                owner,
-                reexport_index,
-                sources,
-                alias_map,
-                workspace_root,
-            );
-            // RIPR-SPEC-0243 rule 9c (#21887): a repair shape that calls an
-            // `async` owner has to await the call. A value held in a local
-            // needs this even when no callable is established for the shape.
-            if let Some(result) = super::pending_promise_guard::owner_async_result(owner, sources) {
-                lines.push(format!(
-                    "typescript_repair_call_result: {}",
-                    result.evidence_value()
-                ));
-                if let Some(state) = super::pending_promise_guard::observed_value_state(
-                    candidate,
-                    assertion,
-                    owner,
-                    reexport_index,
-                    alias_map,
-                    workspace_root,
-                ) {
-                    lines.push(format!("typescript_repair_observed_result: {state}"));
-                }
-            }
-            lines.extend(repair_lines);
-            if *probe_family == ProbeFamily::Predicate
-                && candidate.relation.uses_oracle()
-                && let Some(observed) = assertion.observed_expression.as_deref()
-                && observed.matches('(').nth(1).is_some()
-                && selected_calls_nested_owner(
-                    observed,
-                    test,
-                    owner,
-                    reexport_index,
-                    alias_map,
-                    workspace_root,
-                )
-            {
-                lines.push(format!(
-                    "typescript_oracle_nested_owner_call: {}",
-                    owner.name
-                ));
-            }
-            lines
-        }
-        None => Vec::new(),
-    }
+        .collect();
+    // Across tests of equal strength the kind precedence decides (#23792).
+    let key = |assertion: &TypeScriptAssertion| {
+        (
+            std::cmp::Reverse(assertion.oracle_strength.rank()),
+            oracle_kind_precedence(&assertion.oracle_kind, Some(probe_family)),
+        )
+    };
+    let Some(best) = read.iter().map(|(assertion, _)| key(assertion)).min() else {
+        return Vec::new();
+    };
+    read.into_iter()
+        .filter(|(assertion, _)| key(assertion) == best)
+        .collect()
 }
 
 /// Resolve the selected test call before using a renamed import or namespace
