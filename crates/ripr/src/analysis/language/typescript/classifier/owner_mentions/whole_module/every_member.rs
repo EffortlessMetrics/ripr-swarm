@@ -10,7 +10,7 @@ use std::path::Path;
 use oxc_ast::ast::*;
 use oxc_ast_visit::{Visit, walk};
 use oxc_parser::Parser;
-use oxc_span::Span;
+use oxc_span::{GetSpan, Span};
 use oxc_syntax::scope::ScopeFlags;
 
 use crate::analysis::language::typescript::{parse::parse_on_worker, source_type_for};
@@ -46,6 +46,18 @@ pub(in super::super) struct Helper {
 pub(in super::super) struct Found {
     pub(in super::super) calls: Vec<MemberCall>,
     pub(in super::super) helpers: Vec<Helper>,
+    /// Something is done with the functions that was not read, so any of them
+    /// may run.
+    pub(in super::super) unread: bool,
+}
+
+impl Found {
+    fn unread() -> Self {
+        Self {
+            unread: true,
+            ..Self::default()
+        }
+    }
 }
 
 /// The calls in `source`, which names the module by one of `names`. `only` is
@@ -90,7 +102,7 @@ fn walked(
     parse_on_worker(path, source, move |path, source, allocator| {
         let parsed = Parser::new(allocator, source, source_type_for(path)).parse();
         if parsed.panicked || !parsed.errors.is_empty() {
-            return Found::default();
+            return Found::unread();
         }
         let program = parsed.program;
         let file = File::read(&program, source);
@@ -99,6 +111,8 @@ fn walked(
             names: BTreeSet::new(),
             lists: BTreeMap::new(),
             texts: BTreeMap::new(),
+            read: BTreeSet::new(),
+            bodies: Vec::new(),
             given: BTreeMap::new(),
             only: None,
             dropped: None,
@@ -108,7 +122,7 @@ fn walked(
         start(&mut walk, &program);
         walk.found
     })
-    .unwrap_or_default()
+    .unwrap_or_else(|_| Found::unread())
 }
 
 struct Callable<'p, 'a> {
@@ -279,6 +293,11 @@ struct Walk<'w, 'a> {
     lists: BTreeMap<String, Kind>,
     /// The texts that a name may hold.
     texts: BTreeMap<String, Vec<String>>,
+    /// Where a list, or a member under a worked out key, stands whose use is
+    /// known.
+    read: BTreeSet<(u32, u32)>,
+    /// The bodies of the loops that were read.
+    bodies: Vec<Span>,
     /// The texts of the parameters of a helper.
     given: BTreeMap<String, Vec<String>>,
     only: Option<String>,
@@ -344,7 +363,10 @@ impl<'w, 'a> Walk<'w, 'a> {
                 let mut chooses = Chooses::new(self, &item);
                 chooses.visit_function_body(filter.body);
                 let asks_the_function = chooses.asks_for_a_type || chooses.asks_the_function;
-                (filter.parameters.items.len() == 1 && asks_the_function && !chooses.answer())
+                (filter.parameters.items.len() == 1
+                    && asks_the_function
+                    && !chooses.answer()
+                    && !chooses.calls)
                     .then_some(kind)
             }
             // `Object.keys(lib).map((key) => lib[key])`
@@ -459,9 +481,12 @@ impl<'w, 'a> Walk<'w, 'a> {
         &mut self,
         kind: Kind,
         pattern: Option<&BindingPattern<'_>>,
+        span: Span,
         visit: impl FnOnce(&mut Loop<'_, 'w, 'a>),
     ) {
+        self.bodies.push(span);
         let mut body = Loop {
+            unread: !Item::holds_all(kind, pattern),
             item: Item::of(kind, pattern),
             walk: self,
             leaves_some_out: false,
@@ -472,7 +497,8 @@ impl<'w, 'a> Walk<'w, 'a> {
         };
         visit(&mut body);
         let (leaves_some_out, calls) = (body.leaves_some_out, body.calls);
-        let helpers = body.helpers;
+        let (helpers, unread) = (body.helpers, body.unread);
+        self.found.unread |= leaves_some_out || unread;
         if leaves_some_out {
             return;
         }
@@ -486,7 +512,8 @@ impl<'w, 'a> Walk<'w, 'a> {
         let pattern = function.parameters.items.first().map(|one| &one.pattern);
         // `forEach((f) => f(5))` looks at nothing `f` returns.
         let only = function.expression().filter(|_| !drops);
-        self.over_all(kind, pattern, |body| match only {
+        self.found.unread |= function.parameters.items.len() > 2;
+        self.over_all(kind, pattern, function.body.span, |body| match only {
             Some(only) => body.visit_expression(only),
             None => body.visit_function_body(function.body),
         });
@@ -504,13 +531,17 @@ impl<'w, 'a> Walk<'w, 'a> {
                     place,
                     given: given.to_vec(),
                 });
+            } else {
+                self.found.unread = true;
             }
             return;
         };
         let Some(parameter) = function.parameters.items.get(place) else {
+            self.found.unread = true;
             return;
         };
         if self.depth >= MOST_DEPTH {
+            self.found.unread = true;
             return;
         }
         let handed_on = function
@@ -525,6 +556,8 @@ impl<'w, 'a> Walk<'w, 'a> {
             names: BTreeSet::new(),
             lists: BTreeMap::new(),
             texts: BTreeMap::new(),
+            read: BTreeSet::new(),
+            bodies: Vec::new(),
             given: handed_on,
             only: self.only.clone(),
             dropped: None,
@@ -534,6 +567,7 @@ impl<'w, 'a> Walk<'w, 'a> {
         match handed {
             Handed::Module => {
                 let Some(name) = bound(&parameter.pattern) else {
+                    self.found.unread = true;
                     return;
                 };
                 inner.names.insert(name.to_string());
@@ -546,6 +580,7 @@ impl<'w, 'a> Walk<'w, 'a> {
                 inner.over_all(
                     Kind::Values,
                     Some(&parameter.pattern),
+                    function.body.span,
                     |body| match function.expression() {
                         Some(only) => body.visit_expression(only),
                         None => body.visit_function_body(function.body),
@@ -555,10 +590,48 @@ impl<'w, 'a> Walk<'w, 'a> {
         }
         self.found.calls.extend(inner.found.calls);
         self.found.helpers.extend(inner.found.helpers);
+        self.found.unread |= inner.found.unread;
+    }
+
+    /// What is done with the list `expression` is known.
+    fn reads(&mut self, expression: &Expression<'_>) {
+        self.read.insert(place_of(expression));
     }
 }
 
+fn place_of(expression: &Expression<'_>) -> (u32, u32) {
+    let span = plain(expression).span();
+    (span.start, span.end)
+}
+
 impl<'a> Visit<'a> for Walk<'_, '_> {
+    fn visit_expression(&mut self, expression: &Expression<'a>) {
+        if let Some(kind) = self.list(expression) {
+            // The names alone run nothing.
+            self.found.unread |= kind != Kind::Keys && !self.read.contains(&place_of(expression));
+            return;
+        }
+        if let Expression::ComputedMemberExpression(member) = plain(expression)
+            && self.is_module(&member.object)
+            && !matches!(plain(&member.expression), Expression::StringLiteral(_))
+        {
+            let span = member.span;
+            let in_a_loop = self
+                .bodies
+                .iter()
+                .any(|body| body.start <= span.start && span.end <= body.end);
+            self.found.unread |= !in_a_loop && !self.read.contains(&place_of(expression));
+        }
+        walk::walk_expression(self, expression);
+    }
+
+    fn visit_static_member_expression(&mut self, member: &StaticMemberExpression<'a>) {
+        if member.property.name == "length" && self.list(&member.object).is_some() {
+            return;
+        }
+        walk::walk_static_member_expression(self, member);
+    }
+
     fn visit_arrow_function_expression(&mut self, arrow: &ArrowFunctionExpression<'a>) {
         // `(m) => run(m)` returns the call, though the tree holds a statement.
         if let ([Statement::ExpressionStatement(only)], true) =
@@ -601,6 +674,7 @@ impl<'a> Visit<'a> for Walk<'_, '_> {
             if self.is_module(init) {
                 self.names.insert(name.to_string());
             } else if let Some(kind) = self.list(init) {
+                self.reads(init);
                 self.lists.insert(name.to_string(), kind);
             } else if declared.kind.is_const() {
                 let texts = self.written(init);
@@ -615,7 +689,8 @@ impl<'a> Visit<'a> for Walk<'_, '_> {
     fn visit_for_of_statement(&mut self, each: &ForOfStatement<'a>) {
         if let Some(pattern) = declared_by(&each.left) {
             if let Some(kind) = self.list(&each.right) {
-                self.over_all(kind, Some(pattern), |body| {
+                self.reads(&each.right);
+                self.over_all(kind, Some(pattern), each.body.span(), |body| {
                     body.is_statement = true;
                     body.visit_statement(&each.body);
                 });
@@ -632,7 +707,7 @@ impl<'a> Visit<'a> for Walk<'_, '_> {
         if self.is_module(&each.right)
             && let Some(pattern) = declared_by(&each.left)
         {
-            self.over_all(Kind::Keys, Some(pattern), |body| {
+            self.over_all(Kind::Keys, Some(pattern), each.body.span(), |body| {
                 body.is_statement = true;
                 body.visit_statement(&each.body);
             });
@@ -642,7 +717,27 @@ impl<'a> Visit<'a> for Walk<'_, '_> {
 
     fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
         if says_little(call) {
+            // `expect(fs.find((f) => f(5))).toBeDefined()` may say a lot, and so
+            // may a function that throws by itself.
+            let text = self
+                .file
+                .source
+                .get(call.span.start as usize..call.span.end as usize);
+            self.found.unread |= text.is_none_or(|text| {
+                [".find", ".at(", "throw ", "assert", "||", "&&", " ? "]
+                    .iter()
+                    .any(|word| text.contains(word))
+                    || text.matches("expect").count() > 1
+            });
             return;
+        }
+        // `expect(Object.values(lib)).toHaveLength(2)`
+        if let Some((expected, "toHaveLength")) = member(&call.callee)
+            && let Expression::CallExpression(expected) = plain(expected)
+            && let Some(given) = expected.arguments.first().and_then(Argument::as_expression)
+            && self.list(given).is_some()
+        {
+            self.reads(given);
         }
         // `Object.values(lib).map((f) => f(5))`
         if let Some((object, method)) = member(&call.callee)
@@ -654,6 +749,7 @@ impl<'a> Visit<'a> for Walk<'_, '_> {
                 .and_then(Argument::as_expression)
                 .and_then(callable)
         {
+            self.reads(object);
             let drops = method == "forEach" || self.dropped == Some(call.span);
             self.over_all_in(kind, &function, drops);
         }
@@ -668,6 +764,7 @@ impl<'a> Visit<'a> for Walk<'_, '_> {
                 .and_then(callable)
         {
             if let Some(kind) = self.list(rows) {
+                self.reads(rows);
                 self.over_all_in(kind, &function, true);
             } else if let (Some(name), Some(texts)) = (
                 function
@@ -685,7 +782,8 @@ impl<'a> Visit<'a> for Walk<'_, '_> {
             && matches!(method, "shift" | "pop" | "splice" | "fill" | "copyWithin")
             && let Some(name) = name_of(object)
         {
-            self.lists.remove(name);
+            let changed = self.lists.remove(name);
+            self.found.unread |= changed.is_some_and(|kind| kind != Kind::Keys);
         }
         // `runAll(lib)`
         if let Some(name) = name_of(&call.callee) {
@@ -704,11 +802,17 @@ impl<'a> Visit<'a> for Walk<'_, '_> {
             && self.is_module(&member.object)
             && self.dropped != Some(call.span)
         {
-            for name in self.written(&member.expression) {
-                for arguments in self.arguments(call, None) {
+            let names = self.written(&member.expression);
+            if !names.is_empty() {
+                self.reads(&call.callee);
+            }
+            let lists = self.arguments(call, None);
+            self.found.unread |= lists.is_empty();
+            for name in names {
+                for arguments in &lists {
                     self.found.calls.push(MemberCall {
                         name: Some(name.clone()),
-                        arguments,
+                        arguments: arguments.clone(),
                     });
                 }
             }
@@ -762,6 +866,23 @@ impl Item {
         item
     }
 
+    /// Whether an item knows every name that `pattern` gives a member.
+    fn holds_all(kind: Kind, pattern: Option<&BindingPattern<'_>>) -> bool {
+        match (kind, pattern) {
+            (_, None) => true,
+            (Kind::Entries, Some(BindingPattern::ArrayPattern(both))) => {
+                both.rest.is_none()
+                    && both
+                        .elements
+                        .iter()
+                        .flatten()
+                        .all(|one| bound(one).is_some())
+            }
+            (Kind::Entries, Some(_)) => false,
+            (_, Some(pattern)) => bound(pattern).is_some(),
+        }
+    }
+
     /// `f`, `lib[key]`, `Reflect.get(lib, key)`.
     fn is_member(&self, walk: &Walk<'_, '_>, expression: &Expression<'_>) -> bool {
         let is_key =
@@ -789,6 +910,7 @@ struct Chooses<'l, 'w, 'a> {
     item: &'l Item,
     names_the_key: bool,
     asks_for_a_type: bool,
+    calls: bool,
     /// It reads the function itself, as `filter((f) => f)` does.
     asks_the_function: bool,
 }
@@ -800,6 +922,7 @@ impl<'l, 'w, 'a> Chooses<'l, 'w, 'a> {
             item,
             names_the_key: false,
             asks_for_a_type: false,
+            calls: false,
             asks_the_function: false,
         }
     }
@@ -813,10 +936,14 @@ impl<'l, 'w, 'a> Chooses<'l, 'w, 'a> {
 impl<'a> Visit<'a> for Chooses<'_, '_, '_> {
     fn visit_expression(&mut self, expression: &Expression<'a>) {
         match expression {
-            Expression::ComputedMemberExpression(_)
+            Expression::ComputedMemberExpression(_) | Expression::CallExpression(_)
                 if self.item.is_member(self.walk, expression) =>
             {
                 self.asks_the_function = true;
+            }
+            Expression::CallExpression(_) => {
+                self.calls = true;
+                walk::walk_expression(self, expression);
             }
             Expression::Identifier(name) => {
                 self.asks_the_function |= self.item.functions.contains(name.name.as_str());
@@ -836,6 +963,8 @@ struct Loop<'l, 'w, 'a> {
     leaves_some_out: bool,
     calls: Vec<MemberCall>,
     /// Functions that are handed the member, and as which argument.
+    /// The member goes where it is not followed.
+    unread: bool,
     helpers: Vec<(String, usize, Vec<Vec<String>>)>,
     /// How many functions inside the loop stand around this place.
     in_function: usize,
@@ -852,12 +981,34 @@ impl Loop<'_, '_, '_> {
 }
 
 impl<'a> Visit<'a> for Loop<'_, '_, '_> {
+    fn visit_expression(&mut self, expression: &Expression<'a>) {
+        if self.item.is_member(self.walk, expression) {
+            self.unread = true;
+            return;
+        }
+        if let Expression::ComputedMemberExpression(member) = plain(expression) {
+            self.unread |= self.walk.is_module(&member.object)
+                && !matches!(plain(&member.expression), Expression::StringLiteral(_));
+        }
+        walk::walk_expression(self, expression);
+    }
+
+    fn visit_static_member_expression(&mut self, member: &StaticMemberExpression<'a>) {
+        // `f.length` runs nothing.
+        if !matches!(member.property.name.as_str(), "length" | "name")
+            || !self.item.is_member(self.walk, &member.object)
+        {
+            walk::walk_static_member_expression(self, member);
+        }
+    }
+
     fn visit_variable_declarator(&mut self, declared: &VariableDeclarator<'a>) {
         if let Some(init) = &declared.init
             && let Some(name) = bound(&declared.id)
             && self.item.is_member(self.walk, init)
         {
             self.item.functions.insert(name.to_string());
+            return;
         }
         walk::walk_variable_declarator(self, declared);
     }
@@ -930,24 +1081,32 @@ impl<'a> Visit<'a> for Loop<'_, '_, '_> {
             return;
         }
         if self.item.is_member(self.walk, &call.callee) {
-            for arguments in self.walk.arguments(call, self.item.key.as_deref()) {
+            let lists = self.walk.arguments(call, self.item.key.as_deref());
+            self.unread |= lists.is_empty();
+            for arguments in lists {
                 self.calls.push(MemberCall {
                     name: None,
                     arguments,
                 });
             }
-        } else if let Some(name) = name_of(&call.callee) {
-            for (place, given) in call.arguments.iter().enumerate() {
-                if given
-                    .as_expression()
-                    .is_some_and(|given| self.item.is_member(self.walk, given))
-                {
-                    let given = self.walk.texts_of_arguments(call, self.item.key.as_deref());
-                    self.helpers.push((name.to_string(), place, given));
-                }
+            self.visit_arguments(&call.arguments);
+            return;
+        }
+        let Some(name) = name_of(&call.callee) else {
+            walk::walk_call_expression(self, call);
+            return;
+        };
+        for (place, given) in call.arguments.iter().enumerate() {
+            if given
+                .as_expression()
+                .is_some_and(|given| self.item.is_member(self.walk, given))
+            {
+                let given = self.walk.texts_of_arguments(call, self.item.key.as_deref());
+                self.helpers.push((name.to_string(), place, given));
+            } else {
+                self.visit_argument(given);
             }
         }
-        walk::walk_call_expression(self, call);
     }
 }
 

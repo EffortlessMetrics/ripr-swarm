@@ -1,0 +1,18 @@
+# Registers the uses of `Object.values(lib)` that check no function (#23164) under RIPR-SPEC-0243.
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/classifier/owner_mentions/whole_module/every_member/tests.rs::a_list_whose_functions_nobody_checks_is_read",
+  "crates/ripr/src/analysis/language/typescript/classifier/owner_mentions/whole_module/every_member/tests.rs::a_use_that_is_not_followed_is_unread",
+]
+fixtures = [
+  "fixtures/typescript_module_values_names_only",
+  "fixtures/typescript_module_values_reduce_control",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/typescript_module_values_names_only",
+  "fixtures/typescript_module_values_reduce_control",
+]

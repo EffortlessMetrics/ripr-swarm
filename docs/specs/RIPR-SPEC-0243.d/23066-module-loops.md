@@ -35,8 +35,8 @@ A loop with a cast, a helper, a copy or a worked out key does not count when:
 A use of the changed function by its name (`lib.pick(5)`) in the same file is
 judged as before; the loop beside it changes nothing about it.
 
-`Object.values(lib)` and `Object.entries(lib)` on the plain name keep the older,
-wider rule: any use of them keeps the credit.
+`Object.values(lib)` and `Object.entries(lib)` on the plain name keep the credit
+unless every use of them is read (#23164).
 
 The rule credits no test. It only keeps ripr from withdrawing credit where
 another test may notice the change.
