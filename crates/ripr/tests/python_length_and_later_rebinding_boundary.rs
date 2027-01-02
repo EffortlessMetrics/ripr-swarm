@@ -2640,6 +2640,10 @@ fn a_statement_that_changes_no_condition_keeps_the_calls_placed() -> Result<(), 
         "    twice = value * 2 + 1\n",
         "    size = len(str(value))\n",
         "    squares = [step * step for step in range(value)]\n",
+        // Both versions are run for the call (#23542).
+        "    share = 10 / value\n",
+        "    limit = 3\n",
+        "    low = 3\n    if low > value:\n        return 7\n",
     ] {
         for tests in ignored {
             let found = read(setup, tests)?;
@@ -2653,12 +2657,9 @@ fn a_statement_that_changes_no_condition_keeps_the_calls_placed() -> Result<(), 
     for setup in [
         "    int(value)\n",
         "    parser.error(value)\n",
-        "    share = 10 / value\n",
         "    row = table[value]\n",
-        "    limit = 3\n",
         "    check(value)\n",
         "    out = (value := 9)\n",
-        "    low = 3\n    if low > value:\n        return 7\n",
     ] {
         let found = read(setup, "pick(9)")?;
         assert_eq!(class(&found), "exposed", "{setup}");
