@@ -5,6 +5,7 @@ code = [
 ]
 tests = [
   "crates/ripr/tests/python_multiline_def_boundary.rs::an_annotation_reader_keeps_only_the_line_and_test_for_its_key",
+  "crates/ripr/tests/python_multiline_def_boundary.rs::the_assertion_must_index_the_same_local_annotation_mapping",
   "crates/ripr/tests/python_multiline_def_boundary.rs::a_read_annotation_keeps_the_adjacent_body_deletions",
   "crates/ripr/tests/python_multiline_def_boundary.rs::layout_other_keys_and_shadowed_readers_keep_the_quiet_header",
   "crates/ripr/tests/python_multiline_def_boundary.rs::replaced_imports_and_annotations_do_not_link_a_reader",

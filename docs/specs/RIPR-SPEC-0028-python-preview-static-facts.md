@@ -2286,8 +2286,13 @@ keeps that line analyzable.
 
 One exception applies to both header rules (#21928). A collected top-level
 test can compare `typing.get_type_hints(f)["x"]` or `f.__annotations__["x"]`
-with `is` or `==` in its first statement. The reader follows an absolute import
-of the function or a directly named module (`import fx.core as m`, then
+with `is` or `==` in its first statement. It can also start with a single
+assignment such as `types = typing.get_type_hints(f)` or
+`types = f.__annotations__` and immediately assert `types["x"] is int`.
+In this form the subscript must use that local and the other operand must
+be a name or a literal constant. An attribute expression could reassign the
+local before the read. The reader follows an absolute import of the function
+or a directly named module (`import fx.core as m`, then
 `m.f`) to a unique, undecorated module function. A replacement binding or
 possible workspace write to the function or its annotations prevents the
 link, even if the write is to a same-named attribute elsewhere. A possible
@@ -2297,7 +2302,7 @@ the new annotation line keeps a finding even across a rewrap. Only tests
 reading a changed key on that line get the `annotation_read` relation.
 The finding is `static_unknown` because two names can resolve to the same
 type. A call alone gives no evidence about the annotation. The reader does
-not follow a local holding the mapping, a class decorator or a registration.
+not follow a second assignment, a class decorator or a registration.
 
 A changed file under the `benchmark_dir` of an `asv.conf.json` (or `.jsonc`) in
 one of its parent directories is benchmark code (#21212): it gets no probe and

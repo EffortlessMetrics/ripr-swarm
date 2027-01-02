@@ -120,39 +120,58 @@ const JOINED: &str = "def f(x: float) -> int:\n    return x + 1\n";
 
 #[test]
 fn an_annotation_reader_keeps_only_the_line_and_test_for_its_key() -> Result<(), String> {
-    for (old, new, imports, assertion, line) in [
+    for (old, new, imports, body, line) in [
         (
             WRAPPED,
             JOINED,
             "from typing import get_type_hints as hints\nimport fx.core as m",
-            "hints(m.f)['x'] is int",
+            "assert hints(m.f)['x'] is int",
             1,
         ),
         (
             JOINED,
             WRAPPED,
             "import typing as t\nfrom fx.core import f as read",
-            "t.get_type_hints(read)['x'] is float",
+            "assert t.get_type_hints(read)['x'] is float",
             2,
         ),
         (
             JOINED,
             "def f(\n    x: float,\n) -> str:\n    return x + 1\n",
             "from fx.core import f as read",
-            "read.__annotations__['return'] is int, 'unexpected yield'",
+            "assert read.__annotations__['return'] is int, 'unexpected yield'",
+            3,
+        ),
+        (
+            WRAPPED,
+            JOINED,
+            "from typing import get_type_hints as hints\nimport fx.core as m",
+            "details = hints(m.f)\n    assert details['x'] is int",
+            1,
+        ),
+        (
+            JOINED,
+            WRAPPED,
+            "import typing as t\nfrom fx.core import f as read",
+            "types = t.get_type_hints(read)\n    assert float == types['x']",
+            2,
+        ),
+        (
+            JOINED,
+            "def f(\n    x: float,\n) -> str:\n    return x + 1\n",
+            "from fx.core import f as read",
+            "annotations = read.__annotations__\n    assert int is annotations['return']",
             3,
         ),
     ] {
         let test = format!(
-            "{imports}\nfrom fx.core import f\n\ndef test_read():\n    assert {assertion}\n\ndef test_call():\n    assert f(3) == 4\n"
+            "{imports}\nfrom fx.core import f\n\ndef test_read():\n    {body}\n\ndef test_call():\n    assert f(3) == 4\n"
         );
         let report = Repo::edit(old, new, &test)?.report()?;
         assert_eq!(report["analysis_outcome"]["analysis_complete"], true);
         let findings = report["findings"].as_array().ok_or("missing findings")?;
         let [finding] = findings.as_slice() else {
-            return Err(format!(
-                "expected one finding for {assertion}, got {findings:?}"
-            ));
+            return Err(format!("expected one finding for {body}, got {findings:?}"));
         };
         let probe = &finding["probe"];
         assert_eq!(probe["file"], "src/fx/core.py");
@@ -183,6 +202,53 @@ fn an_annotation_reader_keeps_only_the_line_and_test_for_its_key() -> Result<(),
                 .any(|entry| entry == "related_test_relation: annotation_read (test_read)")
         }));
     }
+    Ok(())
+}
+
+#[test]
+fn the_assertion_must_index_the_same_local_annotation_mapping() -> Result<(), String> {
+    let test = r"import fx.core as m
+from typing import get_type_hints as hints
+
+class Snapshot(dict):
+    expected = int
+cached = Snapshot(x=int)
+
+def test_read():
+    details = hints(m.f)
+    assert details['x'] is int
+
+def test_other_key():
+    details = hints(m.f)
+    assert details['return'] is int
+
+def test_other_mapping():
+    details = hints(m.f)
+    assert cached['x'] is int
+
+def test_overwritten():
+    details = hints(m.f)
+    details = cached
+    assert details['x'] is int
+
+def test_rebound_in_comparison():
+    details = hints(m.f)
+    assert (details := cached).expected is details['x']
+
+def test_message():
+    details = hints(m.f)
+    assert m.f(3) == 4, details['x']
+";
+    let report = Repo::edit(WRAPPED, JOINED, test)?.report()?;
+    assert_eq!(report["analysis_outcome"]["analysis_complete"], true);
+    let findings = report["findings"].as_array().ok_or("missing findings")?;
+    let [finding] = findings.as_slice() else {
+        return Err(format!(
+            "expected the parameter annotation, got {findings:?}"
+        ));
+    };
+    assert_eq!(finding["related_tests_total"], 1, "{finding}");
+    assert_eq!(finding["related_tests"][0]["name"], "test_read");
     Ok(())
 }
 
@@ -265,7 +331,7 @@ fn replaced_imports_and_annotations_do_not_link_a_reader() -> Result<(), String>
 #[test]
 fn replacing_get_type_hints_leaves_only_the_direct_mapping_reader() -> Result<(), String> {
     let helper = "import typing\nreal = typing.get_type_hints\ndef fake(target):\n    return {'x': int}\ntyping.get_type_hints = fake\ndef restore():\n    typing.get_type_hints = real\n";
-    let test = "import fx.core as m\nimport fx.other\nfrom typing import get_type_hints as hints\nfx.other.restore()\n\ndef test_fake():\n    assert hints(m.f)['x'] is int\n\ndef test_mapping():\n    assert m.f.__annotations__['x'] is int\n";
+    let test = "import fx.core as m\nimport fx.other\nfrom typing import get_type_hints as hints\nfx.other.restore()\n\ndef test_fake():\n    assert hints(m.f)['x'] is int\n\ndef test_local_fake():\n    details = hints(m.f)\n    assert details['x'] is int\n\ndef test_mapping():\n    assert m.f.__annotations__['x'] is int\n";
     let report = Repo::with_helper(WRAPPED, JOINED, test, Some(helper))?.report()?;
     assert_eq!(report["analysis_outcome"]["analysis_complete"], true);
     let findings = report["findings"].as_array().ok_or("missing findings")?;
