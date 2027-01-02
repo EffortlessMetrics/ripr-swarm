@@ -383,8 +383,10 @@ fn nested_wrapping_calls_are_not_each_read_to_their_close() {
     assert!(body_bytes > 10 * MAX_ARGUMENT_BYTES);
 
     let (read, writes) = close_search_bytes(|| prototype_writes(&source));
-    // A wrapping call closes past the limit: dynamic, as before.
-    assert!(writes.dynamic);
+    // A wrapping call closes past the limit, and nothing hands a prototype
+    // over (#23596). `N.prototype.keep = 1` is read as a member write by the
+    // caller, not here.
+    assert_eq!(writes, PrototypeWrites::default());
     // Each `wrap(` reads at most the limit; `function (` and the body's
     // calls close within their own few bytes, less than the source in all.
     // Unbounded, the `wrap(` calls alone read `depth` times the body.
@@ -400,4 +402,55 @@ fn nested_wrapping_calls_are_not_each_read_to_their_close() {
     let (read, writes) = close_search_bytes(|| prototype_writes(&unclosed));
     assert!(writes.dynamic);
     assert!(read <= MAX_ARGUMENT_BYTES + 4, "{read} bytes read");
+}
+
+/// A call that closes past the limit counts as a write only in a file that
+/// hands a prototype over (#23596).
+#[test]
+fn a_long_call_is_a_write_only_beside_a_prototype_that_leaves() {
+    let long = format!("wrap(function () {{\n{}}});\n", "  step(1);\n".repeat(900));
+    assert!(long.len() > MAX_ARGUMENT_BYTES);
+    for (label, line, dynamic) in [
+        ("read", "Object.prototype.hasOwnProperty.call(o, k);", false),
+        (
+            "borrowed",
+            "const own = Object.prototype.hasOwnProperty;",
+            false,
+        ),
+        ("compared", "if (p === Object.prototype) skip();", false),
+        ("quoted", "if (k === '__proto__') skip();", false),
+        ("argument", "patch(1, N.prototype);", true),
+        ("element", "for (const p of [N.prototype]) fix(p);", true),
+        ("alias", "const p = N.prototype;", true),
+        ("computed", "use(N['prototype']);", true),
+        ("looked up", "fix(Object.getPrototypeOf(it));", true),
+    ] {
+        let writes = prototype_writes(&format!("{line}\n{long}"));
+        assert_eq!(writes.dynamic, dynamic, "{label}");
+    }
+}
+
+/// The bracket in `/[(]/g` closes no call. minimatch lost the tests of every
+/// method this way (#23596).
+#[test]
+fn a_bracket_in_a_regular_expression_is_no_call() {
+    use super::super::types::TypeScriptMethodKind;
+    let kinds = |rest: &str| -> Vec<TypeScriptMethodKind> {
+        let source =
+            format!("export class Mini {{\n  make(s) {{\n    return s;\n  }}\n}}\n{rest}\n");
+        super::super::owners::extract_owners(std::path::Path::new("src/m.ts"), &source)
+            .into_iter()
+            .filter(|owner| owner.name == "make")
+            .map(|owner| owner.method_kind)
+            .collect()
+    };
+    let strip = "export const strip = (s) => patch(/[(]/g, 1);";
+    let own = "export const own = (o, k) => Object.prototype.hasOwnProperty.call(o, k);";
+    assert_eq!(
+        kinds(&format!("{own}\n{strip}")),
+        [TypeScriptMethodKind::Ordinary]
+    );
+    // What the call hands over is still read.
+    let patched = "export const fix = () => patch(/[(]/g, Mini.prototype);";
+    assert_eq!(kinds(patched), [TypeScriptMethodKind::PrototypeWritten]);
 }

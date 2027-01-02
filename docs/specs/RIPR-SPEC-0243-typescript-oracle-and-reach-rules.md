@@ -3279,6 +3279,11 @@ prototype that leaves through a `return`, an object-literal value, a default
 parameter or a member (`this.p = Class.prototype`) is not followed; a class
 handed to another module is not followed.
 
+A bracket inside a regular expression opens no call. A call whose close lies
+more than 8 KB further on withholds only when the file hands a prototype over
+somewhere: one that is just read (`Object.prototype.hasOwnProperty`), compared or
+quoted (`k === '__proto__'`) does not (#23596).
+
 Rule 29 also applies to the test file (#18227): a class-method relation is
 withheld (`no_static_path`) when the related test file, anywhere including
 hooks and top level, names the method in a `.NAME =` write, or writes members through a prototype-shaped target without

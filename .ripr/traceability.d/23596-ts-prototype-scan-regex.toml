@@ -1,0 +1,9 @@
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/prototype_write_guard/tests.rs::a_long_call_is_a_write_only_beside_a_prototype_that_leaves",
+  "crates/ripr/src/analysis/language/typescript/prototype_write_guard/tests.rs::a_bracket_in_a_regular_expression_is_no_call",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/prototype_write_guard.rs",
+]
