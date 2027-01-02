@@ -261,6 +261,25 @@ all of these hold on each side:
   `Shell(n)` another item than `Self(n)`;
 - both files parse without error and neither line holds a position macro.
 
+A type with generic parameters has its own reading (#23408), under the same
+conditions for the item, the `impl`, the scope and the attributes. Inside
+`impl<A, B> Pair<A, B>` these name `Self`:
+
+- `Pair<A, B>`, with exactly the arguments of the `impl`;
+- the bare `Pair` in a pattern, when every argument in the `impl` is a parameter
+  of the `impl` or a lifetime (in `impl Pair<u8>`, `let Self(v) = Pair(1)` makes
+  the `1` a `u8`, and `let Pair(v)` does not);
+- `Pair { .. }`, `Pair(..)` or a variant such as `Tree::Node(..)` as the value
+  the function returns, alone or in one `Ok(..)` or `Some(..)`, where the
+  declared return type is `Self` or `Pair<A, B>` in that place;
+- the bare name everywhere when all parameters are lifetimes.
+
+In a definition the name with its own parameters is `Self` too
+(`children: Vec<Case<'a>>`), if the definition carries no attribute but the
+token-blind ones and derives of the standard library. `Pair::new()` and a bare
+constructor anywhere else stay probed: a defaulted parameter can make them
+another type.
+
 Non-claim: a type declared in another file than its `impl` is not read, so
 its respelling stays probed.
 
@@ -507,7 +526,10 @@ or that enters a block ripr reports nothing about keeps its finding.
   `a_real_change_beside_the_respelling_keeps_its_probe` (example 8),
   `a_spelling_the_files_do_not_prove_equivalent_stays_probed`,
   `a_name_the_scope_does_not_declare_as_a_plain_type_stays_probed` and
-  `a_bare_value_path_needs_the_struct_that_owns_the_name` (example 9).
+  `a_bare_value_path_needs_the_struct_that_owns_the_name` (example 9),
+  `self_for_a_generic_type_seeds_no_probe_in_either_direction` and
+  `a_generic_type_that_may_be_another_one_stays_probed` and
+  `a_pattern_that_decides_the_type_stays_probed` (#23408).
 - `crates/ripr/tests/typescript_reindented_lines.rs` (Rule 7): the wrapped and
   unwrapped body, a wrapped header, an edited line inside the body, and the
   controls that keep their finding.

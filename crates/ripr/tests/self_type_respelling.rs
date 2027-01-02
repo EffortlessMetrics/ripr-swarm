@@ -453,3 +453,217 @@ fn a_bare_value_path_needs_the_struct_that_owns_the_name() -> Result<(), String>
     assert_eq!(unprobed, Vec::<&str>::new());
     Ok(())
 }
+
+/// The predicates-rs `style: Make clippy happy` shapes (#23408): types with
+/// type, defaulted and lifetime parameters.
+const GENERIC: &str = "\
+pub struct Pair<A, B> {
+    a: A,
+    b: B,
+}
+
+impl<A, B> Pair<A, B> {
+    pub fn new(a: A, b: B) -> Pair<A, B> {
+        Pair {
+            a,
+            b,
+        }
+    }
+
+    pub fn checked(a: A, b: B, ok: bool) -> Option<Pair<A, B>> {
+        if ok {
+            return Some(Pair { a, b });
+        }
+        None
+    }
+
+    pub fn first(self) -> A {
+        let Pair { a, .. } = self;
+        a
+    }
+}
+
+pub struct Boxed<T = u8>(Box<T>);
+
+impl<T> Boxed<T> {
+    pub fn new(inner: T) -> Boxed<T>
+    where
+        T: Clone,
+    {
+        Boxed(Box::new(inner))
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Case<'a> {
+    children: Vec<Case<'a>>,
+    name: &'a str,
+}
+
+impl<'a> Case<'a> {
+    pub fn add(mut self, child: Case<'a>) -> Self {
+        self.children.push(child);
+        self
+    }
+
+    pub fn named(name: &'a str) -> Case<'a> {
+        Case::with(name)
+    }
+
+    fn with(name: &'a str) -> Case<'a> {
+        Case { children: Vec::new(), name }
+    }
+}
+
+pub enum Tree<T> {
+    Leaf,
+    Node(T),
+}
+
+impl<T> Tree<T> {
+    pub fn grown(seed: Option<T>) -> Tree<T> {
+        match seed {
+            Some(seed) => Tree::Node(seed),
+            None => Tree::Leaf,
+        }
+    }
+
+    pub fn is_leaf(&self) -> bool {
+        match self {
+            Tree::Leaf => true,
+            Tree::Node(_) => false,
+        }
+    }
+}
+";
+
+#[test]
+fn self_for_a_generic_type_seeds_no_probe_in_either_direction() -> Result<(), String> {
+    let mut after = GENERIC.to_string();
+    for (name, arguments) in [
+        ("Pair", "<A, B>"),
+        ("Boxed", "<T>"),
+        ("Case", "<'a>"),
+        ("Tree", "<T>"),
+    ] {
+        after = after
+            .replace(&format!("-> {name}{arguments}"), "-> Self")
+            .replace(&format!("Option<{name}{arguments}>"), "Option<Self>")
+            .replace(&format!("Vec<{name}{arguments}>"), "Vec<Self>")
+            .replace(&format!("child: {name}{arguments}"), "child: Self")
+            .replace(&format!("{name}::"), "Self::")
+            .replace(&format!("  {name}(Box"), "  Self(Box")
+            .replace(&format!("  {name} {{"), "  Self {")
+            .replace(&format!("Some({name} {{"), "Some(Self {")
+            .replace(&format!("let {name} {{"), "let Self {");
+    }
+    let changed = GENERIC
+        .lines()
+        .zip(after.lines())
+        .filter(|(before, after)| before != after)
+        .count();
+    assert_eq!(changed, 18, "{after}");
+    assert_eq!(git_probes(GENERIC, &after)?, Vec::new());
+    assert_eq!(git_probes(&after, GENERIC)?, Vec::new());
+    Ok(())
+}
+
+/// Controls for the generic reading: the marked line trades a spelling for
+/// `Self` that the file does not show to be the same type.
+#[test]
+fn a_generic_type_that_may_be_another_one_stays_probed() -> Result<(), String> {
+    let file = |line: &str, around: (&str, &str)| {
+        format!(
+            "pub struct Pair<A, B = u8>(pub A, pub B);\n\nimpl<A: Default, B: Default> Pair<A, B> {{\n\
+             \x20   pub fn make(n: u8) -> Self {{\n        loop {{}}\n    }}\n{}\n{line}\n{}\n}}\n",
+            around.0, around.1
+        )
+    };
+    let returning = ("    pub fn twice(n: u8, a: A, b: B) -> Self {", "    }");
+    let sized = ("    pub fn twice(n: u8, a: u8, b: u8) -> usize {", "    }");
+    let cases = [
+        (
+            "an associated function of the bare name",
+            "        Pair::make(n + n) // twice",
+            "        Self::make(n + n) // twice",
+            returning,
+        ),
+        (
+            "a constructor in a call",
+            "        size(Pair(a + n, b)) // twice",
+            "        size(Self(a + n, b)) // twice",
+            sized,
+        ),
+        (
+            "a constructor in a closure",
+            "        size((|| return Pair(a + n, b))()) // twice",
+            "        size((|| return Self(a + n, b))()) // twice",
+            sized,
+        ),
+        (
+            "other arguments",
+            "        size::<Pair<B, A>>(n + n) // twice",
+            "        size::<Self>(n + n) // twice",
+            sized,
+        ),
+        (
+            "a line with another change",
+            "        Pair(a, b + n) // twice",
+            "        Self(a, b - n) // twice",
+            returning,
+        ),
+        (
+            "an attribute macro on the function",
+            "        Pair(a, b + n) // twice",
+            "        Self(a, b + n) // twice",
+            (
+                "    #[tracing::instrument]\n    pub fn twice(n: u8, a: A, b: B) -> Self {",
+                "    }",
+            ),
+        ),
+    ];
+    let known = (
+        file("        Pair(a, b + n) // twice", returning),
+        file("        Self(a, b + n) // twice", returning),
+    );
+    let probes = git_probes(&known.0, &known.1)?;
+    assert!(
+        !probed(&probes, line_of(&known.1, "// twice")?),
+        "{probes:?}"
+    );
+    let mut unprobed = Vec::new();
+    for (case, before, after, around) in cases {
+        let (before, after) = (file(before, around), file(after, around));
+        let probes = git_probes(&before, &after)?;
+        if !probed(&probes, line_of(&after, "// twice")?) {
+            unprobed.push((case, probes));
+        }
+    }
+    assert_eq!(unprobed, Vec::new());
+    Ok(())
+}
+
+/// `Self(v)` decides the type of the `1`; in an `impl` for every `T` the
+/// pattern has nothing to decide.
+#[test]
+fn a_pattern_that_decides_the_type_stays_probed() -> Result<(), String> {
+    let file = |header: &str, value: &str, name: &str| {
+        format!(
+            "pub struct Pair<T>(pub T);\n\npub fn size<T>(_: &T) -> usize {{\n    size_of::<T>()\n}}\n\n\
+             {header} {{\n    pub fn go(self) -> usize {{\n        let {name}(v) = {value};\n        size(&v)\n    }}\n}}\n"
+        )
+    };
+    for (header, value, kept) in [
+        ("impl Pair<u8>", "Pair(1)", true),
+        ("impl<T> Pair<T>", "self", false),
+    ] {
+        let (before, after) = (file(header, value, "Pair"), file(header, value, "Self"));
+        let probes = git_probes(&before, &after)?;
+        assert_eq!(
+            probed(&probes, line_of(&after, "let Self(v)")?),
+            kept,
+            "{header}: {probes:?}"
+        );
+    }
+    Ok(())
+}

@@ -33,6 +33,8 @@
 //!   `Shell(x)` pattern) additionally needs that declaration to be a tuple
 //!   or unit `struct`, which owns the name as a value too.
 //!
+//! A type with generic parameters has its own reading in [`generic`].
+//!
 //! Anything else (a different type name, a line that also changes another
 //! token, a token inside `matches!` or `assert!`, an `impl` for a reference,
 //! a type declared in another file) stays probed.
@@ -63,6 +65,8 @@ const TOKEN_BLIND_ATTRIBUTES: [&str; 13] = [
 
 const SELF_TYPE: &str = "Self";
 
+mod generic;
+
 /// Lines of one changed file that only respell the implementing type as
 /// `Self` or back: the new-side lines of the added half and the old-side
 /// lines of the removed half of each positional replacement pair.
@@ -87,9 +91,15 @@ pub(super) fn self_type_respelled_lines(
         .replacement_counterparts()
         .into_iter()
         .filter_map(|(new_line, removed)| {
-            let added = added_text.get(&new_line)?;
-            let swaps = self_type_swaps(added, &removed.text)?;
-            Some((new_line, removed.line, swaps))
+            let added = *added_text.get(&new_line)?;
+            let count = |line| {
+                pieces(line)
+                    .iter()
+                    .filter(|(_, piece)| *piece == SELF_TYPE)
+                    .count()
+            };
+            (added != removed.text && count(added) != count(&removed.text))
+                .then_some((new_line, added, removed))
         })
         .collect::<Vec<_>>();
     if candidates.is_empty() {
@@ -100,16 +110,21 @@ pub(super) fn self_type_respelled_lines(
     let (Some(new), Some(old)) = (ParsedSide::new(new_source), ParsedSide::new(old_source)) else {
         return result;
     };
-    for (new_line, old_line, swaps) in candidates {
-        let established = swaps.columns.iter().all(|swap| {
-            new.names_impl_self_type(new_line, swap.added_column, swap.added, &swaps.type_name)
-                && old.names_impl_self_type(
-                    old_line,
-                    swap.removed_column,
-                    swap.removed,
-                    &swaps.type_name,
-                )
+    for (new_line, added, removed) in candidates {
+        let old_line = removed.line;
+        let is_plain = self_type_swaps(added, &removed.text).is_some_and(|swaps| {
+            swaps.columns.iter().all(|swap| {
+                new.names_impl_self_type(new_line, swap.added_column, swap.added, &swaps.type_name)
+                    && old.names_impl_self_type(
+                        old_line,
+                        swap.removed_column,
+                        swap.removed,
+                        &swaps.type_name,
+                    )
+            })
         });
+        let established = is_plain
+            || generic::is_one_line((&new, new_line, added), (&old, old_line, &removed.text));
         if established {
             result.added.insert(new_line);
             result.removed.insert(old_line);
@@ -256,8 +271,12 @@ impl ParsedSide {
         path_start_use(&token).is_some_and(|usage| governed_by_impl_of(&token, type_name, usage))
     }
 
+    fn line_start(&self, line: usize) -> Option<usize> {
+        self.line_starts.get(line.checked_sub(1)?).copied()
+    }
+
     fn token_at(&self, line: usize, column: usize) -> Option<SyntaxToken> {
-        let start = *self.line_starts.get(line.checked_sub(1)?)?;
+        let start = self.line_start(line)?;
         let offset = u32::try_from(start.checked_add(column)?).ok()?;
         self.root.token_at_offset(offset.into()).right_biased()
     }
@@ -307,44 +326,61 @@ fn path_start_use(token: &SyntaxToken) -> Option<PathStartUse> {
 /// `type_name` and nothing between the two can change what `Self` or the
 /// name means.
 fn governed_by_impl_of(token: &SyntaxToken, type_name: &str, usage: PathStartUse) -> bool {
+    walk_to_self_type(token, Some(type_name))
+        .and_then(ast::Impl::cast)
+        .is_some_and(|implementation| {
+            impl_names_bare_type(&implementation, type_name)
+                && scope_declares_plain_type(implementation.syntax(), type_name, usage)
+        })
+}
+
+/// The item that says what `Self` is at `token`: the innermost `impl`, or the
+/// `struct`, `enum` or `union` whose definition holds it. `None` when something
+/// on the way can change what `Self` means, or what `type_name` does.
+fn walk_to_self_type(token: &SyntaxToken, type_name: Option<&str>) -> Option<SyntaxNode> {
     let mut holder: Option<SyntaxNode> = None;
     for node in token.parent_ancestors() {
         if let Some(implementation) = ast::Impl::cast(node.clone()) {
-            return impl_names_bare_type(&implementation, type_name)
-                && scope_declares_plain_type(&node, type_name, usage)
-                && token_blind_attributes(&implementation)
+            return (token_blind_attributes(&implementation)
                 // An attribute macro on an enclosing module receives the
                 // whole `impl` as tokens.
-                && node.ancestors().skip(1).all(|outer| holder_is_token_blind(&outer))
+                && generic::surroundings_are_token_blind(&node)
                 && holder
                     .as_ref()
-                    .is_none_or(|item| held_directly(item, &implementation));
+                    .is_none_or(|item| held_directly(item, &implementation)))
+            .then_some(node);
         }
         match node.kind() {
             // Macro input is not code the parser resolved.
             SyntaxKind::TOKEN_TREE | SyntaxKind::MACRO_CALL | SyntaxKind::MACRO_RULES => {
-                return false;
+                return None;
             }
             SyntaxKind::BLOCK_EXPR | SyntaxKind::STMT_LIST if block_declares_items(&node) => {
-                return false;
+                return None;
+            }
+            SyntaxKind::STRUCT | SyntaxKind::ENUM | SyntaxKind::UNION => {
+                return (holder.is_none()
+                    && generic::definition_is_token_blind(&node)
+                    && generic::surroundings_are_token_blind(&node))
+                .then_some(node);
             }
             _ => {}
         }
-        if rebinds_name(&node, type_name) {
-            return false;
+        if type_name.is_some_and(|type_name| rebinds_name(&node, type_name)) {
+            return None;
         }
         if ast::Item::can_cast(node.kind()) || ast::AssocItem::can_cast(node.kind()) {
             // One item may hold the token: the associated item itself.
             if holder.is_some()
                 || !holder_is_token_blind(&node)
-                || binds_pattern_named(&node, type_name)
+                || type_name.is_some_and(|type_name| binds_pattern_named(&node, type_name))
             {
-                return false;
+                return None;
             }
             holder = Some(node);
         }
     }
-    false
+    None
 }
 
 /// `impl Shell` or `impl Trait for Shell`: the self type is one bare name.
@@ -388,7 +424,25 @@ fn scope_declares_plain_type(
                 }
                 declared = true;
             }
-            Naming::Other => return false,
+            Naming::GenericType { .. } | Naming::Other => return false,
+        }
+    }
+    declared
+}
+
+/// The one type `name` stands for beside `item`, and whether the name is a
+/// value too. `None` when the scope gives it no meaning, or another one.
+fn declared_type(item: &SyntaxNode, name: &str) -> Option<(SyntaxNode, bool)> {
+    let mut declared = None;
+    for item in item.parent()?.children() {
+        match scope_item_naming(&item, name) {
+            Naming::Absent => {}
+            Naming::PlainType { owns_value } | Naming::GenericType { owns_value } => {
+                if declared.replace((item, owns_value)).is_some() {
+                    return None;
+                }
+            }
+            Naming::Other => return None,
         }
     }
     declared
@@ -402,7 +456,11 @@ enum Naming {
     PlainType {
         owns_value: bool,
     },
-    /// A generic type, an alias, an import or any other item of that name.
+    /// The same with generic parameters.
+    GenericType {
+        owns_value: bool,
+    },
+    /// An alias, an import or any other item of that name.
     Other,
 }
 
@@ -441,13 +499,20 @@ fn scope_item_naming(item: &SyntaxNode, type_name: &str) -> Naming {
     let generic = item
         .children()
         .any(|child| ast::GenericParamList::can_cast(child.kind()));
+    let of_type = |owns_value| {
+        if generic {
+            Naming::GenericType { owns_value }
+        } else {
+            Naming::PlainType { owns_value }
+        }
+    };
     match item.kind() {
-        SyntaxKind::STRUCT if !generic => Naming::PlainType {
-            owns_value: !item
+        SyntaxKind::STRUCT => of_type(
+            !item
                 .children()
                 .any(|child| ast::RecordFieldList::can_cast(child.kind())),
-        },
-        SyntaxKind::ENUM | SyntaxKind::UNION if !generic => Naming::PlainType { owns_value: false },
+        ),
+        SyntaxKind::ENUM | SyntaxKind::UNION => of_type(false),
         // A macro definition lives in its own namespace.
         SyntaxKind::MACRO_RULES | SyntaxKind::MACRO_DEF => Naming::Absent,
         _ => Naming::Other,
