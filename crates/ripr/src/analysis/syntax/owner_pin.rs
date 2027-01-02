@@ -2271,8 +2271,11 @@ fn macro_binding_sites_in_tree(
             // A `macro_rules!` the included file defines stays in this crate;
             // a `#[macro_export]` one reaches another crate only through an
             // import there (its own site) or a glob, which cannot rebind a
-            // core prelude macro, so the site is crate-local.
-            return all(line_of(node), MacroBindingKind::Included, true);
+            // core prelude macro, so the site is crate-local. The scan goes on:
+            // a consumer may clear this site alone (#16197), so a binding the
+            // file spells beside it must still be seen (#23157).
+            ambiguous.extend(all(line_of(node), MacroBindingKind::Included, true));
+            continue;
         }
         if let Some(call) = ast::MacroCall::cast(node.clone())
             && let Some(path) = call.path()

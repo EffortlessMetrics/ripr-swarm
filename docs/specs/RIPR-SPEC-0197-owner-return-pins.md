@@ -5551,7 +5551,20 @@ file has the same limit. This is a recorded limit. The rows are in
   crate when that crate is an integration test, bench or example root, which
   nothing can import (a `[lib] path` moved under `tests/` is a library and
   does not count), and its crate-local sites stay charged to that crate;
-  inside a library or binary it keeps the workspace-wide refusal. A dynamic
+  inside a library or binary it keeps the workspace-wide refusal. Build output,
+  spelled `include!(concat!(env!("OUT_DIR"), "literal", ..))` with no `..` in
+  a literal, is what the package's own build script wrote. It turns placement
+  off for every crate of that package and for no other package, as long as no
+  Rust source ripr reads holds a string or `quote!` tokens that spell a
+  `#[path]`, a `cfg_attr` or an `include!`, which could mount a repository
+  file through the output. Inside that package a test still keeps the
+  credit it has under the expansion rule (#16197): generated code cannot
+  rebind a core prelude macro silently. A crate-local site of another crate
+  does not reach such a test either, when the build output is the only reason
+  its crate has no placement (#23211). The package is that of the nearest
+  directory with a `Cargo.toml`, wherever its files lie: `examples/nrf/src`, or a
+  test beside the manifest (#23306,
+  `the_nearest_manifest_names_the_package_of_build_output`). Any other dynamic
   expression, a missing, unreadable or oversized target, a path that
   resolves outside the repository through a symlink, a fragment that
   mounts a file, and a fragment that is itself a module of some crate keep
@@ -5562,6 +5575,10 @@ file has the same limit. This is a recorded limit. The rows are in
   `a_read_inert_fragment_in_the_library_leaves_its_tests_credited`,
   `a_fragment_two_modules_include_is_judged_like_any_other`,
   `an_unread_mounting_or_binding_fragment_keeps_the_refusal`,
+  `build_output_unplaces_its_own_package_only`,
+  `build_output_leaves_its_own_tests_credited`,
+  `a_package_with_build_output_takes_no_doubt_from_another_crate`,
+  `output_that_may_mount_a_file_unplaces_every_package`,
   `a_fragments_namesake_is_never_taken_for_the_owner`,
   `a_library_rooted_under_tests_is_not_an_unimportable_crate`,
   `a_fragment_symlinked_out_of_the_repository_is_not_read`,
@@ -5608,6 +5625,10 @@ file has the same limit. This is a recorded limit. The rows are in
   ambiguity
   (`discovered_integration_test_keeps_credit_beside_another_files_expansion`,
   `integration_test_that_takes_the_holding_crates_macros_loses_credit`).
+- An unread `include!` hides no other binding of its file. A `macro_rules!
+  assert_eq`, a `use other::assert_eq;` or a `#[macro_use] extern crate` beside
+  it refuses the assertion as it does without the include (#23157;
+  `an_include_does_not_hide_another_binding_of_the_assertion`).
 - A manifest-established binary context is also a containment boundary for
   exported bindings and opaque macro arguments (#10191). A binary cannot be
   imported by another crate, so `fuzz_target!` in a separate fuzz binary does
