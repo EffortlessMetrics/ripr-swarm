@@ -170,6 +170,35 @@ pub(in crate::analysis) fn classify_probe_with_candidate_index_and_origins_with_
         whole_function_arm,
         changed_file,
     );
+    // #23563: the changed line of a wrapped tail is one piece of the returned
+    // expression. Read on one line, the change may be one a test observes.
+    if reading.finding.class == ExposureClass::WeaklyExposed
+        && whole_function_arm.is_none()
+        && let Some(tail) = owner_fn
+            .zip(changed_file)
+            .and_then(|(owner, changed)| super::classify::one_line_tail(probe, owner, changed))
+    {
+        let mut joined = classify_with_settled_credit(
+            super::probe_read_trace::Scope::begin(probe),
+            &tail.probe,
+            Some(&tail.owner),
+            index,
+            workspace_complete,
+            dependency_edges,
+            candidate_index,
+            transitive_reach,
+            propagation_origin.map(|_| &tail.line),
+            value_origins,
+            scip_bindings,
+            workspace_root,
+            None,
+            Some(&tail.changed),
+        );
+        if joined.finding.class == ExposureClass::Exposed {
+            joined.finding.probe = probe.clone();
+            return (joined.finding, joined.pre_cap_syntax_only);
+        }
+    }
     (reading.finding, reading.pre_cap_syntax_only)
 }
 

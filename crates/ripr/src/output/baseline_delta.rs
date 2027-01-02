@@ -271,6 +271,7 @@ struct CurrentDecision {
     /// The id `ripr check` prints for the same gap. An entry written by
     /// `ripr baseline create --from-check` names the gap by it (#20363).
     check_gap_id: Option<String>,
+    moved_from_gap_id: Option<String>,
     /// The row records a seam the tests already catch, so it is not a gap an
     /// entry can still name (#20367).
     already_observed: bool,
@@ -1332,6 +1333,7 @@ fn current_decision_from_value(value: &Value) -> Option<CurrentDecision> {
     Some(CurrentDecision {
         identity,
         check_gap_id: check_gap_id_from_value(value),
+        moved_from_gap_id: string_field(value.get("moved_from_gap_id")),
         already_observed: is_already_observed(value),
         open_ledger_gap: is_open_ledger_gap(value),
         path,
@@ -1388,6 +1390,11 @@ fn build_current_indexes(decisions: &[CurrentDecision]) -> CurrentIndexes {
                 index,
             );
         }
+        push_index(
+            &mut indexes.canonical_gap_id,
+            decision.moved_from_gap_id.as_ref(),
+            index,
+        );
         push_index(
             &mut indexes.seam_id,
             decision.identity.seam_id.as_ref(),

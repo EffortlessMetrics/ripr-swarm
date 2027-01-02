@@ -1,0 +1,12 @@
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/tests/settled_test_crates.rs::what_stands_beside_the_test_does_not_void_it",
+  "crates/ripr/tests/settled_test_crates.rs::a_sync_test_under_another_test_crate_reads_the_same",
+  "crates/ripr/tests/settled_test_crates.rs::a_workspace_that_names_something_else_keeps_the_strict_reading",
+  "crates/ripr/src/analysis/classify/owner_pin/settled_crates/tests.rs::a_source_that_only_uses_the_crate_leaves_its_name_alone",
+  "crates/ripr/src/analysis/classify/owner_pin/settled_crates/tests.rs::a_source_that_may_name_something_else_takes_it",
+]
+code = [
+  "crates/ripr/src/analysis/classify/owner_pin/settled_crates.rs::settled_crates",
+]

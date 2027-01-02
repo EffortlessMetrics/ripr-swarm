@@ -10,7 +10,7 @@
 //! serves it to a later save.
 //!
 //! A stale reading is impossible by construction. The reading is a pure
-//! function of its four arguments: it takes no path, reads no index, file or
+//! function of its five arguments: it takes no path, reads no index, file or
 //! environment, the scan scopes it uses are entered inside the call, and the
 //! thread-local caches that outlive the call are keyed by text or by parse
 //! tree. A
@@ -49,6 +49,7 @@ struct Entry {
     trusted: Vec<String>,
     matches_context: bool,
     default_features: Option<BTreeSet<String>>,
+    settled_crates: Vec<&'static str>,
     reading: Arc<OwnerPinAssertions>,
     /// What this entry was charged against the byte limit.
     #[cfg(test)]
@@ -86,9 +87,11 @@ impl Entry {
         trusted: &[&str],
         matches_context: bool,
         default_features: Option<&BTreeSet<String>>,
+        settled_crates: &[&'static str],
     ) -> bool {
         self.matches_context == matches_context
             && self.default_features.as_ref() == default_features
+            && self.settled_crates == settled_crates
             && self
                 .trusted
                 .iter()
@@ -136,6 +139,7 @@ impl ProcessReadings {
         trusted: &[&str],
         matches_context: bool,
         default_features: Option<&BTreeSet<String>>,
+        settled_crates: &[&'static str],
         read: impl FnOnce() -> OwnerPinAssertions,
     ) -> Arc<OwnerPinAssertions> {
         let hash = bucket(source);
@@ -145,9 +149,15 @@ impl ProcessReadings {
             state.by_hash.get(&hash).cloned().unwrap_or_default()
         };
         let answering = |candidates: Vec<Arc<Entry>>| {
-            candidates
-                .into_iter()
-                .find(|entry| entry.answers(source, trusted, matches_context, default_features))
+            candidates.into_iter().find(|entry| {
+                entry.answers(
+                    source,
+                    trusted,
+                    matches_context,
+                    default_features,
+                    settled_crates,
+                )
+            })
         };
         // A poisoned lock is released before the fresh reading starts.
         let candidates = self.state.lock().ok().map(|state| found(&state));
@@ -179,6 +189,7 @@ impl ProcessReadings {
             trusted: trusted.iter().map(|name| (*name).to_string()).collect(),
             matches_context,
             default_features: default_features.cloned(),
+            settled_crates: settled_crates.to_vec(),
             reading: Arc::clone(&reading),
             #[cfg(test)]
             charged,
@@ -235,6 +246,7 @@ pub(super) fn reading_through(
     trusted: &[&str],
     matches_context: bool,
     default_features: Option<&BTreeSet<String>>,
+    settled_crates: &[&'static str],
     read: impl FnOnce() -> OwnerPinAssertions,
 ) -> OwnerPinAssertions {
     match memo {
@@ -243,6 +255,7 @@ pub(super) fn reading_through(
             trusted,
             matches_context,
             default_features,
+            settled_crates,
             read,
         )),
         None => read(),

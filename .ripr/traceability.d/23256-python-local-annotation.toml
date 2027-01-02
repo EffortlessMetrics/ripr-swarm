@@ -1,0 +1,13 @@
+# RIPR-SPEC-0238: an annotation-only edit on a function local gives no finding (#23256).
+[[extend]]
+id = "RIPR-SPEC-0238"
+tests = [
+  "crates/ripr/src/analysis/language/python/tests.rs::local_annotation_only_change_in_a_function_emits_no_probe",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/no_behavior.rs::is_function_local_annotation_line",
+]
+fixtures = [
+  "fixtures/python_noop_local_annotation",
+  "fixtures/python_local_annotation_class_in_function",
+]

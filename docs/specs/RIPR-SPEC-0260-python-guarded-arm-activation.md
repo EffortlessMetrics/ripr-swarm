@@ -168,7 +168,17 @@ bind:
   starts from the opening line. A changed `if`/`elif` condition keeps the
   predicate boundary rule and a conditional expression keeps its own
   unreached-arm reading (#9184); the guard walk applies when neither names a
-  gap. A `raise` in the arm is read the same way: a message assertion on
+  gap. An edit of one arm of a conditional expression moves no limit (#23493).
+  Related tests that hold only assignments, calls, assertions and loops are run on
+  both versions: the predicate boundary rule does not apply when an assertion
+  holds on the new version and fails on the old one, whatever the condition,
+  and a test whose assertions all hold on both gives no credit. For the tests
+  that cannot be run, the rule does not apply when a strong call whose whole
+  result (not `sorted(f(9))` or `f(9)[0]`) a strong assertion compares takes the
+  changed arm. It does not apply either
+  when all strong calls are read and take the other arm. There the condition is
+  read as a parameter, `not` before one, a comparison, or such tests joined by
+  `and`; a comment at the end of the line is left out. A `raise` in the arm is read the same way: a message assertion on
   another arm that happens to tell the edited messages apart never sees the
   edit. Class-body and module-body statements are not read: the call rows bind
   the parameters of the owner, and those bodies have none. That refusal is a
@@ -217,6 +227,25 @@ bind:
   across lines (`for (` / `    num,` / `) in`) and bare continuation target
   lines ending in a comma. Still missed: an import line with a trailing
   comment (`from m import name  # note`).
+  A call argument followed by a comma is no destructuring target (#23254):
+  `value = lookup(word, table)` binds only `value`, so the guard below it is
+  still read against the call-time argument. A name followed by a comma is
+  let go only when the parentheses of a call opened on the same line hold it
+  (`lookup(word, key=1)`, `d[g(word, 1)] = 2`, `make()(word, 1)`), and only
+  in a source with no line that starts with `case`: a class pattern
+  (`case Point(x=word, y=1):`, over one line or several) captures inside what
+  reads as a call, and one line cannot tell the two apart. A source with a
+  carriage return that no line feed follows keeps the earlier reading too:
+  Python ends a line there and the line reader does not. Every other such
+  name still counts as rebound, because one line cannot tell a target from a
+  value: a display (`value = [word, 1]`, `value = {word: 1, "a": 2}`), a
+  list that began on an earlier line or goes on below (`first = (word,` /
+  `other) = pair`), a parenthesis after a keyword (`for(word, other) in ..`),
+  a name after `as`, a name behind an open string or a comment mark, and any
+  line with a triple quote. The rebinding check inside a loop body and the
+  builtin-name check of the arm reader see single lines only and keep the
+  earlier reading throughout. Still missed, as before: a target list split
+  over lines with no `=` on the name's line.
 - Equality follows Python semantics for scalar literals: `True == 1` and
   `False == 0` hold, and `2 == True` does not, so a bool call argument is
   not excluded by a numeric guard (or vice versa).
@@ -333,7 +362,28 @@ an `and` chain (split outside quotes and brackets) may be:
   `if not (weight is None or express):`, and `grade(9)` never enters
   `if not a > 5:`. An operand that was not read stays unread under `not`.
   The parentheses must enclose the whole operand and hold one expression: a
-  tuple, an empty pair, a generator expression and a lambda are not read.
+  tuple, an empty pair, a generator expression and a lambda are not read;
+- a test for a keyword of the owner's `**kwargs` that no code of the workspace
+  passes (`unpassed_keyword.rs`, #23186): `"k" in kwargs`, `"k" not in kwargs`,
+  and `kwargs.get("k"[, default])`, or a local that one statement at the top of
+  the body binds to such a `get` or `pop`, read as its default in `X is None`,
+  `X is SENTINEL` for the default's own name, `X == literal` and as a truth
+  value. The owner may only read `kwargs`, pass it on as `**kwargs`, or store
+  other literal keys in it. The keyword counts as passed when any function,
+  method or statement of a workspace file, other than the owner, names the owner
+  and spells the keyword (`f(x, k=1)`, `partial(f, k=1)`, the string `"k"`) or
+  passes `**` of a value that is not its own `**` parameter. Code that forwards
+  its own `**` parameter to the owner, or imports it under another name, is
+  followed by its name in the same way. Once any such code uses the owner as a
+  value (`run(f)`, `self.fn = f`, `TABLE["f"] = f`, `return f`), or forwards
+  under a decorator or in a dunder method, it may be called from anywhere: then
+  the keyword counts as passed when any code of the workspace other than the owner
+  spells it or passes such a `**`. A name in `__all__` is no use. The owner's own
+  call of itself with the keyword, or with a `**` that is not its own, counts as
+  passing it. Names are followed, not objects, except that a file which only
+  imports another module's function of the owner's name is not read. The keywords
+  of `sorted`, `min`, `max` and `.sort` do not count. A
+  dunder method and a decorated owner are not read.
 
 A row is excluded exactly as for a comparison: the conjunct is provably false.
 Everything else keeps the existing verdict, documented as the known limit: a
@@ -524,6 +574,53 @@ computed operand, a non-literal row, and an element comparison the
 literal reader does not decide (a string element against a numeric
 bound). Only a proof that no observed element satisfies the condition
 withholds credit; an element that satisfies it keeps `exposed`.
+
+## Changed loop conditions that decide every element alike (#23715)
+
+The same reader covers an edit to the loop's `if` header itself. When the
+changed line is the `if <element> <op> <literal>:` that opens the body of
+such a loop and its earlier text was also one comparison between that
+element and one literal (`if x > 10:` edited to `if x >= 10:`), a row
+whose every element gets the same answer from both comparisons takes the
+same path through the loop under either. When that holds for every row,
+no strong oracle can notice the edit and the finding reads
+`weakly_exposed`. The finding says that the loop takes the same path as
+before the change, lists the sequences the calls pass, and names the missing
+check as an element (`10 in xs`) when one of the two literals, or an integer
+beside one, is decided differently; otherwise it asks for an element the two
+conditions decide differently.
+
+Every limit of the section above applies. In addition the verdict is kept
+when the earlier text is any other shape (a boolean or call condition, a
+comparison against a name, a `while`), when its indentation differs, and
+when either comparison cannot be decided for some element. One element
+the two comparisons decide differently keeps `exposed`.
+
+The rows must also be every way the tests run the owner, because the
+element that tells the two conditions apart may arrive by another route.
+The verdict is kept when a test names the owner anywhere but in a read
+call (a weaker assertion, an alias, `partial`, `map`, `getattr`), when
+code outside the test functions of a test file names it (a helper, a
+fixture, `setUp`, a module-level value, a class attribute) or that code
+was not read, when the owner's own file names it outside its `def` line
+(an `__all__` entry counts), when the owner has a decorator (it may keep
+the owner for a caller that never names it), and when the owner calls
+itself. Only a call written with its display is read: a parametrized or
+looped case hands the test a name, and the test may change that list
+before the call (`xs.append(10)`), so a row from such a case keeps the
+verdict.
+
+Not seen, as under the caller limit of #19203 below: a use of the owner in
+a file that holds no collected tests. That covers a helper or a fixture in
+`conftest.py` or a plugin (the finding then names that route and asks to
+check it first when `another_route` reads it), a re-export under another
+name (`from mod import tally as count` in a package `__init__`), a test
+body inherited from a base class in a file with no test of its own, a
+`getattr(mod, "tally")` string lookup outside the test functions,
+reflection over the module (`inspect.getmembers`, `vars(mod)`, `dir(mod)`),
+a caller in another production module and a doctest in another module. A
+test that supplies the deciding element only that way leaves the finding
+`weakly_exposed` with advice it already satisfies.
 
 ## Callers outside the row set (#19203)
 
@@ -772,7 +869,14 @@ the loop is a closed literal sequence:
 - a list, tuple or set display of scalar literals, a string literal, or
   `range(<ints>)`;
 - `enumerate(<such a sequence>[, <int>])` under a two-name target, where the
-  first name takes the index from the start and the second the item.
+  first name takes the index from the start and the second the item;
+- a list, tuple or set display of rows under a tuple target
+  (`for word, expected in (("cats", "cat"), ("dogs", "dog")):`, #23254), where
+  each name takes its column. Every row must be a tuple or list display with
+  as many elements as the target has names and no starred element, and only
+  the column that is read has to hold literals. A row that is a name, a call
+  or a constant from elsewhere, a row of another length, a nested target,
+  and a non-literal in the read column leave the loop unread.
 
 The name must be stored exactly once in the whole test, by that loop target,
 and the call must sit inside the loop body; `range` and `enumerate` must be
@@ -864,6 +968,14 @@ text is display only and never feeds a decision:
   `python_guard_body_loop_input` (`weakly_exposed`) and
   `python_guard_body_loop_negative_input` (`exposed`) pin the verdict pair end
   to end.
+
+- `guard_activation::tests::rebinding_scan_leaves_call_arguments_on_assignment_lines_alone`
+  and
+  `test_local_literal_tests.rs::a_tuple_target_reads_its_column_of_literal_rows`
+  (#23254) cover the call-argument reading and the row reader; fixtures
+  `python_guard_call_argument_not_rebinding` and
+  `python_guard_loop_tuple_rows` (`weakly_exposed`) and their `_control`
+  twins, where a test passes the empty word (`exposed`), pin both end to end.
 
 - `analysis::language::python::guard_activation::earlier_exit_tests` (#20142)
   covers each exit form with an input that takes it and one that gets past

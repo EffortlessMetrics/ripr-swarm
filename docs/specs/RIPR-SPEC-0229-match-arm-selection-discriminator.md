@@ -767,6 +767,28 @@ implies but does not spell out:
   leaves `static_unknown` names its unselected arm, and none gains `exposed`
   without a selecting call and an exact oracle in one test.
 
+### Same-line repo seams (#15629)
+
+A repo seam records where its arm's pattern starts, so the arm selection
+reading can take an arm that shares its source line. It reads that arm at that
+position and applies first-match ordering across all earlier arms of the same
+`match`, including those on the line. A selecting input can establish
+activation. A distinct readable sibling can still be named as missing. For an
+arm with other syntax before it on the line, an earlier arm that takes an
+input the arm could also take leaves its activation unknown.
+
+Activation also stays unknown when:
+
+- the line holds arms of more than one `match`;
+- a statement before the `match`, including one on the signature line, may
+  rebind or change the scrutinee;
+- the arm's pattern starts on an earlier line than its `=>`;
+- a guard or an unreadable pattern stops the reading.
+
+The repair-start and enclosing-arm readings still read by line, so they do not
+read an arm that shares its line with another arm. Diff probes are read by
+line.
+
 ## Non-Goals
 
 - No guard evaluation.
@@ -1049,6 +1071,10 @@ pub fn g(k: Kind) -> u32 { match &k { Kind::Beta => 7, .. } }    // `&p`, p: T
   not `&mut`); `<expr>` is then read like a plain argument. Any other
   argument (a variable, `&&x`, a call, `&mut x`) is unreadable: it selects
   nothing and does not count as selecting another arm.
+- `match p` with the same `p: &T` (#23228): an argument that is exactly
+  `&<expr>` is read as `<expr>`, because a `match` sees through the borrow
+  (`seats(&Plan::Pro)` runs the `Plan::Pro` arm). Any other argument is read
+  as written, so `rate("us")` against `code: &str` keeps its reading.
 - `match &p`: `p` is a by-value, non-`mut` parameter, and no arm pattern of
   the match contains `&` or `ref`, so the arms see `p`'s own variants.
   Arguments are read as for `match p`.
@@ -1072,6 +1098,22 @@ is credited when an input provably reaches it. A discriminating call whose
 argument is not exactly `&<expr>` (`f(&mut Kind::Beta)`, `f(&&Kind::Beta)`) or
 whose input is not readable under the plain rules (`Kind::Beta.clone()`) now
 reads `weakly_exposed`, the same as for a plain parameter.
+
+## A body that gives one number on both versions (#21959)
+
+Selecting the changed arm is not enough when its old and new body agree at the
+tested input. `Some(a) => a * 2` (from `a + 2`) under
+`assert_eq!(f(Some(2)), 4)` passes on both versions, so that call does not
+select the arm for credit. Both one-line bodies are evaluated when they are
+integer arithmetic (`+ - * / %` and parentheses) over literals, the names the
+arm's pattern binds and the owner's parameters, and the call spells each of
+those as a plain integer, with or without one `&`. A field, a call, a cast, a
+constant, a float or a local is not evaluated, and the arm keeps its reading.
+
+Two bodies that no input tells apart (`6` and `2 + 4`, `a * 2` and `a + a`) are
+not a change in this sense: a test that pins the arm cannot do more, and keeps
+its credit. They are compared at a few small and large numbers and around each
+number they spell.
 
 ## Tuple scrutinee component types (#19663)
 

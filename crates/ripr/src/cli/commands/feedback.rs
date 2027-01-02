@@ -101,6 +101,26 @@ fn run_export(args: &[String]) -> Result<(), String> {
 pub(in crate::cli) fn parse_record_options(
     args: &[String],
 ) -> Result<(RecordFeedbackOptions, bool, bool), String> {
+    // #23746: a repeat of one of these with a different value is refused.
+    crate::cli::parse::refuse_conflicting_repeats(
+        args,
+        "feedback record",
+        &[
+            "--snapshot",
+            "--item",
+            "--route-digest",
+            "--attempt",
+            "--receipt",
+            "--actor",
+            "--review",
+            "--review-actor",
+            "--reason",
+            "--judgment",
+            "--note",
+            "--idempotency-key",
+        ],
+        &["--root"],
+    )?;
     let mut snapshot_id: Option<String> = None;
     let mut canonical_item: Option<String> = None;
     let mut route_digest: Option<String> = None;
@@ -240,6 +260,13 @@ pub(in crate::cli) fn parse_record_options(
 pub(in crate::cli) fn parse_export_options(
     args: &[String],
 ) -> Result<(ExportFeedbackOptions, bool, Option<PathBuf>, bool), String> {
+    // #23746: a repeat of one of these with a different value is refused.
+    crate::cli::parse::refuse_conflicting_repeats(
+        args,
+        "feedback export",
+        &["--route-quality", "--out"],
+        &["--root"],
+    )?;
     let mut root = PathBuf::from(".");
     let mut root_explicit = false;
     let mut route_quality = None;

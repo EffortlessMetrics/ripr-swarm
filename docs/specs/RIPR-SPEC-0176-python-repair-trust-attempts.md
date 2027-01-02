@@ -516,22 +516,23 @@ test-runner cache output. For an attempt whose selected target is a `.py` or
   `.pyd` or `.pth`;
 - `.coverage`, `.coverage.*` and `coverage.xml` at the repository root;
 - `.tox/<env>/log/<name>.log` at the repository root, only when git ignores
-  it, it is untracked, and it is a regular non-executable file reached without
-  a symlink or reparse point (matched case-sensitively). No other `.tox` or
+  it (matched case-sensitively). No other `.tox` or
   `.nox` path is added: a symlink, `tmp/`, `.tox-info.json`, a built
   distribution, environment contents and a `.tox` below the root stay
   observed, so creating, recreating or reinstalling into an environment still
   violates.
 
+Every exempt path must also be a regular, non-executable file reached without a
+symlink or reparse point (#23046). Where git does not record executable bits
+(`core.fileMode=false`), the bit is not read.
+
 Boundaries: a tracked path is never exempt; importable source and extension
 files stay observed everywhere; `.pyc`/`.pyo` outside `__pycache__` stay
-observed; a Rust attempt gets no exemption. The cache-shape predicate is applied
-to both sides of the comparison, so a baseline saved before the exemption (which
-still lists cache files) does not read as deleting them. The tox log rule differs
-by side: the capture omits a log only when it is ignored, untracked, plain and
-reached without links, while the comparison skips a log only when the after side
-is absent and the saved baseline holds it as an untracked, non-executable
-ignored file. Accepted residual: a `__pycache__` `.pyc` can be forged outside
+observed; a Rust attempt gets no exemption. A baseline saved before the
+exemption still lists such files, so the comparison skips one whose after side
+is absent when the baseline holds it as untracked, non-executable file data. A
+link, an executable or a no-longer-ignored log on the after side is always
+reported. Accepted residual: a `__pycache__` `.pyc` can be forged outside
 the path filter: a hash-based pyc is loaded when its source hash matches
 (checked-hash) or with no source check at all (unchecked-hash), so an agent
 could compile modified production source into `__pycache__` and leave the `.py`
@@ -553,8 +554,8 @@ from is still bounded to 4 MiB before the filter runs.
   `.ripr/traceability.toml` under this spec.
 - `crates/ripr/src/edit_cage/mod.rs` unit tests `python_cache_exemption_*`
   (production edit, importable and misplaced files, positive controls,
-  untracked deletion, tracked cache-named files, legacy baselines, Rust
-  repair). Listed in `.ripr/traceability.toml` under this spec.
+  untracked deletion, tracked cache-named files, links and executables,
+  legacy baselines, Rust repair). Listed in `.ripr/traceability.toml` under this spec.
 - `crates/ripr/src/edit_cage/tests.rs` unit tests `python_env_exemption_*`
   (reused tox run output, off-allowlist paths, links and executables,
   non-ignored and tracked files, legacy baselines including executables). Listed in `.ripr/traceability.toml` under this spec.

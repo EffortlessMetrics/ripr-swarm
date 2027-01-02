@@ -387,6 +387,9 @@ mod guard_activation;
 mod guard_atoms;
 mod guard_credit;
 mod handler_entry;
+
+mod handed_object;
+
 mod header_annotations;
 mod helper_inline;
 mod import_adds_binding;
@@ -425,10 +428,12 @@ mod returned_function;
 mod test_local_literal;
 mod type_checking_block;
 mod type_guard;
+mod typing_marker_reexport;
 mod uncredited_bool_boundary;
 mod unevaluated_expression;
 mod verify_interpreter;
 mod version_run;
+mod weaker_checks;
 mod wrapped_call;
 use classify::{PythonNoBehaviorContext, classify_change_with_value_origins};
 #[cfg(test)]
@@ -472,6 +477,7 @@ mod nested_result;
 mod new_error_test;
 mod new_function_test;
 mod no_behavior;
+mod one_line_body;
 mod operand_activation;
 mod oracles;
 mod other_uses;
@@ -486,6 +492,7 @@ mod owners_tests;
 mod package_aliases;
 mod param_fixtures;
 mod parametrize;
+mod parametrized_singleton_identity;
 mod parse_budget;
 mod plain_case_bases;
 mod positional_only_marker;
@@ -598,11 +605,15 @@ mod decorator_guidance;
 mod fixture_substitution;
 mod fixtures;
 mod forwarding_decorator;
+mod getattr_builtin_gate;
 mod helper_assertions;
 mod literal_patch;
 mod module_callees;
 mod receiver_attribute_calls;
 mod result_unread_store;
+mod run_again_memo;
+#[cfg(test)]
+mod run_again_memo_tests;
 mod same_class_callees;
 mod static_limits;
 mod str_affix_guard;
@@ -613,6 +624,7 @@ mod template_registration;
 mod term_activation;
 mod test_activation;
 mod truthiness_swap;
+mod unpassed_keyword;
 mod unrelated_patch;
 use static_limits::{
     PrefixScan, PythonStaticLimit, has_identifier_boundary, line_prefix_before,
@@ -1045,6 +1057,11 @@ impl PythonOwner {
         self.qualified_name == "<module>"
     }
 
+    /// Whether this is a class of the module's top level, not a method of it.
+    fn is_class_definition(&self) -> bool {
+        self.owner_kind.is_none() && !self.is_module_owner() && self.qualified_name == self.name
+    }
+
     fn specificity_rank(&self) -> usize {
         if self.owner_kind.is_some() {
             0
@@ -1067,9 +1084,21 @@ impl PythonOwner {
         }
     }
 
+    /// The class whose dunder method this is, without the classes around it.
+    fn dunder_class(&self) -> Option<&str> {
+        let dunder =
+            self.name.len() > 4 && self.name.starts_with("__") && self.name.ends_with("__");
+        let class = self.class_path.rsplit('.').next()?;
+        (dunder && !class.is_empty()).then_some(class)
+    }
+
     fn missing_test_reference(&self) -> String {
         if self.is_module_owner() {
             format!("module-level behavior in `{}`", normalized_path(&self.file))
+        } else if let Some(class) = self.dunder_class() {
+            // Python runs `Box.__init__` for `Box(..)`; no test spells the
+            // method's name (#23374).
+            format!("`{class}`")
         } else {
             format!("`{}(`", self.name)
         }
@@ -2091,6 +2120,8 @@ impl PythonAdapter {
         );
         let mut all_owners: Vec<PythonOwner> = Vec::new();
         let mut all_tests: Vec<PythonTest> = Vec::new();
+        // Functions of files named like a test (#20405).
+        let mut test_file_functions: Vec<PythonOwner> = Vec::new();
         let mut fixture_defs_by_file: BTreeMap<PathBuf, Vec<PythonFixtureDef>> = BTreeMap::new();
         let mut fixture_side_by_file: BTreeMap<PathBuf, fixtures::FixtureSideEffects> =
             BTreeMap::new();
@@ -2263,6 +2294,7 @@ impl PythonAdapter {
                         generated_machines_by_file
                             .insert(relative.clone(), facts.generated_machines);
                     }
+                    test_file_functions.extend(facts.owners);
                     all_tests.extend(facts.tests);
                     if !facts.exported_mixin_tests.is_empty() {
                         exported_mixin_tests.insert(
@@ -2447,7 +2479,12 @@ impl PythonAdapter {
                 .map_or(&workspace_files, |admission| &admission.discovered)
                 .iter(),
         );
-        related_tests::apply_rival_definition_modules(&mut all_owners);
+        let test_file_definitions = related_tests::own_definitions::own_definitions(
+            test_file_functions,
+            &all_owners,
+            |file| workspace_read.sources.get(file).map(String::as_str),
+        );
+        related_tests::apply_rival_modules_with_test_files(&mut all_owners, &test_file_definitions);
         related_tests::apply_class_facts(&mut all_owners);
         bool_oracle::mark_repair_blocked_by_runtime_rewrite(
             &mut all_owners,
@@ -2825,6 +2862,13 @@ impl PythonAdapter {
         let glob_doctests = std::cell::OnceCell::new();
         let typing_shadowed =
             type_checking_block::workspace_may_shadow_typing(workspace_read.sources.keys());
+        unpassed_keyword::mark_unpassed_keywords(
+            &mut all_owners,
+            python_changed_files
+                .iter()
+                .map(|changed| changed.path.as_path()),
+            &workspace_read.sources,
+        );
         for changed in &python_changed_files {
             if typing_shadowed {
                 conditional_defs::withdraw_decided_by_a_shadowed_typing(
@@ -2866,6 +2910,16 @@ impl PythonAdapter {
                 glob_doctests.get_or_init(|| doctest_tests::GlobDoctests::collect(&options.root));
             all_tests.extend(glob_doctests.tests_for(&changed.path, new_source));
         }
+        doctest_tests::mark_examples_run_elsewhere(
+            &mut all_owners,
+            &all_tests,
+            &workspace_read.sources,
+            &python_changed_files
+                .iter()
+                .map(|changed| changed.path.as_path())
+                .collect::<Vec<_>>(),
+            &options.root,
+        );
         generated_machine::attach_generated_machine_reach(
             &mut all_owners,
             &generated_machines_by_file,
@@ -2873,6 +2927,14 @@ impl PythonAdapter {
                 .iter()
                 .map(|changed| changed.path.clone())
                 .collect(),
+        );
+        handed_object::mark_calls_on_values(
+            &mut all_owners,
+            &workspace_read.sources,
+            &python_changed_files
+                .iter()
+                .map(|changed| changed.path.as_path())
+                .collect::<Vec<_>>(),
         );
         for test in &mut all_tests {
             // A doctest example's file is where its prompt is written (a
@@ -2985,6 +3047,9 @@ impl PythonAdapter {
             &workspace_read.sources,
         );
         let unnamed_uses = new_error_test::UnnamedUses::default();
+        let workspace_sources_scope = std::sync::Arc::new(workspace_read.sources.clone());
+        let _classify_relation_scope =
+            related_tests::push_classify_relation_scope(Some(workspace_sources_scope));
         for changed in python_changed_files {
             if absent_changed_paths.contains(&normalized_path(&changed.path)) {
                 any_non_evidence_file = true;
@@ -3010,6 +3075,7 @@ impl PythonAdapter {
                 continue;
             }
             any_non_evidence_file = true;
+            let file_owners = workspace::owners_around(&changed.path, &all_owners);
             let new_docstring_ranges = docstring_ranges_by_file
                 .get(&changed.path)
                 .map(Vec::as_slice)
@@ -3403,7 +3469,7 @@ impl PythonAdapter {
                             .zip(owner_for_changed_line(
                                 &changed.path,
                                 added.line,
-                                &all_owners,
+                                file_owners,
                             ))
                     })
                     .flatten()
@@ -3458,7 +3524,7 @@ impl PythonAdapter {
                             old_line_text,
                             new_source: workspace_read.sources.get(&changed.path)?,
                         },
-                        owner_for_changed_line(&changed.path, added.line, &all_owners)?,
+                        owner_for_changed_line(&changed.path, added.line, file_owners)?,
                         &all_owners,
                         &workspace_read.sources,
                     )
@@ -3532,7 +3598,7 @@ impl PythonAdapter {
                     opens_owner_with_added_body: owner_for_changed_line(
                         &changed.path,
                         added.line,
-                        &all_owners,
+                        file_owners,
                     )
                     .is_some_and(|owner| {
                         owner.start_line == added.line
@@ -3605,7 +3671,7 @@ impl PythonAdapter {
                     in_added_function: owner_for_changed_line(
                         &changed.path,
                         added.line,
-                        &all_owners,
+                        file_owners,
                     )
                     .is_some_and(|owner| {
                         let is_def = |text: &str| {
@@ -3633,7 +3699,7 @@ impl PythonAdapter {
                     imported_raise_class_sole_site: pytest_import_unshadowed
                         && unshadowed_modules.contains(&changed.path)
                         && added.text.trim_start().starts_with("raise ")
-                        && owner_for_changed_line(&changed.path, added.line, &all_owners)
+                        && owner_for_changed_line(&changed.path, added.line, file_owners)
                             .is_some_and(|owner| {
                                 exception_variant::imported_raise_class_sole_site(
                                     &added.text,
@@ -3661,7 +3727,7 @@ impl PythonAdapter {
                             }),
                     imported_raise_class_distinct: unshadowed_modules.contains(&changed.path)
                         && added.text.trim_start().starts_with("raise ")
-                        && owner_for_changed_line(&changed.path, added.line, &all_owners)
+                        && owner_for_changed_line(&changed.path, added.line, file_owners)
                             .is_some_and(|owner| {
                                 exception_variant::imported_raise_class_distinct(
                                     &added.text,
@@ -3688,10 +3754,11 @@ impl PythonAdapter {
                                     },
                                 )
                             }),
-                    loop_edit: owner_for_changed_line(&changed.path, added.line, &all_owners)
+                    loop_edit: owner_for_changed_line(&changed.path, added.line, file_owners)
                         .and_then(|owner| compound_loop_owners.get(&owner.symbol_id()).copied())
                         .unwrap_or_default(),
                     removed_decorator: false,
+                    workspace_sources: Some(&workspace_read.sources),
                 };
                 if let Some(finding) = classify_change_with_value_origins(
                     &changed.path,
@@ -3797,7 +3864,7 @@ impl PythonAdapter {
                     .added_lines
                     .partition_point(|added| added.line < line);
                 if let Some(added) = changed.added_lines.get(index)
-                    && let Some(owner) = owner_for_changed_line(&changed.path, line, &all_owners)
+                    && let Some(owner) = owner_for_changed_line(&changed.path, line, file_owners)
                 {
                     new_error_test::place_beside_related_test(
                         &mut finding,
@@ -4058,6 +4125,8 @@ mod loop_entry_tests;
 mod negated_guard_tests;
 #[cfg(test)]
 mod str_affix_guard_tests;
+#[cfg(test)]
+mod unpassed_keyword_tests;
 
 #[cfg(test)]
 mod local_helper_reach_tests;
@@ -4154,6 +4223,8 @@ mod literal_fixture_tests;
 
 #[cfg(test)]
 mod param_fixture_tests;
+#[cfg(test)]
+mod parametrized_singleton_identity_tests;
 
 #[cfg(test)]
 mod case_keywords_tests;
@@ -4319,6 +4390,8 @@ mod inline_factory_return_tests;
 mod library_decorators_tests;
 #[cfg(test)]
 mod loop_walk_tests;
+#[cfg(test)]
+mod one_line_body_tests;
 #[cfg(test)]
 mod overload_stub_tests;
 #[cfg(test)]

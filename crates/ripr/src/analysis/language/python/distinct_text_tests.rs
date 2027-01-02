@@ -4,7 +4,8 @@ use super::PythonTest;
 use super::call_chain_tests::classify;
 use super::deleted_lines_tests::analyze_with_test;
 use super::distinct_text::{
-    DistinctTextUse, FileLiterals, TextEdit, distinct_text_use, stands_in_data_file,
+    DistinctTextUse, FileLiterals, TextEdit, distinct_text_use, stands_beside_cache,
+    stands_in_data_file,
 };
 use super::owners_tests::extract_tests;
 use crate::domain::ExposureClass;
@@ -443,6 +444,36 @@ fn a_data_file_beside_the_test_or_the_module_that_holds_the_text_refuses_it() ->
         }
         let found = stands_in_data_file(root.path(), Path::new(NAMES), &used);
         assert_eq!(found, wanted, "{path}");
+    }
+    Ok(())
+}
+
+/// #23148: ripr's own cache quotes the changed line. The folder beside a module
+/// at the top of the project is the project, with its build folders.
+#[test]
+fn ripr_s_own_cache_beside_a_top_level_module_is_not_a_data_file() -> Result<(), String> {
+    let used = pinned_by(DIRECT).ok_or("the check must pin the text")?;
+    let held = "said: is not a valid Python name\n";
+    for (path, cache, wanted) in [
+        ("target/ripr/cache/python-file-facts/a.json", None, false),
+        ("own/python-file-facts/a.json", Some("own"), false),
+        ("own/said.json", Some("own"), true),
+        ("own/python-file-facts/a.json", None, true),
+        ("venv/lib/said.txt", None, false),
+        ("names.json", None, true),
+        ("locale/en.json", None, true),
+        ("said.txt", None, true),
+    ] {
+        let root = tempfile::tempdir().map_err(|error| error.to_string())?;
+        for (path, text) in [("names.py", SOURCE), (TEST, DIRECT), (path, held)] {
+            let path = root.path().join(path);
+            let folder = path.parent().ok_or("a file has a folder")?;
+            std::fs::create_dir_all(folder).map_err(|error| error.to_string())?;
+            std::fs::write(&path, text).map_err(|error| error.to_string())?;
+        }
+        let cache = root.path().join(cache.unwrap_or("target/ripr/cache"));
+        let found = stands_beside_cache(root.path(), &cache, Path::new("names.py"), &used);
+        assert_eq!(found, wanted, "{path} {cache:?}");
     }
     Ok(())
 }

@@ -271,6 +271,16 @@ agent results (`AgentBriefPolicy::omission_reason_for_class`, the same call
 the terminal and Markdown name the `[severity.seams]` setting instead of the
 generic no-start text.
 
+A returned ordering comparison (`s.len() >= 8`, `return total > LIMIT;`) that a
+test already reaches has no route through its `return_value` seam (#23030). Any
+exact check of the result closes that seam, also one far from the limit that
+passes before and after the change. Its row reads `route_not_ready` with the
+`boundary_value` fact missing, and `ripr agent repair` refuses the same seam. The
+`predicate_boundary` seam on the line keeps its own route when ripr can name the
+input. A comparison no test reaches keeps its route, because the first test of it
+is a repair. `==` and `!=`, compound conditions and other returned values are
+unchanged.
+
 It also reads the veto the start takes from `ripr check` (#22136): for a
 seam no test reaches, when check's finding for the change is `no_static_path`
 and other code calls the function, `ripr agent repair` refuses, so the seam has no
@@ -599,6 +609,12 @@ unless stated. Output lists `file:line` in final order. "today" is main
 - Added by #22136, `crates/ripr/tests/check_repair_agree.rs`:
   `pilot_offers_no_start_that_repair_refuses_for_an_unreached_called_function` and
   `pilot_answers_for_the_comparison_the_start_makes`.
+- Added by #23030: `a_reached_returned_ordering_comparison_is_no_repair_start` and
+  `other_returned_values_keep_their_repair_start` in
+  `crates/ripr/src/analysis/repair_route/tests.rs`; and, through the built
+  binary, `crates/ripr/tests/returned_comparison_start.rs`:
+  `pilot_starts_no_repair_that_a_test_far_from_the_limit_closes` and
+  `a_limit_ripr_can_name_and_other_returned_values_keep_their_start`.
 - Planned: one unit test per remaining example (4 to 9, 13 to 16, 18, 21
   to 26). Example 13 fails under per-class rounds.
 

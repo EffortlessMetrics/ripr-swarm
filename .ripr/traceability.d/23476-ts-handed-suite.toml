@@ -1,0 +1,11 @@
+# Registers the #23476 proofs under RIPR-SPEC-0243.
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/tests/caller_reach_tests/handed_suite.rs::a_function_handed_to_an_imported_suite_is_not_called_unreached",
+  "crates/ripr/src/analysis/language/typescript/tests/caller_reach_tests/handed_suite.rs::a_call_that_hands_no_suite_the_function_keeps_the_gap",
+  "crates/ripr/src/analysis/language/typescript/tests/caller_reach_tests/handed_suite.rs::a_helper_of_the_handed_function_is_not_called_unreached",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/caller_reach/handed_suite.rs",
+]

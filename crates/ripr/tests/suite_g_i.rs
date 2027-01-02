@@ -30,6 +30,8 @@ mod generator_header_skip;
 mod generic_trait_dispatch_reach;
 #[path = "glob_call_identity.rs"]
 mod glob_call_identity;
+#[path = "glob_inside_macro.rs"]
+mod glob_inside_macro;
 #[path = "guard_return_closed_pin.rs"]
 mod guard_return_closed_pin;
 #[path = "guard_side_flip.rs"]
@@ -46,6 +48,8 @@ mod guarded_disjunction_boundary;
 mod guarded_error_return_unentered;
 #[path = "guarded_side_effect_unentered.rs"]
 mod guarded_side_effect_unentered;
+#[path = "guarded_tail_same_value_pin.rs"]
+mod guarded_tail_same_value_pin;
 #[path = "help_json_schema.rs"]
 mod help_json_schema;
 #[path = "help_workspace_cleanup.rs"]
@@ -60,6 +64,8 @@ mod helper_call_fold;
 mod helper_chain_closure_shadow_19913;
 #[path = "helper_computed_expected_owner_pin.rs"]
 mod helper_computed_expected_owner_pin;
+#[path = "helper_expected_view_20422.rs"]
+mod helper_expected_view_20422;
 #[path = "helper_name_clash_test_target.rs"]
 mod helper_name_clash_test_target;
 #[path = "helper_oracle_confirmation.rs"]
@@ -106,6 +112,8 @@ mod inline_tail_if_qualified_pin_16968;
 mod inline_tail_if_repeated_name_17463;
 #[path = "inner_local_boundary_pairing_scope.rs"]
 mod inner_local_boundary_pairing_scope;
+#[path = "inserted_text_guard.rs"]
+mod inserted_text_guard;
 #[path = "installed_python_typescript_journeys.rs"]
 mod installed_python_typescript_journeys;
 #[path = "invisible_change.rs"]

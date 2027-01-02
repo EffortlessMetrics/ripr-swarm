@@ -332,7 +332,7 @@ fn alternate_project_files_tie_build_output() -> Result<(), String> {
         dist/index.js | src/index | tsconfig.json = EXPLICIT ; src/index.ts ; package.json = {"scripts":{"build":"tsc --outDir dist --rootDir src"}}
         dist/index.js | OtherBuild build | tsconfig.json = INFERRED ; src/index.ts ; package.json = {"scripts":{"build":"tsc --outDir build"}}
         dist/index.js | OtherBuild build | tsconfig.json = INFERRED ; src/index.ts ; other.json = {"compilerOptions":{"outDir":"dist"}} ; package.json = {"scripts":{"build":"tsc && tsc -p other.json"}}
-        dist/index.js | OtherBuild build | tsconfig.json = BASE ; tsconfig.build.json = BUILD ; tsconfig.release.json = {"extends":"./tsconfig.json","compilerOptions":{"outDir":"dist"}} ; src/index.ts ; package.json = {"scripts":{"build":"tsc -p tsconfig.build.json && tsc -p tsconfig.release.json"}}
+        dist/index.js | src/index | tsconfig.json = BASE ; tsconfig.build.json = BUILD ; tsconfig.release.json = {"extends":"./tsconfig.json","compilerOptions":{"outDir":"dist"}} ; src/index.ts ; package.json = {"scripts":{"build":"tsc -p tsconfig.build.json && tsc -p tsconfig.release.json"}}
         dist/index.js | OtherBuild build | tsconfig.json = BASE ; tsconfig.build.json = BUILD ; src/index.ts ; package.json = {"scripts":{"build":"tsc -p tsconfig.build.json && cp hand/index.js dist"}}
         dist/index.js | OtherBuild build | tsconfig.json = BASE ; src/index.ts ; package.json = {"scripts":{"build":"tsc -p missing.json"}}
         dist/index.js | OtherBuild build | tsconfig.json = {"extends":"@org/config","include":["src"],"compilerOptions":{"outDir":"dist"}} ; src/index.ts ; package.json = {"scripts":{"build":"tsc -p tsconfig.json"}}
@@ -347,6 +347,20 @@ fn alternate_project_files_tie_build_output() -> Result<(), String> {
         dist/esm/index.js | src/index | tsconfig.esm.json = {"compilerOptions":{"outDir":"dist/esm","rootDir":"src"}} ; tsconfig.cjs.json = {"compilerOptions":{"outDir":"dist/cjs","rootDir":"src"}} ; src/index.ts ; package.json = {"scripts":{"build":"tsc -p tsconfig.esm.json && tsc -p tsconfig.cjs.json"}}
         dist/cjs/index.js | src/index | tsconfig.esm.json = {"compilerOptions":{"outDir":"dist/esm","rootDir":"src"}} ; tsconfig.cjs.json = {"compilerOptions":{"outDir":"dist/cjs","rootDir":"src"}} ; src/index.ts ; package.json = {"scripts":{"build":"tsc -p tsconfig.esm.json && tsc -p tsconfig.cjs.json"}}
         dist/index.js | OtherBuild build | tsconfig.json = BASE ; tsconfig.build.json = BUILD ; src/index.ts ; package.json = {"scripts":{"build":"tsc -b . tsconfig.build.json"}}
+        "#,
+    )
+}
+
+/// yargs-parser compiles its tests with a second project file. Both write
+/// `build/` from the same folder, so the file comes from one source (#23585).
+#[test]
+fn project_files_with_one_layout_are_one_build() -> Result<(), String> {
+    check(
+        r#"
+        build/lib/index.js | lib/index | tsconfig.json = {"include":["lib"],"compilerOptions":{"outDir":"build","rootDir":"."}} ; tsconfig.test.json = {"extends":"./tsconfig.json","include":["lib","test/typescript"]} ; lib/index.ts ; package.json = {"scripts":{"pretest":"tsc -p tsconfig.test.json","compile":"tsc"}}
+        dist/index.js | src/index | tsconfig.json = {"include":["src"],"compilerOptions":{"outDir":"./dist","rootDir":"./src"}} ; tsconfig.build.json = {"include":["src"],"compilerOptions":{"outDir":"dist","rootDir":"src/"}} ; src/index.ts ; package.json = {"scripts":{"build":"tsc -p tsconfig.build.json","pretest":"tsc"}}
+        dist/index.js | OtherBuild build | tsconfig.json = {"include":["src"],"compilerOptions":{"outDir":"dist","rootDir":"src"}} ; tsconfig.build.json = {"include":["other"],"compilerOptions":{"outDir":"dist","rootDir":"other"}} ; src/index.ts ; other/index.ts ; package.json = {"scripts":{"build":"tsc -p tsconfig.build.json","pretest":"tsc"}}
+        dist/index.js | OtherBuild build | tsconfig.json = BASE_OUT ; tsconfig.build.json = BUILD_INHERIT ; src/index.ts ; package.json = {"scripts":{"build":"tsc -p tsconfig.build.json","pretest":"tsc"}}
         "#,
     )
 }

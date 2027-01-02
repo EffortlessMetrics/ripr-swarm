@@ -3481,3 +3481,62 @@ fn a_callee_with_a_wide_first_letter_is_found_after_a_longer_name() {
     assert_eq!(calls, vec![vec!["2".to_string()]]);
     assert_eq!(find_ident_at("xétage étage", "étage"), Some(8));
 }
+
+/// #22257: a whole-body return wrapped in parentheses uses the full `before`
+/// text when rebuilding the pre-change chain.
+#[test]
+fn unpaired_return_gate_refuses_wrapped_whole_body_mask() {
+    let owner_body = "pub fn own(x: i64, f: bool) -> bool {\n    (x >= 100 && f)\n}";
+    let owner = FunctionSummary {
+        id: SymbolId("src/wrapped.rs::own".to_string()),
+        name: "own".to_string(),
+        file: PathBuf::from("src/wrapped.rs"),
+        start_line: 1,
+        end_line: 3,
+        body: owner_body.into(),
+        calls: crate::analysis::facts::SharedFactSlice::empty(),
+        returns: vec![],
+        literals: crate::analysis::facts::SharedFactSlice::empty(),
+        source_role: FunctionSourceRole::Production,
+        attrs: crate::analysis::facts::SharedFactSlice::empty(),
+        impl_attrs: Vec::new(),
+        nested_fn_names: crate::analysis::facts::SharedFactSlice::empty(),
+        let_bindings: crate::analysis::facts::SharedFactSlice::empty(),
+        impl_context: Default::default(),
+        item: Default::default(),
+    };
+    let probe = Probe {
+        before_condition: None,
+        id: ProbeId("probe:wrapped".to_string()),
+        location: SourceLocation::new("src/wrapped.rs", 2, 1),
+        owner: Some(owner.id.clone()),
+        family: ProbeFamily::ReturnValue,
+        delta: DeltaKind::Control,
+        before: Some("(x > 100 && f)".to_string()),
+        after: Some(">=".to_string()),
+        expression: "(x >= 100 && f)".to_string(),
+        expected_sinks: Vec::new(),
+        required_oracles: Vec::new(),
+    };
+    let assertion = "assert_eq!(own(100, false), false);";
+    let test = test_summary(
+        "pins",
+        assertion,
+        vec![call("own", assertion)],
+        vec![exact(assertion)],
+        &["false"],
+    );
+    let mut index = RustIndex::default();
+    index.insert_file_only(
+        owner.file.clone(),
+        crate::analysis::rust_index::summarize_file(owner.file.clone(), owner_body.to_string()),
+    );
+    index.insert_file_only(
+        test.file.clone(),
+        crate::analysis::rust_index::summarize_file(
+            test.file.clone(),
+            format!("#[test]\nfn pins() {{\n    {assertion}\n}}\n"),
+        ),
+    );
+    assert!(unpaired_return_gate(true, &probe, &owner, &[&test], &index, |_, _| true).is_some());
+}

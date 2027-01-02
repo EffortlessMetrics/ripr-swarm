@@ -3370,9 +3370,11 @@ fn assert_call_assertion(
         loose_literal_pin,
         expected_object_const: None,
         settles_subject: false,
-        // ubq's `equal` is `Object.is` (#21703).
+        // ubq's `equal` is `Object.is` (#21703), and `equal` of Node's strict
+        // assert is another name of its `strictEqual`.
         compares_reference_identity: (flavor == AssertFlavor::Uvu && method == "is")
-            || (flavor == AssertFlavor::Ubq && method == "equal")
+            || (matches!(flavor, AssertFlavor::Ubq | AssertFlavor::NodeStrict)
+                && method == "equal")
             || TypeScriptAssertion::node_assert_compares_reference_identity(method),
     })
 }
@@ -3465,6 +3467,18 @@ fn node_assert_error_payload(
         } else {
             TypeScriptErrorPayloadKind::AssertThrowsObject
         },
+    })
+}
+
+/// A `toThrow` pattern whose text ripr can compare with a message: one that
+/// is anchored, or one that only searches for plain text (#23515).
+fn message_regex_payload_text(arg: &Argument<'_>, source: &str) -> Option<String> {
+    anchored_regex_payload_text(arg, source).or_else(|| {
+        let Argument::RegExpLiteral(_) = arg else {
+            return None;
+        };
+        let text = source_text_for_argument(arg, source)?;
+        super::error_payload_guard::plain_unanchored_regex_text(&text).map(|_| text)
     })
 }
 
@@ -4541,7 +4555,7 @@ pub(crate) fn error_payload_from_assertion(
             let arg = matcher_call.arguments.first()?;
             // Priority: string literal > object literal > class/constructor ref.
             // Fail-closed: any form we can't confirm is exact stays None (→ BroadError).
-            if let Some(expected) = anchored_regex_payload_text(arg, source) {
+            if let Some(expected) = message_regex_payload_text(arg, source) {
                 Some(TypeScriptErrorPayload {
                     expected,
                     kind: TypeScriptErrorPayloadKind::ThrowsRegex,
@@ -4565,7 +4579,7 @@ pub(crate) fn error_payload_from_assertion(
         }
         (Some("rejects"), "toThrow" | "toThrowError") if matcher_call.arguments.len() == 1 => {
             let arg = matcher_call.arguments.first()?;
-            if let Some(expected) = anchored_regex_payload_text(arg, source) {
+            if let Some(expected) = message_regex_payload_text(arg, source) {
                 Some(TypeScriptErrorPayload {
                     expected,
                     kind: TypeScriptErrorPayloadKind::RejectsThrowRegex,

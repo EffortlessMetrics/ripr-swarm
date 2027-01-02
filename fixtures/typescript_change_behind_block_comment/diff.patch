@@ -1,0 +1,10 @@
+diff --git a/src/surcharge.ts b/src/surcharge.ts
+index 0000000..1111111 100644
+--- a/src/surcharge.ts
++++ b/src/surcharge.ts
+@@ -1,4 +1,4 @@
+ export function surcharge(weight: number): number {
+-  /* heavy */ if (weight > 10) return 5;
++  /* heavy */ if (weight > 11) return 5;
+   return 0;
+ }

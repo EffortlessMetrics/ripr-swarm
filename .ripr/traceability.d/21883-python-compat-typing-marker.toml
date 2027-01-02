@@ -1,0 +1,11 @@
+# RIPR-SPEC-0028: a typing marker handed on by a workspace module (#21883).
+[[extend]]
+id = "RIPR-SPEC-0028"
+tests = [
+  "crates/ripr/src/analysis/language/python/returned_function_tests.rs::given_a_marker_module_that_may_bind_another_function_then_the_limit_stays",
+  "crates/ripr/src/analysis/language/python/returned_function_tests.rs::given_a_typing_marker_handed_on_by_a_workspace_module_then_the_method_is_handed_back",
+  "crates/ripr/src/analysis/language/python/returned_function_tests.rs::given_a_workspace_module_named_typing_then_the_marker_is_not_trusted",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/typing_marker_reexport.rs",
+]

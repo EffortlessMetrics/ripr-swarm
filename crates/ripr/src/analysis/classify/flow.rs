@@ -1,4 +1,4 @@
-use super::super::rust_index::FunctionSummary;
+use super::super::rust_index::{FunctionSummary, RustIndex};
 use super::propagation_witness::{
     PropagationWitnessV1, complete_direct_witness, flow_sink_identity,
     is_direct_collection_state_write, valid_owner_bound_partial_witness,
@@ -9,6 +9,7 @@ use super::text::{
 use crate::domain::*;
 
 mod deferred_body;
+mod returned_path;
 
 pub(in crate::analysis) fn propagation_evidence(
     probe: &Probe,
@@ -133,6 +134,41 @@ fn integrated_direct_family(family: &ProbeFamily) -> bool {
         family,
         ProbeFamily::ReturnValue | ProbeFamily::ErrorPath | ProbeFamily::FieldConstruction
     )
+}
+
+/// #21796: whether the return sink of `probe` is an enum variant on a line of
+/// its own whose `==` may take the other version's value for it. An exact pin
+/// then says nothing about the change, so the caller reads the sink as unknown.
+pub(in crate::analysis) fn returned_variant_compares_leniently(
+    probe: &Probe,
+    owner: Option<&FunctionSummary>,
+    index: &RustIndex,
+) -> bool {
+    let returned = match probe.family {
+        ProbeFamily::Predicate => returned_path::condition_selects_variant(probe, owner),
+        ProbeFamily::ReturnValue => returned_path::changed_variant_returned(probe, owner),
+        _ => None,
+    };
+    returned.zip(owner).is_some_and(|(returned, owner)| {
+        super::custom_eq::returned_variant_may_compare_leniently(
+            &returned.text,
+            super::impl_self_type_name(&owner.id.0).as_deref(),
+            index,
+        )
+    })
+}
+
+/// #21796: the enum variant the changed line of `probe` returns on a line of
+/// its own, and the type a `Self` there stands for.
+pub(in crate::analysis) fn changed_returned_variant(
+    probe: &Probe,
+    owner: Option<&FunctionSummary>,
+) -> Option<(String, Option<String>)> {
+    if !matches!(probe.family, ProbeFamily::ReturnValue) {
+        return None;
+    }
+    let returned = returned_path::changed_variant_returned(probe, owner)?;
+    Some((returned.text, super::impl_self_type_name(&owner?.id.0)))
 }
 
 /// A paired whole-function arm already carries the parser's return location.
@@ -317,6 +353,14 @@ fn predicate_flow_sinks(
         )];
     }
     if let Some(branch) = tail_if_parameter_branches(probe, owner_fn) {
+        return vec![flow_sink(
+            FlowSinkKind::ReturnValue,
+            branch.text,
+            branch.line,
+            owner,
+        )];
+    }
+    if let Some(branch) = returned_path::condition_selects_variant(probe, owner_fn) {
         return vec![flow_sink(
             FlowSinkKind::ReturnValue,
             branch.text,
@@ -788,7 +832,10 @@ fn return_value_reading(
         // `else` of the tail `if`, `out` ending a method) is the returned
         // value itself, so the change reaches the return. Only the sink
         // moves: whether a test pins that branch stays with the readers.
-        if let Some(tail) = bare_name_returned_tail(probe, owner_fn) {
+        // #21796: a returned `Enum::Variant` on a line of its own is the same.
+        if let Some(tail) = bare_name_returned_tail(probe, owner_fn)
+            .or_else(|| returned_path::changed_variant_returned(probe, owner_fn))
+        {
             return (
                 flow_sink(FlowSinkKind::ReturnValue, tail.text, tail.line, owner),
                 true,

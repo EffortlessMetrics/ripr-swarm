@@ -884,6 +884,17 @@ fn run_command_targets_the_package_that_owns_the_stub() -> Result<(), String> {
         run_command("Cargo.toml", Some("pricing"), &integration, Some("owner")).as_deref(),
         Some("cargo test --manifest-path Cargo.toml -p pricing --test owner owner_boundary")
     );
+    // A `[[test]]` name may hold a space or a sign that a shell reads.
+    for name in ["owner cases", "owner&cases"] {
+        let quoted = crate::agent::loop_commands::shell_arg(name);
+        assert_ne!(quoted, name);
+        assert_eq!(
+            run_command("Cargo.toml", None, &integration, Some(name)),
+            Some(format!(
+                "cargo test --manifest-path Cargo.toml --test {quoted} owner_boundary"
+            ))
+        );
+    }
     Ok(())
 }
 

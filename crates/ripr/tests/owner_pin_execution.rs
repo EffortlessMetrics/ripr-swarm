@@ -1438,10 +1438,26 @@ fn macro_use_module_admission_matches_runtime() -> Result<(), String> {
         ),
         (
             "undiscovered_module_file",
-            "#[macro_use]\n#[path = \"target/helpers.rs\"]\nmod helpers;".to_string(),
-            Some(("target/helpers.rs", unrelated)),
+            "#[macro_use]\n#[path = \"fixtures/helpers.rs\"]\nmod helpers;".to_string(),
+            Some(("fixtures/helpers.rs", unrelated)),
             false,
             true,
+        ),
+        // `target` below `src` is a module directory, so discovery reads the
+        // file and its macros are judged on their text (#23446).
+        (
+            "target_module_file_unrelated",
+            "#[macro_use]\n#[path = \"target/helpers.rs\"]\nmod helpers;".to_string(),
+            Some(("target/helpers.rs", unrelated)),
+            true,
+            true,
+        ),
+        (
+            "target_module_file_shadows_assert_eq",
+            "#[macro_use]\n#[path = \"target/helpers.rs\"]\nmod helpers;".to_string(),
+            Some(("target/helpers.rs", shadowing)),
+            false,
+            false,
         ),
     ] {
         let source = format!(

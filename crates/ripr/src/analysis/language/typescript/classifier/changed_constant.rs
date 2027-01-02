@@ -378,14 +378,14 @@ fn without_clause_witnesses(change: TsChangedConstant, line: &str) -> TsChangedC
 }
 
 /// `true` when replacing one occurrence of `old_constant` in `old_line` by
-/// `new_constant` yields `new_line` (trailing whitespace aside).
+/// `new_constant` yields `new_line` (indentation and trailing whitespace aside).
 fn only_constant_differs(
     old_line: &str,
     new_line: &str,
     old_constant: &str,
     new_constant: &str,
 ) -> bool {
-    let (old_line, new_line) = (old_line.trim_end(), new_line.trim_end());
+    let (old_line, new_line) = (old_line.trim(), new_line.trim());
     old_line.match_indices(old_constant).any(|(start, _)| {
         let end = start + old_constant.len();
         old_line.get(..start).is_some_and(|before| {

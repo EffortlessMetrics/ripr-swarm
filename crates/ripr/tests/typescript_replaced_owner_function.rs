@@ -563,6 +563,10 @@ fn a_write_to_a_fresh_object_leaves_the_owner_related() -> Result<(), String> {
         "const o = {}; Object.defineProperty(o, k, { value: 1 });",
         "const o: Record<string, unknown> = {}; o[k] = pricing;",
         "process.env[k] = 'x';",
+        // #22786: a helper that names another module, and a text's `replace`.
+        "replace('./other', { applyDiscount: () => 90 });",
+        "replace('../src/discount', { rate: 1 });",
+        "'../src/discount'.replace('../src/discount', k);",
         // An index write on another module, or on a value this one holds.
         "require('node:os')[k] = 1;",
         "const os = require('node:os'); os[k] = 1;",
@@ -588,6 +592,28 @@ fn a_write_that_may_reach_the_module_is_withheld_with_its_certainty() -> Result<
         ("", "pricing['applyDiscount'] = () => 90;", true),
         ("", "const o = pricing; o.applyDiscount = () => 90;", true),
         ("", "pricing[k] = () => 90;", false),
+        // #22786: a module loaded in place, and a helper given its path.
+        ("", "require('../src/discount')[k] = () => 90;", false),
+        (
+            "",
+            "require('../src/discount')['applyDiscount'] = () => 90;",
+            true,
+        ),
+        (
+            "const { replace } = require('./help');",
+            "replace('../src/discount', { applyDiscount: () => 90 });",
+            true,
+        ),
+        (
+            "const h = require('./help');",
+            "h.replace('../src/discount', { [k]: () => 90 });",
+            false,
+        ),
+        (
+            "const { replace } = require('./help');",
+            "replace('../src/discount', fakes);",
+            false,
+        ),
         (
             "",
             "Object.defineProperty(pricing, k, { value: () => 90 });",

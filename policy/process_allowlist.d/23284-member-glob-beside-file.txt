@@ -1,0 +1,1 @@
+crates/ripr/tests/member_glob_beside_file.rs|Command::new|1|23284-member-glob-beside-file|Run the built ripr CLI on a small workspace in a temporary directory.

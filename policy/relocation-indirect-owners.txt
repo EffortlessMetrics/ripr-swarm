@@ -16,6 +16,7 @@ crates/ripr/src/analysis/classifier/evidence/tuple_match_derived.rs
 crates/ripr/src/analysis/classifier/evidence/tuple_match_derived_tests.rs
 crates/ripr/src/analysis/classify/agreeing_sides_tests.rs
 crates/ripr/src/analysis/classify/helper_transfer/receiver_value/old_side_tests.rs
+crates/ripr/src/analysis/classify/owner_pin/settled_crates/tests.rs
 crates/ripr/src/analysis/classify/owner_prelude_tests.rs
 crates/ripr/src/analysis/facts/build/streamed_source_bytes_tests.rs
 crates/ripr/src/analysis/facts/build/uninserted_facts_tests.rs
@@ -47,12 +48,14 @@ crates/ripr/src/analysis/language/typescript/literal_mask_tests.rs
 crates/ripr/src/analysis/language/typescript/local_registration.rs
 crates/ripr/src/analysis/language/typescript/offpath_mocks/other_tests/tests.rs
 crates/ripr/src/analysis/language/typescript/offpath_mocks_tests.rs
+crates/ripr/src/analysis/language/typescript/one_line_if_body/tests.rs
 crates/ripr/src/analysis/language/typescript/parse/injected_worker_panic_tests.rs
 crates/ripr/src/analysis/language/typescript/parse/parse_job_sink_tests.rs
 crates/ripr/src/analysis/language/typescript/plain_blanks_tests.rs
 crates/ripr/src/analysis/language/typescript/rtl_screen_query_arm.rs
 crates/ripr/src/analysis/language/typescript/rtl_screen_query_page.rs
 crates/ripr/src/analysis/language/typescript/rtl_screen_query_tests.rs
+crates/ripr/src/analysis/language/typescript/strictness_edit_tests.rs
 crates/ripr/src/analysis/language/typescript/tests/issue7483_masker_tests.rs
 crates/ripr/src/analysis/language/typescript/tests/issue7813_alias_member_tests.rs
 crates/ripr/src/analysis/language/typescript/tests/issue7815_typeof_mixed_tests.rs
@@ -226,6 +229,7 @@ crates/ripr/src/edit_cage/kani_proofs.rs
 crates/ripr/src/git_helper_pin_tests.rs
 crates/ripr/src/lsp/actions/test_premise_tests.rs
 crates/ripr/src/lsp/backend/no_repair_packet_reason_tests.rs
+crates/ripr/src/lsp/resolved_findings_tests.rs
 crates/ripr/src/mcp/owner_opt_out_tests.rs
 crates/ripr/src/mcp/panic_containment/injected_tool_panic_tests.rs
 crates/ripr/src/mcp/repair/injected_prepare_panic_tests.rs

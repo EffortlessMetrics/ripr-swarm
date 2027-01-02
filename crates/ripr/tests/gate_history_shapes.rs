@@ -431,6 +431,138 @@ fn a_shallow_clone_or_unknown_base_stops_with_the_fetch_to_run() -> Result<(), S
     Ok(())
 }
 
+const BASELINE: &str = ".ripr/gate-baseline.json";
+
+/// A `debt` branch whose reviewed baseline holds the gap of `commit_gap`,
+/// and a `pr` branch checked out on top of it.
+fn repo_with_reviewed_gap(label: &str) -> Result<Fixture, String> {
+    let fixture = base_repo(label)?;
+    let root = fixture.0.as_path();
+    commit_gap(root)?;
+    gate_check(root, &["--base", "main", "--mode", "visible-only"])?;
+    let created = ripr(root, &["baseline", "create"], &["--from", GATE_JSON])?;
+    if !created.status.success() {
+        return Err(diagnose("baseline create", &created));
+    }
+    commit_all(root, "accept the gap")?;
+    fixture_git_ok(root, &["branch", "debt"])?;
+    Ok(fixture)
+}
+
+/// Commits `files` as modules, with `src/lib.rs` reduced to `kept` and a
+/// re-export of the first one.
+fn move_the_function(root: &Path, files: &[(&str, &str)], kept: &str) -> Result<(), String> {
+    let mut lib = String::new();
+    for (module, text) in files {
+        write(root, &format!("src/{module}.rs"), text)?;
+        lib.push_str(&format!("pub mod {module};\n"));
+    }
+    if let Some((module, _)) = files.first() {
+        lib.push_str(&format!("pub use {module}::*;\n"));
+    }
+    lib.push_str(kept);
+    write(root, "src/lib.rs", &lib)?;
+    commit_all(root, "move the function")
+}
+
+const AGAINST_BASELINE: [&str; 6] = [
+    "--base",
+    "debt",
+    "--mode",
+    "baseline-check",
+    "--baseline",
+    BASELINE,
+];
+
+#[test]
+fn a_function_moved_to_another_file_keeps_its_reviewed_gap() -> Result<(), String> {
+    // #20369: the canonical gap id holds the file, so a move gave the same
+    // reviewed gap a new id and blocked the pull request.
+    let moved = SOURCE.replace("amount >= threshold", "amount > threshold");
+    let fixture = repo_with_reviewed_gap("moved-file")?;
+    let root = fixture.0.as_path();
+    move_the_function(root, &[("rules", &moved)], "")?;
+    let report = gate_outcome(root, "moved function", &AGAINST_BASELINE, 0, "advisory")?;
+    let old = std::fs::read_to_string(root.join(BASELINE))
+        .map_err(|error| format!("read baseline: {error}"))?;
+    let old: Value = serde_json::from_str(&old).map_err(|error| error.to_string())?;
+    let decisions = report["decisions"].as_array().cloned().unwrap_or_default();
+    let followed = decisions
+        .iter()
+        .find(|decision| decision["placement"]["path"] == "src/rules.rs")
+        .ok_or_else(|| format!("no decision in src/rules.rs: {report:#}"))?;
+    assert_eq!(
+        followed["moved_from_gap_id"],
+        old["entries"][0]["identity"]["canonical_gap_id"]
+    );
+    assert_ne!(followed["moved_from_gap_id"], followed["canonical_gap_id"]);
+
+    // The two baseline commands read the same join out of the decision.
+    let out = ["--out", "target/after.json"];
+    let compared = ripr(
+        root,
+        &["baseline", "diff"],
+        &[
+            "--baseline",
+            BASELINE,
+            "--current",
+            GATE_JSON,
+            out[0],
+            out[1],
+        ],
+    )?;
+    let delta = std::fs::read_to_string(root.join(out[1]))
+        .map_err(|error| format!("{error}\n{}", diagnose("baseline diff", &compared)))?;
+    let delta: Value = serde_json::from_str(&delta).map_err(|error| error.to_string())?;
+    assert_eq!(delta["delta"]["still_present"], 1, "{delta:#}");
+    assert_eq!(delta["delta"]["resolved"], 0, "{delta:#}");
+    let updated = ripr(
+        root,
+        &["baseline", "update"],
+        &[
+            "--baseline",
+            BASELINE,
+            "--current",
+            GATE_JSON,
+            "--remove-resolved",
+            out[0],
+            out[1],
+        ],
+    )?;
+    let kept = std::fs::read_to_string(root.join(out[1]))
+        .map_err(|error| format!("{error}\n{}", diagnose("baseline update", &updated)))?;
+    let kept: Value = serde_json::from_str(&kept).map_err(|error| error.to_string())?;
+    assert_eq!(kept["entries"], old["entries"]);
+    Ok(())
+}
+
+#[test]
+fn a_moved_function_covers_nothing_but_its_own_reviewed_gap() -> Result<(), String> {
+    let moved = SOURCE.replace("amount >= threshold", "amount > threshold");
+    let edited = SOURCE.replace("amount >= threshold", "amount > 50");
+    let old = format!("pub mod old {{\n{moved}}}\n");
+    for (label, files, kept) in [
+        // The old file still has the function and its reviewed gap.
+        ("copied", vec![("rules", moved.as_str())], old.as_str()),
+        ("moved-and-edited", vec![("rules", edited.as_str())], ""),
+        // One entry covers one gap, and nothing says which one was reviewed.
+        (
+            "moved-to-two-files",
+            vec![("rules", moved.as_str()), ("terms", moved.as_str())],
+            "",
+        ),
+    ] {
+        let fixture = repo_with_reviewed_gap(label)?;
+        let root = fixture.0.as_path();
+        move_the_function(root, &files, kept)?;
+        let report = gate_outcome(root, label, &AGAINST_BASELINE, 3, "blocked")?;
+        if report.to_string().contains("moved_from_gap_id") {
+            return Err(format!("{label}: no entry follows this gap: {report:#}"));
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn only_the_exact_waiver_label_acknowledges_a_gap() -> Result<(), String> {
     let fixture = base_repo("labels")?;
