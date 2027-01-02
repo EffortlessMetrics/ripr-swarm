@@ -2,6 +2,7 @@
 id = "RIPR-SPEC-0005"
 tests = [
   "crates/ripr/src/app/test_stub/tests.rs::suggested_new_test_run_command_decodes_stable_paths_and_escapes_dash_manifests",
+  "crates/ripr/src/app/test_stub/tests.rs::suggested_new_test_run_command_keeps_unix_backslash_and_non_utf8_manifests_honest",
 ]
 code = [
   "crates/ripr/src/app/test_stub.rs",

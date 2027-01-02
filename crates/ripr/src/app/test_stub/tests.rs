@@ -2561,6 +2561,60 @@ fn suggested_new_test_run_command_decodes_stable_paths_and_escapes_dash_manifest
     Ok(())
 }
 
+/// Unix manifests whose names carry a literal backslash or non-UTF-8 bytes
+/// must never be rewritten into a different path by `\` -> `/` or U+FFFD.
+#[cfg(unix)]
+#[test]
+fn suggested_new_test_run_command_keeps_unix_backslash_and_non_utf8_manifests_honest()
+-> Result<(), String> {
+    use std::os::unix::ffi::OsStringExt;
+
+    let root = tempfile::tempdir().map_err(|err| format!("tempdir: {err}"))?;
+    let root_path = root.path();
+    std::fs::write(root_path.join("Cargo.toml"), "[workspace]\nmembers = []\n")
+        .map_err(|err| format!("root manifest: {err}"))?;
+
+    for (bytes, label) in [
+        (b"crates/a\\b".to_vec(), "backslash"),
+        (b"crates/nonutf8\xffpkg".to_vec(), "non-utf8"),
+        (b"crates/plainutf8".to_vec(), "control"),
+    ] {
+        let dir = root_path.join(std::ffi::OsString::from_vec(bytes));
+        std::fs::create_dir_all(&dir).map_err(|err| format!("create {label} dir: {err}"))?;
+        std::fs::write(
+            dir.join("Cargo.toml"),
+            format!("[package]\nname = \"{label}_pkg\"\nversion = \"0.1.0\"\nedition = \"2021\"\n"),
+        )
+        .map_err(|err| format!("write {label} manifest: {err}"))?;
+    }
+
+    // Literal backslash (`%5C` in stable path) survives in `--manifest-path`.
+    assert_eq!(
+        suggested_new_test_run_command(root_path, "crates/a%5Cb/tests/check.rs", "check_test"),
+        format!(
+            "cargo test --manifest-path {} check_test",
+            crate::agent::loop_commands::shell_arg("crates/a\\b/Cargo.toml")
+        )
+    );
+
+    // Non-UTF-8 byte (`%FF` in stable path) falls back to bare filter, never U+FFFD.
+    assert_eq!(
+        suggested_new_test_run_command(
+            root_path,
+            "crates/nonutf8%FFpkg/tests/check.rs",
+            "check_test"
+        ),
+        "cargo test check_test"
+    );
+
+    // UTF-8 control still binds the owning manifest.
+    assert_eq!(
+        suggested_new_test_run_command(root_path, "crates/plainutf8/tests/check.rs", "check_test"),
+        "cargo test --manifest-path crates/plainutf8/Cargo.toml check_test"
+    );
+    Ok(())
+}
+
 /// #21814: a condition written over two lines keeps its own refusal; the
 /// unchanged condition above it is not stubbed instead.
 #[test]

@@ -2904,7 +2904,14 @@ pub(crate) fn suggested_new_test_run_command(
     }) else {
         return format!("cargo test {filter}");
     };
-    let manifest_text = manifest.to_string_lossy().replace('\\', "/");
+    // A non-UTF-8 Unix manifest path cannot be spelled losslessly in a UTF-8
+    // command string here; keep the bare-filter fallback instead of U+FFFD.
+    if manifest.to_str().is_none() {
+        return format!("cargo test {filter}");
+    }
+    // Preserve literal Unix backslashes (`%5C` in the stable path) while
+    // normalizing Windows separators, matching other manifest renderers.
+    let manifest_text = root_path_display(&manifest);
     let clean_manifest = manifest_text.strip_prefix("./").unwrap_or(&manifest_text);
     // A leading `-` makes Cargo read the `--manifest-path` value as a flag.
     let manifest_display = if clean_manifest.starts_with('-') {

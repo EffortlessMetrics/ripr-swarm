@@ -20142,8 +20142,9 @@ Field contract:
   --phase before`) it is `cargo test --manifest-path <package>/Cargo.toml
   <filter>` (prefixed with `./` when the path would start with `-`, and plus
   `-p <package>` when the root package is outside `default-members`) when an
-  owning package manifest can be read after decoding `recommended_test.file`'s
-  stable-path escaping, or bare `cargo test <filter>` when it cannot. Portable
+  owning package manifest can be read and spelled as a UTF-8 path after
+  decoding `recommended_test.file`'s stable-path escaping (preserving literal
+  Unix backslashes), or bare `cargo test <filter>` when it cannot. Portable
   packets and the canonical packet inside repair cards keep the rootless
   `cargo test <filter>` form so card digests never depend on the launch
   directory. It is emitted only for `write_targeted_test` packets and is not
