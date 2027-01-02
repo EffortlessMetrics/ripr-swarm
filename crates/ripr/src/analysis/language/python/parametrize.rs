@@ -482,6 +482,97 @@ pub(super) fn parametrized_constructions(
     found
 }
 
+/// The names of `direct` for which some row may hold more than a literal or a
+/// plain call on literals. A name no readable table supplies is one of them.
+/// A module list may have changed before the decorator runs (`CASES.append(..)`),
+/// so it is not a readable table.
+pub(super) fn parametrized_unread(
+    decorators: &[Expr],
+    direct: &[String],
+    scope: ParametrizeScope<'_>,
+) -> Vec<String> {
+    let mut unread = direct.to_vec();
+    for decorator in decorators {
+        let Some((call, MarkKind::Pytest)) = scope.parametrize_call(decorator) else {
+            continue;
+        };
+        let argument = |position: usize, keyword: &str| {
+            call.keywords
+                .iter()
+                .find(|kw| kw.arg.as_deref() == Some(keyword))
+                .map(|kw| &kw.value)
+                .or_else(|| call.args.get(position))
+        };
+        let Some((names, bare_single)) =
+            argument(0, "argnames").and_then(|expr| argnames_list(scope.resolve_value(expr)))
+        else {
+            continue;
+        };
+        let rows = match argument(1, "argvalues").map(|expr| scope.resolve_value(expr)) {
+            Some(Expr::List(list)) => &list.elts,
+            Some(Expr::Tuple(tuple)) => &tuple.elts,
+            _ => continue,
+        };
+        let mut columns = Vec::with_capacity(rows.len());
+        for row in rows {
+            match row_values(row, names.len(), bare_single, scope) {
+                Some(RowRead::Values(values)) => columns.push(values),
+                Some(RowRead::Skipped) => {}
+                Some(RowRead::ExpectedFailure) | None => {
+                    columns.clear();
+                    break;
+                }
+            }
+        }
+        if columns.is_empty() {
+            continue;
+        }
+        for (index, name) in names.iter().enumerate() {
+            if columns.iter().all(|values| {
+                values
+                    .get(index)
+                    .is_some_and(|value| literal_or_built(scope.resolve_value(value)))
+            }) {
+                unread.retain(|other| other != name);
+            }
+        }
+    }
+    unread
+}
+
+/// `3`, `-1`, `[1, "a"]`, or a plain call on such values: `IntRange(0, max=5)`.
+fn literal_or_built(expr: &Expr) -> bool {
+    match expr {
+        Expr::Call(call) => {
+            super::oracles::plain_dotted_name(&call.func).is_some()
+                && call.args.iter().all(literal)
+                && call
+                    .keywords
+                    .iter()
+                    .all(|keyword| keyword.arg.is_some() && literal(&keyword.value))
+        }
+        _ => literal(expr),
+    }
+}
+
+fn literal(expr: &Expr) -> bool {
+    match expr {
+        Expr::Constant(_) => true,
+        Expr::UnaryOp(operation) => literal(&operation.operand),
+        Expr::Tuple(tuple) => tuple.elts.iter().all(literal),
+        Expr::List(list) => list.elts.iter().all(literal),
+        Expr::Set(set) => set.elts.iter().all(literal),
+        Expr::Dict(dict) => {
+            dict.values.iter().all(literal)
+                && dict
+                    .keys
+                    .iter()
+                    .all(|key| key.as_ref().is_some_and(literal))
+        }
+        _ => false,
+    }
+}
+
 /// Whether any name repeats.
 pub(super) fn has_duplicate<'n>(names: impl IntoIterator<Item = &'n str>) -> bool {
     let mut seen = BTreeSet::new();

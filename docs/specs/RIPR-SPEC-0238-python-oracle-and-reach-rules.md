@@ -1887,7 +1887,31 @@ use of the method's name in the test is such a call. The class may not descend
 from the changed one, its bases must be readable, and neither it nor a base may
 name the changed class, a function that leads to it, or run the method, or a
 value it was given, on another object. The credit also stays when the test
-names the changed class, a subclass of it or such a function.
+names the changed class, a subclass of it or such a function, or gives the
+other class anything but literals and results of such classes: a fixture's value
+may be an object of the changed class, which `str(self.inner)` then runs. The
+same holds for what the test hands such an object later, by a write to it or to
+its class, or in a call (`other.add(inner)`, `other.kids.append(inner)`), for an
+object or class, or a part of it, that the test gives to a function that may
+change it (`fill(other)`), puts in a container or names again
+(`kids = other.kids`), and for a write to an attribute of anything but `self`
+(`lib.part = make`). The credit
+stays too when the class reads a name that the file hands the changed class to:
+`REGISTRY["c"] = NoOption("q")`, `REGISTRY.append(NoOption)`, or a decorator,
+`__init_subclass__` or constructor that writes to `REGISTRY`. A module name bound
+to an empty table (`REGISTRY = {}`) counts as well, since another file may fill it.
+A parametrize table counts as literals only when every row can be read and holds
+literals: `[SHARED]` may be an object of the changed class. The credit stays,
+too, when running the other class's method may run code of another file of the
+project that may lead to the changed class. That is a name such a file supplies,
+used by the method, by what it calls in its class or file, by a dunder method or
+by a decorator or metaclass. So is
+a module or class name that another place may supply a value for: one bound to
+`None`, a list, dict or set, empty or not, or the result of a call other than a
+known fixed one (`CURRENT = ContextVar("current")`, but not
+`WORD = re.compile("q")`), a name some function rebinds with `global`, and a
+function under `@singledispatch`.
+The credit stays as well when the file writes the method as an attribute.
 
 The two owner-name branches and the `alias` branch read the name only in
 code (#19178). The contents of a plain string literal are data: a key or

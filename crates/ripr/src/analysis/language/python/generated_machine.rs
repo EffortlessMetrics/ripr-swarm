@@ -321,6 +321,7 @@ fn machine_view(file: &Path, machine: &PythonGeneratedMachine) -> PythonTest {
         unsettled_indirect: Vec::new(),
         parametrize_argnames: Vec::new(),
         parametrized_constructions: Vec::new(),
+        parametrized_unread: Vec::new(),
         parametrize: None,
         generated_inputs: Vec::new(),
         framework: PythonFramework::Unittest,

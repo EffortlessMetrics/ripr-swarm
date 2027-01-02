@@ -1182,6 +1182,11 @@ struct PythonTest {
     /// reach, never as an oracle.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     parametrized_constructions: Vec<(String, String)>,
+    /// The `direct_parametrized` names for which some row may hold more than a
+    /// literal or a plain call on literals: a name, a nested object, a row or
+    /// table that cannot be read (#23094).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    parametrized_unread: Vec<String>,
     /// Literal `@pytest.mark.parametrize` cases, when statically certain (#4559).
     parametrize: Option<parametrize::PythonParametrizeCases>,
     /// Parameters Hypothesis `@given(...)` supplies (#6601); never fixtures.

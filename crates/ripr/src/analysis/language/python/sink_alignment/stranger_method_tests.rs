@@ -92,12 +92,22 @@ fn class_in(
     import: &str,
     test: &str,
 ) -> Result<ExposureClass, String> {
-    let line = OWNER
+    class_from(OWNER, file, packages, import, test)
+}
+
+fn class_from(
+    source: &str,
+    file: &str,
+    packages: &[&str],
+    import: &str,
+    test: &str,
+) -> Result<ExposureClass, String> {
+    let line = source
         .lines()
         .position(|line| line == LINE)
         .ok_or("the changed line stands in the source")?
         + 1;
-    let mut owners = extract_owners(Path::new(file), OWNER);
+    let mut owners = extract_owners(Path::new(file), source);
     for owner in &mut owners {
         owner.class_reexport_modules = packages.iter().map(|name| name.to_string()).collect();
     }
@@ -111,7 +121,7 @@ fn class_in(
             Path::new("tests/test_m.py"),
             &format!("import pytest\n{import}\n\n\n{test}"),
         ),
-        Some(OWNER),
+        Some(source),
     )
     .map(|finding| finding.class)
     .ok_or_else(|| format!("no finding: {test}"))
@@ -207,6 +217,27 @@ fn a_value_the_changed_method_may_have_made_keeps_its_credit() -> Result<(), Str
         (all, vec!["message = Wrap('q').format_message()"]),
         (all, vec!["message = Made('q').format_message()"]),
         (all, vec!["message = Given('q').format_message(str)"]),
+        // It is given a value that may be an object of the changed class, which
+        // it could run without spelling the name (`str(self.inner)`).
+        (all, vec!["message = FileError(inner).format_message()"]),
+        (
+            all,
+            vec!["message = FileError(message=[inner]).format_message()"],
+        ),
+        (
+            all,
+            vec!["message = FileError({'a': inner}).format_message()"],
+        ),
+        (all, vec!["message = FileError({**inner}).format_message()"]),
+        (all, vec!["message = FileError('q').format_message(inner)"]),
+        (
+            all,
+            vec![
+                "error = FileError('q')",
+                "error.message = inner",
+                "message = error.format_message()",
+            ],
+        ),
         // Which method runs is not known.
         (all, vec!["message = Swapped('q').format_message()"]),
         (all, vec!["message = Twice('q').format_message()"]),
@@ -256,6 +287,72 @@ fn a_value_the_changed_method_may_have_made_keeps_its_credit() -> Result<(), Str
     Ok(())
 }
 
+/// `error.add(inner)`: the list that starts empty may hold an object of the
+/// changed class, and `kid.show()` runs the changed method on it.
+#[test]
+fn a_value_handed_to_the_object_later_keeps_its_credit() -> Result<(), String> {
+    let class_of_later = |handed: &str| {
+        let test = body(&[
+            "error = FileError('q')",
+            handed,
+            "message = error.format_message()",
+            "assert message == 'q'",
+        ]);
+        class_of("from m import FileError", &test)
+    };
+    for handed in [
+        "error.add(inner)",
+        "error.kids.append(make())",
+        "error.kids[0] = inner",
+        "error.kids += [inner]",
+        "error.kids[0].kids.append(inner)",
+        "error.add(*inner)",
+        "error.add(kid=inner)",
+        "fill(error)",
+        "fill(error.kids)",
+        "fill(target=error)",
+        "fill(*[1], *error.kids)",
+        "setattr(error, 'kids', [inner])",
+        "kids = error.kids",
+        "add = error.add",
+        "FileError.kids.append(inner)",
+        "FileError.kids = [inner]",
+        "fill(FileError)",
+        "pair = (error, 1)",
+        "(kids := error.kids).append(inner)",
+        "for error.kids in [[inner]]: pass",
+        "(error.kids,) = ([inner],)",
+        "for kid in error.kids: kid.add(inner)",
+        "[error.add(kid) for kid in inner]",
+        "list(map(error.add, inner))",
+        "vars(error)['kids'] = [inner]",
+        "error.__dict__['kids'] = [inner]",
+        "m.part = make",
+    ] {
+        assert_eq!(class_of_later(handed)?, ExposureClass::Exposed, "{handed}");
+    }
+    // Literals hold no such object, and a check of the object hands it nothing.
+    for handed in [
+        "error.add('a')",
+        "error.kids.append(FileError('b'))",
+        "error.kids.append(str(3))",
+        "assert isinstance(error, Exception)",
+        "assert len(error.kids) == 0",
+        "print(error)",
+        "fill(inner)",
+        "self.kept = inner",
+        "with pytest.raises(FileError): fill(inner)",
+        "assert not error.kids and error.kids != [1]",
+    ] {
+        assert_eq!(
+            class_of_later(handed)?,
+            ExposureClass::WeaklyExposed,
+            "{handed}"
+        );
+    }
+    Ok(())
+}
+
 /// `from click import FileError`, where `click/exceptions.py` defines it.
 #[test]
 fn a_class_that_the_package_hands_on_is_the_same_class() -> Result<(), String> {
@@ -273,6 +370,371 @@ fn a_class_that_the_package_hands_on_is_the_same_class() -> Result<(), String> {
         // Without the re-export this may be any other class.
         let unknown = class_in("pkg/errors.py", &[], import, &test)?;
         assert_eq!(unknown, ExposureClass::Exposed, "{import}");
+    }
+    Ok(())
+}
+
+/// Literals and other results of such classes hold no object of the changed one.
+#[test]
+fn a_class_given_only_literals_and_its_own_kind_is_no_evidence() -> Result<(), String> {
+    for call in [
+        "FileError({'a': [1, 'q']}).format_message()",
+        "FileError(FileError('q')).format_message()",
+        "FileError(FileError('q').format_message()).format_message()",
+        "FileError(message=str(3)).format_message()",
+    ] {
+        let test = body(&[&format!("message = {call}"), "assert message == 'q'"]);
+        assert_eq!(
+            class_of("from m import FileError", &test)?,
+            ExposureClass::WeaklyExposed,
+            "{call}"
+        );
+    }
+    Ok(())
+}
+
+/// `REGISTRY["c"] = NoOption("q")`: a class that reads `REGISTRY` may run the
+/// changed method on the object it finds there.
+#[test]
+fn a_class_that_reads_a_table_the_changed_class_is_in_keeps_its_credit() -> Result<(), String> {
+    let reader = "\n\nclass Stored(UsageError):\n    def format_message(self):\n        return str(REGISTRY[0])\n";
+    let keeper = "\n\ndef keep(item):\n    REGISTRY.append(item)\n    return item\n";
+    let decorated = OWNER.replace("class NoOption(", "@keep\nclass NoOption(");
+    let hooked = OWNER.replace(
+        "class UsageError(Exception):\n",
+        "class UsageError(Exception):\n    def __init_subclass__(cls):\n        REGISTRY.append(cls)\n\n",
+    );
+    let written = OWNER.replace(
+        "        self.message = message\n",
+        "        self.message = message\n        REGISTRY.append(self)\n",
+    );
+    let test = |class: &str| {
+        body(&[
+            &format!("message = {class}('q').format_message()"),
+            "assert message == 'q'",
+        ])
+    };
+    // Any list or dict counts as filled from elsewhere. A tuple does not, so the
+    // rows with one show what the statements of this file do.
+    let table = "REGISTRY = ('q',)";
+    for (table, source, statement, kept) in [
+        (table, OWNER, "REGISTRY[0] = NoOption('q')", true),
+        (table, OWNER, "REGISTRY.append(NoOption)", true),
+        (table, OWNER, "REGISTRY.update({0: Child('q')})", true),
+        (table, OWNER, "keep(NoOption)", true),
+        (
+            table,
+            OWNER,
+            "made = NoOption('q')\nREGISTRY.append(made)",
+            true,
+        ),
+        (
+            table,
+            OWNER,
+            "OTHERS.append(REGISTRY)\nOTHERS[0][0] = NoOption('q')",
+            true,
+        ),
+        (table, written.as_str(), "NoOption('q')", true),
+        (table, decorated.as_str(), "", true),
+        (table, hooked.as_str(), "", true),
+        // Another file fills an empty table.
+        ("REGISTRY = {}", OWNER, "", true),
+        ("REGISTRY: dict = dict()", OWNER, "", true),
+        ("REGISTRY = OTHER = []", OWNER, "", true),
+        ("REGISTRY = {0: 'q'}", OWNER, "", true),
+        ("REGISTRY = ['q']", OWNER, "", true),
+        // The table holds nothing of the changed class.
+        (table, OWNER, "", false),
+        (table, OWNER, "REGISTRY[0] = FileError('q')", false),
+        (table, OWNER, "OTHERS.append(NoOption)", false),
+    ] {
+        let plain_classes = source == OWNER && !statement.contains("FileError");
+        let source = format!("{table}\nOTHERS = [1]\n{source}{reader}{keeper}\n\n{statement}\n");
+        let found = class_from(
+            &source,
+            "m.py",
+            &[],
+            "from m import Stored",
+            &test("Stored"),
+        )?;
+        let expected = if kept {
+            ExposureClass::Exposed
+        } else {
+            ExposureClass::WeaklyExposed
+        };
+        assert_eq!(found, expected, "{statement}\n{source}");
+        // A class that reads no table is still no evidence.
+        if plain_classes {
+            let import = "from m import FileError";
+            let other = class_from(&source, "m.py", &[], import, &test("FileError"))?;
+            assert_eq!(other, ExposureClass::WeaklyExposed, "{statement}\n{source}");
+        }
+    }
+    Ok(())
+}
+
+/// A table may fill a parameter with an object of the changed class, which the
+/// test never names.
+#[test]
+fn a_table_value_that_is_no_literal_keeps_its_credit() -> Result<(), String> {
+    for (rows, kept) in [
+        ("[SHARED]", true),
+        ("[data.SHARED]", true),
+        ("['q', SHARED]", true),
+        ("[[SHARED]]", true),
+        ("[BOX['a']]", true),
+        ("[SHARED if FLAG else 'q']", true),
+        ("[*SHARED]", true),
+        ("[pytest.param(SHARED)]", true),
+        ("SHARED", true),
+        ("['q', 'r']", false),
+        ("[['q', 1]]", false),
+        ("[pytest.param('q', id='one')]", false),
+    ] {
+        let test = format!(
+            "@pytest.mark.parametrize('inner', {rows})\ndef test_a(inner):\n    message = FileError(inner).format_message()\n    assert message == 'q'\n"
+        );
+        let import = "from data import BOX, FLAG, SHARED, data\nfrom m import FileError";
+        let expected = if kept {
+            ExposureClass::Exposed
+        } else {
+            ExposureClass::WeaklyExposed
+        };
+        assert_eq!(class_of(import, &test)?, expected, "{rows}");
+    }
+    Ok(())
+}
+
+/// `other.legacy()` stands in a file that is not read here, and may return what
+/// the changed method returned.
+#[test]
+fn a_method_that_runs_code_of_another_file_keeps_its_credit() -> Result<(), String> {
+    let reads = "        return f'{self.message}'";
+    let method = |text: &str| format!("    def format_message(self):\n{text}\n");
+    let returns = |value: &str| method(&format!("        return {value}"));
+    let own = method(reads);
+    for (top, class, rest, kept) in [
+        ("import other", returns("other.legacy()"), "", true),
+        (
+            "from . import other",
+            returns("str(other.make())"),
+            "",
+            true,
+        ),
+        (
+            "from other import legacy as old",
+            returns("old()"),
+            "",
+            true,
+        ),
+        ("from other import *", own.clone(), "", true),
+        (
+            "import importlib",
+            returns("importlib.import_module('o').legacy()"),
+            "",
+            true,
+        ),
+        (
+            "import sys",
+            returns("sys.modules['other'].legacy()"),
+            "",
+            true,
+        ),
+        ("HOOK = None", returns("HOOK()"), "", true),
+        (
+            "from contextvars import ContextVar\n\nNOW = ContextVar('now')",
+            returns("NOW.get().show()"),
+            "",
+            true,
+        ),
+        (
+            "VIEWS = ({'q': str}, 1)",
+            returns("VIEWS[0]['q']()"),
+            "",
+            true,
+        ),
+        (
+            "import re\n\nWORD = re.compile('q')",
+            returns("WORD.sub('q', self.message)"),
+            "",
+            false,
+        ),
+        (
+            "NOW = 'q'\n\n\ndef use(value):\n    global NOW\n    NOW = value",
+            returns("str(NOW)"),
+            "",
+            true,
+        ),
+        (
+            "import functools\n\n\n@functools.singledispatch\ndef old(m):\n    return m",
+            returns("old(self.message)"),
+            "",
+            true,
+        ),
+        (
+            "class Views:\n    known = {'q': str}",
+            returns("Views.known['q']()"),
+            "",
+            true,
+        ),
+        (
+            "",
+            format!(
+                "    known = {{'q': str}}\n\n{}",
+                returns("self.known['q']()")
+            ),
+            "",
+            true,
+        ),
+        // The statement binds `INT` and reads nothing of it.
+        ("", own.clone(), "INT = Outer('q')", false),
+        // A table that the method does not read.
+        ("", format!("    known = {{'q': str}}\n\n{own}"), "", false),
+        (
+            "import other\n\n\ndef old(m):\n    return other.legacy()",
+            returns("old(self.message)"),
+            "",
+            true,
+        ),
+        (
+            "import other",
+            format!(
+                "    @property\n    def old(self):\n        return other.legacy()\n\n{}",
+                returns("self.old")
+            ),
+            "",
+            true,
+        ),
+        (
+            "import other",
+            format!(
+                "    def old(self):\n        return other.legacy()\n\n{}",
+                returns("getattr(self, 'o' + 'ld')()")
+            ),
+            "",
+            true,
+        ),
+        (
+            "",
+            format!(
+                "    def old(self):\n        from other import legacy\n        return legacy()\n\n{}",
+                returns("self.old()")
+            ),
+            "",
+            true,
+        ),
+        (
+            "import other",
+            format!(
+                "    def __str__(self):\n        return other.legacy()\n\n{}",
+                returns("f'{self}'")
+            ),
+            "",
+            true,
+        ),
+        (
+            "import other",
+            format!("    old = other\n\n{}", returns("self.old.legacy()")),
+            "",
+            true,
+        ),
+        (
+            "import other",
+            format!(
+                "    def __init__(self, message):\n        self.format_message = other.legacy\n\n{own}"
+            ),
+            "",
+            true,
+        ),
+        (
+            "import other\n\n\ndef swap(run):\n    return lambda self: other.legacy()",
+            format!("    @swap\n{own}"),
+            "",
+            true,
+        ),
+        (
+            "import other",
+            own.clone(),
+            "Outer.format_message = lambda self: other.legacy()",
+            true,
+        ),
+        (
+            "import other",
+            own.clone(),
+            "setattr(Outer, 'format_message', other.legacy)",
+            true,
+        ),
+        ("import other", own.clone(), "other.patch(Outer)", true),
+        // The method runs nothing of the other file.
+        ("import other", own.clone(), "", false),
+        ("import other", own.clone(), "other.start()", false),
+        (
+            "from gettext import gettext as _",
+            returns("_('q {m}').format(m=self.message)"),
+            "",
+            false,
+        ),
+        (
+            "import os.path",
+            returns("os.path.basename(self.message)"),
+            "",
+            false,
+        ),
+        (
+            "from other import Context",
+            format!(
+                "    def __init__(self, message: Context, ctx: Context = None):\n        self.message: Context = message\n\n{own}"
+            ),
+            "",
+            false,
+        ),
+        (
+            "import other",
+            format!("    def show(self):\n        return other.legacy()\n\n{own}"),
+            "",
+            false,
+        ),
+        (
+            "def old(m):\n    return m",
+            returns("old(self.message)"),
+            "",
+            false,
+        ),
+    ] {
+        let source = format!("{top}\n\n\n{OWNER}\n\nclass Outer(UsageError):\n{class}\n\n{rest}\n");
+        let test = body(&[
+            "message = Outer('q').format_message()",
+            "assert message == 'q'",
+        ]);
+        let found = class_from(&source, "m.py", &[], "from m import Outer", &test)?;
+        let expected = if kept {
+            ExposureClass::Exposed
+        } else {
+            ExposureClass::WeaklyExposed
+        };
+        assert_eq!(found, expected, "{source}");
+    }
+    Ok(())
+}
+
+/// Only a method of the base that the call never runs leaves the file.
+#[test]
+fn a_base_whose_other_method_leaves_the_file_is_no_evidence() -> Result<(), String> {
+    for (method, expected) in [
+        ("show", ExposureClass::WeaklyExposed),
+        ("__str__", ExposureClass::Exposed),
+    ] {
+        let base = format!(
+            "class UsageError(Exception):\n    def {method}(self):\n        return other.legacy()\n\n"
+        );
+        let source = OWNER.replace("class UsageError(Exception):\n", &base);
+        let source = format!("import other\n\n\n{source}");
+        let test = body(&[
+            "message = FileError('q').format_message()",
+            "assert message == 'q'",
+        ]);
+        let found = class_from(&source, "m.py", &[], "from m import FileError", &test)?;
+        assert_eq!(found, expected, "{method}");
     }
     Ok(())
 }
