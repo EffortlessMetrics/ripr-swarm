@@ -6685,15 +6685,46 @@ fn owner_class_names(
     ));
     names.extend(owner.class_name.clone());
     // `import Def from './users'` may be the class under a second name.
+    // `import { Log }` is not, where the owner's file declares a `Log`.
+    let source = std::cell::LazyCell::new(|| {
+        workspace_root
+            .and_then(|root| super::read_source_text(&root.join(&owner.file)))
+            .map(|source| super::classifier::ts_mask_literals_and_comments(&source))
+    });
+    let is_a_class_beside = |import: &TypeScriptImport| {
+        import.imported.as_deref().is_some_and(|imported| {
+            owner.class_name.as_deref() != Some(imported)
+                && source
+                    .as_deref()
+                    .is_some_and(|source| declares_class_without_parent(source, imported))
+        })
+    };
     names.extend(
         test.imports_in_file
             .iter()
             .filter(|import| {
                 import_source_matches_owner(import, &test.file, owner, alias_map, workspace_root)
+                    && !is_a_class_beside(import)
             })
             .map(|import| import.local.clone()),
     );
     names
+}
+
+/// Whether the masked `source` declares `class <name>` that extends nothing.
+fn declares_class_without_parent(source: &str, name: &str) -> bool {
+    source.match_indices("class ").any(|(at, word)| {
+        let starts_word = !source[..at]
+            .chars()
+            .next_back()
+            .is_some_and(is_javascript_identifier_char);
+        starts_word
+            && source[at + word.len()..]
+                .trim_start()
+                .strip_prefix(name)
+                .map(str::trim_start)
+                .is_some_and(|rest| rest.starts_with('{'))
+    })
 }
 
 pub(crate) fn class_names_for_class_method_owner(

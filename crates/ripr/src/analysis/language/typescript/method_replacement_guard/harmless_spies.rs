@@ -19,11 +19,12 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use oxc_ast::ast::{
-    Argument, ArrowFunctionExpression, AssignmentExpression, AssignmentTarget,
-    AssignmentTargetPropertyIdentifier, BindingIdentifier, BindingPattern, BindingProperty,
-    CallExpression, Class, ComputedMemberExpression, Expression, ExpressionStatement,
-    ForStatementLeft, FormalParameter, IdentifierReference, ImportDeclaration, ObjectExpression,
-    Program, SimpleAssignmentTarget, Statement, StaticMemberExpression, TSClassImplements,
+    Argument, ArrayExpressionElement, ArrowFunctionExpression, AssignmentExpression,
+    AssignmentTarget, AssignmentTargetPropertyIdentifier, BindingIdentifier, BindingPattern,
+    BindingProperty, CallExpression, Class, ComputedMemberExpression, Expression,
+    ExpressionStatement, ForOfStatement, ForStatementLeft, FormalParameter, IdentifierReference,
+    ImportDeclaration, ImportDeclarationSpecifier, ObjectExpression, Program,
+    SimpleAssignmentTarget, Statement, StaticMemberExpression, TSClassImplements,
     TSInterfaceDeclaration, TSType, TSTypeAliasDeclaration, VariableDeclarator,
 };
 use oxc_ast_visit::{Visit, walk};
@@ -82,8 +83,7 @@ pub(crate) fn harmless_spy_members(program: &Program<'_>, source: &str) -> Vec<S
     {
         return Vec::new();
     }
-    let mut spies = Spies::default();
-    spies.visit_program(program);
+    let spies = Spies::of(program);
     if spies.may_replace_any_member() {
         return Vec::new();
     }
@@ -137,9 +137,49 @@ pub(crate) fn harmless_spy_members(program: &Program<'_>, source: &str) -> Vec<S
         .collect()
 }
 
+/// What the file replaces through a spy whose member is a variable (#22418):
+/// `for (const name of names) vi.spyOn(cart, name).mockReturnValue(1)`. Each
+/// entry is `member@Class`, with `*` for a member or a class the file does not
+/// show and `.Users` for a member of a `Users`.
+pub(crate) fn members_replaced_by_variable_name(
+    program: &Program<'_>,
+    source: &str,
+) -> Vec<String> {
+    if !source.contains("spyOn") && !source.contains("mock.method") {
+        return Vec::new();
+    }
+    let spies = Spies::of(program);
+    let mut replaced = BTreeSet::new();
+    for spy in &spies.found {
+        if spy.member.is_some() || spies.runs_real(spy) {
+            continue;
+        }
+        let any = || BTreeSet::from(["*".to_string()]);
+        let members = match &spy.key {
+            Some(Key::Text(member)) => Some(BTreeSet::from([member.clone()])),
+            Some(Key::Variable(name)) => spies.texts_of(name),
+            None => None,
+        };
+        let classes = spies.holders.classes(&spy.target).unwrap_or_else(any);
+        for member in &members.unwrap_or_else(any) {
+            replaced.extend(classes.iter().map(|class| format!("{member}@{class}")));
+        }
+    }
+    replaced.into_iter().collect()
+}
+
+enum Key {
+    /// `'load' as any`
+    Text(String),
+    /// `name` in `vi.spyOn(cart, name)`
+    Variable(String),
+}
+
 struct Spy {
     /// `None` when the member is not written as a plain string.
     member: Option<String>,
+    /// What names the member when it is not a plain string.
+    key: Option<Key>,
     span: Span,
     target: Target,
     /// `Cart` for a spy on `Cart` or on `Cart.prototype`.
@@ -160,6 +200,19 @@ struct Spies {
     /// How often a name is declared or assigned.
     bindings: BTreeMap<String, usize>,
     holders: Holders,
+    /// The strings a variable takes: `for (const name of ['load', 'save'])`,
+    /// `const name = 'load'`.
+    texts: BTreeMap<String, BTreeSet<String>>,
+    /// The lists of strings that constants hold: `const LEVELS = ['info']`.
+    lists: BTreeMap<String, BTreeSet<String>>,
+    /// Which list a loop or `forEach` gives a variable its strings from.
+    from_list: BTreeMap<String, String>,
+    /// How often a name is used as a value, and how often that only reads it
+    /// as a list.
+    references: BTreeMap<String, usize>,
+    list_reads: BTreeMap<String, usize>,
+    /// Names the file imports Vitest's `vi` or Jest's `jest` as.
+    runners: BTreeSet<String>,
     /// Objects read by a key that is not written out: `cart[name]`.
     read_by_key: BTreeSet<String>,
     /// `cart[name].mockReturnValue(..)`: any spy may be the one given a value.
@@ -192,6 +245,130 @@ struct Spies {
 }
 
 impl Spies {
+    fn of(program: &Program<'_>) -> Self {
+        let mut spies = Self::default();
+        // An import counts for the lines above it as well.
+        for statement in &program.body {
+            if let Statement::ImportDeclaration(import) = statement {
+                spies.note_runners(import);
+            }
+        }
+        spies.visit_program(program);
+        spies
+    }
+
+    /// `import { vi as v } from 'vitest'`
+    fn note_runners(&mut self, import: &ImportDeclaration<'_>) {
+        if !matches!(import.source.value.as_str(), "vitest" | "@jest/globals") {
+            return;
+        }
+        for specifier in import.specifiers.iter().flatten() {
+            if let ImportDeclarationSpecifier::ImportSpecifier(named) = specifier
+                && is_runner(&named.imported.name())
+            {
+                self.runners.insert(named.local.name.to_string());
+            }
+        }
+    }
+
+    /// The strings `name` may hold, when its one declaration shows them all.
+    fn texts_of(&self, name: &str) -> Option<BTreeSet<String>> {
+        if self.bindings.get(name) != Some(&1) {
+            return None;
+        }
+        if let Some(texts) = self.texts.get(name) {
+            return Some(texts.clone());
+        }
+        // Any other use of the list may change it: `LEVELS.push('save')`.
+        let list = self.from_list.get(name)?;
+        (self.bindings.get(list) == Some(&1)
+            && self.references.get(list) == self.list_reads.get(list))
+        .then(|| self.lists.get(list).cloned())
+        .flatten()
+    }
+
+    /// Notes that the variable takes each string of `list`.
+    fn note_texts_from(&mut self, variable: &BindingPattern<'_>, list: &Expression<'_>) {
+        let BindingPattern::BindingIdentifier(variable) = variable else {
+            return;
+        };
+        if let Some(texts) = texts_in(list) {
+            self.texts.insert(variable.name.to_string(), texts);
+        } else if let Expression::Identifier(list) = list.get_inner_expression() {
+            self.from_list
+                .insert(variable.name.to_string(), list.name.to_string());
+        }
+    }
+
+    fn note_list_read(&mut self, list: &Expression<'_>) {
+        if let Expression::Identifier(list) = list.get_inner_expression() {
+            *self.list_reads.entry(list.name.to_string()).or_default() += 1;
+        }
+    }
+
+    /// `['load', 'save'].forEach((name) => ..)`
+    fn note_texts_of_callback(&mut self, call: &CallExpression<'_>) {
+        if let Expression::StaticMemberExpression(callee) = &call.callee
+            && matches!(callee.property.name.as_str(), "forEach" | "map")
+            && let [Argument::ArrowFunctionExpression(callback)] = call.arguments.as_slice()
+        {
+            // A third parameter is the list itself.
+            if callback.params.items.len() < 3 && callback.params.rest.is_none() {
+                self.note_list_read(&callee.object);
+            }
+            if let Some(parameter) = callback.params.items.first() {
+                self.note_texts_from(&parameter.pattern, &callee.object);
+            }
+        }
+    }
+
+    /// What `vi.spyOn(target, 'member')`, `jest.spyOn(..)` or node:test's
+    /// `mock.method(..)` spies on.
+    fn spied_member<'c, 'a>(&self, call: &'c CallExpression<'a>) -> Option<Spied<'c, 'a>> {
+        let Expression::StaticMemberExpression(callee) = &call.callee else {
+            return None;
+        };
+        let runs_real = match (&callee.object, callee.property.name.as_str()) {
+            (Expression::Identifier(runner), "spyOn")
+                if is_runner(&runner.name) || self.runners.contains(runner.name.as_str()) =>
+            {
+                true
+            }
+            // `import * as vitest from 'vitest'`
+            (Expression::StaticMemberExpression(runner), "spyOn")
+                if is_runner(&runner.property.name) =>
+            {
+                true
+            }
+            (Expression::Identifier(mock), "method") if mock.name == "mock" => {
+                call.arguments.len() == 2
+            }
+            (Expression::StaticMemberExpression(mock), "method")
+                if mock.property.name == "mock" =>
+            {
+                call.arguments.len() == 2
+            }
+            _ => return None,
+        };
+        let [target, member, ..] = call.arguments.as_slice() else {
+            return None;
+        };
+        let (member, key) = match member {
+            Argument::StringLiteral(member) => (Some(member.value.as_str()), None),
+            member => match member.as_expression()?.get_inner_expression() {
+                Expression::StringLiteral(text) => (None, Some(Key::Text(text.value.to_string()))),
+                Expression::Identifier(name) => (None, Some(Key::Variable(name.name.to_string()))),
+                _ => (None, None),
+            },
+        };
+        Some(Spied {
+            member,
+            key,
+            target: target.as_expression()?.get_inner_expression(),
+            runs_real,
+        })
+    }
+
     /// Whether the file may replace a member it does not write out, such as
     /// `for (const name of names) vi.spyOn(cart, name).mockReturnValue(1)`.
     fn may_replace_any_member(&self) -> bool {
@@ -303,7 +480,7 @@ impl Spies {
     fn settle(&mut self, expression: &Expression<'_>, name: Option<&str>) {
         let mut value = expression.get_inner_expression();
         while let Expression::CallExpression(call) = value {
-            if let Some(spied) = spied_member(call) {
+            if let Some(spied) = self.spied_member(call) {
                 if spied.runs_real {
                     self.settled
                         .insert(call.span.start, name.map(str::to_string));
@@ -342,42 +519,27 @@ impl Spies {
 struct Spied<'c, 'a> {
     /// `None` when the member is not written as a plain string.
     member: Option<&'c str>,
+    key: Option<Key>,
     target: &'c Expression<'a>,
     /// The call gives the spy no value of its own.
     runs_real: bool,
 }
 
-/// What `vi.spyOn(target, 'member')`, `jest.spyOn(..)` or node:test's
-/// `mock.method(..)` spies on.
-fn spied_member<'c, 'a>(call: &'c CallExpression<'a>) -> Option<Spied<'c, 'a>> {
-    let Expression::StaticMemberExpression(callee) = &call.callee else {
+/// Vitest's or Jest's object of spies.
+fn is_runner(name: &str) -> bool {
+    matches!(name, "vi" | "vitest" | "jest")
+}
+
+/// The strings in `['load', 'save']`, when it holds nothing else.
+fn texts_in(list: &Expression<'_>) -> Option<BTreeSet<String>> {
+    let Expression::ArrayExpression(list) = list.get_inner_expression() else {
         return None;
     };
-    let runs_real = match (&callee.object, callee.property.name.as_str()) {
-        (Expression::Identifier(runner), "spyOn")
-            if matches!(runner.name.as_str(), "vi" | "vitest" | "jest") =>
-        {
-            true
-        }
-        (Expression::Identifier(mock), "method") if mock.name == "mock" => {
-            call.arguments.len() == 2
-        }
-        (Expression::StaticMemberExpression(mock), "method") if mock.property.name == "mock" => {
-            call.arguments.len() == 2
-        }
-        _ => return None,
+    let text = |element: &ArrayExpressionElement<'_>| match element {
+        ArrayExpressionElement::StringLiteral(text) => Some(text.value.to_string()),
+        _ => None,
     };
-    let [target, member, ..] = call.arguments.as_slice() else {
-        return None;
-    };
-    Some(Spied {
-        member: match member {
-            Argument::StringLiteral(member) => Some(member.value.as_str()),
-            _ => None,
-        },
-        target: target.as_expression()?.get_inner_expression(),
-        runs_real,
-    })
+    list.elements.iter().map(text).collect()
 }
 
 /// `cart` for `cart` and `cart.prototype`.
@@ -443,9 +605,11 @@ fn is_expect(callee: &Expression<'_>) -> bool {
 impl<'a> Visit<'a> for Spies {
     fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
         self.holders.override_provider(call);
-        if let Some(spied) = spied_member(call) {
+        self.note_texts_of_callback(call);
+        if let Some(spied) = self.spied_member(call) {
             self.found.push(Spy {
                 member: spied.member.map(str::to_string),
+                key: spied.key,
                 span: call.span,
                 target: Target::of(spied.target),
                 root: root(spied.target),
@@ -526,6 +690,19 @@ impl<'a> Visit<'a> for Spies {
             (&declarator.id, &declarator.init)
         {
             self.settle(value, Some(&name.name));
+            if declarator.kind.is_const()
+                && let Expression::StringLiteral(text) = value.get_inner_expression()
+            {
+                self.texts.insert(
+                    name.name.to_string(),
+                    BTreeSet::from([text.value.to_string()]),
+                );
+            }
+            if declarator.kind.is_const()
+                && let Some(texts) = texts_in(value)
+            {
+                self.lists.insert(name.name.to_string(), texts);
+            }
             if is_container(value) {
                 *self.containers.entry(name.name.to_string()).or_default() += 1;
             }
@@ -562,6 +739,7 @@ impl<'a> Visit<'a> for Spies {
                 self.calls_or_checks.insert(member.span);
                 self.found.push(Spy {
                     member: Some(member.property.name.to_string()),
+                    key: None,
                     span: member.span,
                     target: Target::of(&member.object),
                     root: root(&member.object),
@@ -659,6 +837,16 @@ impl<'a> Visit<'a> for Spies {
         walk::walk_class(self, class);
     }
 
+    fn visit_for_of_statement(&mut self, of: &ForOfStatement<'a>) {
+        if let ForStatementLeft::VariableDeclaration(declaration) = &of.left
+            && let [declarator] = declaration.declarations.as_slice()
+        {
+            self.note_texts_from(&declarator.id, &of.right);
+        }
+        self.note_list_read(&of.right);
+        walk::walk_for_of_statement(self, of);
+    }
+
     fn visit_for_statement_left(&mut self, left: &ForStatementLeft<'a>) {
         if let ForStatementLeft::VariableDeclaration(declaration) = left {
             for declarator in &declaration.declarations {
@@ -672,8 +860,12 @@ impl<'a> Visit<'a> for Spies {
 
     fn visit_identifier_reference(&mut self, name: &IdentifierReference<'a>) {
         self.holders.use_value(&name.name);
+        *self.references.entry(name.name.to_string()).or_default() += 1;
         if !self.record_reads.contains(&name.span) {
             self.used.insert(name.name.to_string());
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

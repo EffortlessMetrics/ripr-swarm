@@ -1,0 +1,12 @@
+# Registers spies whose member is a variable (#22418) under RIPR-SPEC-0243.
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/tests/typescript_replaced_methods.rs::a_spy_whose_member_is_a_variable_withholds_what_it_may_replace",
+  "crates/ripr/tests/typescript_replaced_methods.rs::a_spy_on_a_class_of_the_same_file_keeps_the_tests",
+  "crates/ripr/src/analysis/language/typescript/method_replacement_guard/harmless_spies/tests.rs::a_class_that_require_gives_is_that_class",
+  "crates/ripr/src/analysis/language/typescript/method_replacement_guard/harmless_spies/tests.rs::a_variable_member_names_the_class_and_the_members_the_file_shows",
+  "crates/ripr/src/analysis/language/typescript/method_replacement_guard/harmless_spies/tests.rs::a_spy_that_runs_the_method_or_stands_on_no_class_replaces_nothing",
+  "crates/ripr/src/analysis/language/typescript/method_replacement_guard/harmless_spies/tests.rs::a_runner_under_another_name_is_the_same_runner",
+]
+code = ["crates/ripr/src/analysis/language/typescript/method_replacement_guard/harmless_spies.rs"]

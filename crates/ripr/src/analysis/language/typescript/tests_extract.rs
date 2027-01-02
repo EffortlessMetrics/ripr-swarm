@@ -733,6 +733,25 @@ fn extract_tests_expanding_suite_factories(
         }
         // Also in a file whose any-name marker hides the names (#22386).
         replaced_on_receivers.add_replaced_members_to(&mut tests);
+        let by_variable_name = super::method_replacement_guard::members_replaced_by_variable_name(
+            &ret.program,
+            source,
+        );
+        if !by_variable_name.is_empty() {
+            // Tests that share a list keep sharing one (#10017).
+            let mut lists: std::collections::HashMap<Vec<String>, Shared<String>> =
+                Default::default();
+            for test in &mut tests {
+                let list = lists
+                    .entry(test.member_replacements_in_file.to_vec())
+                    .or_insert_with_key(|members| {
+                        let mut members = members.clone();
+                        members.extend(by_variable_name.iter().cloned());
+                        members.into()
+                    });
+                test.member_replacements_in_file = list.clone();
+            }
+        }
         let harmless_spies =
             super::method_replacement_guard::harmless_spy_members(&ret.program, source);
         if !harmless_spies.is_empty() {

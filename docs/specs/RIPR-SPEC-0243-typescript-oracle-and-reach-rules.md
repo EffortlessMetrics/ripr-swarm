@@ -2763,6 +2763,18 @@ Not seen: the changed class when another module exports it again as its default
 and the test imports it from there under another name, and a variable declared as
 one class that is given an instance of another through an untyped value.
 
+A spy whose member is not a plain string (#22418) replaces what the file shows
+of it. `for (const name of ["load", "save"]) vi.spyOn(cart, name).mockReturnValue(1)`
+withholds the tests of `Cart.load` and `Cart.save`. The members are read from a
+loop, a `forEach` or a `map` over a list of strings, a `const` string and
+`"save" as any`, when the name is bound once in the file; any other name may be
+each member. The list may stand in a `const` that the file only loops over;
+`LEVELS.push(..)` or `fill(LEVELS)` may change it. The class is read as above,
+also where `const { Log } = require(..)` gives it, and an object that is not
+placed may be of any class. A class that the changed file declares beside the
+changed one, and that extends nothing, is another class. A spy that calls through and one on `console` or another
+global replace nothing.
+
 The file's any-name marker alone does not withhold an ordinary method
 (a `.mock.calls` read or an index assignment sets it); the body is read
 directly because that marker hides the file's names, so a hook-level

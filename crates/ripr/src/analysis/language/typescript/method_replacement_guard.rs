@@ -25,7 +25,7 @@ use super::types::TypeScriptTest;
 
 mod harmless_spies;
 mod spied_objects;
-pub(crate) use harmless_spies::harmless_spy_members;
+pub(crate) use harmless_spies::{harmless_spy_members, members_replaced_by_variable_name};
 
 /// Calls whose second argument names the member they replace or wrap:
 /// `spyOn(obj, 'm')`, sinon `stub` / `replace` / `replaceGetter` /
@@ -55,14 +55,19 @@ pub(super) const REPLACEMENT_CALLS: [&str; 7] = [
 ///   any-name marker hides the file's names.
 ///
 /// A member whose every spy is harmless (`harmless_spies_in_file`) is not
-/// refused for those spies. `owner_classes` answers the names the test file has
-/// for the class of the method.
+/// refused for those spies. A spy whose member is a variable refuses the class
+/// it stands on (`members_replaced_by_variable_name`). `owner_classes` answers
+/// the names the test file has for the class of the method.
 pub(crate) fn method_replaced_in_test(
     test: &TypeScriptTest,
     name: &str,
     owner_classes: impl FnOnce() -> Vec<String>,
 ) -> bool {
-    let harmless = spies_are_harmless(test, name, owner_classes);
+    let owner_classes = std::cell::LazyCell::new(owner_classes);
+    if replaced_by_variable_name(test, name, || owner_classes.as_slice()) {
+        return true;
+    }
+    let harmless = spies_are_harmless(test, name, || owner_classes.as_slice());
     if test.member_replacements_in_file.iter().any(|replaced| {
         (replaced == name && !harmless)
             || replaced == super::tests_extract::MEMBER_REPLACEMENT_PROTOTYPE
@@ -76,12 +81,40 @@ pub(crate) fn method_replaced_in_test(
         || replacement_call_names_member(&test.body_text, name, harmless)
 }
 
-/// `harmless_spies_in_file` holds `name`, or `name@Class` for each other class
-/// that a spy replaces it on.
-fn spies_are_harmless(
+/// `member_replacements_in_file` holds `member@Class` for a spy whose member
+/// is a variable, and that may be `name` on the class under test.
+fn replaced_by_variable_name<'c>(
     test: &TypeScriptTest,
     name: &str,
-    owner_classes: impl FnOnce() -> Vec<String>,
+    owner_classes: impl Fn() -> &'c [String],
+) -> bool {
+    test.member_replacements_in_file.iter().any(|entry| {
+        entry.split_once('@').is_some_and(|(member, class)| {
+            (member == "*" || member == name)
+                && (class == "*"
+                    || owner_classes().is_empty()
+                    || !is_of_another_class(class, owner_classes()))
+        })
+    })
+}
+
+/// Whether the object a spy stands on, as `spied_objects` names it, is not an
+/// instance of the class under test.
+fn is_of_another_class(spied: &str, owner_classes: &[String]) -> bool {
+    let is_owner = |class: &str| owner_classes.iter().any(|owner| owner == class);
+    match spied.strip_prefix('.') {
+        // `users.repo` is not the `Users` under test, but `app.users` may be.
+        Some(holder) => is_owner(holder),
+        None => !is_owner(spied),
+    }
+}
+
+/// `harmless_spies_in_file` holds `name`, or `name@Class` for each other class
+/// that a spy replaces it on.
+fn spies_are_harmless<'c>(
+    test: &TypeScriptTest,
+    name: &str,
+    owner_classes: impl FnOnce() -> &'c [String],
 ) -> bool {
     let mut others = Vec::new();
     for entry in test.harmless_spies_in_file.iter() {
@@ -95,13 +128,10 @@ fn spies_are_harmless(
         return false;
     }
     let owner_classes = owner_classes();
-    let is_owner = |class: &str| owner_classes.iter().any(|owner| owner == class);
     !owner_classes.is_empty()
-        && others.iter().all(|class| match class.strip_prefix('.') {
-            // `users.repo` is not the `Users` under test, but `app.users` may be.
-            Some(holder) => is_owner(holder),
-            None => !is_owner(class),
-        })
+        && others
+            .iter()
+            .all(|class| is_of_another_class(class, owner_classes))
 }
 
 #[cfg(test)]
