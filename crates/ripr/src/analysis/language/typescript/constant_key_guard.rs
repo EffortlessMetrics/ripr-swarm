@@ -311,6 +311,8 @@ fn is_independent(value: &Expression<'_>, constant: &str) -> bool {
     !finder.found
 }
 
+pub(crate) mod writes;
+
 #[cfg(test)]
 #[path = "constant_key_guard/tests.rs"]
 mod tests;
