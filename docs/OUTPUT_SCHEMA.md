@@ -1301,7 +1301,9 @@ advisory disclosure other than `requested_scope_excluded` (for example
 `evidence_only_change` or `verification_only_change`), `--format agent` prints
 one `note=<kind>|reason=<detail>|recovery=<recovery>` line per disclosure and
 ends with a `done=no changed production behavior was checked; ...` line that
-points at those `note=` lines, instead of the bare `done=` (#18038). A non-empty unparseable diff is the
+points at those `note=` lines, instead of the bare `done=` (#18038). The
+`note=deleted_source_files|...` line is also printed beside findings and on an
+incomplete run (#21609). A non-empty unparseable diff is the
 `unsupported_input` outcome and keeps its `analysis incomplete` handling.
 
 `ripr check --format agent` (#11580) is a compact, deterministic, line-oriented
@@ -2082,6 +2084,21 @@ production edit in another (or beside an unanalyzed language) carries none.
 Human output then says `Nothing to check: every changed source file in scope
 is test code (test, bench or example files, inline test modules, or files
 outside a source layout), so ripr examined no production behavior.`
+
+`deleted_source_files` (#21609) names source files the diff deleted beside
+other changes. It is an additive limitation kind with the existing wire shape,
+so the schema version does not change. A deleted file has no new-side code: it
+seeds no probe and is not counted in `changed_file_count`, so without this
+record a mixed diff said nothing about it. One aggregate limitation at
+`diff_parse` gives the file count (`affected_items`) and a bounded file list,
+with the recovery `verify_separately`. The remaining changed files were read in
+full, so the kind rides on a complete outcome and changes neither the outcome
+kind nor any finding. Source means a file an adapter reads or source in a
+language ripr does not analyze; a deleted README or lockfile is reported like a
+modified non-source file, and a deletion outside `--path`/`--exclude` is counted
+in `requested_scope_excluded` instead (or in the `scope_filter_matched_nothing`
+refusal when nothing else is in scope). A diff that only deleted files is
+`no_scope` and is named by `scope_disclosures`, not by this kind.
 
 The same kind also carries the detail prefix
 `typescript_conditional_assertion_withheld` (#17987, #18640): a test
@@ -4545,7 +4562,7 @@ requires no disclosure.
 - `category` — `"no_scope_disclosure"` for machine filtering; `"deleted_files_disclosure"` for the deletion-only entry below
 - `why` — advisory rationale, not a stable key. When a default base was resolved, it names the compared ref and empty range (on a working-tree read, the merge-base-to-working-tree range rather than `<base>...HEAD`, RIPR-SPEC-0116); without a resolved base it names an explicit `BASE` placeholder to replace with an existing ref. Consumers must use structured scope and base fields for decisions.
 
-Deletion-only diff (#17931): when the diff deleted files and nothing was
+Deletion-only diff (#17931): when the diff deleted source files and nothing was
 analyzed, `scope_disclosures` is also emitted for an explicit scope such as
 `--base HEAD~1`, with `scope_status` `"deleted_files_not_analyzed"` and
 `category` `"deleted_files_disclosure"`. Its `why` names the base, the deleted

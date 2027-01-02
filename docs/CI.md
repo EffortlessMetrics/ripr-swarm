@@ -3499,7 +3499,7 @@ Generated CI also renders the first-run start-here packet. It first renders
 gate decision paths. The command writes and uploads
 `target/ripr/reports/start-here.json` and
 `target/ripr/reports/start-here.md`. The job summary opens with this packet,
-showing status, top gap or no-action/blocked state, canonical gap identity,
+showing status, top gap or no-action/manual-review/blocked state, canonical gap identity,
 language/status, repair route, repair target, related test, static limit,
 verify command, receipt command, receipt state, next regeneration command,
 artifacts, and the gate authority boundary. If the packet is missing, the

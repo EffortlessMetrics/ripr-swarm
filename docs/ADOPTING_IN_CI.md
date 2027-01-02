@@ -286,6 +286,11 @@ lines:
   Repository-wide reports do not need a pull request; the changed-behavior
   findings do.
 
+When the analysis ran and no finding comes with a ready repair, the summary
+says `manual review needed` instead, with the reason and one command to read the
+findings. That line does not block the pull request either; only the gate
+decision can.
+
 ## Fork and Dependabot pull requests
 
 The generated workflow runs on `pull_request`, so a pull request from a fork or

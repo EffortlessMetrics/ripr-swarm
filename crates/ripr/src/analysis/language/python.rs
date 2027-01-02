@@ -2974,7 +2974,7 @@ impl PythonAdapter {
             },
         );
         let entry_tests = if options.diff_file.is_some()
-            && crate::analysis::committed_source::current_overlay().is_none()
+            && !crate::analysis::committed_source::overlay_differs_in_analyzed_inputs()
             && import_path_admission.admitted()
             && all_tests
                 .iter()

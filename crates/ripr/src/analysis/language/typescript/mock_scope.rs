@@ -98,6 +98,7 @@ fn with_candidates<'a>(
         related_candidates,
         several_owner_lines_changed: context.several_owner_lines_changed,
         mock_paths: Vec::new(),
+        mock_carriers: None,
         named_limitations_from_ownership: context.named_limitations_from_ownership.clone(),
         named_limitations_from_spy: context.named_limitations_from_spy.clone(),
         added_guard: context.added_guard.clone(),

@@ -166,6 +166,8 @@ mod field_write_seam;
 mod filter_and_map_by_name;
 #[path = "finding_identity_contract.rs"]
 mod finding_identity_contract;
+#[path = "first_look_summary_review.rs"]
+mod first_look_summary_review;
 #[path = "first_pr_nested_preview_project.rs"]
 mod first_pr_nested_preview_project;
 #[path = "first_pr_other_language_files.rs"]

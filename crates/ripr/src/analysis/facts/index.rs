@@ -221,6 +221,10 @@ pub struct RustIndex {
     /// workspace-wide reading says about the one owner it asks about
     /// (#20755). Transient, never serialized.
     pub(crate) uncalled_owner_vouch: Option<bool>,
+    /// Some `include!` names an uncommitted file whose text at `HEAD` is
+    /// absent or unreadable (#21828): what it calls is unknown, so unseen-reach
+    /// holds for every owner. Transient, like the texts above.
+    pub(crate) include_fragment_refused_at_head: bool,
     /// The root the composition pass ran against, for readers that must
     /// look at files the index does not hold (#20863). `None` for an index
     /// assembled without that pass.

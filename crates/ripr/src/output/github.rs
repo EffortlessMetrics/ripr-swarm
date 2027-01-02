@@ -435,6 +435,13 @@ pub(crate) fn nothing_analyzed_message(
                 "Nothing was in scope: {deleted} (deleted behavior has no new-side code to analyze), so zero findings is not a clean result. Review the removed behavior and the tests that covered it."
             )));
         }
+        // #21609: a deleted README is a change like an edited one; the diff
+        // format is not the cause.
+        if crate::analysis::deleted_non_source_scope_fact(output.analysis_outcome.as_ref())
+            .is_some()
+        {
+            return Some(Cow::Borrowed(NO_SOURCE_ANALYZED_MESSAGE));
+        }
         // Nothing was in scope (empty or unparseable --diff); "No static
         // exposure findings" would read as an all-clear.
         return Some(Cow::Borrowed(
@@ -443,10 +450,11 @@ pub(crate) fn nothing_analyzed_message(
     }
     // No analyzable source (for example a docs-only diff) examined no
     // behavior, the human "Nothing to check" state.
-    crate::output::human::no_source_examined(output).then_some(Cow::Borrowed(
-        "No changed source was analyzed (no analyzable source in scope). This is NOT a clean result; no behavior was examined.",
-    ))
+    crate::output::human::no_source_examined(output)
+        .then_some(Cow::Borrowed(NO_SOURCE_ANALYZED_MESSAGE))
 }
+
+const NO_SOURCE_ANALYZED_MESSAGE: &str = "No changed source was analyzed (no analyzable source in scope). This is NOT a clean result; no behavior was examined.";
 
 /// The all-clear notice for a complete run with no findings. #18054: when the
 /// diff also deleted files, the all-clear covers only the remaining files.

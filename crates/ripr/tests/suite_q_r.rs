@@ -148,6 +148,8 @@ mod rust_assertion_provider_macro_inventory;
 mod rust_body_glob_file_root_rival;
 #[path = "rust_discovery_comments.rs"]
 mod rust_discovery_comments;
+#[path = "rust_finish_run_command.rs"]
+mod rust_finish_run_command;
 #[path = "rust_generic_instantiation_receiver.rs"]
 mod rust_generic_instantiation_receiver;
 #[path = "rust_import_names_the_dependency.rs"]

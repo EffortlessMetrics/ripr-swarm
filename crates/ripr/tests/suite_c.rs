@@ -120,6 +120,8 @@ mod collection_out_parameter_repair;
 mod collection_read_non_discriminating;
 #[path = "committed_config_reads.rs"]
 mod committed_config_reads;
+#[path = "committed_include_fragment.rs"]
+mod committed_include_fragment;
 #[path = "committed_name_only_test_target.rs"]
 mod committed_name_only_test_target;
 #[path = "compile_error_probe_family.rs"]

@@ -10853,6 +10853,9 @@ struct RunResolverCache {
     build_output_layouts: HashMap<PathBuf, std::sync::Arc<BuildOutputLayouts>>,
     /// Alias-map answers keyed by `(alias-map digest, specifier)` (#10925).
     alias_resolutions: HashMap<((u64, u64), String), Option<PathBuf>>,
+    /// What a file's mocked imports can reach, per file, text and import
+    /// specifiers (#21731). `None`: the file could not be read.
+    mock_readers: HashMap<MockReaderKey, Option<std::rc::Rc<super::changed_line_mocks::Reader>>>,
     /// The committed-snapshot reader's verdict per config directory
     /// (RIPR-SPEC-0258, #7708): `Some(mentions_vitest)` when the directory's
     /// configs are clean, `None` when one refuses. Keyed by the directory and
@@ -10941,6 +10944,29 @@ fn run_cached_alias_resolution(alias_map: &TsAliasMap, specifier: &str) -> Optio
             ALIAS_RESOLUTIONS_COMPUTED.with(|count| count.set(count.get() + 1));
             alias_map.resolve(specifier)
         },
+    )
+}
+
+/// The file, a hash of its text, and the specifiers that bring in a mock.
+type MockReaderKey = (PathBuf, u64, Vec<String>);
+
+/// `compute()`, run once per file and analysis run (#21731).
+pub(super) fn run_cached_mock_reader(
+    file: &Path,
+    source: &str,
+    carriers: &[String],
+    compute: impl FnOnce() -> Option<std::rc::Rc<super::changed_line_mocks::Reader>>,
+) -> Option<std::rc::Rc<super::changed_line_mocks::Reader>> {
+    let mut text = std::hash::DefaultHasher::new();
+    std::hash::Hash::hash(source, &mut text);
+    run_memoized(
+        &(
+            file.to_path_buf(),
+            std::hash::Hasher::finish(&text),
+            carriers.to_vec(),
+        ),
+        |cache| &mut cache.mock_readers,
+        compute,
     )
 }
 

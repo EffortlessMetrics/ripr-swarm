@@ -5510,10 +5510,9 @@ fn deletion_only_scope_disclosure(
     if !index.is_deletion_only() {
         return None;
     }
-    let deleted = index
-        .deleted_files()
-        .map(str::to_string)
-        .collect::<Vec<_>>();
+    // #21609: only deleted source is removed behavior; a diff that deleted
+    // nothing else takes the generic empty-scope sentence.
+    let deleted = crate::analysis::deleted_source_names(index);
     let mut sentence = crate::analysis::deletion_only_scope_sentence_for(
         crate::analysis_outcome::EmptyScopeDiffAuthority::SavedWorktree,
         requested_base,

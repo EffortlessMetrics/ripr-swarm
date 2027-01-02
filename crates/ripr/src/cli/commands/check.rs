@@ -2798,7 +2798,13 @@ fn zero_findings_diff_hedge(
     // The pipeline already named why nothing was analyzed (deleted files,
     // binary or mode-only sections, submodule pointers, an empty input), and
     // "may not be a valid diff" would contradict a well-formed patch.
-    if outcome.limitations.is_empty() && outcome.kind.is_empty_scope() {
+    // #21609: so does one whose only record is what `--path` left out.
+    if outcome.kind.is_empty_scope()
+        && outcome
+            .limitations
+            .iter()
+            .all(|limitation| limitation.kind.is_advisory_disclosure())
+    {
         return None;
     }
     let causes = outcome

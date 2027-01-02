@@ -280,6 +280,7 @@ pub(in crate::analysis) fn owner_may_be_reached_unseen(
         || index.files().iter().any(|(path, file)| {
             !index.external_docs_read.contains(path) && file_includes_external_docs(file.data())
         })
+        || index.include_fragment_refused_at_head
 }
 
 /// Attributes that never make a function callable without a source naming
@@ -525,6 +526,8 @@ pub(in crate::analysis) struct UnseenReachNames {
     named_free: HashMap<String, usize>,
     /// Some file pulls external docs in as doctests.
     external_docs: bool,
+    /// See [`RustIndex::include_fragment_refused_at_head`].
+    fragment_refused: bool,
 }
 
 impl UnseenReachNames {
@@ -645,6 +648,7 @@ impl UnseenReachNames {
             named,
             named_free,
             external_docs,
+            fragment_refused: index.include_fragment_refused_at_head,
         }
     }
 
@@ -684,6 +688,7 @@ impl UnseenReachNames {
     pub(in crate::analysis) fn may_reach_unseen(&self, owner: &FunctionSummary) -> bool {
         self.runs_through_language_dispatch(owner)
             || self.external_docs
+            || self.fragment_refused
             || named_outside_own_body(owner, self.namings_of(owner))
     }
 
@@ -697,9 +702,10 @@ impl UnseenReachNames {
         .unwrap_or(0)
     }
 
-    /// Whether some file pulls in docs the index did not read.
-    pub(super) fn reads_external_docs(&self) -> bool {
-        self.external_docs
+    /// Whether some source that can name a function was not read: docs a file
+    /// pulls in, or an include fragment refused at `HEAD`.
+    pub(super) fn has_unread_source(&self) -> bool {
+        self.external_docs || self.fragment_refused
     }
 }
 

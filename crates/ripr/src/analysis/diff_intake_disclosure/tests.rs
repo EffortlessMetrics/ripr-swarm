@@ -228,3 +228,13 @@ fn a_moved_asset_is_not_a_routed_source() {
         assert!(!metadata_line_names_routed_path(line), "{line}");
     }
 }
+
+/// The listing is one row of the report, whatever a deleted file is called.
+#[test]
+fn a_deleted_source_name_stays_on_one_line() {
+    let detail = super::deleted_source_detail(&[PathBuf::from("src/a\nZZMARK x.rs")]);
+    assert_eq!(
+        detail,
+        "deleted source not analyzed (1 file): src/a\\nZZMARK x.rs"
+    );
+}

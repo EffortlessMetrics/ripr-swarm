@@ -4552,7 +4552,7 @@ enum IncludeReach {
 ///   file that may be compiled anywhere, exactly like the target of a
 ///   resolved file-level `include!`.
 /// - An inert fragment the index does not hold (a `fixtures` directory, a
-///   file no module declares) is read from disk with the scan every indexed
+///   file no module declares) is read with the scan every indexed
 ///   file gets. A fragment that binds no assertion macro reaches nothing.
 /// - One that may bind an assertion macro stays inside the including crate
 ///   only when that crate is an integration test, bench or example, which
@@ -4587,7 +4587,7 @@ fn include_limitation_reach(
         let Some(source) = unindexed_inert_fragment(index, fragment) else {
             return IncludeReach::Workspace;
         };
-        if fragment_binds_no_assertion_macro(index, &source) {
+        if fragment_binds_no_assertion_macro(index, source) {
             continue;
         }
         match target_context_roots(&limitation.parent, index, src_dirs) {
@@ -4604,13 +4604,16 @@ fn include_limitation_reach(
     IncludeReach::Roots(reach)
 }
 
-/// The text of a fragment the index does not hold, when it resolves inside
-/// the repository and is readable, bounded, UTF-8 and mounts nothing.
-fn unindexed_inert_fragment(index: &RustIndex, fragment: &Path) -> Option<String> {
-    unindexed_fragment(index, fragment).filter(|source| {
-        own_path_literals(source, false).is_some_and(|literals| literals.is_empty())
-            && !source_may_declare_file_module(source)
-    })
+/// The text of a fragment the index does not hold, when it mounts nothing.
+/// Role composition read it, inside the repository, from the snapshot every
+/// indexed file comes from (#21828); a fragment it could not read is absent
+/// there and is refused here.
+fn unindexed_inert_fragment<'a>(index: &'a RustIndex, fragment: &Path) -> Option<&'a str> {
+    let source = index.unindexed_fragment_sources.get(fragment)?;
+    (source.len() <= UNINDEXED_MEMBER_SOURCE_BYTES
+        && own_path_literals(source, false).is_some_and(|literals| literals.is_empty())
+        && !source_may_declare_file_module(source))
+    .then_some(source.as_str())
 }
 
 /// Whether `body` spells `name` as the last segment of a path
@@ -4632,6 +4635,10 @@ fn names_by_path(body: &str, name: &str) -> bool {
 /// The text of a fragment the index does not hold, when it resolves inside
 /// the repository and is readable, bounded and UTF-8.
 fn unindexed_fragment(index: &RustIndex, fragment: &Path) -> Option<String> {
+    // The composition pass read it from the snapshot the index stands on.
+    if let Some(source) = index.unindexed_fragment_sources.get(fragment) {
+        return (source.len() <= UNINDEXED_MEMBER_SOURCE_BYTES).then(|| source.clone());
+    }
     let root = index
         .workspace_authority
         .as_ref()

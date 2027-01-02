@@ -1010,6 +1010,15 @@ pub(crate) fn render_human_triage(
                     "  Safe next action: the changed files named in the scope note above were left out of this check; if one is hand-written, take its mark or pattern away and re-run\n",
                 );
             } else if let Some(base) = output.base.as_deref()
+                && let Some(deleted) =
+                    crate::analysis::deleted_non_source_scope_fact(output.analysis_outcome.as_ref())
+            {
+                // #21609: a deleted README is a change, but not removed behavior.
+                out.push_str(&format!(
+                    "  Safe next action: against `{base}`, {}; no source ripr analyzes changed, so change a source file and re-run\n",
+                    super::escape_terminal_display(&deleted)
+                ));
+            } else if let Some(base) = output.base.as_deref()
                 && crate::output::analyzed_revisions::is_working_tree_read(output)
             {
                 out.push_str(&format!(

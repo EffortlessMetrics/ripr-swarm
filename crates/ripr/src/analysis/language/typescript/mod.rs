@@ -101,6 +101,7 @@ mod caller_reach;
 #[cfg(test)]
 mod capability_disposition_tests;
 mod catch_arm_guard;
+mod changed_line_mocks;
 mod changed_return;
 mod class_entries;
 mod class_field_values;
@@ -741,6 +742,14 @@ fn changed_owner_line_context<'a>(
         &context.related_candidates,
         module_graph,
     );
+    if !context.mock_paths.is_empty() {
+        context.mock_carriers = offpath_mocks::mock_carriers(
+            owner,
+            &context.related_candidates,
+            &context.mock_paths,
+            module_graph,
+        );
+    }
     context
 }
 

@@ -1,0 +1,30 @@
+# #21609: only in-scope deleted source is named as unanalyzed behavior. A
+# deleted README reads like a modified one, an out-of-scope deletion joins the
+# scope accounting, and deleted source beside other changes is carried by the
+# advisory `deleted_source_files` limitation.
+[[extend]]
+id = "RIPR-SPEC-0083"
+tests = [
+  "crates/ripr/tests/check_deletion_only_scope_17931.rs::a_deletion_outside_the_requested_scope_takes_the_scope_refusal",
+  "crates/ripr/tests/check_deletion_only_scope_17931.rs::an_out_of_scope_deletion_beside_an_edit_joins_the_scope_note",
+  "crates/ripr/tests/check_deletion_only_scope_17931.rs::a_deleted_readme_is_not_described_as_removed_behavior",
+  "crates/ripr/tests/check_deletion_only_scope_17931.rs::a_deleted_readme_beside_a_code_change_adds_no_record",
+]
+code = [
+  "crates/ripr/src/analysis/diff_intake_disclosure.rs",
+  "crates/ripr/src/analysis/pipeline.rs",
+  "crates/ripr/src/output/github.rs",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0147"
+tests = [
+  "crates/ripr/tests/check_deletion_only_scope_17931.rs::deleted_source_beside_a_change_is_carried_in_json_and_agent",
+  "crates/ripr/tests/check_deletion_only_scope_17931.rs::a_deletion_only_diff_gains_no_deletion_record",
+]
+code = [
+  "crates/ripr-contract/src/analysis_outcome.rs",
+  "crates/ripr/src/analysis/pipeline.rs",
+  "crates/ripr/src/output/human/agent.rs",
+]
+outputs = ["docs/OUTPUT_SCHEMA.md"]

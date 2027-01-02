@@ -133,12 +133,22 @@ pub(super) fn compose_index_source_roles(index: &mut RustIndex, workspace_root: 
     // function the fragment calls (through a nested block-level `#[path]`)
     // may be reached, exactly as if the fragment were written in the
     // includer.
-    index.unindexed_fragment_sources = unindexed_include_fragments(index)
-        .into_iter()
-        .filter_map(|(_, _, fragment)| {
-            read_fragment(workspace_root, &fragment).map(|source| (fragment, source))
-        })
-        .collect();
+    //
+    // These texts are the one reading of such a fragment: the owner pin's
+    // include reach asks them instead of opening the file (#21828).
+    let mut fragment_sources = BTreeMap::new();
+    let mut refused_at_head = false;
+    for fragment in fragments_outside_the_index(index) {
+        match read_fragment(workspace_root, &fragment) {
+            Ok(Some(source)) => {
+                fragment_sources.insert(fragment, source);
+            }
+            Ok(None) => {}
+            Err(RefusedAtHead) => refused_at_head = true,
+        }
+    }
+    index.unindexed_fragment_sources = fragment_sources;
+    index.include_fragment_refused_at_head = refused_at_head;
     let (external_docs_read, external_docs) = readable_external_docs(index, workspace_root);
     index.external_docs_read = external_docs_read;
     index.unindexed_fragment_sources.extend(external_docs);
@@ -1808,7 +1818,7 @@ fn resolved_module_edges(
     // the fragment, one inside them below the includer's module directory.
     let mut fragment_crate_roots = CrateRoots::default();
     for (includer, line, fragment) in unindexed_include_fragments(index) {
-        let Some(source) = read_fragment(workspace_root, &fragment) else {
+        let Ok(Some(source)) = read_fragment(workspace_root, &fragment) else {
             continue;
         };
         let Some(declarations) = crate::analysis::syntax::block_module_declarations(&source) else {
@@ -2059,7 +2069,7 @@ fn readable_external_docs(
                     .iter()
                     .map(|target| {
                         let target = super::includes::repository_relative_target(path, target)?;
-                        let text = read_fragment(workspace_root, &target)?;
+                        let text = read_fragment(workspace_root, &target).ok()??;
                         Some((target, text))
                     })
                     .collect::<Option<Vec<_>>>()
@@ -2072,28 +2082,40 @@ fn readable_external_docs(
     (read, texts)
 }
 
+/// Every file a literal `include!` pastes that is not an indexed Rust file,
+/// inside an inline module or at file level.
+fn fragments_outside_the_index(index: &RustIndex) -> BTreeSet<PathBuf> {
+    index
+        .include_limitations
+        .iter()
+        .filter_map(|limitation| super::literal_include_fragments(index, limitation))
+        .flatten()
+        .filter(|fragment| !index.files.contains_key(fragment))
+        .collect()
+}
+
+/// An uncommitted fragment `HEAD` holds no readable regular file for.
+struct RefusedAtHead;
+
 /// The text of an unindexed `include!` fragment, or `None` when it cannot be
 /// read, is too large or is not UTF-8. It reads the bytes the module files
 /// are read from (`HEAD` for a dirty path under `--committed`) and drops a
 /// leading byte-order mark, as rustc does.
-fn read_fragment(workspace_root: &Path, fragment: &Path) -> Option<String> {
-    let full = workspace_root.join(fragment);
-    if committed_bytes_at(&full).is_none() {
-        let metadata = std::fs::metadata(&full).ok()?;
-        if !metadata.is_file() || metadata.len() > MAX_UNINDEXED_FRAGMENT_BYTES {
-            return None;
-        }
-    }
-    let bytes =
-        crate::analysis::committed_source::read_source_bytes(workspace_root, fragment).ok()??;
-    if bytes.len() as u64 > MAX_UNINDEXED_FRAGMENT_BYTES {
-        return None;
-    }
-    let text = String::from_utf8(bytes).ok()?;
-    Some(match text.strip_prefix('\u{feff}') {
+fn read_fragment(workspace_root: &Path, fragment: &Path) -> Result<Option<String>, RefusedAtHead> {
+    use crate::analysis::committed_source::{FragmentRead, read_include_fragment};
+    let bytes = match read_include_fragment(workspace_root, fragment, MAX_UNINDEXED_FRAGMENT_BYTES)
+    {
+        FragmentRead::Bytes(bytes) => bytes,
+        FragmentRead::RefusedAtHead => return Err(RefusedAtHead),
+        FragmentRead::Unread => return Ok(None),
+    };
+    let Ok(text) = String::from_utf8(bytes) else {
+        return Ok(None);
+    };
+    Ok(Some(match text.strip_prefix('\u{feff}') {
         Some(rest) => rest.to_string(),
         None => text,
-    })
+    }))
 }
 
 /// The module name of a `mod <name>;` declaration text.

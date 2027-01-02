@@ -144,6 +144,21 @@ fn single_report(doc: &Doc) -> Option<&Value> {
     }
 }
 
+/// What the summary says in place of `blocked` for a start-here packet that
+/// read the analysis and found nothing with a ready repair (#20339).
+const MANUAL_REVIEW: &str =
+    "manual review needed; no finding on this change comes with a ready repair";
+
+/// `blocked` in this summary means the pull request analysis did not run. A
+/// packet whose inputs were read and only lack a ready repair is not that.
+fn packet_needs_manual_review(doc: &Doc) -> bool {
+    single_report(doc).is_some_and(|packet| {
+        packet["status"] == "blocked"
+            && packet["selected"]["state"] == "blocked_artifact"
+            && crate::output::first_pr::needs_manual_review(&packet["selected"])
+    })
+}
+
 fn python_gap_id(id: &Value) -> bool {
     id.as_str().is_some_and(|id| id.starts_with("gap:python:"))
 }
@@ -431,6 +446,7 @@ pub(crate) fn render_ci_summary(input: &CiSummaryInput, full: bool) -> Vec<u8> {
         panel,
         stale_start,
         stale_action,
+        analysis_refused: false,
         files,
         root: input.root.clone(),
         relative: repo_relative_for(&input.root),
@@ -450,9 +466,20 @@ pub(crate) fn render_ci_summary(input: &CiSummaryInput, full: bool) -> Vec<u8> {
         } else if let Some(doc) = &start_here {
             if doc.optional(&["status"]) == "blocked" {
                 let reason = doc.optional(&["selected.message"]);
-                summary.line("- Start-here packet: blocked.");
+                let manual_review = !summary.analysis_refused && packet_needs_manual_review(doc);
+                if manual_review {
+                    summary.line(&format!("- Start-here packet: {MANUAL_REVIEW}."));
+                } else {
+                    summary.line("- Start-here packet: blocked.");
+                }
                 if !reason.is_empty() {
                     summary.line(&format!("- Reason: {}", code_span(&reason)));
+                }
+                // The reason points at this command ("the one command below").
+                let next = doc.optional(&["selected.next_command"]);
+                if manual_review && !next.is_empty() {
+                    let next = summary.relative.value(&next);
+                    summary.line(&format!("- Next command: {}", code_span(&next)));
                 }
             }
             let limit = doc.optional(&["selected.static_limit_kind"]);
@@ -649,6 +676,8 @@ struct Summary {
     panel: PanelPresentation,
     stale_start: bool,
     stale_action: bool,
+    /// The pull request check declined to run, so `blocked` stands.
+    analysis_refused: bool,
     root: PathBuf,
     files: ReportFiles,
     relative: RepoRelative,
@@ -1161,8 +1190,20 @@ impl Summary {
         if !repair_command.is_empty() {
             self.repair_start("Start repair", &inline(&relative.value(&repair_command)));
         }
-        self.status_row(&status, &format!("- Status: {status}"));
-        self.status_row(&state, &format!("- Selected state: {state}"));
+        let manual_review = !self.analysis_refused && packet_needs_manual_review(doc);
+        // The evidence row falls back to the state token, which would say
+        // `blocked` again.
+        let evidence = if manual_review && evidence == state {
+            inline("not_available")
+        } else {
+            evidence
+        };
+        if manual_review {
+            self.line(&format!("- Status: {MANUAL_REVIEW}"));
+        } else {
+            self.status_row(&status, &format!("- Status: {status}"));
+            self.status_row(&state, &format!("- Selected state: {state}"));
+        }
         // #14148: a blocked packet carries its own reason; without it the
         // reader sees a state token and a command, and the sentence that
         // explains both is only in the start-here report in the uploaded artifact.
@@ -2528,6 +2569,7 @@ impl Summary {
         let Some(refusal) = crate::output::gate::producer_refusal(&value) else {
             return;
         };
+        self.analysis_refused = true;
         let status = refusal.status.as_deref().unwrap_or("producer refusal");
         self.line("#### PR analysis did not run");
         self.line(&format!("- Producer run status: {}", code_span(status)));
