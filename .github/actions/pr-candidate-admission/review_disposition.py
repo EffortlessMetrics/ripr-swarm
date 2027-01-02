@@ -380,15 +380,37 @@ TRUSTED_ASSOCIATIONS = frozenset({"OWNER", "MEMBER", "COLLABORATOR"})
 # value must be exactly the positive form; an empty value is the unfilled template.
 BODY_FIELD = re.compile(r"^source review:[ \t]*(?P<value>.*?)[ \t]*$", re.IGNORECASE)
 BODY_FIELD_VALUE = re.compile(r"^(?:SOURCE_REVIEW_READY|REVIEW_READY) (?P<sha>[0-9a-f]{40})$")
+# A blockquote paragraph can continue at column zero, even in an indented
+# list. Only one space belongs to the final quote prefix. Keep the rest so
+# indented text cannot masquerade as a heading that ends the quote (#8157).
+BODY_LIST_ITEM = r"(?:[-+*]|\d{1,9}[.)]) +"
+BODY_QUOTE = re.compile(rf"^ *(?:{BODY_LIST_ITEM})*> ?(.*)")
+BODY_FENCE = re.compile(rf"^ *(?:{BODY_LIST_ITEM}|> *)*" + r"(`{3,}|~{3,})(.*)")
+BODY_EXAMPLE_OPEN = re.compile(r" *<(blockquote|pre|code)(?: [^>]*)?(?:>|$)", re.IGNORECASE)
+BODY_EXAMPLE_CLOSE = re.compile(r"[^`\\<]*</(blockquote|pre|code) *>", re.IGNORECASE)
+BODY_QUOTE_BREAK = re.compile(r"^ {0,3}(?:#{1,6}(?: |$)|-{3,} *$)")
+BODY_FENCED_STATE = re.compile(rf"\b(?:{STATE_TOKEN.pattern})\b", re.IGNORECASE)
+BODY_WORD_GAP = r"[*_`~]*[ \t]+[*_`~]*"
+BODY_RETRACTION = (
+    rf"(?:not(?:{BODY_WORD_GAP}yet)?|no{BODY_WORD_GAP}longer)"
+    rf"{BODY_WORD_GAP}(?:{'|'.join(READINESS_MARKERS)})"
+)
 # A second, competing state field in the description. A ``disposition:`` or
 # ``VERDICT:`` line, or a first-cell ``Verdict`` table row, is ambiguous whatever
 # its value and however it is quoted, listed, emphasised or fenced, so it attests
 # nothing. Other field shapes match the review side's state lines (#11566): a
 # ``disposition`` label after list/quote/emphasis markup or later in the line, and a
-# table row with a cell that holds only a state token.
+# table row with a cell that holds only a state token. A marked-up filled
+# source-review field, a leading state token or a directly negated readiness
+# marker also competes. Do not search for those tokens inside ordinary prose.
 BODY_COMPETING_FIELD = re.compile(
     STATE_LINE_PREFIX
-    + r"(?:disposition|verdict)[ \t*_`]*:"
+    + r"(?:(?:disposition|verdict)[ \t*_`]*:"
+    + r'|(?:\{.*?)?"disposition"[ \t]*:'
+    + r"|source review[ \t*_`]*:[ \t]*\S"
+    # An underscore can close emphasis. Check the word boundary after
+    # it, so "_REPAIR_REQUIRED_ now" competes and "REVIEW_READY_INPUT" does not.
+    + rf"|(?:{STATE_TOKEN.pattern}|{BODY_RETRACTION})_*\b)"
     + r"|^.*?\bdisposition[ \t*_`]*[:|]"
     + r"|"
     + VERDICT_TABLE_LABEL
@@ -406,7 +428,9 @@ def normalize_body(body: str) -> str:
     return text.replace("**", "").replace("__", "")
 
 
-def split_body(body: str) -> tuple[list[str], list[str]] | None:
+def split_body(
+    body: str, *, keep_fence_breaks: bool = False
+) -> tuple[list[str], list[str]] | None:
     """Return (visible lines, fenced lines); HTML comments are dropped.
 
     Returns ``None`` when the body is structurally ambiguous (unclosed fence or
@@ -429,6 +453,8 @@ def split_body(body: str) -> tuple[list[str], list[str]] | None:
         match = FENCE_OPEN.match(line)
         if match:
             fence = (match.group(1)[0], len(match.group(1)))
+            if keep_fence_breaks:
+                visible.append("")  # a fenced block ends a quoted paragraph
             continue
         visible.append(line)
     if fence is not None:
@@ -959,6 +985,77 @@ def comment_body_chatter(body: str) -> bool:
     )
 
 
+def description_context_is_clear(body: str) -> bool:
+    """Check the boundaries lost when split_body drops fences and comments.
+
+    A quoted paragraph may include an unprefixed field. A fence can itself
+    sit inside a list or quote, and HTML comments inside it are literal code.
+    This check can only disqualify a description, never supply a marker.
+    """
+    # Block structure uses the original punctuation and four-column tabs.
+    # Normalizing emphasis or entities first can turn quoted text into a
+    # heading or rule. Only normalize the fields and tokens we read.
+    raw = body.replace("\r\n", "\n").replace("\r", "\n").expandtabs(4)
+    lines = iter(raw.split("\n"))
+    fence = None
+    quoted = False
+    example_tags: list[str] = []
+    for line in lines:
+        if fence is not None:
+            closer = BODY_FENCE.match(line)
+            if closer and closer.group(1).startswith(fence) and not closer.group(2).strip():
+                fence = None
+            elif BODY_FENCED_STATE.search(normalize_body(line)):
+                return False
+            continue
+        while "<!--" in line:
+            before, _, tail = line.partition("<!--")
+            while "-->" not in tail:
+                tail = next(lines, None)
+                if tail is None:
+                    return False
+            line = before + tail.partition("-->")[2]
+        quote = BODY_QUOTE.match(line)
+        text = quote.group(1) if quote else line
+        opener = BODY_FENCE.match(line)
+        if opener:
+            fence = opener.group(1)
+            # Recognize nested code examples conservatively, but only an
+            # actual block opener may end a quoted paragraph. Four spaces
+            # after a quote prefix can still be a paragraph continuation.
+            if FENCE_OPEN.match(text):
+                quoted = False
+            elif quote:
+                quoted = True
+            continue
+        if not text.strip(" ") or BODY_QUOTE_BREAK.match(text):
+            quoted = False
+        elif quote:
+            quoted = True
+        # A literal example can span blank lines. Only read leading or
+        # adjacent openers (including a split tag), and a matching closer
+        # after plain text. An inline code example must not open or close it.
+        offset = 0
+        while offset < len(line):
+            tag = BODY_EXAMPLE_OPEN.match(line, offset)
+            if tag:
+                example_tags.append(tag.group(1).lower())
+            elif example_tags:
+                tag = BODY_EXAMPLE_CLOSE.match(line, offset)
+                if not tag or tag.group(1).lower() != example_tags[-1]:
+                    break
+                example_tags.pop()
+            else:
+                break
+            offset = tag.end()
+        if quoted or example_tags:
+            for normalized in normalize_body(line).split("\n"):
+                field = BODY_FIELD.match(normalized)
+                if field and field.group("value"):
+                    return False
+    return fence is None
+
+
 def body_attests_head(body: str, head: str) -> bool:
     """Whether a pull request description carries the exact-head attestation line.
 
@@ -968,25 +1065,33 @@ def body_attests_head(body: str, head: str) -> bool:
     """
     if not re.fullmatch(r"[0-9a-f]{40}", head or ""):
         return False
-    parts = split_body(body)
+    parts = split_body(body, keep_fence_breaks=True)
     if parts is None:
         return False
     visible, fenced = parts
     visible = without_verdict_table_headers(visible)
     fenced = without_verdict_table_headers(fenced)
-    if any(BODY_FIELD.match(line.strip()) for line in fenced):
-        return False
-    if any(BODY_COMPETING_FIELD.match(line) for line in (*visible, *fenced)):
+    if any(
+        BODY_FIELD.match(line.strip())
+        or BODY_COMPETING_FIELD.match(line)
+        or BODY_FENCED_STATE.search(line)
+        for line in fenced
+    ):
         return False
     values = []
     for line in visible:
         match = BODY_FIELD.match(line)
-        if match is not None and match.group("value"):
+        if match is None:
+            if BODY_COMPETING_FIELD.match(line):
+                return False
+        elif match.group("value"):
             values.append(match.group("value"))
     if len(values) != 1:
         return False
     match = BODY_FIELD_VALUE.match(values[0])
-    return match is not None and match.group("sha") == head
+    if match is None or match.group("sha") != head:
+        return False
+    return description_context_is_clear(body)
 
 
 def pull_allows_source_attestation(pull: dict[str, Any] | None, *, head: str) -> bool:
@@ -2924,6 +3029,64 @@ def self_test() -> None:
         (f"<!-- unclosed\n{line}", False),
         (f"Prior source review: REVIEW_READY {head}", False),
         (f"{line}\ndisposition: REPAIR_REQUIRED", False),  # competing state field
+        # #8157: a separate state line competes with the description marker
+        # in either order. An inline reference to the same state is narration.
+        (f"> Example\n{line}", False),  # lazy continuation of a quoted paragraph
+        (f"> Example\nMore text.\n{line}", False),
+        (f"> Example\n> # Title\n{line}", True),
+        (f"> Example\n> ---\n{line}", True),
+        (f"> Example\n**Source review:** REVIEW_READY {head}", False),
+        (f"> Example\n\n**Source review:** REVIEW_READY {head}", True),
+        (f"<blockquote>\n\n{line}\n\n</blockquote>", False),
+        (f"<pre><code>\n{line}\n</code></pre>", False),
+        (f"<blockquote>\nA quote\n</blockquote>\n{line}", True),
+        (f"The notes mention `<blockquote>`.\n{line}", True),
+        (f"<blockquote>\n\nThe tag is `</blockquote>`.\n\n{line}\n\n</blockquote>", False),
+        (f"<blockquote>\n\nUse `<code>`.\n\n</blockquote>\n\n{line}", True),
+        (f"<blockquote\n cite=\"source\">\n\n{line}\n\n</blockquote>", False),
+        (f"<blockquote>\n</blockquote><pre>\n{line}\n</pre>", False),
+        (f"<pre><code>fixture</code></pre>\n{line}", True),
+        (f"1. > Example\n{line}", False),
+        (f"> Example\n\n{line}", True),
+        (f"> Example\n## Decision\n{line}", True),
+        (f"> Example\n```\ncode\n```\n{line}", True),
+        (f"> Example\n---\n{line}", True),
+        (f">\n{line}", True),
+        (f"{line}\n> Source review: REVIEW_INCOMPLETE", False),
+        (f"{line}\n- Source review: REVIEW_READY {other}", False),
+        (f"{line}\n_REPAIR_REQUIRED_", False),
+        (f"> Example\n>     # Not a heading\n{line}", False),
+        (f"10. Example\n    > Context\n{line}", False),
+        (f"{line}\n> ```toml\n> state = \"REPAIR_REQUIRED\"\n> ```", False),
+        (f"{line}\n1. Parent\n   - ```\n     state = \"REPAIR_REQUIRED\"\n     ```", False),
+        (f"{line}\n```html\n<!-- REPAIR_REQUIRED -->\n```", False),
+        (f"{line}\n<!-- REPAIR_REQUIRED -->", True),
+        (f"{line}\n> We tested REPAIR_REQUIRED in a fixture.", True),
+        (f"{line}\n| Verdict | Notes |\n```\nnon-table\n```\n| --- | --- |", False),
+        (f"{line}\n_REPAIR_REQUIRED_ until CI passes.", False),
+        (f"{line}\nNot _REVIEW_READY_ until fixed.", False),
+        (f"{line}\n*Not* REVIEW_READY", False),
+        (f"{line}\n_No longer_ REVIEW_READY", False),
+        (f"{line}\n_REVIEW_READY_INPUT_ is a fixture.", True),
+        (f"> ```\n> Ordinary example\n> ```\n{line}", True),
+        (f"- > Quoted\n    # Heading\n\n{line}", True),
+        (f"> Not yet `REVIEW_READY`\n\n{line}", False),
+        (f"{line}\nThe fixture says `not REVIEW_READY`.", True),
+        (f"{line}\nREPAIR_REQUIRED", False),
+        (f"> REVIEW_INCOMPLETE\r\n{line}", False),
+        (f"{line}\n- [x] `SOURCE_REVIEW_SUPERSEDED`", False),
+        (f"{line}\n```\nREVIEW_WITHDRAWN\n```", False),
+        (f'{line}\n```json\n{{"disposition":"REPAIR_REQUIRED"}}\n```', False),
+        (f'{line}\n> {{"disposition":"REVIEW_INCOMPLETE"}}', False),
+        (f'{line}\nA fixture used {{"disposition":"REPAIR_REQUIRED"}}.', True),
+        (f"{line}\n~~~\nmy_REVIEW_READY_input\n~~~", True),
+        (f"{line}\nREVIEW_READY", False),
+        (f"{line}\nNo longer SOURCE_REVIEW_READY. REPAIR_REQUIRED.", False),
+        (f"{line}\nNot REVIEW_READY.", False),
+        (f"{line}\nThe previous review is superseded.", True),
+        (f"{line}\nThe example used `REPAIR_REQUIRED` as a fixture.", True),
+        (f"{line}\nREVIEW_READY_EXAMPLE is a test name.", True),
+        (f"{line}\nThe release is not ready.", True),
         (f"{line}\n- **Disposition:** REVIEW_INCOMPLETE", False),
         (f"{line}\n> disposition: REVIEW_READY", False),  # ambiguous even when positive
         (f"{line}\n```\ndisposition: REPAIR_REQUIRED\n```", False),
@@ -2958,6 +3121,20 @@ def self_test() -> None:
         (f"{line}\nAccepted winner and losing candidate disposition (when decided): none", True),
         ("", False),
     ]
+    # Markdown decides block structure before interpreting emphasis and
+    # entities. Each lookalike stays in the paragraph until a blank line.
+    for continuation in (
+        "> **# Title**",
+        "> __# Title__",
+        "> **---**",
+        "> &#35; Title",
+        ">\t\t# Title",
+        ">     ```\n>     code\n>     ```",
+        ">     ~~~\n>     code\n>     ~~~",
+        "    ```\n    code\n    ```",
+    ):
+        prefix = f"> Example\n{continuation}\n"
+        body_cases.extend([(prefix + line, False), (prefix + "\n" + line, True)])
     for body, expected in body_cases:
         actual = body_attests_head(body, head)
         assert actual == expected, f"pr body={body!r} expected={expected} actual={actual}"
