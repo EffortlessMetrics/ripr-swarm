@@ -19,7 +19,8 @@
 //!    unconfirmed filename stays a production subject;
 //! 4. package layout (`tests/`, `benches/`, `examples/`) and the
 //!    non-source directories (`fixtures/`, `target/`, `.git/`, `.ripr/`,
-//!    `node_modules/`, `editors/`);
+//!    `node_modules/`, `editors/`), where `target/`, `editors/` and `xtask/`
+//!    below a `src` are module directories (#23446);
 //! 5. everything else under a source layout is a production subject.
 //!
 //! A filename convention alone never classifies a file: without target
@@ -103,6 +104,10 @@ pub(crate) struct SourceRoleContext {
     /// entries, plus the asked-about `src/` modules only such a target
     /// compiles (`apply_module_graph_evidence`, #21212).
     pub(crate) declared_bench_targets: BTreeSet<PathBuf>,
+    /// For each asked-about file below a directory named `target`, whether
+    /// the source walk reaches it ([`super::discover::walk_enters`]). The
+    /// workspace's answer, which the path alone cannot give (#23446).
+    pub(crate) target_dir_files: BTreeMap<PathBuf, bool>,
     /// Relative paths opted in via `[analysis] production_like_targets`.
     pub(crate) production_like_targets: BTreeSet<PathBuf>,
     /// Relative paths registered via `[analysis.test_harnesses]` (#3532):
@@ -145,6 +150,39 @@ impl SourceRoleContext {
     pub(crate) fn empty() -> Self {
         Self::default()
     }
+
+    /// Record [`Self::target_dir_files`] for the workspace-relative `files`.
+    pub(crate) fn record_target_dirs<'a>(
+        &mut self,
+        workspace_root: &Path,
+        files: impl IntoIterator<Item = &'a Path>,
+    ) {
+        for file in files {
+            let file = normalize(file);
+            if file.components().any(|part| part.as_os_str() == "target") {
+                let entered = super::discover::walk_enters(workspace_root, &file);
+                self.target_dir_files.insert(file, entered);
+            }
+        }
+    }
+
+    /// `path` as the layout rules should read it: `None` for a file in a
+    /// build directory, and with `target` renamed where it is a source
+    /// directory.
+    fn layout_path(&self, path: &Path) -> Option<PathBuf> {
+        match self.target_dir_files.get(path) {
+            Some(false) => None,
+            Some(true) => Some(
+                path.components()
+                    .map(|part| match part.as_os_str().to_str() {
+                        Some("target") => std::ffi::OsStr::new("target_sources"),
+                        _ => part.as_os_str(),
+                    })
+                    .collect(),
+            ),
+            None => Some(path.to_path_buf()),
+        }
+    }
 }
 
 /// Classify a workspace-relative path with full authoritative context
@@ -163,7 +201,11 @@ pub(crate) fn classify_with(path: &Path, context: &SourceRoleContext) -> SourceR
     if context.declared_bench_targets.contains(&normalized) {
         return SourceRole::BenchEvidence;
     }
-    classify(&normalized)
+    context
+        .layout_path(&normalized)
+        .map_or(SourceRole::FixtureOrReceiptEvidence, |layout| {
+            classify(&layout)
+        })
 }
 
 /// Bounded positive test-surface recognition over a portable repo-relative
@@ -332,11 +374,7 @@ pub(crate) fn classify(path: &Path) -> SourceRole {
     if cargo_discoverable_under(&components, "examples") {
         return SourceRole::ExampleEvidence;
     }
-    if NON_SOURCE_DIRECTORIES
-        .iter()
-        .any(|name| has_component(name))
-        || has_component("xtask")
-    {
+    if in_non_source_directory(&components) {
         return SourceRole::FixtureOrReceiptEvidence;
     }
     // A file whose stem is exactly `tests` (e.g. `src/tests.rs`) is the
@@ -493,13 +531,36 @@ fn diff_only_candidate(path: &Path, context: &SourceRoleContext) -> Option<DiffO
     if is_repo_automation_subject(path, role) {
         return Some(DiffOnlyCandidate::Automation);
     }
-    let in_non_source_directory = normalize(path).components().any(|component| {
-        component
-            .as_os_str()
-            .to_str()
-            .is_some_and(|name| NON_SOURCE_DIRECTORIES.contains(&name))
-    });
-    (!in_non_source_directory).then_some(DiffOnlyCandidate::Declarable)
+    let layout = context.layout_path(&normalize(path))?;
+    let components = layout.components().collect::<Vec<_>>();
+    (!in_registered_directory(&components)).then_some(DiffOnlyCandidate::Declarable)
+}
+
+/// Whether a directory of `components` is a registered non-source directory
+/// or the repository automation one. `target`, `editors` and `xtask` below a
+/// `src` are module names (#23446).
+fn in_non_source_directory(components: &[std::path::Component]) -> bool {
+    in_registered_directory(components)
+        || components
+            .iter()
+            .take_while(|component| component_name(component) != "src")
+            .any(|component| component_name(component) == "xtask")
+}
+
+fn in_registered_directory(components: &[std::path::Component]) -> bool {
+    let names = components.iter().map(component_name).collect::<Vec<_>>();
+    let names = names.iter().map(String::as_str).collect::<Vec<_>>();
+    names.iter().enumerate().any(|(index, name)| {
+        let before = &names[..index];
+        NON_SOURCE_DIRECTORIES.contains(name)
+            && match *name {
+                "target" => {
+                    !super::discover::is_source_target_dir(before, names.get(index + 1).copied())
+                }
+                "editors" => !before.contains(&"src"),
+                _ => true,
+            }
+    })
 }
 
 fn component_name(component: &std::path::Component) -> String {

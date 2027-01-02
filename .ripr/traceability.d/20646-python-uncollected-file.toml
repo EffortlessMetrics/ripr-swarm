@@ -1,0 +1,17 @@
+# RIPR-SPEC-0238: a file no runner collects beside a collected test (#20646).
+[[extend]]
+id = "RIPR-SPEC-0238"
+tests = [
+  "crates/ripr/src/analysis/language/python/collection_config_tests.rs::an_uncollected_file_says_nothing_beside_a_collected_test",
+]
+fixtures = [
+  "fixtures/python_uncollected_file_beside_collected_test",
+  "fixtures/python_uncollected_file_only_related_test",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/python_uncollected_file_beside_collected_test",
+  "fixtures/python_uncollected_file_only_related_test",
+]

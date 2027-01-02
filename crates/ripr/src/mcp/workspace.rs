@@ -732,6 +732,10 @@ pub(crate) struct Snapshot {
     /// compares (#20432), filled once at commit by
     /// `repair::record_uncompared_sources`.
     pub(super) uncompared_sources: BTreeMap<String, PathBuf>,
+    /// Finding id to (kept, matched) related-test rows, for an item
+    /// bound to no seam whose finding matched more rows than it kept
+    /// (#21582): the tests outside the window are compared by no read.
+    pub(super) unlisted_related_tests: BTreeMap<String, (usize, usize)>,
     /// The committed check input for the separate, on-demand CLI gap route.
     pub(super) gap_repair_output: Option<crate::app::CheckOutput>,
     /// The revisions this snapshot's diff analyzed, so a projected CLI start
@@ -863,6 +867,18 @@ impl Snapshot {
         self.uncompared_sources
             .get(&item.canonical_id)
             .map(PathBuf::as_path)
+    }
+
+    /// The limitation line for what no evidence read compares for this item:
+    /// a file with no captured digest (#20432), or related tests outside the
+    /// finding's kept window (#21582). `None` when every read is compared.
+    pub(crate) fn custody_gap_note(&self, item: &GapItem) -> Option<String> {
+        if let Some(path) = self.uncompared_source(item) {
+            return Some(super::repair::uncompared_source_note(path));
+        }
+        self.unlisted_related_tests
+            .get(&item.finding_id)
+            .map(|&(kept, matched)| super::repair::unlisted_related_tests_note(kept, matched))
     }
 }
 
@@ -1115,6 +1131,7 @@ impl Snapshot {
             card_producers: None,
             preview_sources: Default::default(),
             uncompared_sources: Default::default(),
+            unlisted_related_tests: Default::default(),
             gap_repair_output: None,
             analyzed_revisions: output.analyzed_revisions.clone(),
             budget,
@@ -2282,7 +2299,7 @@ impl WorkspaceSession {
         let mut document = item.document(&snapshot.snapshot_id);
         // #20432: never claim currentness over a file that no read compares
         // with what the analysis consumed.
-        if snapshot.uncompared_source(item).is_some()
+        if snapshot.custody_gap_note(item).is_some()
             && let Some(currentness) = document.pointer_mut("/item/source_currentness")
             && currentness.as_str() == Some("candidate_current")
         {
@@ -2370,11 +2387,11 @@ impl WorkspaceSession {
         let mut document = item.limitation_document(&snapshot.snapshot_id);
         // Said where `ripr_get_gap` reads `not_checked`. The limitation
         // schema is closed, so the disclosure is a `limitations` line.
-        if let Some(path) = snapshot.uncompared_source(item)
+        if let Some(note) = snapshot.custody_gap_note(item)
             && item.evidence_core["source_currentness"] == "candidate_current"
             && let Some(limitations) = document["limitations"].as_array_mut()
         {
-            limitations.push(Value::from(super::repair::uncompared_source_note(path)));
+            limitations.push(Value::from(note));
         }
         mark_stale_after_failure(&mut document, self);
         bounded_document(document, RECOVERY_LIMITATION_TOO_LARGE)

@@ -232,10 +232,10 @@ fn rehearsal_plan_rejects_mutation_execution_and_unknown_metadata() -> Result<()
 
 #[test]
 fn rehearsal_plan_cannot_satisfy_snapshot_readiness() -> Result<(), String> {
-    let _cwd_guard = crate::acquire_test_cwd_read_guard();
+    let repository = small_repository()?;
     let (path, head) = head_bound_receipt_fixture("rehearsal-receipt.plan.json")?;
     let snapshot = build_snapshot(&BuildInput {
-        root: &repo_root(),
+        root: repository.root(),
         sha: &head,
         rehearsal_receipt: Some(&path),
     });
@@ -282,6 +282,39 @@ fn rehearsal_identity_from_inputs(inputs: &IdentityInputs) -> Result<RehearsalId
     })
 }
 
+/// The small committed repository the snapshot builds below run in.
+///
+/// Every snapshot build proves the working tree clean by hashing each tracked
+/// file, and this checkout tracks tens of thousands. What these tests assert
+/// depends on the receipt and on an identity that `HEAD` can supply, so `HEAD`
+/// is the fixture commit and the root is the fixture tree. This checkout's own
+/// identity and tree stay covered by
+/// `this_checkout_head_supplies_a_whole_rehearsal_identity` and
+/// `readiness_snapshot_semantic_identity_ignores_generated_at`.
+fn small_repository() -> Result<super::identity_tests::Fixture, String> {
+    super::identity_tests::Fixture::new()
+}
+
+/// The receipts above are bound to a fixture commit, so this reads the
+/// identity of this checkout's own `HEAD`: every field a rehearsal receipt
+/// binds must be present and readable from the committed files.
+#[test]
+fn this_checkout_head_supplies_a_whole_rehearsal_identity() -> Result<(), String> {
+    let _cwd_guard = crate::acquire_test_cwd_read_guard();
+    let head = super::identity::git_rev_parse("HEAD")?;
+    let inputs = collect_identity_inputs_for_commit(&repo_root(), &head)?;
+    let identity = rehearsal_identity_from_inputs(&inputs)?;
+    if identity.package_lock_digest.is_none() || identity.extension_version.is_none() {
+        return Err(format!(
+            "HEAD identity lacks the editor extension's lock digest or version: {identity:?}"
+        ));
+    }
+    if identity.crate_version.is_empty() {
+        return Err("HEAD identity has an empty crate version".to_string());
+    }
+    Ok(())
+}
+
 /// Writes a copy of a corpus fixture with `source_sha` and `identity` aligned to `HEAD`.
 fn head_bound_receipt_fixture(name: &str) -> Result<(PathBuf, String), String> {
     let root = repo_root();
@@ -303,11 +336,11 @@ fn head_bound_receipt_fixture(name: &str) -> Result<(PathBuf, String), String> {
 
 #[test]
 fn readiness_snapshot_artifacts_populates_only_proven_dimensions() -> Result<(), String> {
-    let _cwd_guard = crate::acquire_test_cwd_read_guard();
-    let root = repo_root();
+    let repository = small_repository()?;
+    let root = repository.root();
     let (receipt_path, head) = head_bound_receipt_fixture("rehearsal-receipt.complete.json")?;
     let snapshot = build_snapshot(&BuildInput {
-        root: &root,
+        root,
         sha: &head,
         rehearsal_receipt: Some(&receipt_path),
     })?;
@@ -329,11 +362,11 @@ fn readiness_snapshot_artifacts_populates_only_proven_dimensions() -> Result<(),
 
 #[test]
 fn readiness_snapshot_artifacts_rejects_mixed_source_receipt() -> Result<(), String> {
-    let _cwd_guard = crate::acquire_test_cwd_read_guard();
-    let root = repo_root();
+    let repository = small_repository()?;
+    let root = repository.root();
     let subject = super::identity::git_rev_parse("HEAD")?;
     let snapshot = build_snapshot(&BuildInput {
-        root: &root,
+        root,
         sha: &subject,
         rehearsal_receipt: Some(&fixture("rehearsal-receipt.wrong-sha.json")),
     })?;
@@ -388,11 +421,11 @@ fn readiness_snapshot_artifacts_fail_closed_on_missing_digest() -> Result<(), St
 
 #[test]
 fn readiness_snapshot_artifacts_keeps_supply_chain_records_distinct() -> Result<(), String> {
-    let _cwd_guard = crate::acquire_test_cwd_read_guard();
-    let root = repo_root();
+    let repository = small_repository()?;
+    let root = repository.root();
     let (receipt_path, head) = head_bound_receipt_fixture("rehearsal-receipt.supply-chain.json")?;
     let snapshot = build_snapshot(&BuildInput {
-        root: &root,
+        root,
         sha: &head,
         rehearsal_receipt: Some(&receipt_path),
     })?;
@@ -436,11 +469,11 @@ fn readiness_snapshot_artifacts_partial_package_receipt_is_limited() -> Result<(
 
 #[test]
 fn readiness_snapshot_json_and_markdown_agree() -> Result<(), String> {
-    let _cwd_guard = crate::acquire_test_cwd_read_guard();
-    let root = repo_root();
+    let repository = small_repository()?;
+    let root = repository.root();
     let (receipt_path, head) = head_bound_receipt_fixture("rehearsal-receipt.complete.json")?;
     let snapshot = build_snapshot(&BuildInput {
-        root: &root,
+        root,
         sha: &head,
         rehearsal_receipt: Some(&receipt_path),
     })?;
@@ -460,6 +493,8 @@ fn readiness_snapshot_json_and_markdown_agree() -> Result<(), String> {
 
 #[test]
 fn readiness_snapshot_semantic_identity_ignores_generated_at() -> Result<(), String> {
+    // The one snapshot build that stays in this checkout: it keeps the
+    // clean-tree proof running over the real tracked tree and index.
     let _cwd_guard = crate::acquire_test_cwd_read_guard();
     let root = repo_root();
     let mut snapshot = build_snapshot(&BuildInput {
@@ -479,8 +514,8 @@ fn readiness_snapshot_semantic_identity_ignores_generated_at() -> Result<(), Str
 
 #[test]
 fn readiness_snapshot_fixture_receipt_matches_current_identity_or_skips() -> Result<(), String> {
-    let _cwd_guard = crate::acquire_test_cwd_read_guard();
-    let root = repo_root();
+    let repository = small_repository()?;
+    let root = repository.root();
     let path = fixture("rehearsal-receipt.complete.json");
     if !path.is_file() {
         return Ok(());
@@ -496,7 +531,7 @@ fn readiness_snapshot_fixture_receipt_matches_current_identity_or_skips() -> Res
             receipt.schema_version
         ));
     }
-    let identity = collect_identity_inputs_for_commit(&root, &head)?;
+    let identity = collect_identity_inputs_for_commit(root, &head)?;
     if !super::identity::identities_compatible(
         &identity,
         &rehearsal_identity_from_inputs(&identity)?,
@@ -507,7 +542,7 @@ fn readiness_snapshot_fixture_receipt_matches_current_identity_or_skips() -> Res
         return Ok(());
     }
     let snapshot = build_snapshot(&BuildInput {
-        root: &root,
+        root,
         sha: &head,
         rehearsal_receipt: Some(&receipt_path),
     })?;

@@ -1,0 +1,13 @@
+[[extend]]
+id = "RIPR-SPEC-0414"
+code = [
+  "crates/ripr/src/analysis/language/go/parser.rs",
+  "crates/ripr/src/analysis/language/go/role.rs",
+]
+tests = [
+  "crates/ripr/src/analysis/language/go/role_tests.rs::filename_and_package_both_decide_the_test_role",
+  "crates/ripr/src/analysis/language/go/role_tests.rs::generated_header_is_physical_and_precedes_code",
+  "crates/ripr/src/analysis/language/go/role_tests.rs::missing_or_damaged_input_never_selects_ordinary_evidence",
+  "crates/ripr/src/analysis/language/go/role_tests.rs::relative_paths_and_path_only_exclusions_survive_checkout_relocation",
+  "crates/ripr/src/analysis/language/go/role_tests.rs::dispositions_retain_the_reason_for_each_count",
+]

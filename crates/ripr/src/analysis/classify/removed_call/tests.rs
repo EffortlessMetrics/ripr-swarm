@@ -112,3 +112,23 @@ fn a_file_nested_too_deep_to_parse_defines_nothing_known() {
     assert!(free_functions(&deep(50_000)).is_empty());
     assert!(may_define_unseen(&deep(50_000), "tax"));
 }
+
+#[test]
+fn a_local_in_an_ended_scope_does_not_hide_a_later_call() -> Result<(), String> {
+    let test = crate::analysis::rust_index::summarize_file(
+        "tests/t.rs".into(),
+        "#[test]\nfn t() {\n for tax in [f] { tax(1); }\n assert_eq!(tax(70), 10);\n}\n"
+            .to_string(),
+    )
+    .tests
+    .into_iter()
+    .next()
+    .ok_or("no test")?;
+    assert!(
+        test.let_bindings
+            .iter()
+            .any(|binding| binding.name == "tax")
+    );
+    assert!(super::calls(&test, "tax"));
+    Ok(())
+}

@@ -190,7 +190,11 @@ The human `Why weak` line then says ripr could not tell. Where a finding without
 a repair card would ask to add or strengthen a test by hand, it asks to check the
 existing tests first, as for TypeScript (#20570), and the gap ledger uses the
 same words; a more specific step stays. `Next step` does not change: it is what
-to add when the test still passes. The agent format still counts the finding
+to add when the test still passes. The same wording is used when the changed line
+is an `if`, `elif` or `while` header and a strong row carries no reason, after any
+row marked `observation_unconfirmed`: a branch can change anything the test reads
+later, so ripr has not shown that the assertion misses it. A changed store or
+return keeps the plain request. The agent format still counts the finding
 under `unconfirmed_gaps=`, because some of these lines are real gaps.
 
 A call such as `x.process(...)` relates a test to every class that has a

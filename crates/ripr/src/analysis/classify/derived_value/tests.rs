@@ -62,3 +62,19 @@ fn a_value_no_local_carries_does_not_derive_from_the_call() {
         assert!(!derives(statements, assertion), "{statements} {assertion}");
     }
 }
+
+#[test]
+fn the_name_of_the_function_around_the_assertion_is_no_call() {
+    let carrying = BTreeSet::new();
+    let is_source = |name: &str| name == "read";
+    assert!(!asserted_value_may_derive(
+        &carrying,
+        "assert_eq!(other(3), 4);",
+        &is_source
+    ));
+    assert!(asserted_value_may_derive(
+        &carrying,
+        "assert_eq!(read(3), 4);",
+        &is_source
+    ));
+}

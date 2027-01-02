@@ -39,6 +39,9 @@ pub(super) struct AttributeStore {
     /// for `Database.close` after `from sqlite_utils.db import Database`.
     pub(super) origin: String,
     pub(super) line: usize,
+    /// Made by a helper that the setup code calls (#22845).
+    #[serde(default)]
+    pub(super) in_helper: bool,
 }
 
 /// The attribute stores of the fixtures, hooks and setup code one test runs
@@ -74,6 +77,23 @@ fn binds_root(import: &PythonImport, root: &str) -> bool {
         || (import.source_module.is_empty()
             && import.alias == import.imported
             && import.alias.split('.').next() == Some(root))
+}
+
+/// What `target` (`calc.price`) may name once the import of its first part is
+/// spelled out. Two imports of one name to two objects may store on either.
+pub(super) fn origins(imports: &[PythonImport], target: &str) -> BTreeSet<String> {
+    let root = target.split('.').next().unwrap_or_default();
+    imports
+        .iter()
+        .filter(|import| binds_root(import, root))
+        .map(|import| match import.source_module.as_str() {
+            // `import pkg.calc` binds `pkg`.
+            "" if import.alias != root => root.to_string(),
+            "" => import.imported.clone(),
+            module => format!("{module}.{}", import.imported),
+        })
+        .map(|object| format!("{object}{}", &target[root.len()..]))
+        .collect()
 }
 
 /// `imports` and the names that `statements` import themselves, at any depth.
@@ -123,21 +143,10 @@ pub(super) fn without_attribute_stores(
         let Some(target) = expr_full_name(expr) else {
             return;
         };
-        let root = target.split('.').next().unwrap_or_default();
         let start = usize::from(attribute.range().start());
         let end = usize::from(attribute.range().end());
-        // Two imports of one name to two objects may store on either.
-        let objects: BTreeSet<String> = imports
-            .iter()
-            .filter(|import| binds_root(import, root))
-            .map(|import| match import.source_module.as_str() {
-                // `import pkg.calc` binds `pkg`.
-                "" if import.alias != root => root.to_string(),
-                "" => import.imported.clone(),
-                module => format!("{module}.{}", import.imported),
-            })
-            .collect();
-        if objects.is_empty() {
+        let origins = origins(imports, &target);
+        if origins.is_empty() {
             return;
         }
         let (Some(from), Some(to), Some(before)) = (
@@ -149,10 +158,11 @@ pub(super) fn without_attribute_stores(
         };
         ranges.push((from, to));
         let line = before.matches('\n').count() + 1;
-        stores.extend(objects.iter().map(|object| AttributeStore {
+        stores.extend(origins.into_iter().map(|origin| AttributeStore {
             target: target.clone(),
-            origin: format!("{object}{}", &target[root.len()..]),
+            origin,
             line,
+            in_helper: false,
         }));
     };
     visit_statements(statements, &mut |stmt| {

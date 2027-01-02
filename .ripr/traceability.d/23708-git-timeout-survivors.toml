@@ -1,0 +1,9 @@
+# #23708: no git process outlives a timed-out command, including the Git
+# behind a wrapper script.
+[[extend]]
+id = "RIPR-SPEC-0112"
+tests = [
+  "crates/ripr/tests/doctor_git_timeout_probe.rs::check_leaves_no_git_process_after_a_git_timeout",
+  "crates/ripr/tests/doctor_git_timeout_probe.rs::mcp_refresh_leaves_no_git_process_after_a_git_timeout",
+  "crates/ripr/src/process_owner/tests.rs::dropping_an_opted_in_owner_ends_a_wrappers_descendant",
+]

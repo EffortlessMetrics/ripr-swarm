@@ -154,6 +154,35 @@ fn only_a_verified_copy_destination_on_disk_is_expanded() -> Result<(), String> 
     Ok(())
 }
 
+/// #23517: a copied source file is counted apart from the data files beside
+/// it, and a copied data file against their higher ceiling.
+#[test]
+fn copied_files_count_against_the_ceiling_of_their_kind() -> Result<(), String> {
+    let root = unique_temp_dir("kinds")?;
+    write(root.join("src").join("a.rs"), SOURCE)?;
+    write(root.join("src").join("b.json"), &"1\n".repeat(31))?;
+    let copy = |name: &str| {
+        format!("diff --git a/old b/{name}\nsimilarity index 100%\ncopy from old\ncopy to {name}\n")
+    };
+    let expand = |names: &[&str], limit: usize| {
+        let diff: String = names.iter().map(|name| copy(name)).collect();
+        let mut parsed = parse_unified_diff_with_metadata(&diff);
+        let copies = parsed.copy_destination_paths.clone();
+        expand_within(&mut parsed.changed_files, &copies, &root, limit)
+            .map_err(|error| error.diff_scope_oversized().cloned())
+    };
+    // Three source lines and 31 data lines.
+    assert_eq!(expand(&["src/a.rs", "src/b.json"], 4), Ok(true));
+    assert_eq!(
+        expand(&["src/a.rs", "src/b.json"], 3),
+        Err(Some(DiffScopeOversized::at_least_other_changed_lines(
+            30, 31
+        )))
+    );
+    std::fs::remove_dir_all(&root).map_err(|error| error.to_string())?;
+    Ok(())
+}
+
 #[test]
 fn the_changed_line_ceiling_stops_the_first_copy_past_it() -> Result<(), String> {
     let root = unique_temp_dir("ceiling")?;

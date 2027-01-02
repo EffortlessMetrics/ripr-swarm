@@ -1,0 +1,20 @@
+# RIPR-SPEC-0238: helpers of the same file that setup code calls (#22845).
+[[extend]]
+id = "RIPR-SPEC-0238"
+tests = [
+  "crates/ripr/src/analysis/language/python/fixture_substitution/helpers/tests.rs::a_helper_that_replaces_the_owner_keeps_the_limit",
+  "crates/ripr/src/analysis/language/python/fixture_substitution/helpers/tests.rs::a_helper_that_silences_the_assertion_keeps_the_limit",
+  "crates/ripr/src/analysis/language/python/fixture_substitution/helpers/tests.rs::a_helper_that_skips_controls_the_test",
+  "crates/ripr/src/analysis/language/python/fixture_substitution/helpers/tests.rs::a_helper_away_from_the_owner_keeps_the_credit",
+]
+fixtures = [
+  "fixtures/python_setup_helper_replaces_owner",
+  "fixtures/python_setup_helper_out_of_reach_control",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/python_setup_helper_replaces_owner",
+  "fixtures/python_setup_helper_out_of_reach_control",
+]

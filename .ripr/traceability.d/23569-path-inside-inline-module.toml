@@ -1,0 +1,10 @@
+# A path attribute on an item of an inline module in an unindexed member is resolved (#23569), RIPR-SPEC-0352.
+[[extend]]
+id = "RIPR-SPEC-0352"
+tests = [
+  "crates/ripr/tests/unindexed_member_own_path.rs::a_member_reaching_its_own_file_through_path_keeps_draft_placement",
+  "crates/ripr/tests/unindexed_member_own_path.rs::a_member_mounting_one_indexed_file_keeps_placement_for_the_others",
+]
+code = [
+  "crates/ripr/src/analysis/classify/owner_pin/unseen_member.rs",
+]

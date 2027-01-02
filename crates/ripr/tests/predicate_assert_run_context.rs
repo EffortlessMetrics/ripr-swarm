@@ -300,13 +300,20 @@ fn an_exit_that_can_skip_the_branch_withholds_its_bare_assert() -> Result<(), St
         format!("let _a = async {{ {CHECK} }};\n        return;"),
         // Reading past a closure's exit keeps every other refusal.
         format!("let f = || {{ return; }};\n        f();\n        bail!();\n        {CHECK}"),
-        "assert!(!over(10));\n        let f = || { return; };\n        f();".to_string(),
     ] {
         expect_class(
             &test_fn("branch", &body),
             ExposureClass::ReachableUnrevealed,
         )?;
     }
+    // An exit that leaves only its closure skips nothing outside it (#23518).
+    expect_class(
+        &test_fn(
+            "branch",
+            "assert!(!over(10));\n        let f = || { return; };\n        f();",
+        ),
+        ExposureClass::Exposed,
+    )?;
     expect_class(
         &result_test_fn(&format!("let _n: u32 = \"x\".parse()?;\n        {CHECK}")),
         ExposureClass::ReachableUnrevealed,

@@ -1,0 +1,10 @@
+# A tuple struct built with an ordinary constructor stores a readable value (#23426), RIPR-SPEC-0158.
+[[extend]]
+id = "RIPR-SPEC-0158"
+tests = [
+  "crates/ripr/tests/receiver_constructor_boundary.rs",
+]
+code = [
+  "crates/ripr/src/analysis/classify/helper_transfer/receiver_value/record.rs",
+  "crates/ripr/src/analysis/classify/activation.rs",
+]

@@ -282,4 +282,6 @@ fn usable_module<'a>(facts: &PackageFacts<'a>, path: &str) -> Option<&'a str> {
 }
 
 #[cfg(test)]
+mod fixture_tests;
+#[cfg(test)]
 mod tests;

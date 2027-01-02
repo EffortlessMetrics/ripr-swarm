@@ -65,10 +65,11 @@ fn defaults_root_to_current_directory_and_accepts_json_spellings() -> Result<(),
 }
 
 #[test]
-fn root_repeats_reconcile_while_other_flags_stay_last_win() -> Result<(), String> {
+fn root_and_result_repeats_reconcile() -> Result<(), String> {
     // #9008/#10542: a conflicting repeated `--root` refuses naming both
     // values; an identical repeat is absorbed for scripted double-root
-    // invocations. `--result` keeps its ordinary last-win behavior.
+    // invocations. #23746: `--result` follows the same rule, because a
+    // silent last-win ingests a result the caller did not mean.
     match parse(&["--result", "a.json", "--root", "one", "--root", "two"]) {
         Err(error) if error == "swarm ingest takes --root once (got 'one' and 'two')" => {}
         other => {
@@ -79,8 +80,15 @@ fn root_repeats_reconcile_while_other_flags_stay_last_win() -> Result<(), String
     }
     let options = parse(&["--result", "a.json", "--root", "one", "--root", "one"])?;
     assert_eq!(options.root, PathBuf::from("one"));
-    let options = parse(&["--result", "a.json", "--result", "b.json", "--root", "one"])?;
-    assert_eq!(options.result, PathBuf::from("b.json"));
+    assert_eq!(
+        parse(&["--result", "a.json", "--result", "b.json", "--root", "one"]).map(|o| o.result),
+        Err(
+            "swarm ingest takes --result once (got 'a.json' and 'b.json'); pass one of them"
+                .to_string()
+        )
+    );
+    let options = parse(&["--result", "a.json", "--result", "a.json", "--root", "one"])?;
+    assert_eq!(options.result, PathBuf::from("a.json"));
     Ok(())
 }
 

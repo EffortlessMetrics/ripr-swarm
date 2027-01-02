@@ -427,7 +427,27 @@ pub(crate) fn build_agent_status_report_from(
     let missing_commands = if gap_bound_seam {
         Vec::new()
     } else {
-        missing_commands(root_argument, seam.as_ref(), &artifacts)
+        // #20825: a root inside a Cargo package analyzes nothing, so the
+        // commands that produce the missing artifacts name the root plain
+        // `ripr check` resolves, and each reason says so.
+        match crate::analysis::rust_subdirectory_of_cargo_package(root) {
+            Some(enclosing) => {
+                let analysis_root = crate::path_text::human_path(&enclosing.analysis_root);
+                let mut commands =
+                    missing_commands(Path::new(&analysis_root), seam.as_ref(), &artifacts);
+                for command in &mut commands {
+                    command.reason.push_str(&format!(
+                        " under the selected root, which is inside the {} at {} and analyzes no Rust as a root; the command names {} and `ripr status --root {}` reads what it writes",
+                        enclosing.noun(),
+                        crate::path_text::human_path(&enclosing.package_root),
+                        analysis_root,
+                        shell_arg(&analysis_root)
+                    ));
+                }
+                commands
+            }
+            None => missing_commands(root_argument, seam.as_ref(), &artifacts),
+        }
     };
     let receipt = read_workflow_receipt(root);
     // One lazily loaded repair-admission gate per status read (#8766).
@@ -2553,6 +2573,7 @@ impl PilotGapStart {
 fn pilot_routed_to_check_message(
     routes: &PilotCheckRoutes,
     root_display: &str,
+    pilot_root: &str,
     gap_start: Option<&PilotGapStart>,
 ) -> String {
     let mut message =
@@ -2599,7 +2620,7 @@ fn pilot_routed_to_check_message(
     }
     message.push_str(&format!(
         ". If the workspace changed since that run, rerun `{}`",
-        pilot_select_command(root_display)
+        pilot_select_command(pilot_root)
     ));
     message
 }
@@ -2667,6 +2688,7 @@ fn legacy_next_command(
                     message: pilot_routed_to_check_message(
                         &routes,
                         root_display,
+                        &pilot_rerun_root(root, root_display),
                         pilot_routed_gap_start(root, root_display, &routes).as_ref(),
                     ),
                 });
@@ -2713,6 +2735,7 @@ fn legacy_next_command(
                 message: pilot_routed_to_check_message(
                     &routes,
                     root_display,
+                    &pilot_rerun_root(root, root_display),
                     pilot_routed_gap_start(root, root_display, &routes).as_ref(),
                 ),
             });
@@ -2840,6 +2863,24 @@ fn legacy_next_command(
             command: pilot_select_command(root_display),
         });
     };
+    // #20825: a seam recovered from artifacts left under a root inside a
+    // Cargo package. The missing commands write under the analysis root, where
+    // this read does not look, so none of them is offered as the next step.
+    if let Some(enclosing) = crate::analysis::rust_subdirectory_of_cargo_package(root) {
+        let analysis_root = crate::path_text::human_path(&enclosing.analysis_root);
+        warnings.push(AgentStatusWarning {
+            kind: "selected_root_inside_cargo_package".to_string(),
+            artifact: root_display.to_string(),
+            message: format!(
+                "the selected root is inside the {} at {}, and the commands that produce the missing artifacts write under {}; run `ripr status --root {}` for the next step",
+                enclosing.noun(),
+                crate::path_text::human_path(&enclosing.package_root),
+                analysis_root,
+                shell_arg(&analysis_root)
+            ),
+        });
+        return None;
+    }
     let target_directory_exists = Path::new(&first.artifact)
         .parent()
         .is_none_or(|parent| root.join(parent).is_dir());

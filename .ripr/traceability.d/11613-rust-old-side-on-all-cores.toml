@@ -1,0 +1,6 @@
+# The old sides that function-end alignment parses are read on every core (#11613).
+[[extend]]
+id = "RIPR-SPEC-0001"
+tests = [
+  "crates/ripr/src/analysis/language/rust/tests.rs::function_ends_of_several_files_are_realigned_off_the_calling_thread",
+]

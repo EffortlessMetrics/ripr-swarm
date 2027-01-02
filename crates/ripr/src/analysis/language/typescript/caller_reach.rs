@@ -15,6 +15,8 @@
 //! `Ky.create(..)`, `new Ky(..)`. A test file that calls the changed function
 //! outside any test, as immer's do with `enableMapSet()`, is named too.
 
+mod handed_suite;
+
 use super::discovery::is_test_file;
 use super::offpath_mocks::{Edge, ModuleGraph, ModuleGraphInputs, import_specifiers};
 use super::parse::parse_on_worker;
@@ -2094,7 +2096,18 @@ impl<'a> Visit<'a> for Supplied {
         {
             self.names.insert(name.name.to_string());
         }
-        if let Some(name) = assignment.left.get_identifier_name() {
+        // It gives the property of a member too, and `minimatch.Minimatch =
+        // Minimatch` puts nothing in the place of the class.
+        let itself = |name: &str| {
+            assignment.operator.is_assign()
+                && matches!(assignment.right.get_inner_expression(),
+                    Expression::Identifier(it) if it.name == name)
+        };
+        if let Some(name) = assignment
+            .left
+            .get_identifier_name()
+            .filter(|it| !itself(it))
+        {
             self.names.insert(name.to_string());
         }
         walk::walk_assignment_expression(self, assignment);

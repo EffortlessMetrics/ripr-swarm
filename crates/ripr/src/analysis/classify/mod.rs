@@ -82,7 +82,7 @@ mod unmoved_argument;
 mod unowned_literal;
 mod untouched_part_read;
 pub(in crate::analysis) use unowned_literal::withhold_unowned_literal_gap;
-pub(in crate::analysis) use untouched_part_read::ReturnedParts;
+pub(in crate::analysis) use untouched_part_read::{ReturnedParts, unread_changed_field};
 
 // Equalities the diff itself lets hold on both versions (#21140, #20444).
 pub(in crate::analysis) use judged_uses::every_use_is_judged;
@@ -101,6 +101,7 @@ mod macro_item_names;
 mod mask_pin;
 mod match_transfer;
 mod nested_record_read;
+mod old_value_returned;
 mod operand_pin;
 mod other_receiver_method;
 mod out_parameter;
@@ -120,6 +121,8 @@ mod receiver_state;
 mod receiver_unestablished;
 mod refusal_miss;
 mod related_tests;
+#[cfg(test)]
+pub(in crate::analysis) use related_tests::find_related_tests;
 mod removed_owner_lines;
 mod returned_equality;
 mod reveal;
@@ -150,6 +153,7 @@ pub(in crate::analysis) use untouched_comparison::ChangedWrite;
 mod early_exit_format_literal_brace_tests;
 mod value_transfer;
 mod variant_field_pattern;
+mod wrapped_tail;
 mod written_field_read;
 
 pub(in crate::analysis) use absorbing_tail::absorbing_tail_sink;
@@ -240,7 +244,9 @@ pub(in crate::analysis) use decision::{
     self_comparison_next_step, stop_reasons,
 };
 pub(in crate::analysis) use diff_touched::{ChangedLineCounts, DiffTouchedTests};
-pub(in crate::analysis) use effect_carrier::{EffectObservation, EffectStateCarrier};
+pub(in crate::analysis) use effect_carrier::{
+    EffectObservation, EffectStateCarrier, call_name_changes_state,
+};
 pub(in crate::analysis) use element_field_pin::{
     drop_is_plain, drop_is_plain_in_closed_sources, observes_returned_element_field,
     returned_array_construction_plain, workspace_has_uncapitalised_non_plain_drop,
@@ -285,15 +291,15 @@ pub(in crate::analysis) use helper_transfer::ChangedRustFiles;
 pub(in crate::analysis) use helper_transfer::receivers_are_entry_type;
 #[cfg(test)]
 pub(in crate::analysis) use helper_transfer::resolve_chain;
-pub(in crate::analysis) use helper_transfer::{FieldProjectionReceipt, field_projection_receipt};
 pub(in crate::analysis) use helper_transfer::{
-    HELPER_RESULT_NOT_FORWARDED, HelperChain, LinkReading, ReturnedLedger,
+    FieldProjectionReceipt, HELPER_RESULT_NOT_FORWARDED, HelperChain, LinkReading, ReturnedLedger,
     ambiguous_helper_entry_called_by_tests_of, callee_is_unique, chain_entry_pin_admits,
     chain_forwards_owner_result, chain_forwards_return_to_observed_hops,
     chain_forwards_to_observed_hops, chain_passes_effect_target_to_observed_hops,
-    helper_only_reach, hop_reach_keeps_weak_oracle_gap, resolve_chain_for,
-    resolve_chain_noting_private_rule, resolve_chain_without_private_rule, returned_ledger,
-    returned_ledger_caller_is_observed, selected_inherent_calls, single_tuple_field_type,
+    field_projection_receipt, helper_only_reach, hop_reach_keeps_weak_oracle_gap,
+    resolve_chain_for, resolve_chain_noting_private_rule, resolve_chain_without_private_rule,
+    returned_ledger, returned_ledger_caller_is_observed, selected_inherent_calls,
+    single_tuple_field_type,
 };
 pub(in crate::analysis) use hop_polling::{PolledHops, related_through_polled_hops};
 pub(in crate::analysis) use implicit_call::{
@@ -335,6 +341,9 @@ pub(in crate::analysis) use owner_pin::float_tail::{
     FloatWidth, float_literal_value as float_literal,
 };
 pub(in crate::analysis) use owner_pin::nested_parallelism_allowed;
+#[cfg(test)]
+pub(in crate::analysis) use owner_pin::owner_macro_binding_sites_built;
+pub(in crate::analysis) use owner_pin::prime_owner_macro_binding_sites;
 pub(in crate::analysis) use owner_pin::written_imports_reach_owner;
 pub(in crate::analysis) use owner_pin::{
     AssertionRefusal, EditedFiles, OwnerPinSyntax, OwnerReturnPin, WithheldMacroBindings,
@@ -426,9 +435,11 @@ pub(in crate::analysis) use reveal::HELPER_VALUE_REACH_ONLY_NEXT_STEP;
 pub(in crate::analysis) use reveal::RELATED_TESTS_RENDER_CAP;
 pub(in crate::analysis) use reveal::assertion_comparison_operands;
 pub(in crate::analysis) use uncalled_chain::UncalledChain;
+pub(in crate::analysis) use wrapped_tail::one_line_tail;
 // #13037: the row-miss wording reads the same self-comparison rule that caps
 // the strength, so the two cannot disagree.
 pub(in crate::analysis) use macro_item_names::macro_may_define_item_named;
+pub(in crate::analysis) use old_value_returned::OldValueReturned;
 pub(crate) use reveal::compares_value_with_its_own_copy;
 pub(in crate::analysis) use reveal::is_inline_expect_snapshot;
 pub(in crate::analysis) use reveal::unconditional_owner_insert_field;

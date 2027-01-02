@@ -36,6 +36,8 @@ mod typescript_added_term_early_exit;
 mod typescript_alias_scan_nesting_budget;
 #[path = "typescript_argument_boundary.rs"]
 mod typescript_argument_boundary;
+#[path = "typescript_argument_field.rs"]
+mod typescript_argument_field;
 #[path = "typescript_argument_shape_guard.rs"]
 mod typescript_argument_shape_guard;
 #[path = "typescript_asserted_binding.rs"]

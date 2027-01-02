@@ -721,6 +721,18 @@ pub(super) fn calibrate(args: &[String]) -> Result<(), String> {
 }
 
 fn parse_calibrate_cargo_mutants_options(args: &[String]) -> Result<CalibrateOptions, String> {
+    // #23746: a repeat of one of these with a different value is refused.
+    crate::cli::parse::refuse_conflicting_repeats_aliased(
+        args,
+        "calibrate cargo-mutants",
+        &["--mutants-json", "--repo-exposure-json", "--out"],
+        &[
+            ("--cargo-mutants-json", "--mutants-json"),
+            ("--input", "--mutants-json"),
+            ("--static-json", "--repo-exposure-json"),
+        ],
+        &["--format"],
+    )?;
     let mut mutants_json: Option<PathBuf> = None;
     let mut repo_exposure_json: Option<PathBuf> = None;
     let mut format = CalibrateFormat::Markdown;
@@ -920,6 +932,13 @@ const OUTCOME_BEFORE_REFUSAL: &str = "outcome requires --before <path>; pass the
 const OUTCOME_AFTER_REFUSAL: &str = "outcome requires --after <path>; after your edit run `ripr check --format repo-exposure-json > after.json`, then pass `--after after.json`";
 
 fn parse_outcome_options(args: &[String]) -> Result<OutcomeOptions, String> {
+    // #23746: a repeat of one of these with a different value is refused.
+    crate::cli::parse::refuse_conflicting_repeats(
+        args,
+        "outcome",
+        &["--before", "--after", "--out"],
+        &["--format"],
+    )?;
     let mut before: Option<PathBuf> = None;
     let mut after: Option<PathBuf> = None;
     let mut format = OutcomeFormat::Markdown;
@@ -971,6 +990,13 @@ fn parse_outcome_options(args: &[String]) -> Result<OutcomeOptions, String> {
 }
 
 fn parse_evidence_health_options(args: &[String]) -> Result<EvidenceHealthOptions, String> {
+    // #23746: a repeat of one of these with a different value is refused.
+    crate::cli::parse::refuse_conflicting_repeats(
+        args,
+        "evidence-health",
+        &["--out", "--out-md", "--mutation-calibration"],
+        &["--root"],
+    )?;
     let mut root = PathBuf::from(".");
     let mut root_explicit = false;
     let mut out = PathBuf::from("target/ripr/reports/evidence-health.json");
@@ -1025,6 +1051,22 @@ fn parse_evidence_health_options(args: &[String]) -> Result<EvidenceHealthOption
 }
 
 fn parse_ripr_zero_status_options(args: &[String]) -> Result<RiprZeroStatusOptions, String> {
+    // #23746: a repeat of one of these with a different value is refused.
+    crate::cli::parse::refuse_conflicting_repeats(
+        args,
+        "zero status",
+        &[
+            "--baseline",
+            "--delta",
+            "--gap-ledger",
+            "--gate",
+            "--pr-guidance",
+            "--recommendation-calibration",
+            "--out",
+            "--out-md",
+        ],
+        &["--root"],
+    )?;
     let mut root = PathBuf::from(".");
     let mut root_explicit = false;
     let mut baseline = None;
@@ -1109,6 +1151,20 @@ fn parse_ripr_zero_status_options(args: &[String]) -> Result<RiprZeroStatusOptio
 fn parse_coverage_grip_frontier_options(
     args: &[String],
 ) -> Result<CoverageGripFrontierOptions, String> {
+    // #23746: a repeat of one of these with a different value is refused.
+    crate::cli::parse::refuse_conflicting_repeats(
+        args,
+        "coverage-grip frontier",
+        &[
+            "--coverage",
+            "--ledger",
+            "--baseline-delta",
+            "--zero-status",
+            "--out",
+            "--out-md",
+        ],
+        &[],
+    )?;
     let mut coverage = None;
     let mut ledger = None;
     let mut baseline_delta = None;

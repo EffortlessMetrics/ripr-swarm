@@ -1437,7 +1437,19 @@ fn const_consumer_route(
             break;
         }
         let code_line = code.get(index).map(String::as_str).unwrap_or("");
-        for kind in consumer_kinds_for_const_use(code_line, name) {
+        // A comparison whose limit moved: only the predicate stub looks for an
+        // input that tells the old limit from the new one (#22282).
+        let limit_moved =
+            resolve_at_location(root, config, file, line, Some("predicate"), seam_index, old)
+                .is_ok_and(|resolution| {
+                    resolution.outcome.is_ok() && !resolution.old_condition_unknown
+                });
+        let kinds = if limit_moved {
+            &CONSUMER_KINDS_COMPARISON_LIMIT[..1]
+        } else {
+            consumer_kinds_for_const_use(code_line, name)
+        };
+        for kind in kinds {
             let Ok(resolution) =
                 resolve_at_location(root, config, file, line, Some(kind), seam_index, old)
             else {
