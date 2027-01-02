@@ -59,6 +59,45 @@ fn a_literal_key_names_only_that_member() {
 }
 
 #[test]
+fn constructor_assignment_matches_only_a_bare_prototype_alias() {
+    let setup = "class Cart {} class Replacement {}\n\
+                 const root = Cart.prototype; const p = root;\n\
+                 const otherp = {}; const box = {p: {}};\n";
+    for (statement, dynamic) in [
+        ("p.constructor = Replacement;", true),
+        ("root.constructor ||= Replacement;", true),
+        ("otherp.constructor = Replacement;", false),
+        ("box.p.constructor = Replacement;", false),
+        ("p.constructor === Replacement;", false),
+    ] {
+        let source = format!("{setup}{statement}");
+        assert_eq!(
+            prototype_writes(&source),
+            PrototypeWrites {
+                dynamic,
+                named: vec![]
+            },
+            "{statement}"
+        );
+    }
+}
+
+#[test]
+fn constructor_search_does_not_rescan_the_source_for_each_alias() {
+    for count in [1, 200] {
+        let mut source = String::from("class Cart {}\n");
+        for index in 0..count {
+            source.push_str(&format!("const p{index} = Cart.prototype;\n"));
+        }
+        source.push_str("p0.constructor === Cart;");
+        assert_eq!(super::prototype_aliases(&source).len(), count);
+        super::CONSTRUCTOR_SCANS.set(0);
+        assert_eq!(prototype_writes(&source), PrototypeWrites::default());
+        assert_eq!(super::CONSTRUCTOR_SCANS.get(), 1);
+    }
+}
+
+#[test]
 fn unrelated_prototype_mentions_are_not_writes() {
     for src in [
         "const s = Array.prototype.slice.call(xs);",
