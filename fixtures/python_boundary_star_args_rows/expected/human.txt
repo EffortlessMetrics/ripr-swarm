@@ -3,12 +3,12 @@ mode: fast
 root: fixtures/python_boundary_star_args_rows/input
 config: <cwd>/fixtures/python_boundary_star_args_rows/input/ripr.toml
 
-Summary: 1 changed behavior checked: 0 appear noticed by tests, 1 partly noticed, 0 reached but not noticed, 0 no test path. 1 found, 0 suppressed by your settings
+Summary: 1 changed behavior checked: 1 partly noticed
 
 Changed file(s) by language: python = 1
 
 Analysis outcome: findings below (analysis complete)
-  Counts: 1 changed file(s), 2 changed line(s), 1 candidate line(s), 1 changed behavior(s) checked, 1 finding(s)
+  Counts: 1 changed file, 2 changed lines
   Evidence terms:
     Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
       propagation = changed effect reaches output; observation = related test/assertion evidence;
@@ -55,8 +55,6 @@ Next: drill into the top finding:
   ripr context --root <cwd>/fixtures/python_boundary_star_args_rows/input --diff <cwd>/fixtures/python_boundary_star_args_rows/diff.patch --mode fast --at probe:fmt_clamp.py:python_preview:29734882
   no repair start offered: this check read a patch (`--diff`) without a base, and the `ripr agent repair --gap-id` start for this Python finding binds to the Git base the change was analyzed against; rerun `ripr check --base <base>` without `--diff` and use the start it prints
 
-More:
-  Full evidence: rerun with --format human-full
-  Machine data: rerun with --format json
+More: rerun with --format human-full (full evidence) or --format json (machine data)
 
-Note: 1 Python file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.
+Note: 1 Python file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.

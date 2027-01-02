@@ -2522,23 +2522,29 @@ fn classify_change_for_owner_inner<'a>(
             {
                 return Some(read);
             }
-            if let (Some(old), Some(source)) = (old_line_text, owner_source)
-                && let Some(gap) = super::boundary::predicate_edit::comparison_evidence(
+            let paths_ok = super::constant_arithmetic::owner_paths_enumerated(
+                owner,
+                owner_source,
+                &related_candidates,
+                (owners, all_tests),
+            );
+            let comparison_gap = match (old_line_text, owner_source) {
+                (Some(old), Some(source)) => super::boundary::predicate_edit::comparison_evidence(
                     (line, line_text, old),
                     no_behavior.sole_line_replacement,
                     (owner, owners),
                     source,
                     &related_candidates,
                     &focus,
-                )
-                && super::constant_arithmetic::owner_paths_enumerated(
-                    owner,
-                    owner_source,
-                    &related_candidates,
                     (owners, all_tests),
-                )
+                ),
+                _ => None,
+            };
+            if let Some(gap) = &comparison_gap
+                && paths_ok
+                && gap.activation != BoundaryActivation::Missing
             {
-                return Some(gap);
+                return Some(gap.clone());
             }
             let read = |candidates: &[PythonRelatedCandidate<'_>]| {
                 python_boundary_evidence(
@@ -2565,7 +2571,7 @@ fn classify_change_for_owner_inner<'a>(
             // (`check(x)` returning `big(x)`) passes the owner an input no row
             // holds, so a miss is read again with that test's forwarder calls
             // as owner rows, as the guarded-arm readers do (#19203).
-            match (evidence, owner_source) {
+            let evidence = match (evidence, owner_source) {
                 (Some(found), Some(source)) if misses_the_boundary(&found) => {
                     let forwarded = super::caller_rows::forwarded_caller_candidates(
                         owner, owners, all_tests, source, &focus,
@@ -2580,48 +2586,62 @@ fn classify_change_for_owner_inner<'a>(
                     )
                 }
                 (evidence, _) => evidence,
+            };
+            if evidence
+                .as_ref()
+                .is_some_and(|found| !misses_the_boundary(found))
+                && comparison_gap.is_none()
+            {
+                return evidence;
             }
-            .map(|found| {
-                // A call on the new boundary is no witness when the old
-                // condition was no comparison and took the same branch
-                // (`not n` to `n <= 0`, tested with 0; #23015).
-                (found.activation == BoundaryActivation::Observed)
-                    .then(|| {
-                        super::boundary::predicate_edit::observed_call_gap(
-                            (line, line_text, old_line_text?),
+            if let Some(gap) = comparison_gap
+                && paths_ok
+                && gap.activation == BoundaryActivation::Missing
+            {
+                return Some(gap);
+            }
+            evidence
+                .map(|found| {
+                    // A call on the new boundary is no witness when the old
+                    // condition was no comparison and took the same branch
+                    // (`not n` to `n <= 0`, tested with 0; #23015).
+                    (found.activation == BoundaryActivation::Observed)
+                        .then(|| {
+                            super::boundary::predicate_edit::observed_call_gap(
+                                (line, line_text, old_line_text?),
+                                owner,
+                                &related_candidates,
+                                &focus,
+                                owner_source,
+                                || {
+                                    super::constant_arithmetic::owner_paths_enumerated(
+                                        owner,
+                                        owner_source,
+                                        &related_candidates,
+                                        (owners, all_tests),
+                                    )
+                                },
+                            )
+                        })
+                        .flatten()
+                        .unwrap_or(found)
+                })
+                .or_else(|| {
+                    super::boundary::predicate_edit::whole_condition_gap(
+                        (line, line_text, old_line_text?),
+                        owner,
+                        &related_candidates,
+                        owner_source,
+                    )
+                    .filter(|_| {
+                        super::constant_arithmetic::owner_paths_enumerated(
                             owner,
-                            &related_candidates,
-                            &focus,
                             owner_source,
-                            || {
-                                super::constant_arithmetic::owner_paths_enumerated(
-                                    owner,
-                                    owner_source,
-                                    &related_candidates,
-                                    (owners, all_tests),
-                                )
-                            },
+                            &related_candidates,
+                            (owners, all_tests),
                         )
                     })
-                    .flatten()
-                    .unwrap_or(found)
-            })
-            .or_else(|| {
-                super::boundary::predicate_edit::whole_condition_gap(
-                    (line, line_text, old_line_text?),
-                    owner,
-                    &related_candidates,
-                    owner_source,
-                )
-                .filter(|_| {
-                    super::constant_arithmetic::owner_paths_enumerated(
-                        owner,
-                        owner_source,
-                        &related_candidates,
-                        (owners, all_tests),
-                    )
                 })
-            })
         })
         .flatten()
     });
@@ -4226,10 +4246,16 @@ fn classify_change_for_owner_inner<'a>(
             StageState::Yes,
             StageState::Yes,
             StageState::Weak,
-            vec![format!(
-                "A strong Python oracle reaches `{}`, but {}. Add a test input where `{}`.",
-                owner.name, term.reason, term.discriminator,
-            )],
+            vec![match &term.discriminator {
+                Some(discriminator) => format!(
+                    "A strong Python oracle reaches `{}`, but {}. Add a test input where `{discriminator}`.",
+                    owner.name, term.reason,
+                ),
+                None => format!(
+                    "A strong Python oracle reaches `{}`, but {}. Add a test with an input that tells the two apart.",
+                    owner.name, term.reason,
+                ),
+            }],
         )
     } else if strongest_strength >= OracleStrength::Strong.rank()
         && alignment.observes()
@@ -5023,12 +5049,12 @@ fn classify_change_for_owner_inner<'a>(
         } else if term_downgraded {
             inactive_term
                 .as_ref()
-                .map(|term| {
-                    MissingDiscriminatorFact::equality_spelled(
-                        term.discriminator.clone(),
+                .and_then(|term| {
+                    Some(MissingDiscriminatorFact::equality_spelled(
+                        term.discriminator.clone()?,
                         term.reason.clone(),
                         flow_sink.clone(),
-                    )
+                    ))
                 })
                 .into_iter()
                 .collect()

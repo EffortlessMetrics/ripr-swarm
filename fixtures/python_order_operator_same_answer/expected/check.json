@@ -56,12 +56,12 @@
         {"stage":"observe","state":"yes","confidence":"low"},
         {"stage":"discriminate","state":"weak","confidence":"low"}
       ],
-      "evidence_path": ["reach yes: 1 related Python test(s) found for owner `size`", "infection weak: Related tests reach the changed predicate, but no strong related test call places an input at the changed boundary.", "propagation weak: Changed Python control flow can propagate by selecting a different branch; preview evidence does not prove the concrete downstream sink.", "observation yes: Strongest extracted Python oracle kind: `exact_value` (rank 5)", "discriminator weak: Related Python test uses an `exact_value` oracle, but static evidence does not establish discrimination of the changed behavior.", "local flow reaches unknown sink: if n == 1: (line 4)", "related test tests/test_lib.py:4 test_size uses strong exact value oracle: assert size(2) == \"many\"", "source function argument value n = 1 at line 5", "source function argument value n = 2 at line 6", "missing discriminator n < 1: Every related call gives `n <= 1` and `n == 1` the same answer, so no observed input tells the two apart"],
+      "evidence_path": ["reach yes: 1 related Python test(s) found for owner `size`", "infection weak: Related tests reach the changed predicate, but no strong related test call places an input at the changed boundary.", "propagation weak: Changed Python control flow can propagate by selecting a different branch; preview evidence does not prove the concrete downstream sink.", "observation yes: Strongest extracted Python oracle kind: `exact_value` (rank 5)", "discriminator weak: Related Python test uses an `exact_value` oracle, but static evidence does not establish discrimination of the changed behavior.", "local flow reaches unknown sink: if n == 1: (line 4)", "related test tests/test_lib.py:4 test_size uses strong exact value oracle: assert size(2) == \"many\"", "source function argument value n = 1 at line 5", "source function argument value n = 2 at line 6", "missing discriminator n < 1: Every strong related call gets the same result from `n <= 1` and `n == 1`; `size(0)` returns `'one'` with the old line and `'many'` with the new one"],
       "flow_sinks": [
         {"kind":"unknown","text":"if n == 1:","line":4}
       ],
       "evidence": ["owner: size", "owner_kind: function", "missing_discriminator: n < 1", "suggested_repair_action: strengthen_existing_test", "suggested_test_file: tests/test_lib.py", "suggested_test_name: test_size", "suggested_test_node_id: tests/test_lib.py::test_size", "suggested_verify_command: python -m pytest tests/test_lib.py::test_size", "suggested_verify_command_confidence: high", "suggested_test_location_reason: strengthen existing weak pytest relation", "test_framework: pytest (test_size)", "test_verify_command: python -m pytest tests/test_lib.py::test_size (test_size)", "related_test_relation: syntactic_call (test_size)", "test_oracle: exact_value strong (test_size)"],
-      "missing": ["A strong Python oracle reaches `size`, but static evidence does not place a related test input at the changed predicate boundary `n < 1`. Every related call gives `n <= 1` and `n == 1` the same answer, so no observed input tells the two apart."],
+      "missing": ["A strong Python oracle reaches `size`, but static evidence does not place a related test input at the changed predicate boundary `n < 1`. Every strong related call gets the same result from `n <= 1` and `n == 1`; `size(0)` returns `'one'` with the old line and `'many'` with the new one."],
       "assertion_texts": {
         "5": "assert size(1) == \"one\"",
         "6": "assert size(2) == \"many\""
@@ -82,7 +82,7 @@
         "missing_discriminators": [
           {
             "value": "n < 1",
-            "reason": "Every related call gives `n <= 1` and `n == 1` the same answer, so no observed input tells the two apart",
+            "reason": "Every strong related call gets the same result from `n <= 1` and `n == 1`; `size(0)` returns `'one'` with the old line and `'many'` with the new one",
             "flow_sink": {"kind":"unknown","text":"if n == 1:","line":4}
           }
         ]
@@ -102,7 +102,7 @@
       "missing_discriminators": [
         {
           "value": "n < 1",
-          "reason": "Every related call gives `n <= 1` and `n == 1` the same answer, so no observed input tells the two apart",
+          "reason": "Every strong related call gets the same result from `n <= 1` and `n == 1`; `size(0)` returns `'one'` with the old line and `'many'` with the new one",
           "flow_sink": {"kind":"unknown","text":"if n == 1:","line":4}
         }
       ],

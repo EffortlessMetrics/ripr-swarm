@@ -57,7 +57,7 @@ pub(super) use receiver_fields::bind_receiver_fields;
 /// Rows read from constructor calls, or None when the owner is not a
 /// constructor dunder this module models or any strong related test is not
 /// read whole.
-pub(super) fn constructor_call_rows(
+pub(in crate::analysis::language::python) fn constructor_call_rows(
     owner: &PythonOwner,
     owner_source: &str,
     changed: (&str, Option<&str>),

@@ -3291,6 +3291,19 @@ pub(super) fn owner_call_rows_for_candidate(
     (!gaps && !rows.is_empty()).then_some(rows)
 }
 
+/// [`owner_call_rows_for_candidate`], but keeps readable rows even when some
+/// call went unbound (#22273 constructor same-outcome with `pytest.raises`).
+pub(super) fn owner_call_rows_for_candidate_lenient(
+    owner: &PythonOwner,
+    constants: &[PythonModuleConstant],
+    candidate: &PythonRelatedCandidate<'_>,
+) -> Vec<CallRow> {
+    if owner.owner_kind != Some(OwnerKind::Function) || !candidate.relation.uses_oracle() {
+        return Vec::new();
+    }
+    candidate_call_rows(owner, constants, candidate, false, 0, false, None).0
+}
+
 /// The names a related test calls the owner by.
 fn candidate_call_names(
     owner: &PythonOwner,
@@ -4599,7 +4612,9 @@ mod derived_numeric_local;
 mod moved_bound;
 pub(super) mod setup_side;
 
-pub(in crate::analysis::language::python) use constructor_rows::construction_runs_owner;
+pub(in crate::analysis::language::python) use constructor_rows::{
+    construction_runs_owner, constructor_call_rows,
+};
 
 /// Whether code the related test bodies do not show may call the owner: a
 /// test file's module scope, class bodies, setup hooks, fixtures or helpers,

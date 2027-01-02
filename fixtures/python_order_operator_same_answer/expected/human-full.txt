@@ -50,7 +50,7 @@ Evidence
   - source function argument value n = 2 at line 6
 
 Weakness
-  - A strong Python oracle reaches `size`, but static evidence does not place a related test input at the changed predicate boundary `n < 1`. Every related call gives `n <= 1` and `n == 1` the same answer, so no observed input tells the two apart
+  - A strong Python oracle reaches `size`, but static evidence does not place a related test input at the changed predicate boundary `n < 1`. Every strong related call gets the same result from `n <= 1` and `n == 1`; `size(0)` returns `'one'` with the old line and `'many'` with the new one
 
 Next step
   Python preview: strengthen the existing related test with a focused boundary assertion for the missing check `n < 1`
@@ -86,4 +86,4 @@ Drill in:
   ripr explain --root <cwd>/fixtures/python_order_operator_same_answer/input --diff <cwd>/fixtures/python_order_operator_same_answer/diff.patch --mode fast probe:src_lib.py:python_preview:3fd45dc7
   ripr context --root <cwd>/fixtures/python_order_operator_same_answer/input --diff <cwd>/fixtures/python_order_operator_same_answer/diff.patch --mode fast --at probe:src_lib.py:python_preview:3fd45dc7
 
-Note: 1 Python file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.
+Note: 1 Python file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.
