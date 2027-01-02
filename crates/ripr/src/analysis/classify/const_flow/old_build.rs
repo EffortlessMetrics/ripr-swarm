@@ -5,8 +5,9 @@
 //! passed.
 //!
 //! The answer is the ordinary name lookup, asked of the old files with the new
-//! tests in them. That index is built only for a diff that touches an import,
-//! a module or an item a test of the constant may go through. The kinds of item
+//! tests in them. That index is wanted only for a diff that touches an import,
+//! a module or an item a test of the constant may go through, and built only
+//! by the first question that reads it (#23812). The kinds of item
 //! `routes` passes over (`extern crate`, `macro_rules!`, types) need no look: the
 //! lookup follows none of them to a reader today.
 //!
@@ -19,20 +20,21 @@ use crate::analysis::classify::call_identity::{integration_test_root, prime_call
 use crate::analysis::classify::owner_pin::targeted_free_call_reaches_owner;
 use crate::analysis::classify::related_tests::normalize_path;
 use crate::analysis::classify::{EditedFiles, OwnerPinSyntax};
-use crate::analysis::committed_source;
 use crate::analysis::diff::{ChangedFile, reconstruct_old_source};
+use crate::analysis::facts::DoctestSources;
 use crate::analysis::facts::cfg_predicates::attributes_require_test;
 use crate::analysis::facts::{FunctionContainer, FunctionSummary, RustIndex, TestSummary};
 use crate::analysis::rust_index::build_analysis_index_from_loaded_files;
 use crate::analysis::syntax::parse_clean_source_file_memoized;
 use crate::analysis::syntax::ra::has_test_attribute;
+use crate::analysis::{cancellation, committed_source, seam_cache};
 use ra_ap_syntax::{
     AstNode, SyntaxNode, ast,
     ast::{HasAttrs, HasName},
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 /// The diff's files, `None` when they are not all known, and the project they
 /// belong to as it was before them.
@@ -49,10 +51,243 @@ pub(super) struct OldBuild {
 #[derive(Debug)]
 struct Primed {
     changed: Changed,
-    /// Built when a test of a changed constant, or of a function in a changed
-    /// file, may go through one of them.
-    index: Option<(RustIndex, OwnerPinSyntax)>,
+    /// Set when a test of a changed constant, or of a function in a changed
+    /// file, may go through one of them. The index itself is built by the
+    /// first question that reads it (#23812).
+    old: Option<OldProject>,
 }
+
+impl Primed {
+    /// The old project, for a question that is about to read it.
+    ///
+    /// A build that failed fails every probe that asks, not only the first:
+    /// a later probe answered as if there were no old project would keep a
+    /// test the old project rules out.
+    fn old_project(&self) -> Option<&(RustIndex, OwnerPinSyntax)> {
+        let old = self.old.as_ref()?;
+        #[cfg(test)]
+        count_old_project(&old.root, |counts| counts.2 += 1);
+        match old.built.get_or_init(|| old.build()) {
+            Ok(built) => built.as_ref(),
+            Err(failure) => std::panic::resume_unwind(Box::new(failure.clone())),
+        }
+    }
+}
+
+/// The project before the diff: what `prime` read of it, and its index once
+/// a question has asked for it.
+///
+/// The index is a second index of the whole workspace. `prime` used to build
+/// it before any probe was queued; most runs that want it never read it, and
+/// on a large workspace it held a third more memory for the whole of
+/// classification. `prime` now keeps only what the build reads of the project
+/// as it is (each file's shared text, the old text of the changed files, the
+/// doc examples) and the thread context it would have built in. The first
+/// question builds the index from those, so the answer is the one `prime`
+/// would have built.
+struct OldProject {
+    root: PathBuf,
+    /// Taken by the one build.
+    inputs: Mutex<Option<OldInputs>>,
+    context: BuildContext,
+    /// `Err` when the build panicked or had no thread or pool to run on.
+    built: OnceLock<Result<Option<(RustIndex, OwnerPinSyntax)>, String>>,
+}
+
+impl std::fmt::Debug for OldProject {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OldProject")
+            .field(
+                "built",
+                &self.built.get().map(|built| matches!(built, Ok(Some(_)))),
+            )
+            .finish_non_exhaustive()
+    }
+}
+
+/// What a parallel pass captures of its thread before it hands work on, as
+/// `prime` found it.
+struct BuildContext {
+    token: Option<cancellation::AnalysisCancellationToken>,
+    overlay: Option<Arc<committed_source::CommittedSourceOverlay>>,
+    cache_base_answers: seam_cache::CacheBaseAnswerScope,
+}
+
+/// The files of the old project, under the paths they had.
+struct OldInputs {
+    sources: Vec<(PathBuf, OldSource)>,
+    doctests: DoctestSources,
+}
+
+enum OldSource {
+    /// A file the diff leaves alone: the text the index holds, shared.
+    Unchanged(Arc<str>),
+    /// A changed file as it was, with the tests it has now.
+    Edited(String),
+}
+
+impl OldProject {
+    fn new(root: &Path, inputs: OldInputs) -> Self {
+        #[cfg(test)]
+        count_old_project(root, |counts| counts.0 += 1);
+        Self {
+            root: root.to_path_buf(),
+            inputs: Mutex::new(Some(inputs)),
+            context: BuildContext {
+                token: cancellation::current_token(),
+                overlay: committed_source::current_overlay(),
+                cache_base_answers: seam_cache::current_cache_base_answer_scope(),
+            },
+            built: OnceLock::new(),
+        }
+    }
+
+    /// Build the index for the first question that reads it.
+    ///
+    /// The asking thread is a classification worker. Building an index is
+    /// parallel work, and a worker that waits for parallel work on its own
+    /// pool takes a sibling probe meanwhile, which may ask for this same
+    /// index. So the build runs on a thread and a pool of its own, with the
+    /// stack and the scopes of a classification worker, and the asking
+    /// thread only waits for it.
+    fn build(&self) -> Result<Option<(RustIndex, OwnerPinSyntax)>, String> {
+        let started = std::time::Instant::now();
+        let inputs = match self.inputs.lock() {
+            Ok(mut inputs) => inputs.take(),
+            Err(_) => None,
+        };
+        let Some(inputs) = inputs else {
+            return Err(
+                "the old project's inputs were taken by a failed build; re-run the check"
+                    .to_string(),
+            );
+        };
+        let context = &self.context;
+        let work = Mutex::new(Some(move || {
+            cancellation::with_optional_token(context.token.as_ref(), || {
+                committed_source::with_overlay(context.overlay.clone(), || {
+                    build_old_index(&self.root, inputs)
+                })
+            })
+        }));
+        let on_own_pool = || {
+            let _run_memo = crate::analysis::syntax::run_memo::enter();
+            seam_cache::with_cache_base_answer_scope(&context.cache_base_answers, || {
+                let worker = |thread: rayon::ThreadBuilder| {
+                    let _run_memo = crate::analysis::syntax::run_memo::enter();
+                    seam_cache::with_cache_base_answer_scope(&context.cache_base_answers, || {
+                        thread.run()
+                    });
+                };
+                let pool = rayon::ThreadPoolBuilder::new()
+                    .stack_size(OLD_INDEX_STACK_BYTES)
+                    .thread_name(|worker| format!("ripr-old-index-{worker}"));
+                // No pool is a failed build: the shared pool's workers may
+                // not have the stack these readers recurse on, and may be
+                // the ones waiting for this answer.
+                pool.build_scoped(worker, |pool| pool.install(|| run_once(&work)))
+                    .map_err(|error| {
+                        format!("no pool to index the project before the diff on: {error}; re-run the check once the host has threads to spare")
+                    })
+            })
+        };
+        let built = std::thread::scope(|threads| {
+            let thread = std::thread::Builder::new()
+                .name("ripr-old-index".to_string())
+                .stack_size(OLD_INDEX_STACK_BYTES)
+                .spawn_scoped(threads, on_own_pool);
+            match thread {
+                Ok(thread) => thread
+                    .join()
+                    .map_err(|payload| {
+                        let said = payload
+                            .downcast_ref::<String>()
+                            .map(String::as_str)
+                            .or_else(|| payload.downcast_ref::<&str>().copied())
+                            .unwrap_or("no message");
+                        format!("indexing the project before the diff panicked: {said}")
+                    })
+                    .and_then(|built| built),
+                Err(error) => Err(format!(
+                    "no thread to index the project before the diff on: {error}; re-run the check once the host has threads to spare"
+                )),
+            }
+        });
+        #[cfg(test)]
+        if matches!(built, Ok(Some(_))) {
+            count_old_project(&self.root, |counts| counts.1 += 1);
+        }
+        crate::analysis::resource_cost::trace_latency_phase(
+            "old_project_index",
+            match &built {
+                Ok(Some(_)) => "built_on_first_read",
+                Ok(None) => "first_read_not_built",
+                Err(_) => "first_read_failed",
+            },
+            started.elapsed(),
+        );
+        built
+    }
+}
+
+/// For each project root: how many runs wanted the old project, how many
+/// built its index, and how many questions read it.
+#[cfg(test)]
+static OLD_PROJECTS: Mutex<BTreeMap<PathBuf, (usize, usize, usize)>> = Mutex::new(BTreeMap::new());
+
+#[cfg(test)]
+fn count_old_project(root: &Path, count: impl FnOnce(&mut (usize, usize, usize))) {
+    if let Ok(mut projects) = OLD_PROJECTS.lock() {
+        count(projects.entry(root.to_path_buf()).or_default());
+    }
+}
+
+/// The project roots whose old-project build panics, for the test of a
+/// build that fails.
+#[cfg(test)]
+static FAILING_BUILDS: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
+
+/// Make the build of `root`'s old project panic from here on.
+#[cfg(test)]
+pub(in crate::analysis::classify) fn fail_old_project_build(root: &Path) {
+    if let Ok(mut failing) = FAILING_BUILDS.lock() {
+        failing.insert(root.to_path_buf());
+    }
+}
+
+/// How many runs on `root` wanted the old project, and how many of them
+/// built its index.
+#[cfg(test)]
+pub(in crate::analysis::classify) fn old_projects_wanted_and_built(root: &Path) -> (usize, usize) {
+    let (wanted, built, _) = old_project_counts(root);
+    (wanted, built)
+}
+
+/// How many questions on `root` read the old project.
+#[cfg(test)]
+pub(in crate::analysis::classify) fn old_project_reads(root: &Path) -> usize {
+    old_project_counts(root).2
+}
+
+#[cfg(test)]
+fn old_project_counts(root: &Path) -> (usize, usize, usize) {
+    OLD_PROJECTS
+        .lock()
+        .ok()
+        .and_then(|projects| projects.get(root).copied())
+        .unwrap_or_default()
+}
+
+/// Run the work `slot` holds, if it still holds it.
+fn run_once<T>(slot: &Mutex<Option<impl FnOnce() -> Option<T>>>) -> Option<T> {
+    let work = slot.lock().ok()?.take()?;
+    work()
+}
+
+/// The stack of a classification worker (`CLASSIFY_WORKER_STACK_BYTES` in
+/// `language/rust`, which this module cannot name): the build scans the old
+/// project with the readers classification recurses through.
+const OLD_INDEX_STACK_BYTES: usize = 16 * 1024 * 1024;
 
 /// What the diff gives otherwise than before, outside the tests.
 #[derive(Debug, Default)]
@@ -92,22 +327,33 @@ impl OldBuild {
         self.old_paths.get(path).map_or(path, PathBuf::as_path)
     }
 
-    /// Read the old files, and index the old project when a function that
-    /// mentions one of `constants` may have been reached otherwise. Building an
-    /// index is parallel work, so it cannot wait for the first probe that asks:
-    /// its worker could steal a sibling that waits for the same answer.
+    /// Read the old files, and keep what an index of the old project is built
+    /// from when a function that mentions one of `constants` may have been
+    /// reached otherwise. The first probe that asks builds it, on a pool of
+    /// its own ([`OldProject::build`]).
     pub(super) fn prime(&self, constants: &[String], index: &RustIndex) {
         self.primed.get_or_init(|| {
+            let started = std::time::Instant::now();
+            // #23812: the old project's index is a second whole-workspace
+            // index. The trace says whether this run may want one, and why.
+            let report = |status: &str| {
+                crate::analysis::resource_cost::trace_latency_phase(
+                    "old_project_index",
+                    status,
+                    started.elapsed(),
+                );
+            };
             let known = self.files.as_deref();
             let Some((files, mut changed)) =
                 known.and_then(|files| Some((files, changed_names(files, index)?)))
             else {
+                report("not_read_diff_unknown");
                 return Primed {
                     changed: Changed {
                         names: [ANY.to_string()].into(),
                         ..Changed::default()
                     },
-                    index: None,
+                    old: None,
                 };
             };
             changed.imports_through = imports_through(&changed.turned, index);
@@ -117,18 +363,33 @@ impl OldBuild {
             };
             let edited =
                 |function: &FunctionSummary| files.iter().any(|file| file.path == function.file);
-            let wanted = !constants.is_empty()
-                && (changed.names.contains(ANY)
-                    || !changed.names.is_empty()
-                        && !changed.names.is_disjoint(&names_around(&mentions, index)))
-                || !changed.turned.is_empty()
-                    && (changed.turned.contains(ANY)
-                        || !changed.imports_through.is_empty()
-                        || !changed.turned.is_disjoint(&names_around(&edited, index)));
-            let index = wanted
-                .then(|| old_index(&self.root, files, &self.old_paths, index))
-                .flatten();
-            Primed { changed, index }
+            let reason = if !constants.is_empty() && changed.names.contains(ANY) {
+                Some("wanted_constant_any_name")
+            } else if !constants.is_empty()
+                && !changed.names.is_empty()
+                && !changed.names.is_disjoint(&names_around(&mentions, index))
+            {
+                Some("wanted_constant_changed_name")
+            } else if changed.turned.is_empty() {
+                None
+            } else if changed.turned.contains(ANY) {
+                Some("wanted_turned_any_name")
+            } else if !changed.imports_through.is_empty() {
+                Some("wanted_turned_import")
+            } else if !changed.turned.is_disjoint(&names_around(&edited, index)) {
+                Some("wanted_turned_name_on_the_way")
+            } else {
+                None
+            };
+            let old = reason
+                .and_then(|_| old_inputs(files, &self.old_paths, index))
+                .map(|inputs| OldProject::new(&self.root, inputs));
+            report(match (reason, &old) {
+                (Some(reason), Some(_)) => reason,
+                (Some(_), None) => "wanted_not_readable",
+                (None, _) => "not_wanted",
+            });
+            Primed { changed, old }
         });
     }
 
@@ -140,13 +401,10 @@ impl OldBuild {
         readers: &[&FunctionSummary],
         index: &RustIndex,
     ) -> bool {
-        let Some(Primed {
-            changed,
-            index: old,
-        }) = self.primed.get()
-        else {
+        let Some(primed) = self.primed.get() else {
             return false;
         };
+        let changed = &primed.changed;
         if changed.names.is_empty() {
             return true;
         }
@@ -163,12 +421,12 @@ impl OldBuild {
         if changed.imports_beside(test, &names, index) {
             return false;
         }
-        let Some((old, syntax)) = old else {
+        let Some((old, syntax)) = primed.old_project() else {
             return false;
         };
         let tests = old.tests();
         let test = if index.doctest_source(test).is_some() {
-            // `old_index` brings its text along: it is a crate of its own.
+            // `build_old_index` brings its text along: it is a crate of its own.
             test
         } else {
             let mut same = tests.iter().filter(|old| {
@@ -205,13 +463,10 @@ impl OldBuild {
         index: &RustIndex,
         syntax: &OwnerPinSyntax,
     ) -> bool {
-        let Some(Primed {
-            changed,
-            index: old,
-        }) = self.primed.get()
-        else {
+        let Some(primed) = self.primed.get() else {
             return false;
         };
+        let changed = &primed.changed;
         if changed.turned.is_empty() && changed.moved_roots.is_empty()
             || !matches!(owner.item.container, FunctionContainer::Free)
         {
@@ -254,7 +509,7 @@ impl OldBuild {
         {
             return false;
         }
-        let Some((old, old_syntax)) = old else {
+        let Some((old, old_syntax)) = primed.old_project() else {
             return false;
         };
         let tests = old.tests();
@@ -688,29 +943,58 @@ fn is_standard(item: &str, own_modules: &mut BTreeMap<String, bool>, index: &Rus
         })
 }
 
-/// The project before the diff, with the tests it has after it.
-fn old_index(
-    root: &Path,
+/// What the index of the project before the diff is built from, read while
+/// the project as it is stands: the files with the tests they have after the
+/// diff, and the doc examples.
+fn old_inputs(
     files: &[ChangedFile],
     old_paths: &BTreeMap<PathBuf, PathBuf>,
     index: &RustIndex,
-) -> Option<(RustIndex, OwnerPinSyntax)> {
+) -> Option<OldInputs> {
     let old = old_sources(files, index)?;
     let mut sources = Vec::new();
     for (path, facts) in index.files().iter() {
         let source = match old.get(path) {
             // The diff adds the file.
             Some(before) if before.trim().is_empty() => continue,
-            Some(before) => with_tests_of(before, &facts.source).unwrap_or_else(|| before.clone()),
-            None => facts.source.to_string(),
+            Some(before) => OldSource::Edited(
+                with_tests_of(before, &facts.source).unwrap_or_else(|| before.clone()),
+            ),
+            None => OldSource::Unchanged(Arc::clone(&facts.source)),
         };
         let path = old_paths.get(path).unwrap_or(path);
-        sources.push((path.clone(), source.into_bytes()));
+        sources.push((path.clone(), source));
     }
+    Some(OldInputs {
+        sources,
+        doctests: index.doctest_sources(),
+    })
+}
+
+/// The project before the diff, with the tests it has after it.
+fn build_old_index(root: &Path, inputs: OldInputs) -> Option<(RustIndex, OwnerPinSyntax)> {
+    #[cfg(test)]
+    if FAILING_BUILDS
+        .lock()
+        .is_ok_and(|failing| failing.contains(root))
+    {
+        std::panic::resume_unwind(Box::new("a test fails this build".to_string()));
+    }
+    let sources = inputs
+        .sources
+        .into_iter()
+        .map(|(path, source)| {
+            let bytes = match source {
+                OldSource::Unchanged(text) => text.as_bytes().to_vec(),
+                OldSource::Edited(text) => text.into_bytes(),
+            };
+            (path, bytes)
+        })
+        .collect::<Vec<_>>();
     let mut old = build_analysis_index_from_loaded_files(root, &sources, &[])
         .ok()?
         .index;
-    old.adopt_doctests_of(index);
+    old.adopt_doctests(inputs.doctests);
     // Nothing is edited in the old project, so a followed name counts there.
     let syntax = OwnerPinSyntax::default().with_edited_files(EditedFiles::none());
     syntax.prime_workspace_macro_scan(&old);

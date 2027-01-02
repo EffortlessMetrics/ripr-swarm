@@ -694,6 +694,7 @@ pub(crate) use test_styles::attributes_define_test;
 pub(crate) use includes::compilation_unit_path_from_parents;
 pub(crate) use includes::literal_include_fragments;
 pub(crate) use includes::repository_relative_target;
+pub(crate) use index::DoctestSources;
 pub use index::{FactSlice, FileData, FileFactsView};
 pub(crate) use local_test_alias::imported_test_alias_crate;
 #[cfg(test)]
