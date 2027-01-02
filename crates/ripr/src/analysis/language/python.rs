@@ -348,6 +348,7 @@ const FACT_EXTRACTION_BATCH_FILES: usize = 256;
 // several siblings import through this file.
 mod approx_band;
 mod approx_behind_name;
+mod argument_values;
 mod arm_activation;
 mod attribute_store;
 mod body_guard;
@@ -418,6 +419,7 @@ mod membership_activation;
 mod membership_constant;
 mod message_call;
 mod message_pin;
+mod mock_call_checks;
 mod module_entry;
 mod module_namesake;
 mod module_value;
