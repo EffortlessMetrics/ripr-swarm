@@ -2879,9 +2879,11 @@ pub(crate) fn suggested_new_test_run_command(
     test_name: &str,
 ) -> String {
     let filter = shell_arg(test_name);
-    let normalized = test_file.replace('\\', "/");
-    let relative = normalized.strip_prefix("./").unwrap_or(&normalized);
-    let file_path = Path::new(relative);
+    // `recommended_test.file` uses stable/display path escaping (`%25` for a
+    // literal `%`, `%5C` for a Unix backslash), so decode with the shared owner
+    // before looking up `Cargo.toml` on disk.
+    let decoded_file = crate::analysis::decode_stable_path_text(test_file);
+    let file_path = decoded_file.strip_prefix(".").unwrap_or(&decoded_file);
     if file_path.is_absolute()
         || file_path.components().any(|component| {
             !matches!(
@@ -2903,8 +2905,14 @@ pub(crate) fn suggested_new_test_run_command(
         return format!("cargo test {filter}");
     };
     let manifest_text = manifest.to_string_lossy().replace('\\', "/");
-    let manifest_display = manifest_text.strip_prefix("./").unwrap_or(&manifest_text);
-    let manifest_arg = shell_arg(manifest_display);
+    let clean_manifest = manifest_text.strip_prefix("./").unwrap_or(&manifest_text);
+    // A leading `-` makes Cargo read the `--manifest-path` value as a flag.
+    let manifest_display = if clean_manifest.starts_with('-') {
+        format!("./{clean_manifest}")
+    } else {
+        clean_manifest.to_string()
+    };
+    let manifest_arg = shell_arg(&manifest_display);
     let package = package_outside_default_members(root, &manifest);
     let select = package
         .map(|name| format!(" -p {}", shell_arg(&name)))

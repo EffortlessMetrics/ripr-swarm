@@ -1,0 +1,19 @@
+[[extend]]
+id = "RIPR-SPEC-0005"
+tests = [
+  "crates/ripr/src/app/test_stub/tests.rs::suggested_new_test_run_command_decodes_stable_paths_and_escapes_dash_manifests",
+]
+code = [
+  "crates/ripr/src/app/test_stub.rs",
+  "crates/ripr/src/output/agent_seam_packets.rs",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0192"
+tests = [
+  "crates/ripr/src/app/repair_card_handoff/tests.rs::card_packet_json_suggested_command_does_not_read_launch_directory",
+]
+code = [
+  "crates/ripr/src/app/repair_card_handoff.rs",
+  "crates/ripr/src/output/agent_seam_packets.rs",
+]
