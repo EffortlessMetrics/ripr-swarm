@@ -177,6 +177,7 @@ test = [
   { name = "debug_assertion_limit", path = "tests/debug_assertion_limit.rs", test = false },
   { name = "declaration_only_lines", path = "tests/declaration_only_lines.rs", test = false },
   { name = "declared_target_owner_pin", path = "tests/declared_target_owner_pin.rs", test = false },
+  { name = "declared_test_dependency_same_name", path = "tests/declared_test_dependency_same_name.rs", test = false },
   { name = "declared_test_target_crate_name", path = "tests/declared_test_target_crate_name.rs", test = false },
   { name = "declared_test_target_repair_start", path = "tests/declared_test_target_repair_start.rs", test = false },
   { name = "deep_use_tree_test_file", path = "tests/deep_use_tree_test_file.rs", test = false },

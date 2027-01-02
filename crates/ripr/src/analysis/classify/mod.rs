@@ -353,6 +353,7 @@ pub(in crate::analysis) use owner_pin::{
 };
 pub(in crate::analysis) use owner_pin::{
     FallibleCheckReceipt, derived_fields_compare_by_value, fallible_check_receipt,
+    owner_type_declared_outside,
 };
 pub(in crate::analysis) use owner_shape::is_assertion_shaped_owner;
 pub(in crate::analysis) use owner_value_sink::{
@@ -410,6 +411,7 @@ pub(in crate::analysis) use refusal_miss::{
 };
 pub(in crate::analysis) use related_tests::DependentPackageAdmission;
 pub(in crate::analysis) use related_tests::enters_chain_by_name_alone;
+pub(in crate::analysis) use related_tests::package_may_name;
 pub(in crate::analysis) use related_tests::{
     DependencyEdgeContext, RelatedTestCandidateIndex,
     assertion_calls_only_a_free_function_namesake, assertion_pins_display_string,

@@ -18,6 +18,8 @@ mod debug_assertion_limit;
 mod declaration_only_lines;
 #[path = "declared_target_owner_pin.rs"]
 mod declared_target_owner_pin;
+#[path = "declared_test_dependency_same_name.rs"]
+mod declared_test_dependency_same_name;
 #[path = "declared_test_target_crate_name.rs"]
 mod declared_test_target_crate_name;
 #[path = "declared_test_target_repair_start.rs"]

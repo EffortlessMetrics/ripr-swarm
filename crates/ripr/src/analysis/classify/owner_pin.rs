@@ -25681,6 +25681,34 @@ pub(super) fn workspace_type_name_count(name: &str, index: &RustIndex) -> usize 
         .unwrap_or(0)
 }
 
+/// The files `inside` does not hold that declare a type named like the one
+/// `function` is a method or associated function of (#21625).
+pub(in crate::analysis) fn owner_type_declared_outside<'i>(
+    index: &'i RustIndex,
+    function: &FunctionSummary,
+    inside: impl Fn(&Path) -> bool,
+) -> Vec<&'i Path> {
+    let crate::analysis::facts::FunctionImplContext::Impl { self_type } = &function.impl_context
+    else {
+        return Vec::new();
+    };
+    let name = self_type.as_str();
+    if workspace_type_name_count(name, index) < 2 {
+        return Vec::new();
+    }
+    index
+        .files()
+        .iter()
+        .filter(|(file, facts)| {
+            !inside(file)
+                && facts.source.contains(name)
+                && type_name_counts::declared_type_names(&mask_comments_and_strings(&facts.source))
+                    .contains(&name)
+        })
+        .map(|(file, _)| file.as_path())
+        .collect()
+}
+
 /// Whether `name`, spelled in `from`, can only be one type of the workspace:
 /// the index holds one type declaration of it, and no package a narrowed index
 /// left out may declare it (#21301). Library code cannot name what a file of

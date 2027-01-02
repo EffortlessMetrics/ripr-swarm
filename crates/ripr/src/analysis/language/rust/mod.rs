@@ -21,6 +21,7 @@ mod boundary_input;
 mod default_build_view;
 mod dependent_scope;
 pub(crate) mod oracles;
+mod own_package;
 mod partial_scope_narrow;
 mod partial_test_tier;
 pub(in crate::analysis) use partial_test_tier::is_test_support_path;
@@ -3577,6 +3578,19 @@ fn record_dependent_search_limit(finding: &mut Finding, probe: &Probe, files: us
     }
 }
 
+/// Every manifest directory of the workspace, and the path dependencies
+/// between its packages.
+fn workspace_dependencies(
+    root: &std::path::Path,
+) -> (Vec<String>, workspace::PathDependencyAdjacency) {
+    (
+        crate::analysis::seam_cache::workspace_manifest_dir_prefixes(root),
+        workspace::PathDependencyAdjacency::build(
+            &crate::analysis::seam_cache::path_dependencies::workspace_graph_provenance(root),
+        ),
+    )
+}
+
 /// Plain-language index-scope disclosure for #5316 reach abstention.
 fn partial_index_reach_scope_note(
     mode: AnalysisMode,
@@ -4100,6 +4114,65 @@ impl RustAdapter {
     ) -> Result<LanguageDiffResult, CoreError> {
         let _syntax_memo = crate::analysis::syntax::run_memo::enter();
         let _shared_parses = crate::analysis::syntax::share_parses();
+        let analyze = |package: Option<&str>,
+                       on_workspace_index_ready: Option<
+            &mut dyn crate::analysis::workspace_prep_progress::WorkspaceIndexReadyHook,
+        >| {
+            self.analyze_diff_in_package(
+                options,
+                oracle_policy,
+                changed_files,
+                single_file_patch,
+                diff_coverage,
+                every_changed_file,
+                deleted_paths,
+                enabled_languages,
+                rust_config,
+                language_config,
+                package,
+                on_workspace_index_ready,
+            )
+        };
+        let (mut result, shadowed_packages) = analyze(None, on_workspace_index_ready)?;
+        for package in shadowed_packages {
+            // The main pass stands when this one cannot be made.
+            match analyze(Some(&package), None) {
+                Ok((alone, _)) => own_package::adopt_exposed(&mut result, alone),
+                Err(_) => cancellation::checkpoint()?,
+            }
+        }
+        Ok(result)
+    }
+
+    /// One pass of the diff analysis. With `package` it answers for the
+    /// changed files of that package alone, from an index of only its own
+    /// files, as a run does for a package nothing depends on (#21625).
+    /// Returns the packages whose findings need that second reading.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "policy:11550: the complete patch is known before language filtering"
+    )]
+    fn analyze_diff_in_package(
+        &self,
+        options: &AnalysisOptions,
+        oracle_policy: &OraclePolicy,
+        changed_files: &[ChangedFile],
+        single_file_patch: bool,
+        diff_coverage: &DiffCoverage,
+        // Every file of the diff, those the run sets aside included, or `None`
+        // when some Rust code in it is unread. Read for a changed constant only.
+        every_changed_file: &dyn Fn() -> Option<Vec<ChangedFile>>,
+        deleted_paths: &[PathBuf],
+        enabled_languages: &[LanguageId],
+        rust_config: &crate::config::RustLanguageConfig,
+        language_config: &crate::config::LanguagesConfig,
+        package: Option<&str>,
+        on_workspace_index_ready: Option<
+            &mut dyn crate::analysis::workspace_prep_progress::WorkspaceIndexReadyHook,
+        >,
+    ) -> Result<(LanguageDiffResult, BTreeSet<String>), CoreError> {
+        let _syntax_memo = crate::analysis::syntax::run_memo::enter();
+        let _shared_parses = crate::analysis::syntax::share_parses();
         // Exclude conventional generated surfaces before hard line limits and
         // partial-diff budgeting so machine output cannot consume the budget
         // that protects actionable source analysis.
@@ -4148,6 +4221,7 @@ impl RustAdapter {
                     .as_ref()
                     .is_none_or(|scope| scope.selects(&file.path))
             })
+            .filter(|file| own_package::holds(package, &file.path))
             .map(|file| file.path.clone())
             .collect::<Vec<_>>();
         // #17008: a changed Rust file whose name is not valid UTF-8 (git
@@ -4179,12 +4253,15 @@ impl RustAdapter {
                 .iter()
                 .map(super::super::harness_projection::TestHarnessProjection::from_registration)
                 .collect();
-            return Ok(LanguageDiffResult {
-                skipped_files,
-                partial_scope,
-                harness_projections,
-                ..LanguageDiffResult::default()
-            });
+            return Ok((
+                LanguageDiffResult {
+                    skipped_files,
+                    partial_scope,
+                    harness_projections,
+                    ..LanguageDiffResult::default()
+                },
+                BTreeSet::new(),
+            ));
         }
         let (rust_files, unreadable_dirs) =
             workspace::discover_rust_files_tolerating_unreadable(&options.root)?;
@@ -4280,6 +4357,7 @@ impl RustAdapter {
         let (dependent_package_roots, manifest_dir_prefixes) =
             if matches!(options.mode, AnalysisMode::Draft | AnalysisMode::Fast)
                 && options.include_unchanged_tests
+                && package.is_none()
             {
                 // A module an external crate root reaches (#4435) belongs to
                 // the declaring package, whose tests must stay in scope.
@@ -4327,7 +4405,7 @@ impl RustAdapter {
         let mut index_files = workspace::select_rust_files_for_mode_with_dependent_packages(
             &analyzable_rust_files,
             &changed_rust_paths,
-            options.mode,
+            package.map_or(options.mode, |_| AnalysisMode::Draft),
             options.include_unchanged_tests,
             &dependent_package_roots,
             &manifest_dir_prefixes,
@@ -4353,7 +4431,7 @@ impl RustAdapter {
         // Open saved Rust documents are index-only inputs. They do not seed
         // changed-file probes, package expansion, or findings. Admit only
         // discovered, analyzable files, then apply the ordinary index budget.
-        let open_index_files = if options.open_rust_index_paths.is_empty() {
+        let open_index_files = if options.open_rust_index_paths.is_empty() || package.is_some() {
             BTreeSet::new()
         } else {
             tracked_open_rust_index_paths(options, &analyzable_rust_files, scope_limit)?
@@ -4527,7 +4605,9 @@ impl RustAdapter {
         let mut index = cached.index;
         // #14700: within one `ripr check`, this index owns each limitation
         // family; a scoped inventory index built later stays silent.
-        rust_index::eprint_index_limit_disclosures(&index);
+        if package.is_none() {
+            rust_index::eprint_index_limit_disclosures(&index);
+        }
         rust_index::apply_oracle_policy(&mut index, oracle_policy);
         // #13703: keep raw bytes only for files whose indexed text differs;
         // origin capture borrows the rest from the index.
@@ -4708,14 +4788,8 @@ impl RustAdapter {
         let dependency_context_applies =
             workspace_index_complete || !dependent_package_roots.is_empty();
         let (manifest_dir_prefixes, dependency_adjacency) = if dependency_context_applies {
-            let manifest_dir_prefixes =
-                crate::analysis::seam_cache::workspace_manifest_dir_prefixes(&options.root);
-            let dependency_adjacency = workspace::PathDependencyAdjacency::build(
-                &crate::analysis::seam_cache::path_dependencies::workspace_graph_provenance(
-                    &options.root,
-                ),
-            );
-            (manifest_dir_prefixes, Some(dependency_adjacency))
+            let (prefixes, adjacency) = workspace_dependencies(&options.root);
+            (prefixes, Some(adjacency))
         } else {
             (Vec::new(), None)
         };
@@ -4821,6 +4895,7 @@ impl RustAdapter {
                 && partial_scope
                     .as_ref()
                     .is_none_or(|scope| scope.selects(&file.path))
+                && own_package::holds(package, &file.path)
         };
         // Reading a changed file's two sides costs the same whatever the
         // other files hold, so a diff over several files reads them on every
@@ -5681,7 +5756,23 @@ impl RustAdapter {
         // opt-out; the app layer withholds and discloses these findings.
         let owner_opt_outs = crate::analysis::owner_opt_out::rust_owner_opt_outs(&index, &findings);
 
-        Ok(LanguageDiffResult {
+        let shadowed_packages = if package.is_none() && options.include_unchanged_tests {
+            let dependencies = std::cell::OnceCell::new();
+            own_package::shadowed_packages(
+                &index,
+                &findings,
+                &changed_rust_paths,
+                |path| external_module_packages.contains_key(path),
+                |user, target| {
+                    let (prefixes, adjacency) =
+                        dependencies.get_or_init(|| workspace_dependencies(&options.root));
+                    classify::package_may_name(adjacency, prefixes, user, target)
+                },
+            )
+        } else {
+            BTreeSet::new()
+        };
+        let result = LanguageDiffResult {
             value_origins: value_origins.into_inner().unwrap_or_default(),
             findings,
             harness_projections: super::super::harness_projection::projections_from_index(
@@ -5741,7 +5832,8 @@ impl RustAdapter {
             rust_consumed_sources,
             preview_fact_cache: Default::default(),
             owner_opt_outs,
-        })
+        };
+        Ok((result, shadowed_packages))
     }
 }
 
