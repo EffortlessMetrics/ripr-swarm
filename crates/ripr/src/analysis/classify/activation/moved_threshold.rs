@@ -140,8 +140,10 @@ impl ThresholdMove {
     /// the same non-empty left operand. The thresholds may be equal (an
     /// operator-only edit).
     pub(super) fn read(before: &str, after: &str) -> Option<Self> {
-        let (old_operator, old_left, old) = parts(before)?;
-        let (new_operator, new_left, new) = parts(after)?;
+        // #21954: `10 <= v` is read as `v >= 10`, before and after alike.
+        let [before, after] = [before, after].map(super::mirrored_comparison::literal_on_the_right);
+        let (old_operator, old_left, old) = parts(&before)?;
+        let (new_operator, new_left, new) = parts(&after)?;
         let (old_left, new_left) = (
             super::clean_operand(old_left),
             super::clean_operand(new_left),

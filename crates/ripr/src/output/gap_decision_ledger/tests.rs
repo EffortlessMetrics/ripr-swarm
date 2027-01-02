@@ -6350,3 +6350,36 @@ fn stamped_gap_ledger_schema_version_is_validated() -> Result<(), String> {
     assert_eq!(records.len(), 1);
     Ok(())
 }
+
+/// #23777: a repair attempt's seam-file snapshot holds one production file's
+/// seams and reads `run_status: complete`. A ledger built from it, and the
+/// badge count `ripr plus --gap-ledger` reads from that ledger, would present
+/// one file's gaps as the repository's, so the repo-exposure route refuses it.
+/// Control: the same document with `"scope": "repo"` (or no scope member, the
+/// spelling that predates the field) is read.
+#[test]
+fn repo_exposure_ledger_refuses_a_seam_file_snapshot() -> Result<(), String> {
+    for whole in [
+        serde_json::json!({"scope": "repo", "run_status": "complete", "seams": []}),
+        serde_json::json!({"run_status": "complete", "seams": []}),
+    ] {
+        let records = gap_records_from_repo_exposure_json(&whole.to_string())?;
+        assert!(records.is_empty());
+    }
+    let scoped = serde_json::json!({
+        "scope": "seam_file",
+        "scope_file": "src/pricing.rs",
+        "run_status": "complete",
+        "seams": []
+    });
+    let Err(refusal) = gap_records_from_repo_exposure_json(&scoped.to_string()) else {
+        return Err("a seam-file snapshot must not yield a repository ledger".to_string());
+    };
+    assert!(
+        refusal.contains("covers only the seams of `src/pricing.rs`")
+            && refusal.contains("badge count")
+            && refusal.contains("next step:"),
+        "{refusal}"
+    );
+    Ok(())
+}

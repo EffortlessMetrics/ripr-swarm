@@ -80,7 +80,9 @@ pub(crate) struct TypeScriptOwner {
     /// identifier and that adds no named property (#16366): a named import
     /// or member reads a property of that export, never the sibling. Also
     /// set on a top-level declaration whose export name the module binds to
-    /// another value (#17992, `module.exports = { price: flat }`).
+    /// another value (#17992, `module.exports = { price: flat }`). Not set
+    /// when the function is also a property of itself under its own name
+    /// (`module.exports.f = f`): both readings then name the owner.
     pub(crate) commonjs_whole_function: bool,
     /// Public export names the module binds to another value. A test that
     /// imports one of these names does not reach the same-named declaration
@@ -1321,6 +1323,9 @@ pub(crate) struct TypeScriptRelatedCandidate<'a> {
     /// per-line classification never rescans every entry (#13592). `None`
     /// when not recorded; consumers then recompute through the same gates.
     reached_entries: Option<u64>,
+    /// Names other than the owner's own that the test calls it by through a
+    /// re-export chain or a second export of its module (#21415).
+    second_names: [Option<&'a str>; 2],
 }
 
 impl<'a> TypeScriptRelatedCandidate<'a> {
@@ -1341,7 +1346,19 @@ impl<'a> TypeScriptRelatedCandidate<'a> {
             owner_path,
             local_mock_count: test.mocks_in_file.len(),
             reached_entries: None,
+            second_names: [None; 2],
         }
+    }
+
+    pub(super) fn with_second_names(mut self, names: impl IntoIterator<Item = &'a str>) -> Self {
+        for (place, name) in self.second_names.iter_mut().zip(names) {
+            *place = Some(name);
+        }
+        self
+    }
+
+    pub(super) fn second_names(self) -> impl Iterator<Item = &'a str> {
+        self.second_names.into_iter().flatten()
     }
 
     pub(super) fn with_reached_entries(mut self, reached_entries: Option<u64>) -> Self {
@@ -1587,7 +1604,8 @@ pub(crate) enum TypeScriptErrorPayloadKind {
     /// literal-valued keys (fail-closed: shorthand / spread / dynamic
     /// computed properties are rejected).
     ThrowsObject,
-    /// `.toThrow(/^exact message$/)` — anchored regex (RIPR-SPEC-0243 rule 16).
+    /// `.toThrow(/^exact message$/)` or `.toThrow(/plain text/)`
+    /// (RIPR-SPEC-0243 rule 16).
     ThrowsRegex,
     /// `.toThrow(SomeError)` or `.toThrow(SomeError.SubClass)` — class /
     /// constructor reference as a safe member path.

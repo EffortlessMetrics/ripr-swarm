@@ -158,6 +158,26 @@ pub(in crate::cli) fn first_action(args: &[String]) -> Result<(), String> {
 }
 
 fn parse_first_action_options(args: &[String]) -> Result<FirstActionOptions, String> {
+    // #23746: a repeat of one of these with a different value is refused.
+    crate::cli::parse::refuse_conflicting_repeats(
+        args,
+        "first-action",
+        &[
+            "--pr-guidance",
+            "--assistant-proof",
+            "--gap-base",
+            "--gap-ledger",
+            "--ledger",
+            "--baseline-delta",
+            "--receipt",
+            "--gate-decision",
+            "--coverage-frontier",
+            "--editor-context",
+            "--out",
+            "--out-md",
+        ],
+        &["--root"],
+    )?;
     let mut root = ".".to_string();
     let mut root_explicit = false;
     let mut pr_guidance = None;

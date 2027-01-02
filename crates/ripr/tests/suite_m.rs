@@ -24,6 +24,8 @@ mod macro_imported_tests;
 mod macro_use_workspace_crate;
 #[path = "main_rs_harness_less_credit.rs"]
 mod main_rs_harness_less_credit;
+#[path = "masked_return_unpaired_22257.rs"]
+mod masked_return_unpaired_22257;
 #[path = "masked_wrapper_operand.rs"]
 mod masked_wrapper_operand;
 #[path = "match_arm_after_guard_22773.rs"]
@@ -82,6 +84,8 @@ mod mcp_sdk;
 mod mcp_stdio;
 #[path = "mcp_workspace_config.rs"]
 mod mcp_workspace_config;
+#[path = "member_glob_beside_file.rs"]
+mod member_glob_beside_file;
 #[path = "member_reexport_owner_call.rs"]
 mod member_reexport_owner_call;
 #[path = "member_relative_reexport.rs"]
@@ -98,8 +102,12 @@ mod method_field_assignment_read;
 mod method_hop_field_read_activation;
 #[path = "method_hop_relations.rs"]
 mod method_hop_relations;
+#[path = "mirrored_moved_limit.rs"]
+mod mirrored_moved_limit;
 #[path = "mixed_macro_reach.rs"]
 mod mixed_macro_reach;
+#[path = "module_named_target.rs"]
+mod module_named_target;
 #[path = "module_qualified_hop_forwarding.rs"]
 mod module_qualified_hop_forwarding;
 #[path = "moved_card_commands_20561.rs"]

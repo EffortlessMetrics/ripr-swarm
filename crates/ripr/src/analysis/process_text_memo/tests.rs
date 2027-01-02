@@ -212,3 +212,77 @@ fn a_taken_text_answers_many_keys_and_survives_a_clear() {
     assert_eq!(reads.get(), 5);
     assert_eq!(memo.held(), (1, 10));
 }
+
+/// #13754: the whole-file readers a long-lived server keeps give, through
+/// their production routes with the memos on, the answers they give with
+/// the memos off, for a positive answer, a negative one and an edited text.
+#[test]
+fn kept_whole_file_readers_equal_fresh_readings() {
+    use crate::analysis::syntax::{
+        expand_local_test_macros, local_empty_macro_names, module_path_targets,
+    };
+    use crate::analysis::workspace::unparsed_source_may_mount as may_mount;
+    let macros = "macro_rules! cases {\n    ($($name:ident: $value:expr,)*) => {\n        $(\n            #[test]\n            fn $name() {\n                assert_eq!($value, $value);\n            }\n        )*\n    };\n}\ncases! {\n    one: 1,\n    two: 2,\n}\nmacro_rules! nothing { ($($t:tt)*) => {}; }\n";
+    let edited = macros.replace("two: 2", "three: 3");
+    let paths = "#[path = \"moved.rs\"]\nmod moved;\nmod plain;\n";
+    let broken = "fn f( {\n";
+    assert!(
+        !expand_local_test_macros(macros).is_empty(),
+        "fixture premise: a test macro expands"
+    );
+    assert_ne!(
+        expand_local_test_macros(macros),
+        expand_local_test_macros(&edited)
+    );
+    assert!(local_empty_macro_names(macros).contains("nothing"));
+    assert!(module_path_targets(paths).is_some_and(|targets| !targets.is_empty()));
+    assert_eq!(module_path_targets(broken), None);
+    let broken_mount = "mod elsewhere;\nfn f( {\n";
+    assert_eq!(may_mount(broken.as_bytes()), Some(false));
+    assert_eq!(may_mount(broken_mount.as_bytes()), Some(true));
+    assert_eq!(may_mount(paths.as_bytes()), None);
+    // Edits that change the other two answers.
+    let no_empty_macro = macros.replace("macro_rules! nothing { ($($t:tt)*) => {}; }\n", "");
+    let other_paths = paths.replace("moved.rs", "elsewhere.rs");
+    assert!(local_empty_macro_names(&no_empty_macro).is_empty());
+    assert_ne!(
+        module_path_targets(paths),
+        module_path_targets(&other_paths)
+    );
+    let sources = [
+        macros,
+        edited.as_str(),
+        no_empty_macro.as_str(),
+        paths,
+        other_paths.as_str(),
+        broken,
+        broken_mount,
+        "",
+    ];
+    let fresh: Vec<_> = sources
+        .iter()
+        .map(|source| {
+            (
+                expand_local_test_macros(source),
+                local_empty_macro_names(source),
+                module_path_targets(source),
+                may_mount(source.as_bytes()),
+            )
+        })
+        .collect();
+    with_memos_enabled(|| {
+        for round in 0..2 {
+            for (source, fresh) in sources.iter().zip(&fresh) {
+                let kept = (
+                    expand_local_test_macros(source),
+                    local_empty_macro_names(source),
+                    module_path_targets(source),
+                    may_mount(source.as_bytes()),
+                );
+                assert_eq!(&kept, fresh, "round {round}: {source}");
+            }
+        }
+    });
+    // Invalid UTF-8 may mount, as it does without the memo.
+    assert_eq!(may_mount(&[0xff, 0xfe, 0x00]), Some(true));
+}

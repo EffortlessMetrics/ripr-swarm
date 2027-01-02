@@ -7,7 +7,7 @@ tests = [
   "crates/ripr/tests/entered_exit_credit.rs::a_grouped_comparison_keeps_the_gap_it_had",
   "crates/ripr/tests/entered_exit_credit.rs::a_name_the_owner_takes_from_elsewhere_leaves_the_exit_unread",
   "crates/ripr/tests/entered_exit_credit.rs::a_rebound_format_macro_leaves_the_exit_unread",
-  "crates/ripr/src/analysis/classify/owner_pin/short_circuit/tests.rs::a_grouped_comparison_is_read_by_the_grouped_reader_alone",
+  "crates/ripr/src/analysis/classify/owner_pin/short_circuit/tests.rs::unpaired_return_reads_grouped_comparison_operands",
   "crates/ripr/src/analysis/classify/owner_pin/entered_exit/tests.rs::a_body_of_guards_and_a_tail_runs_on_literal_arguments",
   "crates/ripr/src/analysis/classify/owner_pin/entered_exit/tests.rs::what_the_reader_cannot_run_has_no_answer",
   "crates/ripr/src/analysis/classify/owner_pin/entered_exit/tests.rs::format_reads_plain_placeholders_only",

@@ -37,10 +37,9 @@ use crate::domain::{
     RepairCardV1, StaticMovementGoal, repair_card_route_exposable,
 };
 use crate::output::agent_seam_packets::{
-    EDIT_CAGE_PRODUCTION_STATEMENT, EDIT_CAGE_TERMINALITY_WARNING, PacketCommandContext,
-    TASK_WRITE_TARGETED_TEST, inline_test_module_edit_statement, recommended_inline_test_module,
-    recommended_test_for, render_agent_seam_packet_json_with_context,
-    suggested_assertion_for_classified_seam, task_for,
+    EDIT_CAGE_PRODUCTION_STATEMENT, EDIT_CAGE_TERMINALITY_WARNING, TASK_WRITE_TARGETED_TEST,
+    inline_test_module_edit_statement, recommended_inline_test_module, recommended_test_for,
+    render_card_canonical_packet_json, suggested_assertion_for_classified_seam, task_for,
 };
 use crate::output::path::display_path;
 use crate::repair_card_budget::RepairCardDetailSource;
@@ -256,10 +255,7 @@ pub(crate) fn repair_card_for_entry(
 /// binding the concrete root (#4000's display contract is untouched:
 /// display is presentation and never enters identity).
 pub(crate) fn card_packet_json(entry: &ClassifiedSeam) -> String {
-    render_agent_seam_packet_json_with_context(
-        entry,
-        PacketCommandContext::Standalone { root: "." },
-    )
+    render_card_canonical_packet_json(entry)
 }
 
 /// One bounded dirty-state probe over the files this card's evidence binds:

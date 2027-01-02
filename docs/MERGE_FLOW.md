@@ -350,8 +350,7 @@ builds only the library unit tests and runs the filter's `kind(lib)` tests, and
 `other` builds every target and runs the rest. One job for both stopped fitting
 its time limit (#19693). When a filter can match on one side only, add
 `-f 'inputs[legs]=lib'` or `-f 'inputs[legs]=other'` to skip the other build;
-the `lib` job skips a named package that has no library target, such as
-`xtask`, and with `legs=lib` fails when none is left (#19774). A filter that matches no test
+the `lib` job skips a named package that has no library target, and with `legs=lib` fails when none is left (#19774). A filter that matches no test
 in any job fails the `Focused tests result` job rather than passing (`touched`
 may select no test, for a prose-only branch, and only warns when a selected
 binary holds no test under the default features), and that job is the one verdict to
@@ -401,9 +400,10 @@ work ([measurement](https://github.com/EffortlessMetrics/ripr-swarm/issues/14500
 A group stops once a hosted lane has failed. When the gates lane or the
 sharded test lane concludes `failure` on a `merge_group` run, a small job with
 no candidate code cancels the rest of the run. The gates lane is the `Rust
-gates` and `PR evidence` jobs of `rust-gates.yml`: it fails when either job
-fails, but only after both have ended, so a gate failure does not stop the group
-while PR evidence is still running (#20606). `Summarize routed result` still
+gates`, `PR evidence` and `Perl library tests` jobs of `rust-gates.yml`: it
+fails when any of them fails, but only after all have ended, so a gate failure
+does not stop the group while PR evidence or the Perl tests are still running
+(#20606). `Summarize routed result` still
 runs and fails on the cancelled lane, so the queue ejects the entry without
 waiting for the rest of the group. A cancellation can end a group early but
 never pass it. PR admission and manual dispatch do not stop early.
@@ -501,8 +501,11 @@ exact reviewed head immediately before issuing it:
    #19434) in the same commit as the wording change. `goldens check` then
    accepts a human golden that still carries the entry's exact old text when
    replacing it with the new text reproduces the output, so queued fixture PRs
-   with the old wording keep passing in either landing order. JSON surfaces
-   never migrate. Migration is `goldens check` equivalence only; bless
+   with the old wording keep passing in either landing order. SARIF never
+   migrates. `check.json` accepts an old text only in six named prose fields
+   and only by a listed old-to-new pair (`json_prose.rs`, #20800): a changed
+   key, id, verdict, count, any other text, or a missing or added field is
+   still drift. Migration is `goldens check` equivalence only; bless
    planning still sees the canonical-byte change so an explicit bless can drain
    old wording. A later sweep PR re-blesses the remaining old-wording goldens
    and deletes the entry. When the old line holds a per-fixture path, add a
@@ -809,12 +812,15 @@ run.
 
 ## Existing implementation owners and cutover order
 
-Keep #8082's existing caller owner and the landed #8890/#8327 request work.
-Do not overwrite their branches or recreate their completed slices.
+Keep the routed caller on `main` and the landed #8890/#8327 request work. PR
+#8082, the staged caller draft, was closed unmerged on 2027-01-01: per-constituent
+admission (#14671) and the label-only request route (#8890, its first slice)
+have landed, and #12973 retired the auxiliary development Actions. Do not
+recreate completed slices.
 
 | Seam | Existing owner | Queue-specific work |
 |---|---|---|
-| Subject and trust | #4836 / #8082 | Replace PR-only assumptions with actual G identity and verified constituent admission; preserve source/control separation |
+| Subject and trust | #4836 | Replace PR-only assumptions with actual G identity and verified constituent admission; preserve source/control separation |
 | Review and request | #4985 / #4986 / #8157 | Exact-H admission and pre-enqueue final judgment; late finding/head-change withdrawal; no repeated expensive PR run |
 | Portfolio/event perimeter | #4987 / #4841 | One applicable G transaction, conservative selectors, required child completeness; retire duplicate broad callers only after replacement proof |
 | Cache and settings | #7827 / #4832 / #4834 / #4838 | Cold fixture/dependency preparation, safe cache writer, reviewed live enforcement apply/readback and rollback |

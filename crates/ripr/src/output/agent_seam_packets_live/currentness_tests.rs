@@ -385,3 +385,63 @@ fn unique_test_dir(name: &str) -> PathBuf {
     let suffix = crate::testing::unique_temp_suffix();
     std::env::temp_dir().join(format!("ripr-live-currentness-{name}-{suffix}"))
 }
+
+/// #23777: a seam-file snapshot holds one production file's seams, so it is
+/// never the currentness authority of a ledger, which speaks for the
+/// repository. Both fixtures are provenance-valid producer artifacts of the
+/// same head with the same seams, so only the scope separates them. Control:
+/// the whole-repository snapshot is not refused for its scope.
+#[test]
+fn seam_file_source_is_not_a_repository_currentness_authority() -> Result<(), String> {
+    use crate::testing::fixture_git::fixture_git_ok;
+    use crate::testing::verify_fixture::{mint_repo_exposure_snapshot, mint_seam_file_snapshot};
+    let root = unique_test_dir("seam-file-source");
+    std::fs::create_dir_all(&root).map_err(|error| format!("create root: {error}"))?;
+    let root = root
+        .canonicalize()
+        .map_err(|error| format!("canonicalize root: {error}"))?;
+    fixture_git_ok(&root, &["init", "-q"])?;
+    fixture_git_ok(&root, &["config", "user.name", "RIPR test"])?;
+    fixture_git_ok(
+        &root,
+        &["config", "user.email", "ripr-test@example.invalid"],
+    )?;
+    std::fs::write(root.join("Cargo.toml"), "[workspace]\n").map_err(|error| error.to_string())?;
+    fixture_git_ok(&root, &["add", "Cargo.toml"])?;
+    fixture_git_ok(&root, &["commit", "--no-gpg-sign", "-qm", "fixture"])?;
+    let scoped = mint_seam_file_snapshot(&root, "src/pricing.rs", serde_json::json!([]))?;
+    let whole = mint_repo_exposure_snapshot(&root, serde_json::json!([]))?;
+    std::fs::write(root.join("scoped.json"), scoped).map_err(|error| error.to_string())?;
+    std::fs::write(root.join("whole.json"), whole).map_err(|error| error.to_string())?;
+    let ledger = root.join("gap-ledger.json");
+    let ledger_root = root.display().to_string();
+    let evaluate = |source: &str| {
+        evaluate_gap_record_source_currentness(GapRecordSourceInput {
+            root: &root,
+            gap_ledger_path: &ledger,
+            ledger_root: Some(&ledger_root),
+            source_kind: Some("repo_exposure"),
+            records_path: Some(source),
+            source_identity_error: None,
+            records: &[],
+        })
+    };
+    let scoped = evaluate("scoped.json");
+    let whole = evaluate("whole.json");
+    std::fs::remove_dir_all(&root).map_err(|error| format!("remove root: {error}"))?;
+    assert_eq!(scoped.status, NOT_EVALUATED, "{}", scoped.reason);
+    assert!(!scoped.is_assignable());
+    assert!(
+        scoped
+            .reason
+            .contains("covers only the seams of `src/pricing.rs`"),
+        "the refusal must name the scope: {}",
+        scoped.reason
+    );
+    assert!(
+        !whole.reason.contains("covers only the seams"),
+        "a whole-repository source is not refused for its scope: {}",
+        whole.reason
+    );
+    Ok(())
+}

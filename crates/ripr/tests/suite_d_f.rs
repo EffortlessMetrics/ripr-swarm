@@ -156,10 +156,14 @@ mod fallible_owner_return;
 mod ffi_attribute_literals;
 #[path = "field_match_selector.rs"]
 mod field_match_selector;
+#[path = "field_name_for_another_reason.rs"]
+mod field_name_for_another_reason;
 #[path = "field_write_loop_and_unread.rs"]
 mod field_write_loop_and_unread;
 #[path = "field_write_seam.rs"]
 mod field_write_seam;
+#[path = "filter_and_map_by_name.rs"]
+mod filter_and_map_by_name;
 #[path = "finding_identity_contract.rs"]
 mod finding_identity_contract;
 #[path = "first_pr_nested_preview_project.rs"]
@@ -172,6 +176,8 @@ mod first_pr_run_chain;
 mod first_test_preview_languages;
 #[path = "fixture_git_helper.rs"]
 mod fixture_git_helper;
+#[path = "fixture_pack_go.rs"]
+mod fixture_pack_go;
 #[path = "flat_bin_module_identity.rs"]
 mod flat_bin_module_identity;
 #[path = "float_literal_token_fragments.rs"]

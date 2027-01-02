@@ -407,6 +407,17 @@
         }
       }
     },
+    "snapshot_scope": {
+      "description": "Present only when both compared snapshots were scoped to one production file (`scope: \"seam_file\"`, #23777): the receipt's movement then comes from a comparison of that file's seams only, and seams in other files were not compared.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "file", "statement"],
+      "properties": {
+        "kind": {"const": "seam_file"},
+        "file": {"type": "string", "minLength": 1},
+        "statement": {"type": "string", "minLength": 1}
+      }
+    },
     "bound_gap": {
       "description": "Present only on a gap-bound receipt: the closure the verify document recorded for this receipt's gap.",
       "type": "object",

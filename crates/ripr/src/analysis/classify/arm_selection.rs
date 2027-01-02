@@ -39,6 +39,30 @@ use crate::analysis::facts::cfg_predicates::rust_ident_name;
 use crate::analysis::syntax::HelperLoan;
 use crate::domain::{Probe, ProbeFamily};
 
+/// Opens the id of the probe a repo `match_arm` seam reads as. Only that
+/// probe's column places its arm on a shared line: a diff probe's column is
+/// not a pattern position, so its arm is read by line as before.
+pub(in crate::analysis) const REPO_SEAM_ARM_PROBE_ID_PREFIX: &str = "repo-seam-arm:";
+
+/// The 1-based column, in the owner's line, where a repo seam probe's arm
+/// pattern starts; `None` for a probe that names only its line.
+fn repo_seam_arm_column(probe: &Probe) -> Option<usize> {
+    (probe.id.0.starts_with(REPO_SEAM_ARM_PROBE_ID_PREFIX) && probe.location.column > 0)
+        .then_some(probe.location.column)
+}
+
+/// Whether other syntax precedes a repo seam probe's arm on its line.
+fn repo_seam_arm_is_inline(probe: &Probe, owner: &FunctionSummary) -> bool {
+    repo_seam_arm_column(probe).is_some_and(|column| {
+        probe
+            .location
+            .line
+            .checked_sub(owner.start_line)
+            .and_then(|relative| owner.body.lines().nth(relative))
+            .is_some_and(|line| !line.chars().take(column - 1).all(char::is_whitespace))
+    })
+}
+
 /// Name an unsupported selector without extending `ArmSelector`'s proof rules.
 /// Only an unambiguous direct arm/header of a statement-free tail match qualifies.
 #[cfg(feature = "lang-rust")]
@@ -167,7 +191,7 @@ pub(in crate::analysis) fn computed_arm_input(
     if top_level_alternatives(&pattern_text)?.is_empty() {
         return None;
     }
-    let raw = raw_enclosing_match(owner, probe.location.line)?;
+    let raw = raw_enclosing_match(owner, probe.location.line, None)?;
     // The line must start an arm of that match, as the selector requires.
     earlier_arm_patterns(&raw.masked, &raw.source, raw.brace + 1, raw.arm_offset)?;
     (!is_readable_scrutinee_shape(&raw.scrutinee, true)
@@ -844,6 +868,8 @@ mod tuple_scrutinee;
 mod reference_scrutinee;
 use reference_scrutinee::ReferenceForm;
 
+mod agreeing_body;
+use agreeing_body::ArmBodyChange;
 mod conditional_body;
 use conditional_body::arm_body_change_is_conditional;
 mod guard_entry;
@@ -971,6 +997,9 @@ enum ScrutineeBinding {
     /// `match <param> { .. }`: the call's argument at this index (the
     /// `self` receiver, if any, is not counted).
     Parameter(usize),
+    /// `match <param> { .. }` with `param: &T`: the call's argument at this
+    /// index, without its leading `&` when it is exactly `&<expr>`.
+    SharedParameter(usize),
     /// `match *<param> { .. }` with `param: &T` (#19663): the call's
     /// argument at this index, read only when it is exactly `&<expr>`.
     DerefParameter(usize),
@@ -991,6 +1020,10 @@ pub(in crate::analysis) struct ArmSelector {
     /// order. `None` for an arm that cannot be read: such an arm may take
     /// any input first.
     earlier: Vec<Option<Vec<PatternHead>>>,
+    /// A repo seam arm that starts after other syntax on its line. An earlier
+    /// arm that may take an input does not then name this arm as missing it
+    /// unless this arm's own pattern rules that input out (#15629).
+    inline_arm: bool,
     /// Whether each arm of `earlier` carries a guard: it may let an input its
     /// pattern matches fall through, and never takes one it does not (#22773).
     earlier_guarded: Vec<bool>,
@@ -1071,6 +1104,9 @@ pub(in crate::analysis) struct ArmSelector {
     /// the arm then shows the arm ran, not that the changed part did, so a
     /// selection confirms nothing, exactly as for a remapped result.
     body_change_conditional: bool,
+    /// #21959: both versions of a changed one-line arithmetic body. A call
+    /// for which they give one number does not select the arm.
+    body_change: Option<ArmBodyChange>,
     /// First path segments that name this workspace: `crate`, `self`,
     /// `super`, `Self`, the owner's impl type, and (once
     /// `with_workspace_packages` runs) each workspace package. A free
@@ -1509,6 +1545,21 @@ impl ArmSelector {
                     .nth(probe.location.line.saturating_sub(owner.start_line))
                     .is_some_and(|current| arm_body_change_is_conditional(current, before))
             });
+        // The finding on the removed line holds the old arm in `expression`.
+        let old_arm = if probe.after.is_some() {
+            probe.before.as_deref()
+        } else {
+            Some(probe.expression.as_str())
+        };
+        let body_change = old_arm
+            .filter(|_| changed_from.is_none())
+            .zip(
+                owner
+                    .body
+                    .lines()
+                    .nth(probe.location.line.saturating_sub(owner.start_line)),
+            )
+            .and_then(|(before, current)| ArmBodyChange::read(owner, current, before));
         let method = owner.item.has_self_param || owner_has_self_parameter(owner);
         let mut local_roots = ["crate", "self", "super", "Self"]
             .map(str::to_string)
@@ -1524,6 +1575,7 @@ impl ArmSelector {
         } = enclosing_match_reading(
             owner,
             probe.location.line,
+            repo_seam_arm_column(probe),
             matches!(changed_from, Some(Some(_))),
             true,
         )?;
@@ -1577,163 +1629,165 @@ impl ArmSelector {
         }
         let mut field_selector = None;
         let mut tuple_types: Vec<Option<String>> = Vec::new();
-        let (binding, scrutinee_type, bare_scrutinee_type) =
-            if method && matches!(scrutinee.as_str(), "self" | "*self") {
-                if receiver_may_change(owner) {
+        let (binding, scrutinee_type, bare_scrutinee_type) = if method
+            && matches!(scrutinee.as_str(), "self" | "*self")
+        {
+            if receiver_may_change(owner) {
+                return None;
+            }
+            let self_type = match &owner.impl_context {
+                crate::analysis::facts::FunctionImplContext::Impl { self_type } => {
+                    Some(self_type.clone())
+                }
+                _ => None,
+            };
+            let bare = self_type
+                .as_deref()
+                .map(|self_type| self_type.split('<').next().unwrap_or(self_type).trim())
+                .filter(|name| is_identifier(name))
+                .map(str::to_string);
+            (ScrutineeBinding::Receiver, self_type, bare)
+        } else if let Some(components) = tuple_scrutinee::scrutinee_parameters(&scrutinee) {
+            let parameters = function_parameters(owner);
+            let signature = owner.body.lines().next().unwrap_or_default();
+            let mut positions = Vec::with_capacity(components.len());
+            let mut declared = Vec::with_capacity(components.len());
+            for component in &components {
+                let name = component.name;
+                positions.push((
+                    parameters
+                        .iter()
+                        .position(|candidate| parameter_name(candidate) == name)?,
+                    component.projection,
+                    component.reference,
+                ));
+                if component.projection.is_some()
+                    && !tuple_scrutinee::parameter_is_tuple(signature, name)
+                {
                     return None;
                 }
-                let self_type = match &owner.impl_context {
-                    crate::analysis::facts::FunctionImplContext::Impl { self_type } => {
-                        Some(self_type.clone())
-                    }
-                    _ => None,
-                };
-                let bare = self_type
-                    .as_deref()
-                    .map(|self_type| self_type.split('<').next().unwrap_or(self_type).trim())
-                    .filter(|name| is_identifier(name))
-                    .map(str::to_string);
-                (ScrutineeBinding::Receiver, self_type, bare)
-            } else if let Some(components) = tuple_scrutinee::scrutinee_parameters(&scrutinee) {
-                let parameters = function_parameters(owner);
-                let signature = owner.body.lines().next().unwrap_or_default();
-                let mut positions = Vec::with_capacity(components.len());
-                let mut declared = Vec::with_capacity(components.len());
-                for component in &components {
-                    let name = component.name;
-                    positions.push((
-                        parameters
-                            .iter()
-                            .position(|candidate| parameter_name(candidate) == name)?,
-                        component.projection,
-                        component.reference,
-                    ));
-                    if component.projection.is_some()
-                        && !tuple_scrutinee::parameter_is_tuple(signature, name)
-                    {
-                        return None;
-                    }
-                    // #19663: only a plain component records its
-                    // parameter's declared type; a projected component, a
-                    // deref/borrow component (whose input #20070 judges
-                    // without a scrutinee type), and a type written
-                    // qualified (`remote::Kind`, whose variants a plain
-                    // scrutinee likewise does not resolve) keep the
-                    // untyped reading.
-                    tuple_types.push(
-                        if component.projection.is_some() || component.reference.is_some() {
-                            None
-                        } else {
-                            parameter_declaration(owner, name)
-                                .and_then(|decl| if decl.qualified { None } else { decl.type_name })
-                        },
-                    );
-                    // #19663: a deref or borrow component reads its
-                    // parameter under the same closed forms as a plain
-                    // `match *p` / `match &p`: never `mut`, a shared
-                    // reference for a deref, and a by-value parameter whose
-                    // arms do not see through the borrow for a borrow.
-                    if let Some(form) = component.reference {
-                        let declared = parameter_declaration(owner, name)?;
-                        if declared.mutable
-                            || !match form {
-                                ReferenceForm::Deref => declared.shared_reference,
-                                ReferenceForm::Borrow => declared.by_value && borrow_ignored,
-                            }
-                        {
-                            return None;
-                        }
-                    }
-                    let mutable = parameter_declaration(owner, name)?.mutable;
-                    if !declared.contains(&(name, mutable)) {
-                        declared.push((name, mutable));
-                    }
-                }
-                if tuple_scrutinee::parameters_may_change(
-                    &owner_body_after_signature(owner),
-                    &scrutinee,
-                    &declared,
-                ) {
-                    return None;
-                }
-                (ScrutineeBinding::Tuple(positions), None, None)
-            } else {
-                let reference = reference_scrutinee::scrutinee_reference(&scrutinee);
-                let parameter = reference.map_or_else(
-                    || {
-                        field
-                            .as_ref()
-                            .map_or(scrutinee.as_str(), |(parameter, _)| parameter.as_str())
+                // #19663: only a plain component records its
+                // parameter's declared type; a projected component, a
+                // deref/borrow component (whose input #20070 judges
+                // without a scrutinee type), and a type written
+                // qualified (`remote::Kind`, whose variants a plain
+                // scrutinee likewise does not resolve) keep the
+                // untyped reading.
+                tuple_types.push(
+                    if component.projection.is_some() || component.reference.is_some() {
+                        None
+                    } else {
+                        parameter_declaration(owner, name)
+                            .and_then(|decl| if decl.qualified { None } else { decl.type_name })
                     },
-                    |(_, name)| name,
                 );
-                let parameters = function_parameters(owner);
-                let index = parameters
-                    .iter()
-                    .position(|candidate| parameter_name(candidate) == parameter)?;
-                let declared = parameter_declaration(owner, parameter)?;
-                let may_change = match reference {
-                    Some((ReferenceForm::Borrow, _)) => parameter_may_change_in(
-                        &reference_scrutinee::blank_borrow_scrutinee(
-                            &owner_body_after_signature(owner),
-                            parameter,
-                        ),
-                        parameter,
-                        declared.mutable,
-                    ),
-                    _ => parameter_may_change(owner, parameter, declared.mutable),
-                };
-                if may_change {
-                    return None;
-                }
-                // #19663: `*p` reads a `&T` parameter and `&p` a by-value one
-                // whose arms do not see through the borrow; any other
-                // declaration leaves the scrutinee unread.
-                if let Some((form, _)) = reference
-                    && (declared.mutable
-                        || arithmetic.is_some()
+                // #19663: a deref or borrow component reads its
+                // parameter under the same closed forms as a plain
+                // `match *p` / `match &p`: never `mut`, a shared
+                // reference for a deref, and a by-value parameter whose
+                // arms do not see through the borrow for a borrow.
+                if let Some(form) = component.reference {
+                    let declared = parameter_declaration(owner, name)?;
+                    if declared.mutable
                         || !match form {
                             ReferenceForm::Deref => declared.shared_reference,
                             ReferenceForm::Borrow => declared.by_value && borrow_ignored,
-                        })
-                {
-                    return None;
-                }
-                // Arithmetic is evaluated only on a primitive integer
-                // parameter, whose `/` and `%` are the built-in ones.
-                if arithmetic.is_some()
-                    && (declared.qualified
-                        || !declared
-                            .type_name
-                            .as_deref()
-                            .is_some_and(|name| INTEGER_TYPES.contains(&name)))
-                {
-                    return None;
-                }
-                if let Some((_, field)) = &field {
-                    if declared.mutable || declared.qualified || arithmetic.is_some() {
+                        }
+                    {
                         return None;
                     }
-                    let mut selector =
-                        FieldSelector::new(field, declared.type_name.as_deref()?, &owner.body)?;
-                    if let Some(original) = probe.before.as_deref().and_then(arm_pattern_text) {
-                        selector.require_original_pattern(&original);
-                    }
-                    field_selector = Some(selector);
-                    (
-                        ScrutineeBinding::Parameter(index),
-                        Some("Option".to_string()),
-                        None,
-                    )
-                } else {
-                    let bare = declared.type_name.clone().filter(|_| !declared.qualified);
-                    let binding = match reference {
-                        Some((ReferenceForm::Deref, _)) => ScrutineeBinding::DerefParameter(index),
-                        _ => ScrutineeBinding::Parameter(index),
-                    };
-                    (binding, declared.type_name, bare)
                 }
+                let mutable = parameter_declaration(owner, name)?.mutable;
+                if !declared.contains(&(name, mutable)) {
+                    declared.push((name, mutable));
+                }
+            }
+            if tuple_scrutinee::parameters_may_change(
+                &owner_body_after_signature(owner),
+                &scrutinee,
+                &declared,
+            ) {
+                return None;
+            }
+            (ScrutineeBinding::Tuple(positions), None, None)
+        } else {
+            let reference = reference_scrutinee::scrutinee_reference(&scrutinee);
+            let parameter = reference.map_or_else(
+                || {
+                    field
+                        .as_ref()
+                        .map_or(scrutinee.as_str(), |(parameter, _)| parameter.as_str())
+                },
+                |(_, name)| name,
+            );
+            let parameters = function_parameters(owner);
+            let index = parameters
+                .iter()
+                .position(|candidate| parameter_name(candidate) == parameter)?;
+            let declared = parameter_declaration(owner, parameter)?;
+            let may_change = match reference {
+                Some((ReferenceForm::Borrow, _)) => parameter_may_change_in(
+                    &reference_scrutinee::blank_borrow_scrutinee(
+                        &owner_body_after_signature(owner),
+                        parameter,
+                    ),
+                    parameter,
+                    declared.mutable,
+                ),
+                _ => parameter_may_change(owner, parameter, declared.mutable),
             };
+            if may_change {
+                return None;
+            }
+            // #19663: `*p` reads a `&T` parameter and `&p` a by-value one
+            // whose arms do not see through the borrow; any other
+            // declaration leaves the scrutinee unread.
+            if let Some((form, _)) = reference
+                && (declared.mutable
+                    || arithmetic.is_some()
+                    || !match form {
+                        ReferenceForm::Deref => declared.shared_reference,
+                        ReferenceForm::Borrow => declared.by_value && borrow_ignored,
+                    })
+            {
+                return None;
+            }
+            // Arithmetic is evaluated only on a primitive integer
+            // parameter, whose `/` and `%` are the built-in ones.
+            if arithmetic.is_some()
+                && (declared.qualified
+                    || !declared
+                        .type_name
+                        .as_deref()
+                        .is_some_and(|name| INTEGER_TYPES.contains(&name)))
+            {
+                return None;
+            }
+            if let Some((_, field)) = &field {
+                if declared.mutable || declared.qualified || arithmetic.is_some() {
+                    return None;
+                }
+                let mut selector =
+                    FieldSelector::new(field, declared.type_name.as_deref()?, &owner.body)?;
+                if let Some(original) = probe.before.as_deref().and_then(arm_pattern_text) {
+                    selector.require_original_pattern(&original);
+                }
+                field_selector = Some(selector);
+                (
+                    ScrutineeBinding::Parameter(index),
+                    Some("Option".to_string()),
+                    None,
+                )
+            } else {
+                let bare = declared.type_name.clone().filter(|_| !declared.qualified);
+                let binding = match reference {
+                    Some((ReferenceForm::Deref, _)) => ScrutineeBinding::DerefParameter(index),
+                    None if declared.shared_reference => ScrutineeBinding::SharedParameter(index),
+                    _ => ScrutineeBinding::Parameter(index),
+                };
+                (binding, declared.type_name, bare)
+            }
+        };
         let self_is_scrutinee_type = match &owner.impl_context {
             crate::analysis::facts::FunctionImplContext::Impl { self_type } => {
                 let impl_type = self_type.split('<').next().unwrap_or(self_type).trim();
@@ -1754,6 +1808,7 @@ impl ArmSelector {
         Some(Self {
             alternatives,
             earlier,
+            inline_arm: repo_seam_arm_is_inline(probe, owner),
             earlier_guarded,
             pattern_text,
             scrutinee,
@@ -1779,6 +1834,7 @@ impl ArmSelector {
             match_is_tail,
             result_remapped,
             body_change_conditional,
+            body_change,
             local_roots,
             owner_file: owner.file.clone(),
             test_imports: None,
@@ -2573,9 +2629,13 @@ impl ArmSelector {
             .into_iter()
             .any(|call| {
                 call.span == (0, operand.len())
-                    && self
-                        .call_input_text(&call)
-                        .is_some_and(|input| self.judge(&input) == ArmSelection::Selects)
+                    && self.call_input_text(&call).is_some_and(|input| {
+                        self.judge(&input) == ArmSelection::Selects
+                            && !self
+                                .body_change
+                                .as_ref()
+                                .is_some_and(|change| change.agrees(&input, &call.arguments))
+                    })
             })
     }
 
@@ -2954,6 +3014,13 @@ impl ArmSelector {
         let input = match &self.binding {
             ScrutineeBinding::Receiver => call.receiver,
             ScrutineeBinding::Parameter(index) => call.arguments.get(*index).copied(),
+            // A `match` sees through one shared borrow, so `&Kind::Beta` runs
+            // the `Kind::Beta` arm. Text and names (`"us"`) carry no `&`.
+            ScrutineeBinding::SharedParameter(index) => {
+                call.arguments.get(*index).map(|argument| {
+                    reference_scrutinee::borrowed_argument(argument).unwrap_or(argument)
+                })
+            }
             ScrutineeBinding::DerefParameter(index) => call
                 .arguments
                 .get(*index)
@@ -3138,7 +3205,16 @@ impl ArmSelector {
             .filter_map(|(arm, _)| arm.as_ref())
             .any(|arm| judge_alternatives(arm, input) == ArmSelection::Selects)
         {
-            return ArmSelection::SelectsOther;
+            // The earlier arm can take this input. Do not name an inline
+            // arm as a missing discriminator unless its own pattern also
+            // rules the input out (for example, a different variant).
+            return if self.inline_arm
+                && judge_alternatives(alternatives, input) != ArmSelection::SelectsOther
+            {
+                ArmSelection::Unknown
+            } else {
+                ArmSelection::SelectsOther
+            };
         }
         match judge_alternatives(alternatives, input) {
             ArmSelection::Selects => {}
@@ -5079,11 +5155,68 @@ struct RawMatch {
     scrutinee_source: String,
 }
 
+/// The byte offset in the owner's text of the 1-based character `column` of
+/// file line `arm_line`.
+fn owner_offset(owner: &FunctionSummary, arm_line: usize, column: usize) -> Option<usize> {
+    let relative = arm_line.checked_sub(owner.start_line)?;
+    let mut lines = owner.body.split_inclusive('\n');
+    let line_offset = lines.by_ref().take(relative).map(str::len).sum::<usize>();
+    let (column_offset, _) = lines.next()?.char_indices().nth(column.checked_sub(1)?)?;
+    Some(line_offset + column_offset)
+}
+
+/// Whether every `=>` on the line of the arm at `offset` of the owner's text
+/// belongs to the same `match` as that arm. A line holding arms of two
+/// matches does not say which one a line-based reading means, so it is not
+/// read (#15629).
+fn line_holds_one_match_arms(owner: &FunctionSummary, offset: usize) -> bool {
+    let masked = mask_comments_and_strings(&owner.body);
+    let start = masked
+        .get(..offset)
+        .and_then(|before| before.rfind('\n'))
+        .map_or(0, |at| at + 1);
+    let end = masked
+        .get(offset..)
+        .and_then(|after| after.find('\n'))
+        .map_or(masked.len(), |at| offset + at);
+    let mut open = Vec::new();
+    let mut braces_at_arrows = Vec::new();
+    let mut own = None;
+    for (at, byte) in masked.bytes().enumerate().take(end) {
+        if at == offset {
+            own = open.last().copied();
+        }
+        match byte {
+            b'{' | b'(' | b'[' => open.push(at),
+            b'}' | b')' | b']' => {
+                open.pop();
+            }
+            b'=' if at >= start && masked.as_bytes().get(at + 1) == Some(&b'>') => {
+                braces_at_arrows.push(open.last().copied());
+            }
+            _ => {}
+        }
+    }
+    own.is_some() && braces_at_arrows.iter().all(|brace| *brace == own)
+}
+
 /// The innermost enclosing `match` head of the arm that starts on `arm_line`
-/// with its raw scrutinee text, whatever that text is.
-fn raw_enclosing_match(owner: &FunctionSummary, arm_line: usize) -> Option<RawMatch> {
+/// with its raw scrutinee text, whatever that text is. An `arm_column` places
+/// the arm by its pattern's exact start; without one the line names it.
+fn raw_enclosing_match(
+    owner: &FunctionSummary,
+    arm_line: usize,
+    arm_column: Option<usize>,
+) -> Option<RawMatch> {
+    let exact = match arm_column {
+        Some(column) => Some(owner_offset(owner, arm_line, column)?),
+        None => None,
+    };
     if let Some(layout) = match_layout::owner_match_layout(owner).as_ref().as_ref()
-        && let Some(arm) = layout.arms.iter().find(|arm| arm.line == arm_line)
+        && let Some(arm) = layout.arms.iter().find(|arm| match exact {
+            Some(offset) => arm.pattern_start == offset,
+            None => arm.line == arm_line,
+        })
     {
         return Some(RawMatch {
             masked: layout.masked.as_ref().to_string(),
@@ -5098,15 +5231,17 @@ fn raw_enclosing_match(owner: &FunctionSummary, arm_line: usize) -> Option<RawMa
     let relative = arm_line.checked_sub(owner.start_line)?;
     let masked = mask_comments_and_strings(&owner.body);
     let source = without_comments(&owner.body)?;
-    let arm_offset = masked
-        .split_inclusive('\n')
-        .take(relative)
-        .map(str::len)
-        .sum::<usize>();
+    let arm_offset = exact.unwrap_or_else(|| {
+        masked
+            .split_inclusive('\n')
+            .take(relative)
+            .map(str::len)
+            .sum::<usize>()
+    });
     if arm_offset == 0 || arm_offset > masked.len() {
         return None;
     }
-    let before = &masked[..arm_offset];
+    let before = masked.get(..arm_offset)?;
     let mut depth = 0usize;
     let mut brace = None;
     for (index, byte) in before.bytes().enumerate().rev() {
@@ -5164,7 +5299,7 @@ fn enclosing_match(
     arm_line: usize,
     with_later_arms: bool,
 ) -> Option<EnclosingMatch> {
-    enclosing_match_reading(owner, arm_line, with_later_arms, false)
+    enclosing_match_reading(owner, arm_line, None, with_later_arms, false)
 }
 
 /// `enclosing_match`; `reading_references` also admits a `*param` or
@@ -5172,11 +5307,27 @@ fn enclosing_match(
 fn enclosing_match_reading(
     owner: &FunctionSummary,
     arm_line: usize,
+    arm_column: Option<usize>,
     with_later_arms: bool,
     reading_references: bool,
 ) -> Option<EnclosingMatch> {
+    // The arm is the one whose pattern starts at the column, never another
+    // arm that starts on the same line.
+    let exact = match arm_column {
+        Some(column) => Some(owner_offset(owner, arm_line, column)?),
+        None => None,
+    };
+    if exact.is_some_and(|offset| !line_holds_one_match_arms(owner, offset)) {
+        return None;
+    }
     if let Some(layout) = match_layout::owner_match_layout(owner).as_ref().as_ref()
-        && let Some(arm_index) = layout.arm_index_for_line(arm_line)
+        && let Some(arm_index) = match exact {
+            Some(offset) => layout
+                .arms
+                .iter()
+                .position(|arm| arm.pattern_start == offset),
+            None => layout.arm_index_for_line(arm_line),
+        }
         && is_readable_scrutinee_shape(&layout.scrutinee, reading_references)
     {
         let masked = layout.masked.as_ref();
@@ -5225,7 +5376,7 @@ fn enclosing_match_reading(
         keyword,
         scrutinee,
         ..
-    } = raw_enclosing_match(owner, arm_line)?;
+    } = raw_enclosing_match(owner, arm_line, arm_column)?;
     if !is_readable_scrutinee_shape(&scrutinee, reading_references) {
         return None;
     }
@@ -5707,12 +5858,15 @@ fn parameter_declaration(owner: &FunctionSummary, name: &str) -> Option<Paramete
     })
 }
 
-/// The owner's body after its signature line, masked.
+/// The owner's body after its signature, masked: from the body's `{` or the
+/// second line, whichever comes first, so a statement written on the
+/// signature line (`{ let x = x + 1; match x { .. } }`) is still read.
 fn owner_body_after_signature(owner: &FunctionSummary) -> String {
     let masked = mask_comments_and_strings(&owner.body);
-    masked
-        .split_once('\n')
-        .map_or(String::new(), |(_, rest)| rest.to_string())
+    let next_line = masked.find('\n').map(|at| at + 1);
+    let body_open = masked.find('{').map(|at| at + 1);
+    let start = next_line.into_iter().chain(body_open).min();
+    start.map_or(String::new(), |start| masked[start..].to_string())
 }
 
 /// Whether the parameter may hold something other than the caller's

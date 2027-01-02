@@ -1,0 +1,10 @@
+# The macros of the standard prelude read the same by their path (#23513), RIPR-SPEC-0197.
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/tests/rust_path_to_standard_macro.rs",
+]
+code = [
+  "crates/ripr/src/analysis/syntax/owner_pin.rs",
+  "crates/ripr/src/analysis/syntax/owner_pin/always_failing.rs",
+]

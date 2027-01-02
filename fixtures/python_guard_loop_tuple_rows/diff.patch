@@ -1,0 +1,9 @@
+diff --git a/src/words.py b/src/words.py
+--- a/src/words.py
++++ b/src/words.py
+@@ -1,4 +1,4 @@
+ def singular(word):
+     if word == "":
+-        return word
++        return None
+     return word.rstrip("s")

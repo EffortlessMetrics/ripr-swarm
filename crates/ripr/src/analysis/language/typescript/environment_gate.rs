@@ -36,6 +36,13 @@ mod flow;
 mod outside;
 pub(crate) use flow::environment_exit;
 
+// Count statement visits in the return search and file-wide checks of names.
+#[cfg(test)]
+thread_local! {
+    pub(super) static OUTSIDE_NAME_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(super) static RETURN_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// How a loop over `[]` is named in place of a condition.
 pub(crate) const EMPTY_LOOP: &str = "loop over an empty array literal";
 

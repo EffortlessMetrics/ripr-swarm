@@ -1,0 +1,11 @@
+# A library or binary with `harness = false` (#23344), RIPR-SPEC-0197.
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/tests/own_test_harness.rs::a_target_without_the_standard_harness_earns_no_credit",
+  "crates/ripr/tests/own_test_harness.rs::the_setting_of_another_target_costs_nothing",
+]
+code = [
+  "crates/ripr/src/analysis/facts/member_crates/own_harness.rs",
+  "crates/ripr/src/analysis/classify/owner_pin.rs",
+]

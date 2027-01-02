@@ -116,7 +116,8 @@
     "fixtures/evidence-promotion-honesty-corpus/reports/rust-repo-exposure-rebound-read-macro-unselected-arm.json",
     "fixtures/evidence-promotion-honesty-corpus/reports/rust-repo-exposure-tuple-rebound-owner-unselected-arm.json",
     "fixtures/evidence-promotion-honesty-corpus/reports/rust-repo-exposure-ufcs-bound-receiver-arm.json",
-    "fixtures/evidence-promotion-honesty-corpus/reports/rust-repo-exposure-ufcs-cloned-receiver-arm.json"
+    "fixtures/evidence-promotion-honesty-corpus/reports/rust-repo-exposure-ufcs-cloned-receiver-arm.json",
+    "fixtures/evidence-promotion-honesty-corpus/reports/rust-repo-exposure-shared-line-match-arm-unread.json"
   ],
   "cases": [
     {
@@ -30278,6 +30279,58 @@
         {
           "type": "expected_class",
           "class": "static_unknown"
+        }
+      ]
+    },
+    {
+      "id": "rust_repo_exposure_shared_line_match_arm_not_credited",
+      "language": "rust",
+      "tier": "pure",
+      "source_report": "fixtures/evidence-promotion-honesty-corpus/reports/rust-repo-exposure-shared-line-match-arm-unread.json",
+      "report_subject": "fixtures/evidence-promotion-honesty-corpus/repo-exposure-subjects/shared-line-match-arm-unread",
+      "vector": "repo_exposure_rebound_or_misplaced_shared_line_match_arm_cannot_read_gripped",
+      "assertions": [
+        {
+          "type": "expected_repo_seam_grip",
+          "owner": "src/lib.rs::price",
+          "expression": "2 =>",
+          "grip_class": "strongly_gripped",
+          "reach": "yes"
+        },
+        {
+          "type": "expected_repo_seam_grip",
+          "owner": "src/lib.rs::rebound",
+          "expression": "2 =>",
+          "grip_class": "activation_unknown",
+          "reach": "yes"
+        },
+        {
+          "type": "expected_repo_seam_grip",
+          "owner": "src/lib.rs::rebound_multi",
+          "expression": "2 =>",
+          "grip_class": "activation_unknown",
+          "reach": "yes"
+        },
+        {
+          "type": "expected_repo_seam_grip",
+          "owner": "src/lib.rs::nested",
+          "expression": "1 =>",
+          "grip_class": "activation_unknown",
+          "reach": "yes"
+        },
+        {
+          "type": "expected_repo_seam_grip",
+          "owner": "src/lib.rs::nested",
+          "expression": "7 =>",
+          "grip_class": "activation_unknown",
+          "reach": "yes"
+        },
+        {
+          "type": "expected_repo_seam_grip",
+          "owner": "src/lib.rs::nested",
+          "expression": "match y",
+          "grip_class": "weakly_gripped",
+          "reach": "yes"
         }
       ]
     }

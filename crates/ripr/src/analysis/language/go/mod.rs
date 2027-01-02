@@ -8,6 +8,7 @@
 )]
 
 mod parser;
+mod role;
 
 struct GoAdapter;
 
@@ -19,3 +20,6 @@ impl GoAdapter {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod role_tests;

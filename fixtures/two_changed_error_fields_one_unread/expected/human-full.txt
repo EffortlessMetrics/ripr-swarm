@@ -1,0 +1,101 @@
+ripr static RIPR exposure analysis
+mode: fast
+root: fixtures/two_changed_error_fields_one_unread/input
+
+Summary: 3 changed behavior(s) checked: 0 exposed, 3 weakly_exposed, 0 reachable_unrevealed, 0 no_static_path, 0 infection_unknown, 0 propagation_unknown, 0 static_unknown; 3 of 3 finding(s) unsuppressed
+Terms: exposed = tests appear to notice the change; weakly_exposed = linked to a test, but checked
+  only loosely; reachable_unrevealed = linked to a test, but nothing appears to notice a change
+  (both can rest on a test link ripr could not confirm; the reach stage says which); no_static_path
+  = no test path found; infection_unknown, propagation_unknown, static_unknown = ripr could not tell
+  from the code (analysis limited, not a verdict); finding = one reported gap; unsuppressed = not
+  hidden by your suppression policy
+
+Analysis outcome: findings below (analysis complete; complete_with_findings)
+  Counts: 1 changed file(s), 2 changed line(s), 1 candidate line(s), 3 changed behavior(s) checked, 3 finding(s)
+
+Shared evidence and guidance
+  E1 [findings 1, 2, 3]: reach yes: Related tests appear to reach check: reports_a_long_line
+  E2 [findings 1, 2, 3]: infection yes: Reachable tests can plausibly activate this changed behavior
+  E3 [findings 1, 3]: propagation yes: Complete propagation witness reaches error variant: Result::Err(ReadError { code: size + 1, text: "line too long".to_string() })
+  E4 [findings 1, 2, 3]: observation yes: A related test observes a value or effect near the changed behavior
+  E5 [findings 1, 2, 3]: discriminator weak: Discriminator unconfirmed: no related test reads the changed field `code`
+  E6 [findings 1, 3]: local flow reaches error variant: Result::Err(ReadError { code: size + 1, text: "line too long".to_string() }) (line 10)
+  E7 [findings 1, 2, 3]: related test tests/errors.rs:4 reports_a_long_line uses strong exact value oracle: assert_eq!(error.text, "line too long");
+  E8 [findings 1, 2, 3]: source function argument value line = "long" at line 5
+  E9 [findings 1, 2, 3]: source assertion argument value "line too long" at line 6
+
+Finding 1: WARNING ./src/lib.rs:10
+  id: probe:src_lib.rs:error_path:c3451334
+Changed
+  before: return Err(ReadError { code: size, text: "bad".to_string() })
+  after:  return Err(ReadError { code: size + 1, text: "line too long".to_string() })
+Change type
+  error handling changed
+  family: error_path
+  delta:  value (changes a computed value)
+  owner:  src/lib.rs::check
+  gap id (for scripts): gap:rust:src/lib.rs:check:error_variant:error_path:err_readerror_code_size+1_text_lit6c696e6520746f6f206c6f6e67.to_string
+Static exposure
+  weakly_exposed (warning, confidence 0.92)
+Evidence
+  shared evidence: E1, E2, E3, E4, E5, E6, E7, E8, E9
+Weakness
+  - No exact error variant discriminator was detected
+Next step
+  - The related test `reports_a_long_line` already asserts an exact value; the gap is not the assertion shape. Add a test input that executes the changed error arm and assert the exact variant or payload it produces
+Drill in:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/two_changed_error_fields_one_unread/input --diff <cwd>/fixtures/two_changed_error_fields_one_unread/diff.patch --mode fast probe:src_lib.rs:error_path:c3451334
+  ripr context --root <cwd>/fixtures/two_changed_error_fields_one_unread/input --diff <cwd>/fixtures/two_changed_error_fields_one_unread/diff.patch --mode fast --at probe:src_lib.rs:error_path:c3451334
+
+Finding 2: WARNING ./src/lib.rs:10
+  id: probe:src_lib.rs:field_construction:903e8c68
+Changed
+  before: return Err(ReadError { code: size, text: "bad".to_string() });
+  after:  text: "line too long".to_string()
+Change type
+  a constructed field changed
+  family: field_construction
+  delta:  value (changes a computed value)
+  owner:  src/lib.rs::check
+  gap id (for scripts): gap:rust:src/lib.rs:check:field_construction:field_construction:text_lit6c696e6520746f6f206c6f6e67.to_string
+Static exposure
+  weakly_exposed (warning, confidence 0.92)
+Evidence
+  shared evidence: E1, E2
+  - propagation yes: Complete propagation witness reaches constructed field: text: "line too long".to_string()
+  shared evidence: E4, E5
+  - local flow reaches constructed field: text: "line too long".to_string() (line 10)
+  shared evidence: E7, E8, E9
+Weakness
+  - No strong discriminator was detected
+Next step
+  - The related test `reports_a_long_line` already asserts an exact value; the gap is not the assertion shape. Check whether the value that test asserts includes the changed field. If it does, the assertion may already notice this change, which ripr could not confirm from the source. If it does not, assert that field's exact value
+Drill in:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/two_changed_error_fields_one_unread/input --diff <cwd>/fixtures/two_changed_error_fields_one_unread/diff.patch --mode fast probe:src_lib.rs:field_construction:903e8c68
+  ripr context --root <cwd>/fixtures/two_changed_error_fields_one_unread/input --diff <cwd>/fixtures/two_changed_error_fields_one_unread/diff.patch --mode fast --at probe:src_lib.rs:field_construction:903e8c68
+
+Finding 3: WARNING ./src/lib.rs:10
+  id: probe:src_lib.rs:return_value:13cea400
+Changed
+  before: return Err(ReadError { code: size, text: "bad".to_string() })
+  after:  return Err(ReadError { code: size + 1, text: "line too long".to_string() })
+Change type
+  a returned value changed
+  family: return_value
+  delta:  value (changes a computed value)
+  owner:  src/lib.rs::check
+  gap id (for scripts): gap:rust:src/lib.rs:check:return_value:return_value:err_readerror_code_size+1_text_lit6c696e6520746f6f206c6f6e67.to_string
+Static exposure
+  weakly_exposed (warning, confidence 0.92)
+Evidence
+  shared evidence: E1, E2, E3, E4, E5, E6, E7, E8, E9
+Weakness
+  - No strong discriminator was detected
+Next step
+  - The related test `reports_a_long_line` already has an exact assertion; this does not establish observation of the returned value. Check whether the change can affect the returned value. If it can, add a separating input and assert the exact returned value. If it cannot, test the changed effect separately; another input cannot distinguish unchanged returns
+Drill in:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/two_changed_error_fields_one_unread/input --diff <cwd>/fixtures/two_changed_error_fields_one_unread/diff.patch --mode fast probe:src_lib.rs:return_value:13cea400
+  ripr context --root <cwd>/fixtures/two_changed_error_fields_one_unread/input --diff <cwd>/fixtures/two_changed_error_fields_one_unread/diff.patch --mode fast --at probe:src_lib.rs:return_value:13cea400

@@ -747,6 +747,11 @@ fn parse_repo_exposure_static_seams(json: &str) -> Result<Vec<StaticSeamRecord>,
         .get("seams")
         .and_then(Value::as_array)
         .ok_or_else(|| "repo exposure JSON is missing `seams` array; pass a file written by `ripr check --format repo-exposure-json`".to_string())?;
+    // #23777: a seam-file snapshot holds one file's seams and reads complete.
+    crate::output::repo_exposure::require_repo_scope(
+        &value,
+        "mutants in every other file would read as unmatched",
+    )?;
     // #12108: a byte-bounded pilot file lists only some seams, so mutants on
     // the cut seams would be counted as unmatched. Refuse it.
     let cut = crate::output::repo_exposure::seam_limit_cut_controls(&value);

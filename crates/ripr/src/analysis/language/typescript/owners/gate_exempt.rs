@@ -4,7 +4,7 @@
 
 use oxc_ast::ast::{
     Argument, BinaryExpression, BinaryOperator, CallExpression, Expression, Function,
-    IdentifierReference, NewExpression, Program, ReturnStatement, SwitchCase,
+    IdentifierReference, NewExpression, Program, RegExpLiteral, ReturnStatement, SwitchCase,
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_syntax::scope::ScopeFlags;
@@ -29,6 +29,7 @@ use oxc_syntax::scope::ScopeFlags;
 ///   (`f['arguments']`) and an argument of any other call stay visible, as
 ///   does a returned `eval`, and all of them where the file names `caller`:
 ///   only that property leads from a function to the one that called it.
+/// - A regular expression (`/\\u005f|module/`), which spells no name (#23409).
 pub(super) fn gate_exempt_ranges(program: &Program<'_>) -> Vec<std::ops::Range<usize>> {
     let source = program.source_text;
     let mut finder = Finder {
@@ -110,6 +111,11 @@ impl<'a> Visit<'a> for Finder<'_> {
             self.ranges
                 .push(id.span.start as usize..id.span.end as usize);
         }
+    }
+
+    fn visit_reg_exp_literal(&mut self, pattern: &RegExpLiteral<'a>) {
+        self.ranges
+            .push(pattern.span.start as usize..pattern.span.end as usize);
     }
 
     fn visit_call_expression(&mut self, call: &CallExpression<'a>) {

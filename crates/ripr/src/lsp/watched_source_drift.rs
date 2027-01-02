@@ -257,7 +257,7 @@ fn event_drifts_committed_source(
         // directory is left alone (discovery skips links; a created folder is
         // not reported through the source glob).
         return (is_uncaptured_script_source
-            || is_analyzed_rust_source(&relative, committed.languages))
+            || is_analyzed_rust_source(committed.root, &relative, committed.languages))
             && std::fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_file());
     }
     let carries_diagnostics = committed
@@ -336,7 +336,11 @@ fn pytest_config_event_drifts(
 /// the directories the walk never enters (`target`, `fixtures`, `.ripr`,
 /// `node_modules`, ...). The pipeline's exclusion authority is consulted too,
 /// though it excludes no Rust path today.
-fn is_analyzed_rust_source(relative: &Path, languages: &crate::config::LanguagesConfig) -> bool {
+fn is_analyzed_rust_source(
+    root: &Path,
+    relative: &Path,
+    languages: &crate::config::LanguagesConfig,
+) -> bool {
     if crate::analysis::route(relative) != Some(crate::domain::LanguageId::Rust) {
         return false;
     }
@@ -347,8 +351,7 @@ fn is_analyzed_rust_source(relative: &Path, languages: &crate::config::Languages
     ) {
         return false;
     }
-    let normalized = relative.to_string_lossy().replace('\\', "/");
-    !crate::analysis::path_enters_ignored_dir(&normalized)
+    crate::analysis::walk_enters(root, relative)
 }
 
 /// Whether `relative` is a Python, TypeScript, JavaScript or Perl source the

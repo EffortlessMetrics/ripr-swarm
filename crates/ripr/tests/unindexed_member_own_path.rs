@@ -200,6 +200,22 @@ fn a_member_reaching_its_own_file_through_path_keeps_draft_placement() -> Result
     ];
     assert_credited("own #[path] chain, draft", &finding(Mode::Draft, &chain)?);
 
+    // An item of an inline module: below `src/store/` for a crate root, and
+    // below `src/log/api/` for `src/log.rs` (#23569).
+    let nested = [
+        (
+            "src/lib.rs",
+            "mod log;\npub mod store {\n    #[path = \"general/handle.rs\"]\n    mod handle;\n}\n",
+        ),
+        ("src/store/general/handle.rs", SUPPORT),
+        (
+            "src/log.rs",
+            "mod api {\n    #[path = \"line.rs\"]\n    mod line;\n}\n",
+        ),
+        ("src/log/api/line.rs", SUPPORT),
+    ];
+    assert_credited("nested #[path], draft", &finding(Mode::Draft, &nested)?);
+
     // Explicit target paths are crate roots, not followed files: many of them
     // must not exhaust the walk's budget of path-named files.
     let mut manifest =
@@ -281,7 +297,7 @@ fn a_member_reaching_its_own_file_through_path_keeps_draft_placement() -> Result
 fn a_member_that_may_compile_an_indexed_file_still_withholds_draft_placement() -> Result<(), String>
 {
     let lib = |text: &'static str| [("src/lib.rs", text), ("support.rs", SUPPORT)];
-    let cases: [(&str, Vec<(&str, &str)>); 18] = [
+    let cases: [(&str, Vec<(&str, &str)>); 19] = [
         (
             "path leaves the member",
             lib("#[path = \"../../app/src/par.rs\"]\nmod par;\n").to_vec(),
@@ -304,6 +320,16 @@ fn a_member_that_may_compile_an_indexed_file_still_withholds_draft_placement() -
         (
             "path nested in an inline module",
             lib("mod inner {\n    #[path = \"../support.rs\"]\n    mod support;\n}\n").to_vec(),
+        ),
+        (
+            "path below an inline module that has its own",
+            vec![
+                (
+                    "src/lib.rs",
+                    "#[path = \"deep\"]\nmod inner {\n    #[path = \"leaf.rs\"]\n    mod leaf;\n}\n",
+                ),
+                ("src/deep/leaf.rs", SUPPORT),
+            ],
         ),
         (
             "path is not a plain literal",
@@ -476,5 +502,38 @@ fn a_member_mounting_one_indexed_file_keeps_placement_for_the_others() -> Result
         "#[path = \"../../app/src/par.rs\"]\nmod par;\n",
     )];
     assert_withheld("mounts par.rs, draft", &finding(Mode::Draft, &mounts_par)?);
+    // The same from an inline module (#23569): the literal starts below
+    // `src/inner/`, or below `src/deep/inner/` for `src/deep.rs`.
+    let nested =
+        |file: &str| format!("mod inner {{\n    #[path = \"{file}\"]\n    mod used;\n}}\n");
+    for (name, credited) in [("helper", true), ("par", false)] {
+        let from_root = nested(&format!("../../../app/src/{name}.rs"));
+        let from_child = nested(&format!("../../../../app/src/{name}.rs"));
+        for (label, files) in [
+            (
+                "crate root",
+                vec![
+                    ("src/lib.rs", from_root.as_str()),
+                    ("src/inner/kept.rs", ""),
+                ],
+            ),
+            (
+                "child file",
+                vec![
+                    ("src/lib.rs", "mod deep;\n"),
+                    ("src/deep.rs", from_child.as_str()),
+                    ("src/deep/inner/kept.rs", ""),
+                ],
+            ),
+        ] {
+            let label = format!("{label} mounts {name}.rs from an inline module");
+            let found = finding(Mode::Draft, &files)?;
+            if credited {
+                assert_credited(&label, &found);
+            } else {
+                assert_withheld(&label, &found);
+            }
+        }
+    }
     Ok(())
 }

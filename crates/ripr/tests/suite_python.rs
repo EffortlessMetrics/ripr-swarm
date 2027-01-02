@@ -52,6 +52,8 @@ mod python_docstring_over_code;
 mod python_effect_only_edit_result_credit;
 #[path = "python_environment_default_cli.rs"]
 mod python_environment_default_cli;
+#[path = "python_every_dunder_names_class.rs"]
+mod python_every_dunder_names_class;
 #[path = "python_example_files.rs"]
 mod python_example_files;
 #[path = "python_export_list.rs"]
@@ -76,6 +78,8 @@ mod python_installed_package_cross_project;
 mod python_installed_package_path_rival;
 #[path = "python_length_repair_loop.rs"]
 mod python_length_repair_loop;
+#[path = "python_method_entries.rs"]
+mod python_method_entries;
 #[path = "python_missing_branch_input.rs"]
 mod python_missing_branch_input;
 #[path = "python_module_stand_in.rs"]

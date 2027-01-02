@@ -28,6 +28,9 @@ fn other_comparisons_stay_as_written() {
         "1 << n > limit",
         "8 >> shift == 0",
         "1 <<= n",
+        // #21954: the right operand of a compound condition is unknown here.
+        "10 <= v && on",
+        "10 <= v || on",
     ] {
         assert_eq!(literal_on_the_right(text), text, "{text}");
     }

@@ -342,6 +342,30 @@ impl ReviewCommentsReceiptRun {
         );
     }
 
+    /// The tracked files are the `head_sha` commit, but untracked or gitignored
+    /// source files sit beside them and are read as evidence (#20354).
+    /// Recorded under the same category as a tracked difference, so every
+    /// reader of that category (the gate among them) acts on it; only the
+    /// repair differs. Idempotent.
+    pub(crate) fn worktree_has_untracked_evidence(&mut self, named: &str) {
+        self.unbind_from_head(
+            WORKTREE_DIFFERS_FROM_HEAD_LIMITATION_CATEGORY,
+            self.untracked_evidence_repair_route(named),
+            WORKTREE_DIFFERS_FROM_HEAD_NON_CLAIM,
+        );
+    }
+
+    /// The repair for untracked evidence files. Shared with the guidance
+    /// warning.
+    pub(crate) fn untracked_evidence_repair_route(&self, named: &str) -> String {
+        format!(
+            "commit the untracked files ({named}) and rerun review-comments with that commit \
+             as --head, or move them out of the checkout and rerun (an ignore rule did \
+             not stop them being read); or run `ripr check --root {root}` for findings on the working tree as it is",
+            root = self.recovery_root,
+        )
+    }
+
     /// The comparison with `head_sha` did not answer (#19023). Recorded like
     /// a difference: an unanswered probe is never read as a match.
     pub(crate) fn worktree_head_unverified(&mut self, reason: &str) {

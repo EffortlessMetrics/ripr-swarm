@@ -15,7 +15,15 @@
       "description": "Checkout-path independent identity of the in-tree analysis inputs (#10166). Absent when the tree cannot be described without machine-bound inputs.",
       "type": "string"
     },
-    "scope": {"const": "repo"},
+    "scope": {
+      "description": "`repo` is the repository's inventory. `seam_file` is a snapshot of one production file, defined for a repair attempt in a repository past the seam limit (#23777; no command writes it yet): `seams[]` holds only the seams of the production file `scope_file` names, so a seam of another file is absent, not resolved.",
+      "enum": ["repo", "seam_file"]
+    },
+    "scope_file": {
+      "description": "Present only with `scope: \"seam_file\"`, which always names it: the root-relative production file, with forward slashes, whose seams the snapshot holds. The pairing is a reader rule (ripr's scope-checking readers refuse a `seam_file` document without it and a `repo` document with it); this schema does not enforce it, because a new conditional would be a stricter schema under the same version.",
+      "type": "string",
+      "minLength": 1
+    },
     "run_status": {
       "enum": [
         "complete",

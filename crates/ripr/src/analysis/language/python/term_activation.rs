@@ -30,7 +30,7 @@
 use super::assertion_selection::PythonAssertionFocus;
 use super::boundary::discarded_call::{joined_statement, makes_assertion};
 use super::boundary::{
-    PythonOwnerCallValues, literal_value, static_operand, strong_owner_call_values,
+    CallRow, PythonOwnerCallValues, literal_value, static_operand, strong_owner_call_values,
     unrebound_constants,
 };
 use super::effect_alignment::ChangedEffect;
@@ -869,6 +869,19 @@ fn observed_term_call_rows(
         }
     }
     (!observed.is_empty()).then_some(observed)
+}
+
+/// Whether a strong assertion observes the result of the call `row`, in its
+/// own expression or through the local the call binds. A call beside it is not
+/// observed: `f(5)` before `assert f(2) == 0`.
+pub(super) fn strong_assertion_observes(
+    owner: &PythonOwner,
+    related_candidates: &[PythonRelatedCandidate<'_>],
+    focus: &PythonAssertionFocus,
+    row: CallRow,
+) -> bool {
+    call_observation(owner, related_candidates, focus, &row.into(), false)
+        == CallObservation::Observed
 }
 
 /// How a strong related owner-call row is observed.

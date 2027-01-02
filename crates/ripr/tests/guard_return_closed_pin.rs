@@ -166,6 +166,8 @@ fn an_exact_pin_whose_literal_takes_the_changed_guard_is_exposed() -> Result<(),
         // The old value pinned: the test fails on the new code instead.
         "assert_eq!(discount(200), 20);",
         "assert_eq!(40, discount(200));",
+        // #23479: the path in front of the call does not matter.
+        "assert_eq!(crate::discount(200), 40);",
     ] {
         assert_eq!(
             guard_return_class(BEFORE, assertions)?,
@@ -183,6 +185,8 @@ fn a_pin_that_cannot_tell_the_versions_apart_stays_below_exposed() -> Result<(),
         // answers on both versions.
         "assert_eq!(discount(50), 0);",
         "assert_eq!(discount(600), 1);",
+        "assert_eq!(crate::discount(50), 0);",
+        "assert!(crate::discount(600) == 1);",
         // The pinned value is neither version's result.
         "assert_eq!(discount(200), 99);",
         // The argument is not a literal the subset reads.
@@ -205,6 +209,35 @@ fn a_pin_that_cannot_tell_the_versions_apart_stays_below_exposed() -> Result<(),
         guard_return_class(&agreeing, "assert_eq!(discount(100), 20);")?,
         ExposureClass::Exposed
     );
+    Ok(())
+}
+
+/// A comment behind the changed `return` is not part of the statement, so the
+/// line reads like the same line without it, for a good and for a bad pin.
+#[test]
+fn a_comment_behind_the_changed_guard_return_leaves_the_reading_alone() -> Result<(), String> {
+    for comment in ["// a fifth; not a tenth", "/* a fifth */"] {
+        for (assertions, credited) in [
+            ("assert_eq!(discount(200), 40);", true),
+            ("assert_eq!(discount(200), 20);", true),
+            ("assert_eq!(discount(200), 99);", false),
+            ("assert_eq!(discount(50), 0);", false),
+        ] {
+            let after = AFTER.replace("total / 5;", &format!("total / 5; {comment}"));
+            let before = BEFORE.replace("total / 10;", &format!("total / 10; {comment}"));
+            for before in [before.as_str(), BEFORE] {
+                let findings =
+                    TempRepo::create(&lib(&after, assertions), &fn_diff(before, &after))?
+                        .findings()?;
+                let changed = finding_on_line(&findings, 6, "total / 5")?;
+                assert_eq!(
+                    changed.class == ExposureClass::Exposed,
+                    credited,
+                    "{comment} {assertions}: {changed:?}"
+                );
+            }
+        }
+    }
     Ok(())
 }
 

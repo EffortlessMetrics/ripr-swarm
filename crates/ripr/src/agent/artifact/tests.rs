@@ -1773,6 +1773,7 @@ fn comparable_artifact() -> ValidatedArtifact {
         analysis_mode: "draft".to_string(),
         analysis_profile: "draft".to_string(),
         content_sha256: format!("sha256:{}", "0".repeat(64)),
+        scope: SnapshotScope::Repo,
     }
 }
 
@@ -4004,4 +4005,188 @@ fn repo_exposure_validation_rejects_rewritten_producer_tool() -> Result<(), Stri
     result?;
     cleanup?;
     Ok(())
+}
+
+/// A producer-rendered repo-exposure snapshot with no seams at the fixture
+/// repository's current head: whole-repository, or scoped to `seam_file`.
+fn rendered_snapshot(
+    root: &Path,
+    seam_file: Option<&str>,
+    limit_info: Option<&crate::analysis::SeamLimitInfo>,
+) -> Result<String, String> {
+    let context = RepoExposureArtifactContext::for_repo_exposure(
+        root.to_path_buf(),
+        "draft".to_string(),
+        None,
+        &crate::config::RiprConfig::default(),
+    )?
+    .with_seam_file_scope(seam_file.map(Path::new));
+    crate::output::repo_exposure::render_repo_exposure_json_with_context(
+        &[],
+        limit_info,
+        None,
+        None,
+        None,
+        &[],
+        crate::analysis::owner_opt_out::RepoOwnerOptOuts::default(),
+        &context,
+    )
+}
+
+/// #23777: the snapshot a repair attempt writes for one production file says
+/// `"scope": "seam_file"` and names the file; the whole-repository snapshot
+/// keeps `"scope": "repo"` and gains no member. Verify accepts a pair in one
+/// scope and refuses a whole snapshot against a seam-file one, two different
+/// files, a seam-file snapshot the limit cut, and a seam-file snapshot that
+/// names no file.
+#[test]
+fn seam_file_snapshots_verify_only_against_the_same_scope() -> Result<(), String> {
+    with_temporary_git_root(|root| {
+        std::fs::write(root.join("Cargo.toml"), "[workspace]\n")
+            .map_err(|error| format!("write Cargo.toml: {error}"))?;
+        run_git(root, &["add", "Cargo.toml"])?;
+        commit_empty(root, "before")?;
+        let whole_before = rendered_snapshot(root, None, None)?;
+        let scoped_before = rendered_snapshot(root, Some("src/pricing.rs"), None)?;
+        let cut = crate::analysis::SeamLimitInfo {
+            analyzed: 1,
+            total: 2,
+            source: crate::analysis::SeamLimitSource::Default,
+        };
+        let cut_scoped = rendered_snapshot(root, Some("src/pricing.rs"), Some(&cut))?;
+        commit_empty(root, "after")?;
+        let whole_after = rendered_snapshot(root, None, None)?;
+        let scoped_after = rendered_snapshot(root, Some("src/pricing.rs"), None)?;
+        let other_after = rendered_snapshot(root, Some("src/checkout.rs"), None)?;
+
+        // The bytes: a whole snapshot has no scope member beyond `repo`.
+        if !whole_before.contains("\n  \"scope\": \"repo\",\n")
+            || whole_before.contains("scope_file")
+            || whole_before.contains("seam_file")
+        {
+            return Err(format!("whole snapshot scope changed: {whole_before}"));
+        }
+        if !scoped_before
+            .contains("\n  \"scope\": \"seam_file\",\n  \"scope_file\": \"src/pricing.rs\",\n")
+        {
+            return Err(format!("scoped snapshot scope missing: {scoped_before}"));
+        }
+
+        let validate = |raw: &str, label: &str| validate_repo_exposure_artifact(root, raw, label);
+        let whole_b = validate(&whole_before, "before")?;
+        let whole_a = validate(&whole_after, "after")?;
+        let scoped_b = validate(&scoped_before, "before")?;
+        let scoped_a = validate(&scoped_after, "after")?;
+        let other_a = validate(&other_after, "after")?;
+        assert_eq!(whole_b.scope, SnapshotScope::Repo);
+        assert_eq!(
+            scoped_b.scope,
+            SnapshotScope::SeamFile("src/pricing.rs".to_string())
+        );
+
+        // Positive controls: each scope compares with itself.
+        validate_comparable_pair(&whole_b, &whole_a).map_err(|error| error.to_string())?;
+        validate_comparable_pair(&scoped_b, &scoped_a).map_err(|error| error.to_string())?;
+
+        // Mixed pairs, in both orders, and two different files.
+        for (before, after, what) in [
+            (&whole_b, &scoped_a, "repo before, seam_file after"),
+            (&scoped_b, &whole_a, "seam_file before, repo after"),
+            (&scoped_b, &other_a, "two different files"),
+        ] {
+            let Err(error) = validate_comparable_pair(before, after) else {
+                return Err(format!("{what}: the pair must be refused"));
+            };
+            if !matches!(error, ComparablePairError::ScopeMismatch { .. }) {
+                return Err(format!("{what}: wrong refusal class: {error:?}"));
+            }
+            let message = error.to_string();
+            if !message.contains("cover different scopes")
+                || !message.contains("`ripr repair` lists each gap's start command")
+            {
+                return Err(format!(
+                    "{what}: refusal must name the next step: {message}"
+                ));
+            }
+        }
+
+        // A seam-file snapshot the limit cut is still refused as seam-limited.
+        let Err(error) = validate(&cut_scoped, "before") else {
+            return Err("a cut seam-file snapshot must be refused".to_string());
+        };
+        if !error.contains("seam-limited") || !error.contains("RIPR_REPO_EXPOSURE_SEAM_LIMIT") {
+            return Err(format!("cut refusal must name the budget: {error}"));
+        }
+
+        // A seam-file snapshot lists only its own file's seams: one carrying
+        // a seam of another file is refused. Control: the same seam in the
+        // declared file is not refused for its file.
+        let with_seam_in = |file: &str| -> Result<String, String> {
+            let mut document: serde_json::Value =
+                serde_json::from_str(&scoped_before).map_err(|error| error.to_string())?;
+            document["seams"] = serde_json::json!([{
+                "seam_id": "seam-a",
+                "kind": "predicate_boundary",
+                "file": file,
+                "line": 1,
+                "grip_class": "weakly_gripped"
+            }]);
+            serde_json::to_string(&document).map_err(|error| error.to_string())
+        };
+        match validate(&with_seam_in("src/checkout.rs")?, "before") {
+            Err(error) if error.contains("lists a seam of another file") => {}
+            other => {
+                return Err(format!(
+                    "a seam of another file must be refused for its file: {other:?}"
+                ));
+            }
+        }
+        if let Err(error) = validate(&with_seam_in("src/pricing.rs")?, "before")
+            && error.contains("another file")
+        {
+            return Err(format!(
+                "a seam of the declared file is not another file's: {error}"
+            ));
+        }
+
+        // Unsupported scope spellings keep the unsupported-scope refusal.
+        let unnamed = scoped_before.replace("  \"scope_file\": \"src/pricing.rs\",\n", "");
+        let unknown = whole_before.replace("\"scope\": \"repo\"", "\"scope\": \"crate\"");
+        let named_repo = whole_before.replace(
+            "  \"scope\": \"repo\",\n",
+            "  \"scope\": \"repo\",\n  \"scope_file\": \"src/pricing.rs\",\n",
+        );
+        for (raw, what) in [
+            (&unnamed, "seam_file without a file"),
+            (&unknown, "unknown scope"),
+            (&named_repo, "repo naming a file"),
+        ] {
+            match validate(raw, "before") {
+                Err(error) if error.contains("unsupported scope") => {}
+                other => {
+                    return Err(format!(
+                        "{what}: expected the unsupported-scope refusal: {other:?}"
+                    ));
+                }
+            }
+        }
+        Ok(())
+    })
+}
+
+/// #23777: a seam-file document from another producer is still recognised as
+/// a repo-exposure document, so it gets the producer diagnosis instead of a
+/// serde field error. Control: another scope spelling is not that format.
+#[test]
+fn producer_stamp_mismatch_recognises_a_seam_file_document() {
+    let unversioned = serde_json::json!({
+        "schema_version": "0.5",
+        "scope": "seam_file",
+        "scope_file": "src/a.rs",
+        "seams": []
+    });
+    assert!(super::producer_stamp_mismatch(&unversioned).is_some());
+    let mut other = unversioned;
+    other["scope"] = serde_json::Value::String("directory".to_string());
+    assert!(super::producer_stamp_mismatch(&other).is_none());
 }

@@ -27,3 +27,4 @@ workspace_member|tools/repo-policy|product-independent Rust repository policy (#
 cargo_manifest|examples/**/Cargo.toml|standalone starter example projects users run ripr on; each declares its own empty [workspace], never a member (#14151)
 cargo_manifest|evals/Cargo.toml|Tier 2 excluded evals workspace manifest (#14643)
 cargo_manifest|evals/**/Cargo.toml|Tier 2 excluded evals workspace member manifests (#14643)
+cargo_manifest|benchmarks/agent_ab/**/Cargo.toml|first-party task crates for the agent A/B eval (#12912)

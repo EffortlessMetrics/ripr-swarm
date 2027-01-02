@@ -208,6 +208,21 @@ fn read_selection(workspace_root: &Path, directory: &Path) -> Selection {
     selection_of_manifest(&text)
 }
 
+/// Whether a readable `node --test` `scripts.test` selects `in_package`
+/// (path relative to the package root). `None` when the script is not one
+/// plain `node --test` command this pass can read.
+pub(crate) fn readable_node_test_script_selects(in_package: &str, script: &str) -> Option<bool> {
+    match selection_of_script(script) {
+        Selection::Default => Some(default_selects(in_package)),
+        Selection::Positionals(positionals) => Some(
+            positionals
+                .iter()
+                .any(|positional| positional_selects(positional, in_package)),
+        ),
+        Selection::NoScript | Selection::Unreadable => None,
+    }
+}
+
 fn selection_of_manifest(text: &str) -> Selection {
     let Ok(value) = serde_json::from_str::<serde_json::Value>(text) else {
         return Selection::Unreadable;

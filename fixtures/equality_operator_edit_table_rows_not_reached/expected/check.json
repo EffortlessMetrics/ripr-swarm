@@ -42,10 +42,10 @@
         "discriminate": {"state":"weak","confidence":"high","summary":"Only relational oracle found; it may not discriminate the changed value exactly"}
        },
       "evidence_stages": [
-        {"stage":"reach","state":"yes","confidence":"medium"},
+        {"stage":"reach","state":"yes","confidence":"medium","tests":[{"role":"establishing","related_test_index":0}]},
         {"stage":"infect","state":"unknown","confidence":"low"},
         {"stage":"propagate","state":"unknown","confidence":"low"},
-        {"stage":"observe","state":"yes","confidence":"medium"},
+        {"stage":"observe","state":"yes","confidence":"medium","tests":[{"role":"establishing","related_test_index":0}]},
         {"stage":"discriminate","state":"weak","confidence":"high"}
       ],
       "evidence_path": ["reach yes: Related tests appear to reach same: same_over_a_table", "infection unknown: `left == right` and `left <= right` agree when their operands are equal, so a test input at that boundary does not reach this edit, and ripr reads no related test input on which they differ; activation/infection is unknown", "propagation unknown: Propagation is not statically obvious from syntax-first analysis", "observation yes: A related test observes a value or effect near the changed behavior", "discriminator weak: Only relational oracle found; it may not discriminate the changed value exactly", "related test tests/same.rs:4 same_over_a_table uses weak relational check oracle: assert_eq!(same(left, right), left == right);", "source table row value 100 at line 5", "source table row value 99 at line 5", "source function argument value left = 100 at line 6", "source function argument value left == right at line 6", "source function argument value right = 100 at line 6", "source function argument value right = 99 at line 6"],

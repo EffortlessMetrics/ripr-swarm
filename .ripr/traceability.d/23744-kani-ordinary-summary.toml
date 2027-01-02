@@ -1,0 +1,13 @@
+# Ordinary summary and single-verdict checks of the Kani lane classifier.
+[[extend]]
+id = "RIPR-SPEC-0371"
+code = ["xtask/src/kani_lane.rs", "xtask/src/kani_lane/ordinary_summary.rs"]
+tests = [
+  "xtask/src/kani_lane/ordinary_summary.rs::consistent_or_absent_ordinary_summary_keeps_the_verdict",
+  "xtask/src/kani_lane/ordinary_summary.rs::contradictory_duplicate_or_malformed_ordinary_summary_is_not_established",
+  "xtask/src/kani_lane/ordinary_summary.rs::expected_panic_verdict_needs_a_failed_property_and_plain_success_none",
+  "xtask/src/kani_lane/ordinary_summary.rs::counts_beyond_the_total_and_unknown_success_text_are_not_established",
+  "xtask/src/kani_lane/ordinary_summary.rs::text_that_only_starts_with_stars_is_not_a_summary",
+  "xtask/src/kani_lane/ordinary_summary.rs::quoted_descriptions_are_not_read_as_summaries",
+  "xtask/src/kani_lane/ordinary_summary.rs::more_than_one_verdict_line_is_not_established",
+]
