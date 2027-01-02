@@ -1908,6 +1908,7 @@ fn classify_change_for_owner_inner<'a>(
             )
         })
         .or_else(|| implicit_dunder_dispatch_limit(owner, all_tests, &related_candidates))
+        .or_else(|| super::second_name::second_name_limit(owner, all_tests, &related_candidates))
         .or_else(|| {
             module_helper_dunder_caller_dispatch_limit(
                 owner,
@@ -4575,8 +4576,15 @@ fn classify_change_for_owner_inner<'a>(
         && static_limit
             .as_ref()
             .is_some_and(super::static_limits::is_module_import_use_limit);
-    let reach_not_established =
-        unbound_dunder_reach || generated_machine_reach || caller_walk_reach || module_import_reach;
+    let second_name_reach = related_count == 0
+        && static_limit
+            .as_ref()
+            .is_some_and(super::second_name::is_second_name_limit);
+    let reach_not_established = unbound_dunder_reach
+        || generated_machine_reach
+        || caller_walk_reach
+        || module_import_reach
+        || second_name_reach;
     let reach_state = if reach_not_established {
         StageState::Unknown
     } else {
@@ -4608,6 +4616,11 @@ fn classify_change_for_owner_inner<'a>(
         )
     } else if module_import_reach {
         "A Python test uses a name of this module, whose import runs the changed line; the preview adapter does not follow the value to the test.".to_string()
+    } else if second_name_reach {
+        format!(
+            "A test uses another name of `{}` in its class; the preview adapter does not follow that name to the method, so test reach is not established.",
+            owner.name
+        )
     } else if unbound_dunder_reach {
         format!(
             "`{}` may be reached through a dunder method Python invokes by syntax; the preview adapter cannot bind a test instance to its class, so test reach is not established.",

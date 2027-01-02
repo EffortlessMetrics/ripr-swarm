@@ -174,6 +174,10 @@ pub(in crate::analysis::language::python) struct PythonClassFacts {
     /// unknown, which keeps every consumer closed.
     #[serde(default)]
     pub(in crate::analysis::language::python) dunder_entries: Vec<String>,
+    /// For a method: the other names its class body binds it to
+    /// (`__iand__ = keep`, `second_name`, #23462).
+    #[serde(default)]
+    pub(in crate::analysis::language::python) second_names: Vec<String>,
     /// A workspace module in this owner's import closure replaces the
     /// method under a run-time name or through a class alias, so a test
     /// that constructs the class cannot observe the changed method
