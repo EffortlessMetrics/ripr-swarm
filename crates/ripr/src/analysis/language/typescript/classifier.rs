@@ -12568,12 +12568,13 @@ pub(crate) fn classify_change_with_alias_state(
             owner.file.as_path() == file || normalized_path(&owner.file) == changed_file
         })
         .find(|owner| line >= owner.start_line && line <= owner.end_line)?;
+    let relation_index = RelationIndex::empty();
     let context = owner_line_context(
         owner,
         all_tests,
         workspace_root,
         reexport_index,
-        &RelationIndex::empty(),
+        &relation_index,
         alias_map,
     );
     classify_resolved_owner(
@@ -12649,7 +12650,7 @@ pub(crate) struct OwnerLineContext<'a> {
     pub(crate) cross_module_fan_in_limited: bool,
     /// Exports that call the owner and that a test asserts on, when other
     /// tests call the owner itself (`tested_callers`).
-    pub(crate) tested_callers: Vec<String>,
+    pub(crate) tested_callers: std::sync::Arc<TestedCallers<'a>>,
     /// No test relates to the owner, and a skipped one calls it (#20706): a
     /// `no_static_path` finding names that call.
     pub(crate) skipped_call: Option<super::skipped_calls::SkippedCall>,
@@ -12749,7 +12750,7 @@ pub(crate) fn owner_line_context<'a>(
     all_tests: &'a [TypeScriptTest],
     workspace_root: Option<&Path>,
     reexport_index: &ReExportIndex,
-    relation_index: &RelationIndex,
+    relation_index: &'a RelationIndex,
     alias_map: Option<&TsAliasMap>,
 ) -> OwnerLineContext<'a> {
     let related_candidates = related_test_candidates(
@@ -12761,15 +12762,7 @@ pub(crate) fn owner_line_context<'a>(
         relation_index,
     );
     let mock_paths = mock_paths_from_candidates(&related_candidates);
-    let tested_callers = tested_callers(
-        owner,
-        &related_candidates,
-        all_tests,
-        workspace_root,
-        reexport_index,
-        alias_map,
-        relation_index,
-    );
+    let tested_callers = TestedCallers::beside(&related_candidates, all_tests, relation_index);
     // One relation-index enumeration feeds both named-limitation scans
     // (#10925); each used to enumerate the same candidates itself.
     let index_candidates = relation_index.candidates(owner, all_tests);
@@ -12810,7 +12803,7 @@ pub(crate) fn owner_line_context<'a>(
         changes: std::sync::Arc::default(),
         removed_lines_keep_names: false,
         cross_module_fan_in_limited: false,
-        tested_callers,
+        tested_callers: std::sync::Arc::new(tested_callers),
         skipped_call: None,
         collection_member_scan: CollectionMemberScan::default(),
         untraced_reach: None,
@@ -14870,7 +14863,11 @@ fn classify_resolved_owner_once(
         // #22003: another test may notice the edit in a way ripr did not
         // judge. Beside a tested caller the reading is unknown (#21048), and
         // this rule has to speak first for that one to be asked.
-        && !(context.tested_callers.is_empty() && !context.cross_module_fan_in_limited)
+        && !(!context.cross_module_fan_in_limited
+            && context
+                .tested_callers
+                .of(owner, workspace_root, reexport_index, alias_map)
+                .is_empty())
             .then_some(sources)
             .flatten()
             .is_some_and(|sources| {
@@ -15039,8 +15036,14 @@ fn classify_resolved_owner_once(
     // finding. Both versions of a small function are run on the inputs the
     // strong assertions write; the same value everywhere is a change none
     // sees.
-    let callers_may_notice =
-        !context.tested_callers.is_empty() || context.cross_module_fan_in_limited;
+    // The callers are looked up only when a rule asks, after everything
+    // cheaper: reading each test of each caller is the costly part (#22007).
+    let tested_callers = || {
+        context
+            .tested_callers
+            .of(owner, workspace_root, reexport_index, alias_map)
+    };
+    let callers_may_notice = || context.cross_module_fan_in_limited || !tested_callers().is_empty();
     let unseen_by_tested_inputs = || {
         (context.single_line_replacement && pin_facts.is_empty() && lookup_change.is_none())
             .then(|| {
@@ -15051,7 +15054,7 @@ fn classify_resolved_owner_once(
                     // #22003: a test that may run the owner another way ends
                     // this reading, but beside a tested caller the answer is
                     // unknown either way (#21048).
-                    (!callers_may_notice).then_some(sources).flatten(),
+                    (!callers_may_notice()).then_some(sources).flatten(),
                     alias_map,
                     workspace_root,
                 )
@@ -15701,8 +15704,10 @@ fn classify_resolved_owner_once(
         handwritten_files: &context.handwritten_files,
         body_free_members: body_free_members.as_deref(),
         ref_write: context.ref_write.as_ref(),
-        sources_for_other_uses: sources
-            .filter(|_| context.tested_callers.is_empty() && !context.cross_module_fan_in_limited),
+        sources_for_other_uses: OtherUseSources {
+            sources,
+            callers_may_notice: &callers_may_notice,
+        },
     };
     ts_apply_post_ladder_rules(&mut verdict, &mut static_limit, &post_ladder_context);
     // #20492 (RIPR-SPEC-0243, #19460): a prototype write in the owner's file
@@ -15801,19 +15806,21 @@ fn classify_resolved_owner_once(
     // keeps the remedy that names it.
     let is_constant = matches!(owner.owner_kind, OwnerKind::ModuleFunction)
         && super::probe_shape::module_scalar_constant_literal(line_text).is_some();
-    let callers_are_tested = static_limit.is_none()
-        && !is_constant
-        && (!context.tested_callers.is_empty() || context.cross_module_fan_in_limited);
-    let mut tested_caller_unknown = callers_are_tested
-        && matches!(verdict.class, ExposureClass::WeaklyExposed)
-        && (ladder_exposed || returned_expression_unexercised || literal_already_expected);
+    let callers_are_tested = || {
+        static_limit.is_none()
+            && !is_constant
+            && (context.cross_module_fan_in_limited || !tested_callers().is_empty())
+    };
+    let mut tested_caller_unknown = matches!(verdict.class, ExposureClass::WeaklyExposed)
+        && (ladder_exposed || returned_expression_unexercised || literal_already_expected)
+        && callers_are_tested();
     if tested_caller_unknown {
         verdict.class = ExposureClass::StaticUnknown;
         verdict.observe_state = StageState::Unknown;
         verdict.discriminate_state = StageState::Unknown;
         verdict.missing = vec![ts_tested_caller_summary(
             &owner.name,
-            &context.tested_callers,
+            tested_callers(),
             verdict.missing.first().map_or("", String::as_str),
         )];
     }
@@ -15862,7 +15869,7 @@ fn classify_resolved_owner_once(
                     && has_oracle_eligible_relation
                     && owner.owner_kind == OwnerKind::Component) =>
         {
-            if callers_are_tested {
+            if callers_are_tested() {
                 // A test of a caller may notice what these tests do not.
                 tested_caller_unknown = true;
                 verdict.class = ExposureClass::StaticUnknown;
@@ -15870,7 +15877,7 @@ fn classify_resolved_owner_once(
                 verdict.discriminate_state = StageState::Unknown;
                 verdict.missing = vec![ts_tested_caller_summary(
                     &owner.name,
-                    &context.tested_callers,
+                    tested_callers(),
                     missing,
                 )];
             } else {
@@ -15903,13 +15910,13 @@ fn classify_resolved_owner_once(
     let own_tests_blind =
         inputs_hide_change || !loose_demoted.is_empty() || error_facts.reads_moved_error_keys();
     if own_tests_blind
-        && callers_may_notice
         && !is_constant
         && static_limit.is_none()
         && matches!(verdict.class, ExposureClass::WeaklyExposed)
+        && callers_may_notice()
     {
         tested_caller_unknown = true;
-        ts_leave_to_tested_callers(&mut verdict, &owner.name, &context.tested_callers);
+        ts_leave_to_tested_callers(&mut verdict, &owner.name, tested_callers());
     }
     // #9874: credit only an exact retry/count witness. All other counted
     // loop shapes continue through the rule 8 abstention below.
@@ -15963,9 +15970,9 @@ fn classify_resolved_owner_once(
         // for both defaults (`slugify("abc")` for a `lower` flag).
         if let Some(unseen) = unseen_by_tested_inputs() {
             verdict.missing = vec![unseen];
-            if callers_may_notice {
+            if callers_may_notice() {
                 tested_caller_unknown = true;
-                ts_leave_to_tested_callers(&mut verdict, &owner.name, &context.tested_callers);
+                ts_leave_to_tested_callers(&mut verdict, &owner.name, tested_callers());
             }
         } else {
             verdict.class = ExposureClass::Exposed;
@@ -18082,8 +18089,26 @@ struct TsPostLadderContext<'a> {
     body_free_members: Option<&'a str>,
     ref_write: Option<&'a RefWriteFacts<'a>>,
     /// The files' text, to look for a use of the owner outside the judged
-    /// assertions. `None` beside a tested caller, whose rule asks after these.
-    sources_for_other_uses: Option<&'a std::collections::HashMap<PathBuf, String>>,
+    /// assertions. Not read beside a tested caller, whose rule asks after these.
+    sources_for_other_uses: OtherUseSources<'a>,
+}
+
+/// The files' text for a rule that stands back where a tested caller may notice
+/// the edit. The callers are looked up last: that is the costly part (#22007).
+struct OtherUseSources<'a> {
+    sources: Option<&'a std::collections::HashMap<PathBuf, String>>,
+    callers_may_notice: &'a dyn Fn() -> bool,
+}
+
+impl<'a> OtherUseSources<'a> {
+    /// Whether `found` holds for the files' text and no tested caller may
+    /// notice the edit.
+    fn is_some_and(
+        &self,
+        found: impl FnOnce(&'a std::collections::HashMap<PathBuf, String>) -> bool,
+    ) -> bool {
+        self.sources.is_some_and(found) && !(self.callers_may_notice)()
+    }
 }
 
 /// Missing-evidence line for an edit the owner's own tests do not notice,
@@ -18096,10 +18121,15 @@ fn ts_tested_caller_summary(owner: &str, callers: &[String], gap: &str) -> Strin
         .take(NAMED)
         .map(|caller| format!("`{caller}`"))
         .collect();
-    let through = match (named.is_empty(), callers.len().saturating_sub(NAMED)) {
-        (true, _) => "many functions of other modules".to_string(),
-        (false, 0) => named.join(", "),
-        (false, more) => format!("{} and {more} more", named.join(", ")),
+    // The callers of other modules were too many to follow (#13592).
+    if named.is_empty() {
+        return format!(
+            "More than {MAX_CROSS_MODULE_ENTRIES} functions of other modules call `{owner}`, and ripr did not check whether tests of them notice the change, so it is not established either way. For the tests that call `{owner}` itself: {gap}"
+        );
+    }
+    let through = match callers.len().saturating_sub(NAMED) {
+        0 => named.join(", "),
+        more => format!("{} and {more} more", named.join(", ")),
     };
     format!(
         "Other tests reach `{owner}` through its callers ({through}), and static evidence cannot confirm whether they notice the change, so it is not established either way. For the tests that call `{owner}` itself: {gap}"

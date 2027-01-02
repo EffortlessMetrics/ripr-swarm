@@ -8412,27 +8412,33 @@ fn collect_related_mock_paths_dedups_across_tests_in_same_file() {
         "fixture must relate at least one test"
     );
     let before = related_tests::RELATED_CANDIDATE_SCANS.with(|count| count.get());
+    let no_relations = RelationIndex::empty();
     let context = owner_line_context(
         &owner,
         &tests,
         None,
         &ReExportIndex::empty(),
-        &RelationIndex::empty(),
+        &no_relations,
         None,
     );
     let scans = related_tests::RELATED_CANDIDATE_SCANS.with(|count| count.get()) - before;
     assert_eq!(scans, 1, "owner_line_context must scan candidates once");
+    assert!(
+        !context.tested_callers.looked_up(),
+        "the callers wait for a rule that asks (#22007)"
+    );
     assert_eq!(context.mock_paths, paths);
     // The workspace-root branch also runs the unresolved-ownership scan; it
     // must enumerate through the relation index, not a second candidate scan.
     let root = PathBuf::from("/ripr-no-such-workspace");
     let before = related_tests::RELATED_CANDIDATE_SCANS.with(|count| count.get());
+    let no_relations = RelationIndex::empty();
     let rooted = owner_line_context(
         &owner,
         &tests,
         Some(root.as_path()),
         &ReExportIndex::empty(),
-        &RelationIndex::empty(),
+        &no_relations,
         None,
     );
     let scans = related_tests::RELATED_CANDIDATE_SCANS.with(|count| count.get()) - before;
@@ -8621,12 +8627,13 @@ fn mock_paths_projection_matches_reference_loop_in_order() {
         .collect();
     assert_eq!(reference_mock_paths(&candidates), expected);
     assert_eq!(mock_paths_from_candidates(&candidates), expected);
+    let no_relations = RelationIndex::empty();
     let context = owner_line_context(
         &owner,
         &tests,
         None,
         &ReExportIndex::empty(),
-        &RelationIndex::empty(),
+        &no_relations,
         None,
     );
     assert_eq!(context.mock_paths, expected);
@@ -8644,12 +8651,13 @@ fn mock_paths_projection_matches_reference_loop_in_order() {
     assert_eq!(candidates.len(), 2, "fixture must relate both tests");
     assert!(reference_mock_paths(&candidates).is_empty());
     assert!(mock_paths_from_candidates(&candidates).is_empty());
+    let no_relations = RelationIndex::empty();
     let context = owner_line_context(
         &owner,
         &bare,
         None,
         &ReExportIndex::empty(),
-        &RelationIndex::empty(),
+        &no_relations,
         None,
     );
     assert!(context.mock_paths.is_empty());

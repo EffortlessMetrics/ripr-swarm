@@ -3869,75 +3869,110 @@ fn may_read_a_call(assertion: &TypeScriptAssertion) -> bool {
         })
 }
 
-/// Exports that call `owner` and that a test calls and asserts on, beside
-/// the tests that call the owner itself. `candidates` holds only the latter
-/// when there are any, so a rule that finds them blind to an edit reads this
-/// before it says that no test notices.
-pub(crate) fn tested_callers(
-    owner: &TypeScriptOwner,
-    candidates: &[TypeScriptRelatedCandidate<'_>],
-    all_tests: &[TypeScriptTest],
-    workspace_root: Option<&Path>,
-    reexport_index: &ReExportIndex,
-    alias_map: Option<&TsAliasMap>,
-    relation_index: &RelationIndex,
-) -> Vec<String> {
-    if !candidates.iter().any(|candidate| {
-        candidate.relation.uses_oracle()
-            && candidate.relation != TypeScriptRelationKind::ModuleEntryCall
-    }) {
-        return Vec::new();
+/// Exports that call an owner and that a test calls and asserts on, beside
+/// the tests that call the owner itself. The related candidates hold only the
+/// latter when there are any, so a rule that finds them blind to an edit reads
+/// this before it says that no test notices. Few edits reach such a rule, so
+/// the callers are looked up when the first one asks.
+pub(crate) struct TestedCallers<'a> {
+    /// The tests to search, or `None` where no test calls the owner itself.
+    beside: Option<(&'a [TypeScriptTest], &'a RelationIndex)>,
+    found: std::sync::OnceLock<Vec<String>>,
+}
+
+impl<'a> TestedCallers<'a> {
+    pub(crate) fn beside(
+        candidates: &[TypeScriptRelatedCandidate<'_>],
+        all_tests: &'a [TypeScriptTest],
+        relation_index: &'a RelationIndex,
+    ) -> Self {
+        let owner_is_tested = candidates.iter().any(|candidate| {
+            candidate.relation.uses_oracle()
+                && candidate.relation != TypeScriptRelationKind::ModuleEntryCall
+        });
+        Self {
+            beside: owner_is_tested.then_some((all_tests, relation_index)),
+            found: std::sync::OnceLock::new(),
+        }
     }
-    let stand_ins = module_entry_stand_ins(owner);
-    let callers: std::collections::BTreeSet<String> = module_entry_candidates(
-        owner,
-        all_tests,
-        workspace_root,
-        reexport_index,
-        alias_map,
-        relation_index,
-    )
-    .iter()
-    .flat_map(|candidate| {
-        candidate_reached_entries(candidate, owner, reexport_index, alias_map, workspace_root)
-            .into_iter()
-            .filter_map(|entry| {
-                if entry.decorated.is_some() {
-                    return None;
-                }
-                let position = owner
-                    .module_entries
-                    .iter()
-                    .position(|stored| stored == entry)?;
-                let entry_owner = stand_ins.get(position)?;
-                {
-                    use super::classifier::body_calls_names;
-                    let owner_names = callee_names_for_owner_in_test(
-                        candidate.test,
-                        owner,
-                        None,
-                        alias_map,
-                        workspace_root,
-                    );
-                    let owner_name_refs: Vec<&str> =
-                        owner_names.iter().map(String::as_str).collect();
-                    let entry_reads = module_entry_test_assertion_reads_result(
-                        candidate.test,
-                        entry_owner,
-                        owner,
-                        reexport_index,
-                        alias_map,
-                        workspace_root,
-                    );
-                    let legacy_caller_assertion =
-                        candidate.test.assertions.iter().any(may_read_a_call)
-                            && !body_calls_names(&candidate.test.body_text, &owner_name_refs);
-                    (entry_reads || legacy_caller_assertion).then(|| entry.display_name())
-                }
+
+    /// The callers of `owner`, which must be the owner of the candidates given
+    /// to [`TestedCallers::beside`].
+    pub(crate) fn of(
+        &self,
+        owner: &TypeScriptOwner,
+        workspace_root: Option<&Path>,
+        reexport_index: &ReExportIndex,
+        alias_map: Option<&TsAliasMap>,
+    ) -> &[String] {
+        let Some((all_tests, relation_index)) = self.beside else {
+            return &[];
+        };
+        self.found.get_or_init(|| {
+            let stand_ins = module_entry_stand_ins(owner);
+            let callers: std::collections::BTreeSet<String> = module_entry_candidates(
+                owner,
+                all_tests,
+                workspace_root,
+                reexport_index,
+                alias_map,
+                relation_index,
+            )
+            .iter()
+            .flat_map(|candidate| {
+                candidate_reached_entries(
+                    candidate,
+                    owner,
+                    reexport_index,
+                    alias_map,
+                    workspace_root,
+                )
+                .into_iter()
+                .filter_map(|entry| {
+                    if entry.decorated.is_some() {
+                        return None;
+                    }
+                    let position = owner
+                        .module_entries
+                        .iter()
+                        .position(|stored| stored == entry)?;
+                    let entry_owner = stand_ins.get(position)?;
+                    {
+                        use super::classifier::body_calls_names;
+                        let owner_names = callee_names_for_owner_in_test(
+                            candidate.test,
+                            owner,
+                            None,
+                            alias_map,
+                            workspace_root,
+                        );
+                        let owner_name_refs: Vec<&str> =
+                            owner_names.iter().map(String::as_str).collect();
+                        let entry_reads = module_entry_test_assertion_reads_result(
+                            candidate.test,
+                            entry_owner,
+                            owner,
+                            reexport_index,
+                            alias_map,
+                            workspace_root,
+                        );
+                        let legacy_caller_assertion =
+                            candidate.test.assertions.iter().any(may_read_a_call)
+                                && !body_calls_names(&candidate.test.body_text, &owner_name_refs);
+                        (entry_reads || legacy_caller_assertion).then(|| entry.display_name())
+                    }
+                })
             })
-    })
-    .collect();
-    callers.into_iter().collect()
+            .collect();
+            callers.into_iter().collect()
+        })
+    }
+
+    /// Whether some rule asked for the callers.
+    #[cfg(test)]
+    pub(crate) fn looked_up(&self) -> bool {
+        self.found.get().is_some()
+    }
 }
 
 /// Only the source relationship is known. Reuse the direct-call binding guards
