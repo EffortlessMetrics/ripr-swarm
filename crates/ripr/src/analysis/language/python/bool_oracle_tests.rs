@@ -1072,6 +1072,30 @@ fn stock_receiver_scan_judges_the_innermost_class_and_keeps_the_file_rule_outsid
 }
 
 #[test]
+fn a_file_is_read_once_for_all_its_unittest_classes() {
+    use super::oracles::stock_receivers::{MENTION_READS, stock_unittest_receivers};
+    const CLASSES: usize = 30;
+    let mut text = String::from("import unittest\n\n\nclass Base(unittest.TestCase):\n    pass\n");
+    for number in 0..CLASSES {
+        text.push_str(&format!(
+            "\n\nclass T{number}(Base):\n    # T{number} and \"T{number}\" name it, not hand it on\n    def test_a(self):\n        self.assertTrue(f({number}))\n"
+        ));
+    }
+    // Two classes are used as values; a longer name that holds `T1` is not `T1`.
+    text.push_str("\n\nregister(T3)\nkept = T5\nT10.limit = 2\nT11()\n");
+    let before = MENTION_READS.with(std::cell::Cell::get);
+    let receivers = stock_unittest_receivers(&text);
+    assert_eq!(MENTION_READS.with(std::cell::Cell::get) - before, 1);
+    let refused: Vec<usize> = (0..CLASSES)
+        .filter(|number| {
+            let call = text.find(&format!("self.assertTrue(f({number}))"));
+            !receivers.at(call.unwrap_or(usize::MAX))
+        })
+        .collect();
+    assert_eq!(refused, [3, 5]);
+}
+
+#[test]
 fn given_an_identity_pin_then_it_is_exact_without_a_bool_owner_or_literal_arguments() {
     for (owner, source) in [
         (COUNT_OWNER, pytest_body(&["assert is_adult(18) is True"])),

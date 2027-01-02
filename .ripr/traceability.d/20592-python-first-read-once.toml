@@ -1,0 +1,11 @@
+# One read per Python file for its unittest classes and its namespace writers (#20592).
+[[extend]]
+id = "RIPR-SPEC-0238"
+tests = [
+  "crates/ripr/src/analysis/language/python/bool_oracle_tests.rs::a_file_is_read_once_for_all_its_unittest_classes",
+  "crates/ripr/src/analysis/language/python/module_constants/tests.rs::one_module_is_scanned_once_for_namespace_writers",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/oracles/stock_receivers.rs",
+  "crates/ripr/src/analysis/language/python/module_constants.rs",
+]
