@@ -1931,7 +1931,7 @@ fn separating_boundary_literals(
     seam: &RepoSeam,
     source: &str,
 ) -> Vec<(String, String)> {
-    let Some((was, separating::Comparison::Differ(choices))) = compared else {
+    let Some((was, separating::Comparison::Differ(_))) = compared else {
         return Vec::new();
     };
     let new = seam.expression().trim();
@@ -1950,12 +1950,7 @@ fn separating_boundary_literals(
             return vec![(left, value.to_string())];
         }
     }
-    choices
-        .iter()
-        .filter_map(|choice| choice.as_ref())
-        .find(|separation| !separation.inputs.is_empty())
-        .map(|separation| separation.inputs.clone())
-        .unwrap_or_default()
+    Vec::new()
 }
 
 fn prefer_separating_derived_inputs(
