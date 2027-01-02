@@ -282,6 +282,35 @@ file was deleted; otherwise it drops them, so a mixed-language diff with any
 unvouched change reads as before. Human output names "every changed source
 file in scope is test code" in place of the Rust-only wording.
 
+A changed Rust attribute that can change behavior seeds no probe and is not
+judged: the Rust adapter records one `language_scope_unsupported` limitation
+per file, with recovery `verify_separately` and detail
+`attribute_change_not_judged` naming each attribute and line (as many as fit;
+`affected_items` counts all), and the outcome
+is incomplete (#21700). No finding or credit is added. Only a closed set is
+read as no behavior: `doc`, the lint levels, `must_use`, `deprecated`,
+`inline`, `cold`, `non_exhaustive`, `automatically_derived`, the `rustfmt`,
+`clippy`, `rustdoc`, `diagnostic` and `rust_analyzer` tool namespaces, the
+crate-level `no_std`, `no_main`, `feature` and `recursion_limit`, and a
+`cfg_attr` that introduces only these, whatever its condition. Attributes are
+compared per holder: the item path, and for a statement, expression, match arm
+or items that share a path (`cfg` twins) also the holder's tokens, so a `cfg`
+moved between two such holders is recorded, and so is an unchanged attribute
+that falls onto another holder when the code around it is inserted or deleted.
+A reordered `derive` list, a reformatted attribute, an item moved within its
+file or an edit of only what the attribute is on records nothing. Known holes,
+which record nothing: a move between token-identical statements; an attributed
+holder deleted while a different one carrying the same attribute is added; and,
+inside a macro call's tokens, an unchanged attribute that falls onto another
+entry. Known extra notices: a body edit on the line of an attributed entry
+inside a macro call, and an edit of an attributed statement that an identical
+unattributed statement in the same item still matches. An item the diff adds or removes whole, code that is
+test code on both sides, `macro_rules!` bodies and verification-only lines
+keep their existing handling. Adding or removing the std `Clone` or `Copy`
+derive records nothing, unless the file imports either name from outside
+`std` and `core`; every other derive, `Debug`, `PartialEq`, `Eq`,
+`PartialOrd`, `Ord`, `Hash` and `Default` included, is recorded.
+
 ## PR boundary
 
 PR A of #2829 owns parser-to-pipeline, human, JSON, and status projection plus
@@ -455,6 +484,12 @@ A diff-scoped badge whose outcome is `no_scope`, `no_changed_lines`, or
   explicit repo-only non-applicability.
 
 ## Test Mapping
+
+`crates/ripr/tests/attribute_edits.rs` checks the unjudged attribute
+limitation (#21700) against the inert set, reordering, renaming, added items
+and test-only edits.
+`fixtures/rust_attribute_edit_not_judged` holds its rendered JSON and human
+output.
 
 `cli::commands::check::tests::zero_findings_hedge_names_config_excluded_rust_instead_of_diff_validity`
 runs a valid Rust diff through the check producer with Rust disabled, asserts

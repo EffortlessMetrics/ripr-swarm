@@ -1,0 +1,11 @@
+ripr static RIPR exposure analysis
+mode: fast
+root: fixtures/rust_attribute_edit_not_judged/input
+
+Summary: 0 changed behaviors checked
+
+Analysis outcome: limitations below (analysis incomplete)
+  Zero findings is not a clean result because the analyzed scope is incomplete.
+  Limitation: some files were not fully analyzed during change point detection; file: src/lib.rs; affected items: 2; changed attribute(s) in src/lib.rs can change behavior and were not judged: `error` line 4, `serde` line 10; recovery: check these changes another way — attribute_change_not_judged: ripr does not expand attributes, so whether a test notices this edit is unknown. Run the tests that observe what the attribute produces (for example an error message, a serialized name, a command-line flag or a feature-gated build).
+
+No findings reported: the analysis was incomplete, so this is not a clean result.

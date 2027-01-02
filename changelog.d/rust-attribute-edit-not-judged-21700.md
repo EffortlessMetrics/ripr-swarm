@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Rust: editing a `#[error("..")]`, `#[serde(..)]`, `#[arg(..)]`, `derive`, `cfg` or other behavior-bearing attribute no longer reads "no changed line is behavior ripr checks (analysis complete)"; the run is incomplete and names the attributes (as many as fit, the rest counted) as `attribute_change_not_judged`. Doc, lint, `must_use`, `deprecated`, `inline` and tool attributes, and the std `Clone` and `Copy` derives, stay no behavior. A move between token-identical statements, and some moves inside macro calls, are still not seen (#21700).

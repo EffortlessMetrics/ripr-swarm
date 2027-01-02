@@ -44,6 +44,7 @@ test = [
   { name = "associated_type_name_receiver", path = "tests/associated_type_name_receiver.rs", test = false },
   { name = "async_hop_inherent_owner", path = "tests/async_hop_inherent_owner.rs", test = false },
   { name = "attempt_file_fifos", path = "tests/attempt_file_fifos.rs", test = false },
+  { name = "attribute_edits", path = "tests/attribute_edits.rs", test = false },
   { name = "awaited_async_test_helper", path = "tests/awaited_async_test_helper.rs", test = false },
   { name = "awaited_matches_pin", path = "tests/awaited_matches_pin.rs", test = false },
   { name = "backslash_file_name_repair_route", path = "tests/backslash_file_name_repair_route.rs", test = false },

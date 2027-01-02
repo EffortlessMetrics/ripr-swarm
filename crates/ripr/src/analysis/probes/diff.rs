@@ -3621,7 +3621,7 @@ pub(crate) fn changed_lines_only_in_test_code(
     (counted > 0).then_some(counted)
 }
 
-fn file_is_composed_test_evidence(index: &RustIndex, path: &Path) -> bool {
+pub(crate) fn file_is_composed_test_evidence(index: &RustIndex, path: &Path) -> bool {
     let Some(facts) = find_file_facts(index, path) else {
         return false;
     };

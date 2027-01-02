@@ -27,6 +27,10 @@ assertion cannot establish propagation from the changed owner.
 The body of the removed test-only module gives no finding: those lines were
 test code in the old file (#22044).
 
+The run is incomplete with `attribute_change_not_judged` for the removed
+`#[cfg(not(test))]` on old line 2: ripr does not judge what removing a `cfg`
+changes, here or elsewhere (#21700).
+
 ## Must Not
 
 Promote the finding based on the post-edit re-export alone. The ungated
