@@ -224,6 +224,7 @@ mod guard_decided_guard;
 #[cfg(test)]
 mod guard_decided_guard_tests;
 mod guard_entry_guard;
+mod helper_construction;
 mod helper_inline;
 #[cfg(test)]
 mod helper_inline_tests;

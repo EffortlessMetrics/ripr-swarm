@@ -810,6 +810,7 @@ test = [
   { name = "typescript_extend_plugin", path = "tests/typescript_extend_plugin.rs", test = false },
   { name = "typescript_fact_cache_root_spelling", path = "tests/typescript_fact_cache_root_spelling.rs", test = false },
   { name = "typescript_focused_registration", path = "tests/typescript_focused_registration.rs", test = false },
+  { name = "typescript_helper_construction", path = "tests/typescript_helper_construction.rs", test = false },
   { name = "typescript_implicit_promise_return", path = "tests/typescript_implicit_promise_return.rs", test = false },
   { name = "typescript_inline_array_return", path = "tests/typescript_inline_array_return.rs", test = false },
   { name = "typescript_inline_guard_throw", path = "tests/typescript_inline_guard_throw.rs", test = false },
