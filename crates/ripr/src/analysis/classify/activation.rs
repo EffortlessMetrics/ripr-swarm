@@ -6362,7 +6362,7 @@ fn missing_boundary_discriminator_in(
                             .map(|operand| operand.value)
                     });
                 right_value.as_deref().is_some_and(|value| {
-                    comparable_value(value) == comparable_value(&left_value.value)
+                    boundary_side_values_equal(&left_value.value, value, right_constant.as_ref())
                 })
             })
         })
@@ -13661,6 +13661,9 @@ fn boundary_side_values_equal(
     if comparable_value(input) == comparable_value(boundary) {
         return true;
     }
+    if crate::analysis::value_resolution::integer_literals_equal(input, boundary) {
+        return true;
+    }
     constant.is_some_and(|constant| constant.offset == 0 && input == constant.name)
 }
 
@@ -15097,7 +15100,15 @@ fn owner_argument_values_in(test: &TestSummary, argument: &str, text_cells: bool
     let let_bound: Vec<String> =
         crate::analysis::value_resolution::test_let_bound_literal(&test.body, name)
             .filter(|value| !value.starts_with(['"', '\'']))
-            .filter(|value| scalar_values(value).as_slice() == std::slice::from_ref(value))
+            .filter(|value| {
+                let scalars = scalar_values(value);
+                if scalars.as_slice() == std::slice::from_ref(value) {
+                    return true;
+                }
+                crate::analysis::value_resolution::integer_literal_has_radix_prefix(value)
+                    && scalars.len() == 1
+                    && crate::analysis::value_resolution::integer_literals_equal(&scalars[0], value)
+            })
             .into_iter()
             .collect();
     if !let_bound.is_empty() {

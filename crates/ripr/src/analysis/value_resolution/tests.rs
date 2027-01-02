@@ -57,6 +57,53 @@ fn extract_let_bindings_picks_up_literal_rhs_and_skips_expressions() {
 }
 
 #[test]
+fn extract_let_bindings_reads_radix_integer_literals() {
+    let body =
+        "let h = 0xff;\nlet d = 255;\nlet o = 0o377;\nlet b = 0b1111_1111;\nlet s = 0xff_u64;\n";
+    let bindings = extract_owner_call_let_bindings(body);
+    assert_eq!(bindings.get("h").map(String::as_str), Some("0xff"));
+    assert_eq!(bindings.get("d").map(String::as_str), Some("255"));
+    assert_eq!(bindings.get("o").map(String::as_str), Some("0o377"));
+    assert_eq!(bindings.get("b").map(String::as_str), Some("0b1111_1111"));
+    assert_eq!(bindings.get("s").map(String::as_str), Some("0xff_u64"));
+    assert!(integer_literals_equal("255", "0xff"));
+    assert!(!integer_literals_equal("254", "0xff"));
+}
+
+#[test]
+fn parse_rust_integer_literal_reads_un_underscored_suffixes() {
+    assert_eq!(parse_rust_integer_literal("255u64"), None);
+    assert_eq!(parse_rust_integer_literal("0xffu8"), None);
+    assert_eq!(
+        parse_rust_integer_literal_for_let_binding("255u64"),
+        Some(255)
+    );
+    assert_eq!(
+        parse_rust_integer_literal_for_let_binding("0xffu8"),
+        Some(255)
+    );
+    assert_eq!(parse_rust_integer_literal_for_let_binding("1i32"), Some(1));
+    let body = "let n = 255u64;\nlet m = 0xffu8;\n";
+    let owner_bindings = extract_owner_call_let_bindings(body);
+    assert_eq!(owner_bindings.get("n").map(String::as_str), Some("255u64"));
+    assert_eq!(owner_bindings.get("m").map(String::as_str), Some("0xffu8"));
+    let bindings = extract_let_bindings(body);
+    assert!(!bindings.contains_key("n"));
+    assert!(!bindings.contains_key("m"));
+}
+
+#[test]
+fn parse_rust_integer_literal_rejects_invalid_spellings() {
+    for invalid in ["_1", "_0xff", "0_xff"] {
+        assert!(
+            parse_rust_integer_literal(invalid).is_none(),
+            "{invalid} must not parse"
+        );
+        assert!(!is_rust_integer_literal(invalid));
+    }
+}
+
+#[test]
 fn extract_struct_field_bindings_picks_up_literal_fields_only() -> Result<(), String> {
     let body = "let case = DiscountCase { amount: 100, threshold: 100, \
                     computed: make_amount() };\n";

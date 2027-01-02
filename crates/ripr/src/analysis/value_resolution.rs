@@ -840,6 +840,31 @@ fn extract_let_bindings(body: &str) -> BTreeMap<String, String> {
     out
 }
 
+fn extract_owner_call_let_bindings(body: &str) -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
+    let cleaned = strip_comments_and_strings(body);
+    for start in find_all(&cleaned, "let ") {
+        let after_let = &cleaned[start + 4..];
+        let stmt_end = top_level_semicolon(after_let).unwrap_or(after_let.len());
+        let stmt = &after_let[..stmt_end];
+        let Some(eq_idx) = first_single_eq(stmt) else {
+            continue;
+        };
+        let (lhs, rhs) = stmt.split_at(eq_idx);
+        let rhs = rhs[1..].trim();
+        let ident_part = lhs.split(':').next().unwrap_or(lhs).trim();
+        let ident = ident_part.strip_prefix("mut ").unwrap_or(ident_part).trim();
+        if !is_simple_identifier(ident) {
+            continue;
+        }
+        if !admitted_let_binding_rhs(rhs) {
+            continue;
+        }
+        out.insert(ident.to_string(), rhs.to_string());
+    }
+    out
+}
+
 /// The literal a test body binds to `ident` through `let IDENT = LITERAL;`
 /// (the same scan [`ValueEnvFacts`] uses), for consumers that resolve one
 /// owner-call argument without a repo seam (the check-path activation
@@ -851,7 +876,27 @@ pub(crate) fn test_let_bound_literal(body: &str, ident: &str) -> Option<String> 
     if !test_has_one_immutable_let_before(body, ident, body.len()) {
         return None;
     }
-    extract_let_bindings(body).remove(ident)
+    extract_owner_call_let_bindings(body)
+        .remove(ident)
+        .map(let_binding_owner_input_spelling)
+}
+
+/// Spelling of a single-binding `let` initializer when read as an owner-call
+/// input. Typed decimal suffixes (`7u64`) and radix spellings (`0xff`,
+/// `0xff_u64`) keep source text; plain decimals normalize for value compare
+/// (#21878, #18005).
+fn let_binding_owner_input_spelling(value: String) -> String {
+    if integer_literal_has_radix_prefix(&value) {
+        return value;
+    }
+    if parse_rust_integer_literal_for_let_binding(&value).is_some()
+        && value.chars().any(|ch| ch.is_ascii_alphabetic())
+    {
+        return value;
+    }
+    parse_rust_integer_literal_for_let_binding(&value)
+        .map(|parsed| parsed.to_string())
+        .unwrap_or(value)
 }
 
 /// The initializer of the one immutable `let IDENT = ..;` a test body binds
@@ -1161,10 +1206,171 @@ pub(crate) fn argument_names_constant(argument: &str, name: &str) -> bool {
         .is_some_and(|path| !path.is_empty() && path.split("::").all(is_simple_identifier))
 }
 
+const RUST_INTEGER_SUFFIXES: [&str; 12] = [
+    "u8", "u16", "u32", "u64", "u128", "usize", "i8", "i16", "i32", "i64", "i128", "isize",
+];
+
+/// Whether `text` spells one Rust integer literal (decimal, radix-prefixed,
+/// optional `_` separators, optional type suffix, optional unary `-`).
+pub(crate) fn is_rust_integer_literal(text: &str) -> bool {
+    parse_rust_integer_literal_for_let_binding(text).is_some()
+}
+
+/// Whether `text` spells a radix-prefixed Rust integer (`0x`, `0b`, `0o`).
+pub(crate) fn integer_literal_has_radix_prefix(text: &str) -> bool {
+    let body = text.trim().strip_prefix('-').unwrap_or(text.trim()).trim();
+    let bytes = body.as_bytes();
+    bytes.first() == Some(&b'0')
+        && bytes.len() > 1
+        && matches!(bytes.get(1), Some(b'x' | b'X' | b'b' | b'B' | b'o' | b'O'))
+}
+
+/// The `i128` value of a plain Rust integer literal. Computed expressions,
+/// floats, strings and identifiers are not literals.
+pub(crate) fn parse_rust_integer_literal(text: &str) -> Option<i128> {
+    parse_rust_integer_literal_with_suffix_policy(text, SuffixStripPolicy::Conservative)
+}
+
+pub(crate) fn parse_rust_integer_literal_for_let_binding(text: &str) -> Option<i128> {
+    parse_rust_integer_literal_with_suffix_policy(text, SuffixStripPolicy::TypedSuffix)
+}
+
+#[derive(Copy, Clone, Eq, PartialEq)]
+enum SuffixStripPolicy {
+    Conservative,
+    TypedSuffix,
+}
+
+fn parse_rust_integer_literal_with_suffix_policy(
+    text: &str,
+    suffix_policy: SuffixStripPolicy,
+) -> Option<i128> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let negative = trimmed.starts_with('-');
+    let body = trimmed.strip_prefix('-').unwrap_or(trimmed).trim();
+    let body = strip_rust_integer_suffix(body, suffix_policy)?;
+    let magnitude = parse_rust_integer_body(body)?;
+    if negative {
+        magnitude.checked_neg()
+    } else {
+        Some(magnitude)
+    }
+}
+
+/// Magnitude of a suffix-free integer literal spelling (no leading `-`).
+fn parse_rust_integer_body(body: &str) -> Option<i128> {
+    let first = body.chars().next()?;
+    if !first.is_ascii_digit() {
+        return None;
+    }
+    let bytes = body.as_bytes();
+    if bytes.first() == Some(&b'0') && body.len() > 1 {
+        match bytes.get(1).copied() {
+            Some(b'x' | b'X') => radix_literal_magnitude(&body[2..], 16),
+            Some(b'b' | b'B') => radix_literal_magnitude(&body[2..], 2),
+            Some(b'o' | b'O') => radix_literal_magnitude(&body[2..], 8),
+            Some(b'_') => None,
+            _ => decimal_literal_magnitude(body),
+        }
+    } else {
+        decimal_literal_magnitude(body)
+    }
+}
+
+fn decimal_literal_magnitude(body: &str) -> Option<i128> {
+    if !body.chars().all(|ch| ch.is_ascii_digit() || ch == '_') {
+        return None;
+    }
+    let digits: String = body.chars().filter(|ch| ch.is_ascii_digit()).collect();
+    (!digits.is_empty()).then(|| digits.parse::<i128>().ok())?
+}
+
+fn radix_literal_magnitude(digits: &str, radix: u32) -> Option<i128> {
+    if !radix_digit_run(digits, radix) {
+        return None;
+    }
+    let compact: String = digits.chars().filter(|ch| *ch != '_').collect();
+    i128::from_str_radix(&compact, radix).ok()
+}
+
+fn radix_digit_run(text: &str, radix: u32) -> bool {
+    let mut saw_digit = false;
+    for ch in text.chars() {
+        if ch == '_' {
+            continue;
+        }
+        match ch.to_digit(radix) {
+            Some(_) => saw_digit = true,
+            None => return false,
+        }
+    }
+    saw_digit
+}
+
+/// Two integer literal spellings name the same value when they are equal
+/// text or parse to the same `i128` (for example `255` and `0xff`).
+pub(crate) fn integer_literals_equal(left: &str, right: &str) -> bool {
+    if left.trim() == right.trim() {
+        return true;
+    }
+    fn parse_for_value_compare(text: &str) -> Option<i128> {
+        parse_rust_integer_literal(text)
+            .or_else(|| parse_rust_integer_literal_for_let_binding(text))
+    }
+    match (
+        parse_for_value_compare(left),
+        parse_for_value_compare(right),
+    ) {
+        (Some(left), Some(right)) => left == right,
+        _ => false,
+    }
+}
+
+fn strip_rust_integer_suffix(body: &str, policy: SuffixStripPolicy) -> Option<&str> {
+    for suffix in RUST_INTEGER_SUFFIXES {
+        if let Some(prefix) = body.strip_suffix(suffix) {
+            let strip = match policy {
+                SuffixStripPolicy::Conservative => prefix.is_empty() || prefix.ends_with('_'),
+                SuffixStripPolicy::TypedSuffix => !prefix.is_empty(),
+            };
+            if strip {
+                return Some(prefix.trim_end_matches('_'));
+            }
+        }
+    }
+    Some(body)
+}
+
+/// Plain decimal spellings only (`10`, `_255`). Suffixed, hex, octal and
+/// binary initializers stay opaque for same-file `const` visibility
+/// (#6671, `NamedConstant::Opaque`).
 fn is_integer_literal(value: &str) -> bool {
-    let digits = value.strip_prefix('-').unwrap_or(value);
-    digits.starts_with(|ch: char| ch.is_ascii_digit())
-        && digits.chars().all(|ch| ch.is_ascii_digit() || ch == '_')
+    is_plain_decimal_integer_literal(value)
+}
+
+fn is_plain_decimal_integer_literal(value: &str) -> bool {
+    let body = value
+        .trim()
+        .strip_prefix('-')
+        .unwrap_or(value.trim())
+        .trim();
+    if strip_rust_integer_suffix(body, SuffixStripPolicy::Conservative) != Some(body) {
+        return false;
+    }
+    let bytes = body.as_bytes();
+    if bytes.first() == Some(&b'0')
+        && body.len() > 1
+        && matches!(
+            bytes.get(1),
+            Some(b'x' | b'X' | b'b' | b'B' | b'o' | b'O' | b'_')
+        )
+    {
+        return false;
+    }
+    decimal_literal_magnitude(body).is_some()
 }
 
 /// Position of the first top-level `;` in `text`, or `None` if no
@@ -1446,6 +1652,13 @@ fn split_constant_offset(rhs: &str) -> Option<(&str, char, &str)> {
 fn parse_integer_literal(value: &str) -> Option<i128> {
     let normalized: String = value.trim().chars().filter(|ch| *ch != '_').collect();
     normalized.parse::<i128>().ok()
+}
+
+/// Whether a `let` RHS may be indexed for owner-call activation (#21878).
+/// Broader than [`looks_like_literal`] so radix and typed-suffix integers keep
+/// source spelling without widening [`ValueEnvFacts`] literal admission.
+fn admitted_let_binding_rhs(rhs: &str) -> bool {
+    looks_like_literal(rhs) || is_rust_integer_literal(rhs)
 }
 
 fn is_unconditional_test_statement(body: &str, offset: usize) -> bool {
@@ -2518,7 +2731,7 @@ fn looks_like_literal(expr: &str) -> bool {
     if trimmed.starts_with('"') || trimmed.starts_with('\'') {
         return true;
     }
-    // Numeric literal (with optional negative sign and `_`).
+    // Numeric literal (with optional negative sign, `_`, and float `.`).
     let body = trimmed.strip_prefix('-').unwrap_or(trimmed);
     if !body.is_empty()
         && body.chars().next().is_some_and(|c| c.is_ascii_digit())

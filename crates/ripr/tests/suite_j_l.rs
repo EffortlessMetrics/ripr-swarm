@@ -32,6 +32,8 @@ mod language_test_feature_gates;
 mod let_bound_literal_rebound;
 #[path = "let_bound_lone_equality_pin.rs"]
 mod let_bound_lone_equality_pin;
+#[path = "let_bound_radix_boundary_input.rs"]
+mod let_bound_radix_boundary_input;
 #[path = "let_named_like_owner.rs"]
 mod let_named_like_owner;
 #[path = "let_read_on_changed_lines.rs"]
