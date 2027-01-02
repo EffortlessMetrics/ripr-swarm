@@ -750,7 +750,11 @@ impl ClassFields {
 }
 
 /// The source before the edit, as far as one line tells.
-fn with_old_line(source: &str, line: usize, old_line: Option<&str>) -> Option<String> {
+pub(in crate::analysis::language::python) fn with_old_line(
+    source: &str,
+    line: usize,
+    old_line: Option<&str>,
+) -> Option<String> {
     let at = line.checked_sub(1)?;
     let mut lines: Vec<&str> = source.lines().collect();
     match old_line {

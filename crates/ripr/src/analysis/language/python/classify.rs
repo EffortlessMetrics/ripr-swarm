@@ -64,6 +64,7 @@ use super::related_tests::{
     python_repair_placement_for_owner, related_test_candidates, related_tests_for_candidates,
     sort_related_candidates, unfollowed_method_caller, verify_command_for_test,
 };
+use super::result_unread_store::deaf_stand_in::{DeafStandIn, UnreadChange};
 use super::row_miss::{RowMissChange, annotate_row_misses, unconfirmed_strong_row};
 use super::self_container_reader;
 use super::sink_alignment::field_apart::FieldsApart;
@@ -1558,6 +1559,11 @@ fn classify_change_for_owner_inner<'a>(
         super::result_unread_store::UnreadStore::of(source, owner, line, line_text, old_line_text)
             .filter(|store| store.unseen_by(&related_candidates, all_tests, owner, source))
     });
+    let deaf_stand_in = owner_source.and_then(|source| {
+        DeafStandIn::of(source, owner, line, old_line_text)
+            .filter(|stand_in| stand_in.is_passed_by_all(&related_candidates, owner))
+    });
+    let unread_store = UnreadChange::of(deaf_stand_in, unread_store);
     let line_facts = ChangedLineFacts {
         equality_blind,
         guard_entered,
