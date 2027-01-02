@@ -767,6 +767,28 @@ implies but does not spell out:
   leaves `static_unknown` names its unselected arm, and none gains `exposed`
   without a selecting call and an exact oracle in one test.
 
+### Same-line repo seams (#15629)
+
+A repo seam records where its arm's pattern starts, so the arm selection
+reading can take an arm that shares its source line. It reads that arm at that
+position and applies first-match ordering across all earlier arms of the same
+`match`, including those on the line. A selecting input can establish
+activation. A distinct readable sibling can still be named as missing. For an
+arm with other syntax before it on the line, an earlier arm that takes an
+input the arm could also take leaves its activation unknown.
+
+Activation also stays unknown when:
+
+- the line holds arms of more than one `match`;
+- a statement before the `match`, including one on the signature line, may
+  rebind or change the scrutinee;
+- the arm's pattern starts on an earlier line than its `=>`;
+- a guard or an unreadable pattern stops the reading.
+
+The repair-start and enclosing-arm readings still read by line, so they do not
+read an arm that shares its line with another arm. Diff probes are read by
+line.
+
 ## Non-Goals
 
 - No guard evaluation.

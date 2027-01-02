@@ -4197,9 +4197,15 @@ store that annotation. A class body keeps its finding, also inside a
 function, and so do an attribute target (`self.x: int = n`), a line inside a
 bracket or string, a line continued with a backslash, a local under a
 `match` arm or `try`/`except*`, a line with a second statement after a `;`,
-and (at module scope too) an annotation that is more than names, dotted
-names, constants, subscripts, tuples, lists and `|`, such as one with a
-walrus, a `yield` or a call. A tool
+and (at module scope too) an annotation with a walrus, a `yield`, an
+`await`, a call, a `lambda`, a comprehension, a comparison or an `and` or
+`or`. The parts read are names, dotted names, constants, subscripts,
+tuples, lists and `|`; in a function body any other binary or unary operator
+between such parts is read too, since nothing applies it
+(`env: dict | None = None` to `env: dict & None = None`, #21137, the
+packaging `Pylock.select` instance), while at module scope that edit keeps
+its finding, because the operator runs and can raise. A name the edit adds
+to the annotation is not read as a use of that name. A tool
 that checks local annotations while the tests run (typeguard, beartype's
 import hook) is not read. The tests are
 `local_annotation_only_change_in_a_function_emits_no_probe` in

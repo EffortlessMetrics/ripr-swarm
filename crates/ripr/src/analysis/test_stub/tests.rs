@@ -79,7 +79,7 @@ fn boundary_stub_inserts_into_the_existing_inline_module_and_stops_at_the_expect
         use super::*;
         let amount: u32 = 100;
         let threshold: u32 = 100;
-        let expected: u32 = todo!(\"ripr: write the value `price` should return for amount = 100, threshold = 100 after the predicate change (what the change is meant to return; report a mismatch instead of asserting it)\");
+        let expected: u32 = todo!(\"ripr: write the value `price` should return for amount = 100, threshold = 100 after the predicate change (what the change is meant to return; report a mismatch instead of asserting it) (the changed code returns 90; with `>` it returns 100; keep the intended one)\");
         assert_eq!(price(amount, threshold), expected);
     }
 ";
@@ -4217,6 +4217,10 @@ fn boundary_stub_compares_wrapped_and_tuple_returns_by_value() -> Result<(), Str
             "if x > 120 { (0x78_u32, '1') } else { (x, '2') }",
             false,
         ),
+        // #17454: two paths that compute the same number from the written
+        // input are the same output; a different number still discriminates.
+        ("u32", "if x > 120 { x - 120 } else { 0 }", true),
+        ("u32", "if x > 120 { x - 119 } else { 0 }", false),
     ] {
         let source = format!("pub fn cap(x: u32) -> {ret} {{ {body} }}");
         let seam = seam_at(
@@ -4342,10 +4346,77 @@ fn expected_fill_in_names_what_the_changed_code_returns() -> Result<(), String> 
             arm("K::B => 2"),
             Some("(the changed code returns 2; keep the intended one)"),
         ),
-        // A computed result on the taken path is not a constant.
+        // #17454: integer arithmetic over a written parameter is computed
+        // in that parameter's type.
         (
             format!(
                 "pub fn tax(n: u32) -> u32 {{\n    if n >= 10 {{ n * 2 }} else {{ 0 }}\n}}\n{module}"
+            ),
+            "n >= 10",
+            SeamKind::PredicateBoundary,
+            boundary("n == 10"),
+            Some("(the changed code returns 20; with `>` it returns 0; keep the intended one)"),
+        ),
+        (
+            format!(
+                "pub fn tax(n: i32) -> i32 {{\n    if n > 10 {{ n }} else {{ (n - 12) * -(n + 1) }}\n}}\n{module}"
+            ),
+            "n > 10",
+            SeamKind::PredicateBoundary,
+            boundary("n == 10"),
+            Some("(the changed code returns 22; with `>=` it returns 10; keep the intended one)"),
+        ),
+        // An overflow of the parameter's type panics or wraps and two
+        // literals alone show no type: no value is named. Division and an
+        // integer cast are read.
+        (
+            format!(
+                "pub fn tax(n: u8) -> u8 {{\n    if n >= 200 {{ n + 100 }} else {{ 0 }}\n}}\n{module}"
+            ),
+            "n >= 200",
+            SeamKind::PredicateBoundary,
+            boundary("n == 200"),
+            None,
+        ),
+        (
+            format!(
+                "pub fn tax(n: u8) -> u8 {{\n    if n >= 200 {{ 0 }} else {{ n - 201 }}\n}}\n{module}"
+            ),
+            "n >= 200",
+            SeamKind::PredicateBoundary,
+            boundary("n == 200"),
+            Some("(the changed code returns 0; keep the intended one)"),
+        ),
+        (
+            format!(
+                "pub fn tax(n: u32) -> u32 {{\n    if n >= 10 {{ n / 2 }} else {{ 0 }}\n}}\n{module}"
+            ),
+            "n >= 10",
+            SeamKind::PredicateBoundary,
+            boundary("n == 10"),
+            Some("(the changed code returns 5; with `>` it returns 0; keep the intended one)"),
+        ),
+        (
+            format!(
+                "pub fn tax(n: u32) -> u64 {{\n    if n >= 10 {{ n as u64 * 2 }} else {{ 0 }}\n}}\n{module}"
+            ),
+            "n >= 10",
+            SeamKind::PredicateBoundary,
+            boundary("n == 10"),
+            Some("(the changed code returns 20; with `>` it returns 0; keep the intended one)"),
+        ),
+        (
+            format!(
+                "pub fn tax(n: u32) -> u32 {{\n    if n >= 10 {{ n * 2_u32 }} else {{ 0 }}\n}}\n{module}"
+            ),
+            "n >= 10",
+            SeamKind::PredicateBoundary,
+            boundary("n == 10"),
+            Some("(the changed code returns 20; with `>` it returns 0; keep the intended one)"),
+        ),
+        (
+            format!(
+                "pub fn tax(n: u32) -> u32 {{\n    if n >= 10 {{ 2 * 3 }} else {{ 0 }}\n}}\n{module}"
             ),
             "n >= 10",
             SeamKind::PredicateBoundary,
@@ -4410,6 +4481,79 @@ fn expected_fill_in_names_what_the_changed_code_returns() -> Result<(), String> 
             SeamKind::PredicateBoundary,
             boundary("qty == 10"),
             None,
+        ),
+        // #17454 review: a zero divisor, `MIN % -1` (the quotient leaves the
+        // type) and a parameter of an aliased type before a cast name no
+        // value; signed division and remainder truncate toward zero; a
+        // wrapper of arithmetic names its value.
+        (
+            format!(
+                "pub fn tax(n: u32) -> u32 {{\n    if n >= 10 {{ 100 / (n - 10) }} else {{ 0 }}\n}}\n{module}"
+            ),
+            "n >= 10",
+            SeamKind::PredicateBoundary,
+            boundary("n == 10"),
+            None,
+        ),
+        (
+            format!(
+                "pub fn tax(n: i8) -> i8 {{\n    if n <= -128 {{ n % -1 }} else {{ 1 }}\n}}\n{module}"
+            ),
+            "n <= -128",
+            SeamKind::PredicateBoundary,
+            boundary("n == -128"),
+            None,
+        ),
+        // #17454 review: a file that respells an integer primitive name
+        // changes what a cast means (`300 as u64` is 44 here).
+        (
+            format!(
+                "type u64 = u8;\npub fn tax(n: u32) -> u32 {{\n    if n >= 300 {{ (n as u64) as u32 }} else {{ 0 }}\n}}\n{module}"
+            ),
+            "n >= 300",
+            SeamKind::PredicateBoundary,
+            boundary("n == 300"),
+            None,
+        ),
+        // An aliased parameter beside the boundary one. Today no stub
+        // writes a value for an alias-typed parameter (it stays a fill-in
+        // even with a donor call), so the alias guard is a backstop this
+        // row does not exercise; the row pins that no value is named.
+        (
+            "type Id = u8;\npub fn tax(k: u32, n: Id) -> u32 {\n    if k >= 10 { (n + 250) as u32 } else { 0 }\n}\n#[cfg(test)]\nmod tests {\n    use super::*;\n    #[test]\n    fn low() {\n        assert_eq!(tax(3, 10), 0);\n    }\n}\n".to_string(),
+            "k >= 10",
+            SeamKind::PredicateBoundary,
+            boundary("k == 10"),
+            None,
+        ),
+        (
+            format!(
+                "pub fn tax(n: i32) -> i32 {{\n    if n >= 10 {{ (n - 17) / 2 }} else {{ 0 }}\n}}\n{module}"
+            ),
+            "n >= 10",
+            SeamKind::PredicateBoundary,
+            boundary("n == 10"),
+            Some("(the changed code returns -3; with `>` it returns 0; keep the intended one)"),
+        ),
+        (
+            format!(
+                "pub fn tax(n: i32) -> i32 {{\n    if n >= 10 {{ (n - 17) % 2 }} else {{ 0 }}\n}}\n{module}"
+            ),
+            "n >= 10",
+            SeamKind::PredicateBoundary,
+            boundary("n == 10"),
+            Some("(the changed code returns -1; with `>` it returns 0; keep the intended one)"),
+        ),
+        (
+            format!(
+                "pub fn tax(n: u32) -> Option<u32> {{\n    if n >= 10 {{ Some(n * 2) }} else {{ None }}\n}}\n{module}"
+            ),
+            "n >= 10",
+            SeamKind::PredicateBoundary,
+            boundary("n == 10"),
+            Some(
+                "(the changed code returns Some(20); with `>` it returns None; keep the intended one)",
+            ),
         ),
         // An attribute may remove a statement from the test build.
         (
@@ -6652,6 +6796,62 @@ impl Bucket {
         );
         if !expected {
             assert!(!stub.text.contains("777"), "{body}\n{}", stub.text);
+        }
+    }
+    Ok(())
+}
+
+/// #17454: when the first owner call inside one assertion supplies values
+/// that are refused (here they leave the owner before the changed
+/// comparison), the second operand's call is tried. With only the refused
+/// call there is no copy, and a usable first call still wins.
+#[test]
+fn second_owner_call_in_one_assertion_supplies_the_inputs() -> Result<(), String> {
+    let owner = "pub fn tax(amount: i64, rate: u32) -> i64 {
+    if amount < 0 {
+        return 0;
+    }
+    if rate >= 10_000 {
+        return 0;
+    }
+    amount
+}
+";
+    let cases = [
+        ("assert_ne!(tax(-1, 5), tax(77, 5));", Some("77")),
+        ("assert_eq!(tax(-1, 5), 0);", None),
+        ("assert_ne!(tax(42, 5), tax(77, 5));", Some("42")),
+        // A call inside a larger operand is not read.
+        ("assert_eq!(tax(-1, 5), tax(77, 5) - 77);", None),
+        // Only the asserted operands run on every pass, not the message.
+        ("assert!(tax(-1, 5) == 0, \"{}\", tax(77, 5));", None),
+    ];
+    for (assertion, copied) in cases {
+        let source = format!(
+            "{owner}\n#[cfg(test)]\nmod tests {{\n    use super::*;\n    #[test]\n    fn existing() {{\n        {assertion}\n    }}\n}}\n"
+        );
+        let seam = seam_at(
+            "src/lib.rs",
+            &source,
+            "rate >= 10_000",
+            SeamKind::PredicateBoundary,
+            boundary("rate >= 10_000"),
+        )?;
+        let stub =
+            rust_test_stub(&seam, None, &source, None).map_err(|r| r.reason().to_string())?;
+        match copied {
+            Some(value) => assert!(
+                stub.text.contains(&format!("let amount: i64 = {value};")),
+                "{assertion}\n{}",
+                stub.text
+            ),
+            None => assert!(
+                stub.fill_ins
+                    .iter()
+                    .any(|fill| fill.contains("choose `amount`")),
+                "{assertion}\n{}",
+                stub.text
+            ),
         }
     }
     Ok(())

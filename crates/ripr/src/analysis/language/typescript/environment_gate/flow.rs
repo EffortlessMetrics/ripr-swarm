@@ -53,6 +53,8 @@ fn child_statements<'b, 'a>(stmt: &'b Statement<'a>) -> Vec<&'b Statement<'a>> {
 
 /// Whether `stmt` holds a `return` at any statement depth.
 fn can_return(stmt: &Statement<'_>) -> bool {
+    #[cfg(test)]
+    super::RETURN_READS.set(super::RETURN_READS.get() + 1);
     matches!(stmt, Statement::ReturnStatement(_))
         || child_statements(stmt).into_iter().any(can_return)
 }
@@ -111,27 +113,54 @@ impl<'b, 'a> Exit<'b, 'a> {
 /// statements after `stmt` then run only when the environment allows it.
 /// Branches a constant condition never runs are not searched.
 pub(crate) fn environment_exit<'b, 'a>(
-    stmt: &'b Statement<'a>,
+    mut stmt: &'b Statement<'a>,
     source: &str,
 ) -> Option<Exit<'b, 'a>> {
+    // One-armed links and their sole consequent contain exactly the same
+    // returns. Look once, lazily, and share the answer down that chain
+    // (#22866). A two-armed link cannot pass it on to either arm.
+    let mut returns = None;
+    let mut outside_names = std::collections::BTreeMap::new();
+    while let Statement::IfStatement(if_stmt) = stmt {
+        let link =
+            if_stmt.alternate.is_none() && matches!(if_stmt.consequent, Statement::IfStatement(_));
+        match constant_condition_value(&if_stmt.test) {
+            Some(true) if !link => return environment_exit(&if_stmt.consequent, source),
+            Some(true) => {}
+            Some(false) => {
+                return if_stmt
+                    .alternate
+                    .as_ref()
+                    .and_then(|alternate| environment_exit(alternate, source));
+            }
+            None => {
+                let mut leaves = || *returns.get_or_insert_with(|| can_return(stmt));
+                if if_reads_environment(if_stmt, source) && leaves()
+                    || decides_from_outside(&if_stmt.test, source, &mut outside_names, leaves)
+                {
+                    return Exit::of(stmt, &if_stmt.test);
+                }
+                // A condition on the test's own data may never ask. Only an
+                // actual negative answer rules out a nested environment exit.
+                if returns == Some(false) {
+                    return None;
+                }
+                if !link {
+                    return first_environment_exit(child_statements(stmt), source);
+                }
+            }
+        }
+        stmt = &if_stmt.consequent;
+    }
     match stmt {
-        Statement::IfStatement(if_stmt) => match constant_condition_value(&if_stmt.test) {
-            Some(true) => environment_exit(&if_stmt.consequent, source),
-            Some(false) => if_stmt
-                .alternate
-                .as_ref()
-                .and_then(|alternate| environment_exit(alternate, source)),
-            None if if_reads_environment(if_stmt, source) && can_return(stmt) => {
-                Exit::of(stmt, &if_stmt.test)
-            }
-            None if decides_from_outside(&if_stmt.test, source, || can_return(stmt)) => {
-                Exit::of(stmt, &if_stmt.test)
-            }
-            None => first_environment_exit(child_statements(stmt), source),
-        },
         Statement::SwitchStatement(switch)
             if switch_reads_environment(switch, source) && can_return(stmt)
-                || decides_from_outside(&switch.discriminant, source, || can_return(stmt)) =>
+                || decides_from_outside(
+                    &switch.discriminant,
+                    source,
+                    &mut outside_names,
+                    || can_return(stmt),
+                ) =>
         {
             Exit::of(stmt, &switch.discriminant)
         }

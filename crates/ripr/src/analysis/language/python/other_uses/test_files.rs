@@ -38,6 +38,12 @@ const CLASS_HOOKS: [&str; 7] = [
 /// Functions a test framework runs around the tests of a file.
 const FILE_HOOKS: [&str; 3] = ["setUpModule", "setup_module", "setup_function"];
 
+#[cfg(test)]
+thread_local! {
+    /// Candidate definitions checked for a use or a framework hook on this thread.
+    static LEAD_CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Sets `test_file_reach` on each top-level function with a changed line. Only
 /// a finding without a related test reads it.
 pub(in crate::analysis::language::python) fn mark_test_file_reach(
@@ -358,6 +364,8 @@ impl FileNames {
 
     /// Whether `reader`, of `class`, uses the definition at `key`.
     fn uses(&self, class: Option<&str>, reader: &Definition, (of, name): &Key) -> bool {
+        #[cfg(test)]
+        LEAD_CHECKS.with(|count| count.set(count.get() + 1));
         let Some(of) = of else {
             return reader.reads.contains(name);
         };
@@ -366,6 +374,21 @@ impl FileNames {
             reader.reads.contains(of) && (reader.reads.contains(name) || name.starts_with("__"));
         let own = reader.own.contains(name);
         made || own && class.is_some_and(|class| self.related(class, of))
+    }
+
+    /// A framework hook or automatic fixture, before checking the test's class.
+    fn is_hook(&self, key: &Key) -> bool {
+        #[cfg(test)]
+        LEAD_CHECKS.with(|count| count.set(count.get() + 1));
+        let Some(definition) = self.definitions.get(key) else {
+            return false;
+        };
+        let (class, name) = key;
+        definition.automatic
+            || match class {
+                None => FILE_HOOKS.contains(&name.as_str()),
+                Some(_) => CLASS_HOOKS.contains(&name.as_str()),
+            }
     }
 
     fn define(&mut self, class: Option<&str>, class_decorators: &[Expr], stmt: &Stmt) {
@@ -464,11 +487,15 @@ struct Leading<'n> {
     /// Those of `locals` that assert something.
     asserting: &'n BTreeSet<String>,
     leads: BTreeSet<&'n Key>,
+    /// For each reader, the first of its uses in `leads` order.
+    by_reader: BTreeMap<&'n Key, &'n Key>,
+    hooks: Vec<&'n Key>,
 }
 
 impl<'n> Leading<'n> {
     fn to(names: &'n FileNames, locals: BTreeSet<String>, asserting: &'n BTreeSet<String>) -> Self {
         let mut leads = BTreeSet::new();
+        let mut by_reader = BTreeMap::new();
         let mut open: Vec<&Key> = locals
             .iter()
             .flat_map(|name| names.readers_of(name))
@@ -482,27 +509,37 @@ impl<'n> Leading<'n> {
             let (class, name) = key;
             // Entering a class spells its name alone.
             let class = class.as_ref().filter(|_| name.starts_with("__"));
-            open.extend(
-                std::iter::once(name)
-                    .chain(class)
-                    .flat_map(|name| names.readers_of(name))
-                    .filter(|((class, _), reader)| names.uses(class.as_deref(), reader, key))
-                    .map(|(key, _)| key),
-            );
+            for (reader_key, reader) in std::iter::once(name)
+                .chain(class)
+                .flat_map(|name| names.readers_of(name))
+            {
+                if names.uses(reader_key.0.as_deref(), reader, key) {
+                    // The walk visits every use, but in stack order. Even a
+                    // reader already visited can have an earlier use.
+                    let first = by_reader.entry(reader_key).or_insert(key);
+                    *first = (*first).min(key);
+                    open.push(reader_key);
+                }
+            }
         }
+        let hooks = leads
+            .iter()
+            .copied()
+            .filter(|key| names.is_hook(key))
+            .collect();
         Self {
             names,
             locals,
             asserting,
             leads,
+            by_reader,
+            hooks,
         }
     }
 
-    /// The definition that `reader`, of `class`, uses and that leads to the
-    /// changed function.
-    fn next(&self, class: Option<&str>, reader: &Definition) -> Option<&'n Key> {
-        let mut leads = self.leads.iter().copied();
-        leads.find(|key| self.names.uses(class, reader, key))
+    /// The first definition `reader` uses that leads to the changed function.
+    fn next(&self, reader: &Key) -> Option<&'n Key> {
+        self.by_reader.get(reader).copied()
     }
 
     /// The functions that lead there, each with whether it asserts something.
@@ -520,11 +557,14 @@ impl<'n> Leading<'n> {
         if self.leads.is_empty() {
             return None;
         }
-        self.running(file, tests).find_map(|(test, class, reader)| {
-            let key = self.next(class, reader).or_else(|| self.hook(class))?;
-            (!test.assertions.is_empty() || self.asserts(reader) || self.asserting(key))
-                .then(|| key.1.clone())
-        })
+        self.running(file, tests)
+            .find_map(|(test, test_key, reader)| {
+                let key = self
+                    .next(test_key)
+                    .or_else(|| self.hook(test_key.0.as_deref()))?;
+                (!test.assertions.is_empty() || self.asserts(reader) || self.asserting(key))
+                    .then(|| key.1.clone())
+            })
     }
 
     /// The one of `locals` that a test of the file reads itself. As above, the
@@ -539,35 +579,29 @@ impl<'n> Leading<'n> {
         definition.asserts || !definition.reads.is_disjoint(self.asserting)
     }
 
-    /// The tests of the file that run, each with its class and definition.
+    /// The tests of the file that run, each with its key and definition.
     fn running<'t>(
         &'t self,
         file: &'t Path,
         tests: &'t [PythonTest],
-    ) -> impl Iterator<Item = (&'t PythonTest, Option<&'t str>, &'n Definition)> {
+    ) -> impl Iterator<Item = (&'t PythonTest, &'n Key, &'n Definition)> {
         tests
             .iter()
             .filter(move |test| test.file == file && never_runs(test).is_none())
             .filter_map(|test| {
                 let class = test.qualified_name.rsplit_once('.').map(|(class, _)| class);
                 let key = (class.map(str::to_string), test.name.clone());
-                Some((test, class, self.names.definitions.get(&key)?))
+                let (key, reader) = self.names.definitions.get_key_value(&key)?;
+                Some((test, key, reader))
             })
     }
 
     /// Code the framework runs around a test of `class` that leads there.
     fn hook(&self, class: Option<&str>) -> Option<&'n Key> {
-        self.leads
-            .iter()
-            .filter_map(|key| Some((*key, self.names.definitions.get(*key)?)))
-            .find(|((of, name), definition)| match of {
-                None => definition.automatic || FILE_HOOKS.contains(&name.as_str()),
-                Some(of) => {
-                    (definition.automatic || CLASS_HOOKS.contains(&name.as_str()))
-                        && class.is_some_and(|class| self.names.inherits(class, of))
-                }
-            })
-            .map(|(key, _)| key)
+        self.hooks.iter().copied().find(|(of, _)| match of {
+            None => true,
+            Some(of) => class.is_some_and(|class| self.names.inherits(class, of)),
+        })
     }
 
     /// Whether the definition at `key` or one it leads through asserts.
@@ -584,7 +618,7 @@ impl<'n> Leading<'n> {
             if !seen.insert(key) {
                 return false;
             }
-            at = self.next(key.0.as_deref(), definition);
+            at = self.next(key);
         }
         false
     }

@@ -1401,9 +1401,11 @@ pub(super) fn classify_incomparable_pair_error(
             kind: AgentVerifyRefusalKind::InputDrift,
             message: AGENT_VERIFY_INPUT_DRIFT_ERROR.to_string(),
         },
-        ComparablePairError::Other(reason) => AgentVerifyError::Operational(format!(
-            "agent verify artifacts are incomparable: {reason}"
-        )),
+        reason @ (ComparablePairError::ScopeMismatch { .. } | ComparablePairError::Other(_)) => {
+            AgentVerifyError::Operational(format!(
+                "agent verify artifacts are incomparable: {reason}"
+            ))
+        }
     }
 }
 
@@ -6380,6 +6382,11 @@ fn repair_receipt_summary_lines(
             _ => format!("{before} -> {after} ({movement})"),
         };
         lines.push(format!("result for gap `{seam_id}`: {words}.{summary}"));
+    }
+    // #23777: a receipt from a seam-file pair says what was compared, so the
+    // result above is never read as a statement about the whole repository.
+    if let Some(statement) = crate::output::agent_receipt::snapshot_scope_statement(&value) {
+        lines.push(format!("scope: {statement}"));
     }
     // Static movement is not a test result: a failing focused test still
     // reads `improved`. Say so before the next step, not only inside it.

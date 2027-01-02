@@ -226,7 +226,7 @@ pub(super) fn agent_status_surface(
     }
 }
 
-fn surface_summary(name: &str, value: &Value) -> String {
+pub(super) fn surface_summary(name: &str, value: &Value) -> String {
     match name {
         "agent_workflow" => {
             let seam = value
@@ -237,8 +237,15 @@ fn surface_summary(name: &str, value: &Value) -> String {
         }
         "agent_receipt" => receipt_snapshot(value)
             .map(|receipt| {
+                // #23777: a receipt from a seam-file pair says what was
+                // compared, through the receipt owner's own statement.
+                let scope = receipt
+                    .scope_statement
+                    .as_deref()
+                    .map(|statement| format!(" {statement}"))
+                    .unwrap_or_default();
                 format!(
-                    "Receipt records {} movement for seam {}.",
+                    "Receipt records {} movement for seam {}.{scope}",
                     receipt.movement, receipt.seam_id
                 )
             })

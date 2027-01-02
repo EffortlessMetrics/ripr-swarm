@@ -329,8 +329,8 @@ remainder that does not exist:
 - The remainder line (`… and N more omitted finding(s): …`) stands directly
   under the rows it continues, above the shared stub command and `Hidden
   classes:`.
-- Byte-identical hidden rows (same location, class, kind, reason and any
-  stub sub-block) collapse into one bullet ending ` (xN)`, where `N` is the
+- Byte-identical hidden rows (same location, class, kind, reason, test note
+  and any stub sub-block) collapse into one bullet ending ` (xN)`, where `N` is the
   number of findings it stands for (#8389), and same-owner rows group as
   described below (#14299). The count line and the `… and N more`
   continuation keep counting findings, not bullets, so no finding disappears
@@ -347,6 +347,39 @@ after that blank line, so exactly one blank line separates them; a report
 with no trailing note keeps its final blank line (#14318).
 `--format human-full` follows the same rule: its last finding block ends
 with one blank line, and a trailing `Note:` opens directly after it.
+
+A `Hidden:` row prints its reason whole, on one line, with whitespace
+collapsed (#20248). One exception keeps the report bounded: a reason longer
+than 900 characters, which only a very long quoted source expression produces,
+prints its first and last 400 characters around
+`… (<N> characters left out) …`, so the claim and the hedge at its end still
+print. The reason is the one the row
+already named (the static limitation, else the first missing entry, else the
+class's stage summary); the row writes no reason of its own.
+
+A gap row may add one note after the reason. A gap row is a `weak`,
+`unrevealed` or `no path` finding that is current on the candidate side, has no
+static limitation, has no untraced reach witness and whose digest would not
+call its missing entry an `Analyzer limit`. No other row takes a note. A note
+follows the reason without the reason's final period:
+
+```text
+- src/lib.rs:10 (weak); kind: predicate; reason: <reason>; test file: tests/label.rs
+- src/lib.rs:21 (no path); kind: predicate; reason: <reason>; test file: tests/label.rs (no call path found)
+```
+
+The test file is the producer's suggested test file, else the related test the
+digest would name. It is noted only when the selected finding names it neither
+as its related test nor as its suggested test file. A `no path` row reads
+`test file: <file> (no call path found)`; a `weak` or `unrevealed` row
+whose reach is not established reads
+`test file: <file> (test reach not confirmed)`.
+
+A gap row with no test ripr can name takes no note.
+
+Rows group (#14299) on the whole text after `kind:`, so rows whose reasons or
+notes differ stay apart. `same as above` stands for the reason alone; the row
+keeps its own note.
 
 Hidden finding locations use the same shared location renderer as selected
 and full findings: paths under the analysis root carry `./` and a
@@ -398,8 +431,8 @@ take the first 20 omitted findings in report order and keep the ones that offer
 a stub route, so a routed stub row can fall outside the displayed `Hidden:`
 window and a row inside that window can have no stub route (#14687).
 
-Omitted findings that share file, owner, class, currentness label and reason
-(findings with no resolved owner never group)
+Omitted findings that share file, owner, class, currentness label, reason
+and test note (findings with no resolved owner never group)
 print as one row that names the members' lines, the count, the owner and the
 kinds. The lines print as their consecutive runs (`3, 5` or `10-12, 15`)
 when there are at most three runs, so such a row never names a line that no
@@ -912,7 +945,13 @@ finding. Two equally near seams of that kind whose source spans do not nest
 Concrete match arms use their parser ranges, so a long pattern cannot make
 its sibling arm on the same line appear nested. The stub then follows the
 selected classified entry's inline or integration-file placement. The block is
-printed only when the resolver produces a stub. When it refuses, the block is replaced by one line,
+printed only when the resolver produces a stub. When the repair route for the
+same selected finding refuses because its bound seam is gripped whole
+(`ripr repair` has no gap to start from; #19534 item 1, #10702), no stub
+command is printed for that finding on any check surface, human or JSON: the
+conflicting-evidence advisory and its Next step are the whole follow-up, and
+a stub beside them would offer a test for a gap repair already counts as
+noticed. Hidden rows keep their own stub routes. When it refuses, the block is replaced by one line,
 `No test stub here: <reason>`, naming the producer's refusal. When that
 finding also prints no repair start, one further line follows (#10710):
 `Write this test by hand: <what to call and assert>. ripr has no repair
@@ -1106,7 +1145,9 @@ the expected value stays a `todo!()`. The values are copied only when:
   literal argument per parameter, and it is authored at the top level of the
   test's own body, as a statement or `let` initializer or as an asserted
   operand (not a message argument) of a statement `assert!`, `assert_eq!` or
-  `assert_ne!`;
+  `assert_ne!`; when both operands of one assertion are such calls, the
+  second is read if the first does not meet the conditions in this list
+  (#17454);
 - it sits in a `#[test]` function that is not `should_panic`, `ignore` or a
   ripr stub and carries only plain attributes (`test`, lint levels, `doc`),
   outside closures, `async` blocks and `cfg`, with no `return` or `?` before
@@ -1289,7 +1330,17 @@ path for the written inputs is decided by:
 
 and the returned expression on that path is a constant: a literal, a unit
 variant of a file-local enum (inline test module only), `None`, a tuple of
-constants, `Some`/`Ok`/`Err` of one constant, or a written parameter. A file
+constants, `Some`/`Ok`/`Err` of one constant, a written parameter, or integer
+arithmetic on written parameters and literals (#17454): `+`, `-`, `*`, `/`,
+`%`, unary `-` inside them, parentheses and `as` to an integer type, read by
+the same evaluator that compares two results below. The label then names
+the computed value (`n * 2` for `n = 10` reads `20`). No value is named
+when a step leaves the range of the type an operand shows, since the code
+panics or wraps there (`MIN % -1` included), when a division has a zero
+divisor, when no operand shows a type (two literals alone), or when a
+parameter in the expression is written with a type that is not an integer
+primitive (an alias hides its range), or when the file declares or imports
+a name spelled like an integer primitive. A file
 that redeclares, imports or renames `Some`, `Ok`, `Err` or `None` by name
 refuses.
 

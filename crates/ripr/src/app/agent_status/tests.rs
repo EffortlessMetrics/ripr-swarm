@@ -4095,6 +4095,58 @@ fn open_gap_reading() -> AgentReceiptReading {
         verification_status: None,
         test_changed: None,
         reported_test_run: None,
+        snapshot_scope_file: None,
+    }
+}
+
+/// #23777 review: a receipt whose snapshots covered one production file
+/// says so wherever status reports its movement: the attempt table cell, the
+/// one-line receipt reading and the receipt JSON. A whole-repository receipt
+/// carries none of it.
+#[test]
+fn seam_file_receipt_states_its_scope_in_every_status_reading() {
+    const STATEMENT: &str = "This comparison covered only the seams of `src/pricing.rs`; seams in other files were not compared";
+    for scope in [Some("src/pricing.rs"), None] {
+        let receipt = AgentStatusAttemptReceipt::Issued {
+            path: "receipt.json".to_string(),
+            reading: Box::new(AgentReceiptReading {
+                snapshot_scope_file: scope.map(str::to_string),
+                ..open_gap_reading()
+            }),
+        };
+        let scoped = scope.is_some();
+
+        // The receipt object keeps its published shape; the scope is the
+        // attempt's sibling member.
+        let json = attempt_receipt_json(&receipt);
+        assert_eq!(json["movement"], "unchanged", "{json}");
+        assert!(json.get("snapshot_scope").is_none(), "{json}");
+        let attempt = with_receipt_snapshot_scope(
+            serde_json::json!({"receipt": json}),
+            attempt_receipt_snapshot_scope_json(&receipt),
+        );
+        if scoped {
+            let scope = &attempt["receipt_snapshot_scope"];
+            assert_eq!(scope["kind"], "seam_file", "{attempt}");
+            assert_eq!(scope["file"], "src/pricing.rs", "{attempt}");
+            assert_eq!(scope["statement"], format!("{STATEMENT}."), "{attempt}");
+        } else {
+            assert!(attempt.get("receipt_snapshot_scope").is_none(), "{attempt}");
+        }
+
+        let line = receipt_summary(&receipt);
+        assert!(line.contains("movement `unchanged`"), "{line}");
+        assert_eq!(line.contains(STATEMENT), scoped, "{line}");
+
+        let mut attempt = canonical_test_view();
+        attempt.receipt = receipt;
+        let cell = attempt_outcome(&attempt);
+        assert!(cell.contains("movement `unchanged`"), "{cell}");
+        assert_eq!(
+            cell.contains("(compared only the seams of `src/pricing.rs`)"),
+            scoped,
+            "{cell}"
+        );
     }
 }
 

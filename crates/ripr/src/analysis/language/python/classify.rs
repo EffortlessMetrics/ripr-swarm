@@ -46,9 +46,10 @@ use super::module_value::{
 };
 use super::no_behavior::{
     BracketLine, bare_string_statement_text, changed_default_overridden_params,
-    format_param_name_list, is_annotation_only_def_change, is_annotation_only_var_change,
-    is_comment_or_whitespace_only_change, is_new_def_header_without_defaults,
-    is_python_no_behavior_line_at, is_structural_def_header_text,
+    format_param_name_list, is_annotation_only_def_change, is_annotation_only_local_change,
+    is_annotation_only_var_change, is_comment_or_whitespace_only_change,
+    is_new_def_header_without_defaults, is_python_no_behavior_line_at,
+    is_structural_def_header_text,
 };
 use super::owner_result_field::{owner_result_field_read, unread_owner_result_field};
 use super::probe_shape::{
@@ -912,7 +913,7 @@ fn classify_change_for_owner_inner<'a>(
         && !no_behavior.brackets.old_in
         && let Some(old) = old_line_text
         && same_indentation(old, line_text)
-        && is_annotation_only_var_change(old, line_text)
+        && is_annotation_only_local_change(old, line_text)
         && owner_source.is_some_and(|source| {
             super::no_behavior::is_function_local_annotation_line(source, line)
         })

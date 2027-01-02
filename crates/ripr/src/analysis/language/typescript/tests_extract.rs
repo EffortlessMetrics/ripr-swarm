@@ -510,6 +510,7 @@ fn extract_tests_expanding_suite_factories(
         // binding checks. Reach and assertion observations need the same
         // spelling for calls through transparent callee wrappers (#19168).
         let test_source = wrapped_callee::direct_call_source(&ret.program, source);
+        scope.setup_hook_admission = setup_hook_admission(&imports, &test_source);
         // One line index per source; every test and assertion line is a
         // binary search against it rather than a rescan from byte 0.
         collect_tests_from_statements(
@@ -2119,12 +2120,22 @@ fn file_has_vitest_jest_setup_provenance(imports: &[TypeScriptImport]) -> bool {
     })
 }
 
-/// Vitest/jest signal without mocha provenance: an explicit setup-hook import
-/// or runner imports / `vi.` / `jest.` usage that may rely on globals.
-fn file_admits_runner_setup_hook_extraction(imports: &[TypeScriptImport], source: &str) -> bool {
-    !file_has_mocha_provenance(imports, source)
-        && (file_has_vitest_jest_setup_provenance(imports)
-            || file_has_vitest_jest_runner_signal(imports, source))
+/// Read the file's runner signals once, using the same projected text as
+/// the hook collectors. Every arm of a top-level `else if` can open another
+/// statement list, but none changes the file's imports or text (#22866).
+fn setup_hook_admission(
+    imports: &[TypeScriptImport],
+    source: &str,
+) -> Option<SetupHookBodyAdmission> {
+    if file_has_mocha_provenance(imports, source) {
+        Some(SetupHookBodyAdmission::Mocha)
+    } else if file_has_vitest_jest_setup_provenance(imports)
+        || file_has_vitest_jest_runner_signal(imports, source)
+    {
+        Some(SetupHookBodyAdmission::Runner)
+    } else {
+        None
+    }
 }
 
 fn file_has_vitest_jest_runner_signal(imports: &[TypeScriptImport], source: &str) -> bool {
@@ -2158,7 +2169,10 @@ fn collect_mocha_setup_hook_bodies(
     imports: &[TypeScriptImport],
     scope: &TestScope,
 ) -> Vec<String> {
-    if !file_has_mocha_provenance(imports, source) {
+    if !matches!(
+        scope.setup_hook_admission,
+        Some(SetupHookBodyAdmission::Mocha)
+    ) {
         return Vec::new();
     }
     collect_admitted_setup_hook_bodies(
@@ -2180,7 +2194,10 @@ fn collect_runner_setup_hook_bodies(
     imports: &[TypeScriptImport],
     scope: &TestScope,
 ) -> Vec<String> {
-    if !file_admits_runner_setup_hook_extraction(imports, source) {
+    if !matches!(
+        scope.setup_hook_admission,
+        Some(SetupHookBodyAdmission::Runner)
+    ) {
         return Vec::new();
     }
     collect_admitted_setup_hook_bodies(
@@ -2438,6 +2455,10 @@ fn identifier_in_text(text: &str, word: &str) -> bool {
 /// Whether `name.` appears in `text` as a whole identifier followed by a
 /// member access (`jest.fn`, `vi.mock`), comments and strings included.
 fn member_use_in_text(text: &str, name: &str) -> bool {
+    // The scaling fixtures contain no runner signal, so every search
+    // examines the full input.
+    #[cfg(test)]
+    RUNNER_SEARCH_BYTES.set(RUNNER_SEARCH_BYTES.get() + text.len());
     text.match_indices(name).any(|(idx, _)| {
         let before = text[..idx].chars().next_back();
         text[idx + name.len()..].starts_with('.')
@@ -2459,6 +2480,9 @@ const TEST_RUNNER_MODULES: [&str; 5] = [
 /// The enclosing scopes of the statements being walked.
 #[derive(Default)]
 pub(crate) struct TestScope {
+    /// File-wide runner signals. Identity and shadowing still depend on the
+    /// statement list where each hook occurs.
+    setup_hook_admission: Option<SetupHookBodyAdmission>,
     /// The callable identity captured at each hook registration.
     hook_calls: HookCalls,
     /// What the file's testing modules may replace.
@@ -4646,11 +4670,22 @@ pub(super) fn collect_registration_scope_names(
     }
 }
 
+// #22866: these walks run during extraction, outside the conditional-credit
+// probe. Read the counters on the parse worker that visits the statements.
+#[cfg(test)]
+thread_local! {
+    pub(super) static RUNNER_SEARCH_BYTES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(super) static HOOK_REGION_IFS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(super) static HOIST_STATEMENTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 pub(super) fn collect_hoisted_names(
     statement: &Statement<'_>,
     out: &mut Vec<String>,
     block_functions_are_lexical: bool,
 ) {
+    #[cfg(test)]
+    HOIST_STATEMENTS.set(HOIST_STATEMENTS.get() + 1);
     let var_names = |declaration: &oxc_ast::ast::VariableDeclaration<'_>, out: &mut Vec<String>| {
         if declaration.kind == oxc_ast::ast::VariableDeclarationKind::Var && !declaration.declare {
             out.extend(declaration_binding_names(declaration));
@@ -8802,15 +8837,20 @@ fn find_conditional_assertion_credit(
         // for every statement walked each following statement once per
         // earlier one, quadratic in a file of many tests (#19963).
         let tail = &statements[index + 1..];
-        let skip_env_guards = matches!(
-            stmt,
-            Statement::IfStatement(if_stmt)
-                if if_chain_link_skips_environment_guards(
-                    &if_stmt.test,
-                    &if_stmt.consequent,
-                    &if_stmt.alternate,
-                )
-        );
+        // An exit can only guard a following statement. In a braceless
+        // chain the recursive slices hold one statement, so even a constant
+        // link must not search the nested tail again (#22866). The branch
+        // itself is still inspected below.
+        let skip_env_guards = tail.is_empty()
+            || matches!(
+                stmt,
+                Statement::IfStatement(if_stmt)
+                    if if_chain_link_skips_environment_guards(
+                        &if_stmt.test,
+                        &if_stmt.consequent,
+                        &if_stmt.alternate,
+                    )
+            );
         if !skip_env_guards {
             sample.count_walk(std::slice::from_ref(stmt));
         }
