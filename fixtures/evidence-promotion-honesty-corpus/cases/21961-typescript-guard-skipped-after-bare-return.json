@@ -1,0 +1,24 @@
+{
+  "id": "typescript_guard_skipped_after_bare_return",
+  "language": "typescript",
+  "tier": "pure",
+  "source_fixture": "fixtures/typescript_guard_skipped_after_bare_return",
+  "vector": "literal_input_takes_an_early_exit_written_as_a_bare_return",
+  "probe_family": "return_value",
+  "assertions": [
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "reachable_unrevealed"
+    }
+  ]
+}

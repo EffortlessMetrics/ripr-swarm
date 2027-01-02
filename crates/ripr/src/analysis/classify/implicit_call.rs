@@ -662,8 +662,8 @@ fn trait_is_shadowed(
         .files()
         .values()
         // Masking blanks bytes in place, so a file that never spells the name
-        // declares no such trait and is not masked (#11613).
-        .filter(|file| file.source.contains(short_name))
+        // behind `trait` declares no such trait and is not masked (#11613).
+        .filter(|file| may_declare_trait(&file.source, short_name))
         .map(|file| {
             #[cfg(test)]
             TRAIT_DECLARATION_SCANS.with(|scans| scans.set(scans.get() + 1));
@@ -682,6 +682,31 @@ fn trait_is_shadowed(
         ImplicitCall::Syntax(_) => declarations > 0,
         ImplicitCall::Dispatch => declarations > 1,
     }
+}
+
+/// Whether `source` may hold the word `trait` with `name` as its next word once
+/// comments and strings are masked. A comment or a literal between the two is
+/// not followed, so it counts as may.
+fn may_declare_trait(source: &str, name: &str) -> bool {
+    let is_word = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
+    source.contains(name)
+        && source.match_indices("trait").any(|(at, keyword)| {
+            let rest = &source[at + keyword.len()..];
+            if source[..at].chars().next_back().is_some_and(is_word)
+                || rest.chars().next().is_some_and(is_word)
+            {
+                return false;
+            }
+            let Some(start) = rest.find(|ch: char| is_word(ch) || matches!(ch, '/' | '"' | '\''))
+            else {
+                return false;
+            };
+            let next = &rest[start..];
+            let end = next.find(|ch| !is_word(ch)).unwrap_or(next.len());
+            // No word: a comment or a literal. A word that a quote or `#`
+            // follows can open one (`r#"..."#`).
+            end == 0 || &next[..end] == name || next[end..].starts_with(['"', '\'', '#'])
+        })
 }
 
 /// Whether `code` (comments and strings masked) spells the syntax that calls

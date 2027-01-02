@@ -1,5 +1,7 @@
 use rustpython_parser::text_size::TextRange;
+use std::cell::RefCell;
 use std::path::Path;
+use std::rc::Rc;
 
 /// A Python source text with a line-start index built once per file.
 ///
@@ -11,7 +13,7 @@ use std::path::Path;
 pub(super) struct SourceText<'a> {
     text: &'a str,
     /// Byte offsets of every `\n`, in ascending order.
-    newline_offsets: Vec<usize>,
+    newline_offsets: Rc<[usize]>,
     /// `typer.Typer()` receiver names, scanned once on first use; every
     /// owner in the file asks for them.
     cli_receiver_names: std::cell::OnceCell<Vec<String>>,
@@ -49,16 +51,68 @@ pub(super) struct WildcardBindings {
     pub(super) matcher_names: Vec<String>,
 }
 
+/// Shortest text whose line index is kept for the next reader. Reading a
+/// shorter one again costs less than replacing a kept index.
+const SHARED_INDEX_BYTES: usize = 4 * 1024;
+
+/// Longest text whose line index is kept, so a thread never holds more than
+/// this and its index.
+const SHARED_INDEX_MAX_BYTES: usize = 1024 * 1024;
+
+thread_local! {
+    /// The text last indexed on this thread and its line index. The readers
+    /// of a changed line each index the whole file, one after the other
+    /// (#20592).
+    static LAST_INDEX: RefCell<Option<(String, Rc<[usize]>)>> = const { RefCell::new(None) };
+}
+
+/// Byte offsets of every `\n` of `text`, shared with the last reader when it
+/// asked about the same text.
+fn newline_offsets(text: &str) -> Rc<[usize]> {
+    if !(SHARED_INDEX_BYTES..=SHARED_INDEX_MAX_BYTES).contains(&text.len()) {
+        return scan_newlines(text);
+    }
+    let kept = LAST_INDEX.with(|last| {
+        last.borrow()
+            .as_ref()
+            .filter(|(kept, _)| kept == text)
+            .map(|(_, offsets)| Rc::clone(offsets))
+    });
+    if let Some(offsets) = kept {
+        return offsets;
+    }
+    let offsets = scan_newlines(text);
+    LAST_INDEX.with(|last| {
+        *last.borrow_mut() = Some((text.to_string(), Rc::clone(&offsets)));
+    });
+    offsets
+}
+
+fn scan_newlines(text: &str) -> Rc<[usize]> {
+    #[cfg(test)]
+    INDEXED_BYTES.with(|bytes| bytes.set(bytes.get() + text.len()));
+    text.bytes()
+        .enumerate()
+        .filter_map(|(idx, byte)| (byte == b'\n').then_some(idx))
+        .collect()
+}
+
+#[cfg(test)]
+thread_local! {
+    static INDEXED_BYTES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Text bytes read for line indexes on this thread.
+#[cfg(test)]
+pub(super) fn indexed_bytes() -> usize {
+    INDEXED_BYTES.with(std::cell::Cell::get)
+}
+
 impl<'a> SourceText<'a> {
     pub(super) fn new(text: &'a str) -> Self {
-        let newline_offsets = text
-            .bytes()
-            .enumerate()
-            .filter_map(|(idx, byte)| (byte == b'\n').then_some(idx))
-            .collect();
         Self {
             text,
-            newline_offsets,
+            newline_offsets: newline_offsets(text),
             cli_receiver_names: std::cell::OnceCell::new(),
             standard_unittest_receivers: std::cell::OnceCell::new(),
             trusted_exception_names: std::cell::OnceCell::new(),

@@ -314,6 +314,33 @@ fn a_method_replaced_in_the_test_body_withholds() -> Result<(), String> {
 }
 
 #[test]
+fn members_merged_onto_a_fresh_object_replace_no_method_of_another_class() -> Result<(), String> {
+    // `Object.assign(new EventEmitter(), makeStore())` in another place of
+    // the file hid every tested method (keyv, #23421).
+    let preamble = |target: &str| {
+        format!(
+            "import {{ EventEmitter }} from 'node:events';\nconst makeStore = () => ({{ get: () => 1 }});\nconst store = Object.assign({target}, makeStore());\n"
+        )
+    };
+    let body = format!("    const c = new Cart();\n{CALL}");
+    for (label, target, expected) in [
+        ("fresh-emitter", "new EventEmitter()", true),
+        ("fresh-error", "new Error('x')", true),
+        ("fresh-arrow", "() => 1", true),
+        ("fresh-mock", "vi.fn()", true),
+        ("same-class", "new Cart()", false),
+        ("same-prototype", "Cart.prototype", false),
+    ] {
+        assert_all(
+            Owner::Apply,
+            &[(label, preamble(target).as_str(), body.as_str())],
+            expected,
+        )?;
+    }
+    Ok(())
+}
+
+#[test]
 fn a_method_replaced_in_a_hook_withholds() -> Result<(), String> {
     assert_all(
         Owner::Apply,

@@ -7,6 +7,9 @@ use std::sync::Arc;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(in crate::analysis::language::python) struct RivalDefinitionsForName {
     pub(super) entries: Arc<[(PathBuf, Arc<[String]>)]>,
+    /// For each entry, whether its file is named like a test
+    /// (`tests/helpers.py`), see `rivals_that_count` (#20405).
+    pub(super) named_like_test: Arc<[bool]>,
 }
 
 /// Per-owner view of [`RivalDefinitionsForName`] that filters out the owner's
@@ -46,6 +49,7 @@ impl RivalDefinitionModules {
         self.iter().next().is_none()
     }
 
+    #[cfg(test)]
     pub(in crate::analysis::language::python) fn contains(&self, module: &str) -> bool {
         self.iter().any(|path| path == module)
     }
@@ -59,6 +63,23 @@ impl RivalDefinitionModules {
             shared_file_index: 0,
             shared_path_index: 0,
         }
+    }
+
+    /// Like [`Self::iter`], each path with whether its file is named like a
+    /// test.
+    pub(in crate::analysis::language::python) fn iter_with_kind(
+        &self,
+    ) -> impl Iterator<Item = (&str, bool)> {
+        let legacy = self.legacy.iter().map(|path| (path.as_str(), false));
+        let shared = self.shared.iter().flat_map(|shared| {
+            shared
+                .entries
+                .iter()
+                .zip(shared.named_like_test.iter())
+                .filter(|((file, _), _)| *file != self.owner_file)
+                .flat_map(|((_, paths), named)| paths.iter().map(|path| (path.as_str(), *named)))
+        });
+        legacy.chain(shared)
     }
 
     pub(in crate::analysis::language::python) fn collect_modules(&self) -> Vec<String> {

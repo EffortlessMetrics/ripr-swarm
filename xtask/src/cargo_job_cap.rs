@@ -17,7 +17,7 @@
 //! (#14201): a `covered_by` build or listing that selects only small
 //! integration-test targets of `ripr`. Those programs depend on the `ripr`
 //! library, so they start only once its metadata is written, and the library
-//! may generate code in parallel. A host with less than 12 GiB keeps one job
+//! may generate code in parallel. A host with less than 15 GiB keeps one job
 //! for that child too. See
 //! [`selects_only_small_integration_tests`] and RIPR-SPEC-0280 Rule 8.
 
@@ -44,10 +44,14 @@ pub(crate) const SMALL_TEST_SOURCE_BYTES: u64 = 2 * 1024 * 1024;
 /// The widest job count measured for the small-integration-test exception.
 const SMALL_TEST_JOBS_CEILING: usize = 4;
 
-/// Below this much memory the exception does not apply. It was measured on a
-/// 15 GB host, where the build peaked at 10.1 GB with four jobs against
-/// 8.9 GB with one. A smaller host can have room for the one-job build only.
-const SMALL_TEST_MIN_MEMORY_BYTES: u64 = 12 * 1024 * 1024 * 1024;
+/// Below this much memory the exception does not apply. It was last measured
+/// on 2026-12-31 on a host reporting 15.7 GiB, where the build peaked at
+/// 12.9 GB (12.0 GiB) in use with four jobs against 11.2 GB with one. No
+/// smaller host has been measured at either job count; one that small may
+/// have room for the one-job build only, so it keeps one job. The largest
+/// `rustc` process in this build grew from 9.4 GB to 12.7 GB in a week, so
+/// measure again before lowering this.
+const SMALL_TEST_MIN_MEMORY_BYTES: u64 = 15 * 1024 * 1024 * 1024;
 
 type JobEnv = (&'static str, &'static str);
 
@@ -961,7 +965,13 @@ mod tests {
         for (memory, expected) in [
             (SMALL_TEST_MIN_MEMORY_BYTES - 1, "1"),
             (8 * GIB, "1"),
+            // 12 GiB was the first floor. The four-job build now peaks at
+            // 12.0 GiB in use, which leaves such a host no room.
+            (12 * GIB, "1"),
+            (14 * GIB, "1"),
             (SMALL_TEST_MIN_MEMORY_BYTES, "4"),
+            // `MemTotal` of the host the floor was measured on (15.7 GiB).
+            (16_473_216 * 1024, "4"),
         ] {
             let envs = job_envs(false, Some(memory), Some(4));
             assert_eq!(envs.capped(), [("CARGO_BUILD_JOBS", "1")], "{memory}");

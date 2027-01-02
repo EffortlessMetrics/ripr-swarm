@@ -14,6 +14,28 @@ use crate::config::{CheckInputExplicit, apply_to_check_input, load_for_root};
 use std::path::PathBuf;
 
 pub(in crate::cli) fn context(args: &[String]) -> Result<(), String> {
+    // #23746: a repeat of one of these with a different value is refused.
+    crate::cli::parse::refuse_conflicting_repeats(
+        args,
+        "context",
+        &[
+            "--base",
+            "--diff",
+            "--from",
+            "--perl-facts",
+            "--suppression-policy",
+        ],
+        &[
+            "--root",
+            "--mode",
+            "--path",
+            "--exclude",
+            "--max-related-tests",
+            "--format",
+            "--at",
+            "--finding",
+        ],
+    )?;
     let mut input = CheckInput {
         format: OutputFormat::Json,
         ..CheckInput::default()

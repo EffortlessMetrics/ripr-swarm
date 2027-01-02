@@ -2166,6 +2166,23 @@ pub(crate) fn shadow_facts_for_body_text(body: &str) -> (Vec<String>, Vec<LetBin
 /// `mod name;` declarations, through the producer the index uses. `None`
 /// when the source is not parser-valid.
 pub(crate) fn module_path_targets(source: &str) -> Option<Vec<ModulePathTarget>> {
+    // #13754: pure in the text; a long-lived server keeps the answer.
+    static KEPT: std::sync::LazyLock<
+        crate::analysis::process_text_memo::ProcessTextMemo<(), Option<Vec<ModulePathTarget>>>,
+    > = std::sync::LazyLock::new(Default::default);
+    crate::analysis::process_text_memo::kept_by_text(
+        &KEPT,
+        source,
+        |targets| {
+            targets
+                .as_ref()
+                .map_or(1, |targets| 1 + targets.len() * 128)
+        },
+        || module_path_targets_uncached(source),
+    )
+}
+
+fn module_path_targets_uncached(source: &str) -> Option<Vec<ModulePathTarget>> {
     let parse = parse_clean_source_file(source)?;
     let line_index = LineIndex::new(source);
     Some(
@@ -2174,6 +2191,37 @@ pub(crate) fn module_path_targets(source: &str) -> Option<Vec<ModulePathTarget>>
             .map(|declaration| declaration.path_target)
             .collect(),
     )
+}
+
+/// The `#[path]` literals of the `mod name;` items that sit in inline modules
+/// (`mod store { #[path = "h.rs"] mod handle; }`), each with those modules,
+/// outermost first. rustc resolves the literal below the directory they own.
+/// `None` when the source is not parser-valid, a target is not one literal, or
+/// an enclosing module moves that directory by a `#[path]` of its own.
+pub(crate) fn nested_module_path_literals(source: &str) -> Option<Vec<(Vec<String>, String)>> {
+    let parse = parse_clean_source_file(source)?;
+    let mut literals = Vec::new();
+    for module in parse
+        .tree()
+        .syntax()
+        .descendants()
+        .filter_map(ast::Module::cast)
+        .filter(|module| module.item_list().is_none())
+        .filter(|module| enclosing_inline_modules(module).is_some_and(|inline| !inline.is_empty()))
+    {
+        let attributes = module
+            .attrs()
+            .map(|attr| attr.syntax().text().to_string())
+            .collect::<Vec<_>>();
+        match path_target_from_attributes(&attributes) {
+            ModulePathTarget::Default => {}
+            ModulePathTarget::Literal(literal) => {
+                literals.push((block_inline_modules(&module)?, literal));
+            }
+            ModulePathTarget::Unknown => return None,
+        }
+    }
+    Some(literals)
 }
 
 /// The block-level out-of-line `mod name;` declarations of `source`, through

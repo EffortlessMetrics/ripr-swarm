@@ -618,10 +618,11 @@ impl<'a> Visit<'a> for Flow {
             }
             _ => return walk::walk_simple_assignment_target(self, target),
         };
-        if let Expression::Identifier(name) = object.get_inner_expression() {
-            self.writes
-                .push(((name.name.to_string(), offset(name.span)), member));
-        }
+        // A name, or a module loaded in place (`require('../src/m')[key]`).
+        let mut objects = Vec::new();
+        handed_on(object, &mut objects);
+        self.writes
+            .extend(objects.into_iter().map(|name| (name, member.clone())));
         walk::walk_simple_assignment_target(self, target);
     }
 }

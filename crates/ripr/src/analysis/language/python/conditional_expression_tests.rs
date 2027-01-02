@@ -12,7 +12,7 @@ use std::path::Path;
 
 const OWNER_FILE: &str = "src/greet.py";
 const TEST_FILE: &str = "tests/test_greet.py";
-const IMPORT: &str = "from src.greet import greet";
+const IMPORT: &str = "from src.greet import cap, greet";
 
 /// Classify the last line of `owner` against `test_body`.
 fn classify(owner: &str, old_line: &str, test_body: &str) -> Result<ExposureClass, String> {
@@ -41,7 +41,10 @@ fn finding(owner: &str, old_line: &str, test_body: &str) -> Result<Finding, Stri
         Some(old_line),
         &owners,
         &tests,
-        PythonNoBehaviorContext::default(),
+        PythonNoBehaviorContext {
+            sole_line_replacement: true,
+            ..Default::default()
+        },
         Some(owner),
     )
     .ok_or_else(|| "changed line should classify".to_string())
@@ -105,6 +108,169 @@ fn a_comparison_condition_never_reads_exposed_when_the_arm_is_unreached() -> Res
 }
 
 #[test]
+fn a_changed_arm_is_no_moved_limit() -> Result<(), String> {
+    // The limit is the same on both versions, so no input on it is missing: a
+    // call that takes the changed arm notices the edit, one that takes the
+    // other arm does not (#23493).
+    let old = "    return n * 2 if n > 3 else n";
+    // Each row holds the calls with the answer of the new version.
+    for (line, takes, skips) in [
+        ("    return n * 3 if n > 3 else n", (4, 12), (2, 2)),
+        (
+            "    return n * 3 if n > 3 else n  # triple",
+            (4, 12),
+            (2, 2),
+        ),
+        ("    return n * 2 if n > 3 else n + 1", (2, 3), (4, 8)),
+    ] {
+        let owner = format!("def cap(n):\n{line}");
+        let test =
+            |(n, answer): (i32, i32)| format!("def test_cap():\n    assert cap({n}) == {answer}\n");
+        assert_eq!(
+            classify(&owner, old, &test(takes))?,
+            ExposureClass::Exposed,
+            "{line}"
+        );
+        let missed = finding(&owner, old, &test(skips))?;
+        assert_eq!(missed.class, ExposureClass::WeaklyExposed, "{line}");
+        assert!(
+            !format!("{missed:?}").contains("n == 3"),
+            "{line}: {missed:?}"
+        );
+    }
+    // Only a call the exact assertion compares shows the arm: the test passes on
+    // both versions while another call takes it.
+    let owner = "def cap(n):\n    return n * 3 if n > 3 else 0";
+    let old_zero = "    return n * 2 if n > 3 else 0";
+    for (body, class) in [
+        (
+            "cap(5)\n    assert cap(2) == 0",
+            ExposureClass::WeaklyExposed,
+        ),
+        (
+            "assert cap(2) == 0\n    cap(5)",
+            ExposureClass::WeaklyExposed,
+        ),
+        ("cap(5); assert cap(2) == 0", ExposureClass::WeaklyExposed),
+        (
+            "assert cap(5) > 3\n    assert cap(2) == 0",
+            ExposureClass::WeaklyExposed,
+        ),
+        (
+            "assert isinstance(cap(5), int)\n    assert cap(2) == 0",
+            ExposureClass::WeaklyExposed,
+        ),
+        // The assertion compares something made of the answer, the same on
+        // both versions.
+        (
+            "assert cap(5) and cap(2) == 0",
+            ExposureClass::WeaklyExposed,
+        ),
+        (
+            "assert cap(5) % 5 == 0\n    assert cap(2) == 0",
+            ExposureClass::WeaklyExposed,
+        ),
+        (
+            "assert len(str(cap(5))) == 2\n    assert cap(2) == 0",
+            ExposureClass::WeaklyExposed,
+        ),
+        (
+            "assert bool(cap(5)) == True\n    assert cap(2) == 0",
+            ExposureClass::WeaklyExposed,
+        ),
+        (
+            "assert cap(5) % 6 == 3\n    assert cap(2) == 0",
+            ExposureClass::Exposed,
+        ),
+        // A loop is run item by item.
+        (
+            "for n, wanted in [(5, 3), (2, -1)]:\n        assert cap(n) > wanted",
+            ExposureClass::WeaklyExposed,
+        ),
+        (
+            "assert sorted([cap(5), 0])[0] == 0\n    assert cap(2) == 0",
+            ExposureClass::WeaklyExposed,
+        ),
+        (
+            "for n, wanted in [(5, 15), (2, 0)]:\n        assert cap(n) == wanted",
+            ExposureClass::Exposed,
+        ),
+        (
+            "assert cap(2) == 0\n    assert cap(5) == 15",
+            ExposureClass::Exposed,
+        ),
+        (
+            "got = cap(5)\n    assert cap(2) == 0\n    assert got == 15",
+            ExposureClass::Exposed,
+        ),
+    ] {
+        let test = format!("def test_cap():\n    {body}\n");
+        assert_eq!(classify(owner, old_zero, &test)?, class, "{body}");
+    }
+    // A moved limit still asks for the input on it.
+    let moved = finding(
+        "def cap(n):\n    return n * 3 if n >= 3 else n",
+        old,
+        "def test_cap():\n    assert cap(4) == 12\n",
+    )?;
+    assert_eq!(moved.class, ExposureClass::WeaklyExposed);
+    assert!(format!("{moved:?}").contains("n == 3"), "{moved:?}");
+    Ok(())
+}
+
+/// The parameter, a condition no text rule reads, an input that meets it and
+/// one that does not.
+const CONDITIONS: [(&str, &str, &str, &str); 5] = [
+    ("s", "len(s) > 3", "'abcd'", "'b'"),
+    ("n", "n > 3 and n < 9", "5", "10"),
+    ("n", "3 < n < 9", "5", "10"),
+    ("o", "o['a'] > 3", "{'a': 5}", "{'a': 1}"),
+    ("n", "n % 2 == 0", "4", "5"),
+];
+
+#[test]
+fn a_test_run_on_both_versions_settles_any_condition() -> Result<(), String> {
+    for (parameter, condition, meets, misses) in CONDITIONS {
+        let owner = format!("def cap({parameter}):\n    return 3 if {condition} else 2");
+        let old = format!("    return 1 if {condition} else 2");
+        for (body, exposed) in [
+            (format!("assert cap({meets}) == 3"), true),
+            (format!("got = cap({meets})\n    assert got == 3"), true),
+            (format!("assert cap({misses}) == 2"), false),
+            (
+                format!("cap({meets})\n    assert cap({misses}) == 2"),
+                false,
+            ),
+        ] {
+            let class = classify(&owner, &old, &format!("def test_cap():\n    {body}\n"))?;
+            assert_eq!(class == ExposureClass::Exposed, exposed, "{owner}: {body}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_negated_or_joined_condition_is_read_part_by_part() -> Result<(), String> {
+    let old = "    return name if not loud else name.upper()";
+    let owner = "def greet(name, loud=False):\n    return name if not loud else name.title()";
+    let quiet = "def test_greet():\n    assert greet(\"a\") == \"a\"\n";
+    let loud = "def test_greet():\n    assert greet(\"ab\", True) == \"Ab\"\n";
+    assert_eq!(classify(owner, old, quiet)?, ExposureClass::WeaklyExposed);
+    assert_eq!(classify(owner, old, loud)?, ExposureClass::Exposed);
+    let old = "    return n * 2 if n > 3 and loud else n";
+    let owner = "def cap(n, loud=False):\n    return n * 3 if n > 3 and loud else n";
+    for (call, class) in [
+        ("cap(4)", ExposureClass::WeaklyExposed),
+        ("cap(2, True)", ExposureClass::WeaklyExposed),
+        ("cap(4, True)", ExposureClass::Exposed),
+    ] {
+        let test = format!("def test_cap():\n    assert {call} == 12\n");
+        assert_eq!(classify(owner, old, &test)?, class, "{call}");
+    }
+    Ok(())
+}
+
+#[test]
 fn unreadable_shapes_fail_open() -> Result<(), String> {
     let omitted = "def test_greet():\n    assert greet(\"a\") == \"hi a\"\n";
     // The condition changed too: a predicate-boundary question, not this rule.
@@ -113,9 +279,6 @@ fn unreadable_shapes_fail_open() -> Result<(), String> {
     // The owner rebinds the condition parameter before the expression.
     let rebound = "def greet(name, loud=False):\n    loud = name == \"a\"\n    msg = \"hi \" + name\n    return msg.lower() if loud else msg";
     assert!(!rule_fired(rebound, TRUE_ARM_OLD, omitted)?);
-    // A comment on the line is not read.
-    let commented = "def greet(name, loud=False):\n    msg = \"hi \" + name\n    return msg.lower() if loud else msg  # quiet";
-    assert!(!rule_fired(commented, TRUE_ARM_OLD, omitted)?);
     // A nested conditional expression is not read.
     let nested = "def greet(name, loud=False):\n    msg = \"hi \" + name\n    return msg.lower() if loud else msg if name else \"\"";
     assert!(!rule_fired(nested, TRUE_ARM_OLD, omitted)?);

@@ -1,0 +1,2 @@
+crates/ripr/tests/mirrored_moved_limit.rs|Command::new|2|rust-analysis|#21954: integration test runs git and the worktree-built ripr binary against isolated temporary Rust crates to compare the value asked for a moved limit in both spellings; no shell, network, or user-repository mutation.
+crates/ripr/tests/mirrored_moved_limit.rs|use std::process::Command|1|rust-analysis|#21954: integration test imports Command for the git and ripr runs above; no shell, network, or user-repository mutation.

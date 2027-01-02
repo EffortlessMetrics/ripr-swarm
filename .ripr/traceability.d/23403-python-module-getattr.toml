@@ -1,0 +1,9 @@
+# Registers a module's own `__getattr__` (#23403) under RIPR-SPEC-0201.
+[[extend]]
+id = "RIPR-SPEC-0201"
+tests = [
+  "crates/ripr/tests/python_caller_reach.rs::a_module_getattr_names_the_test_that_reads_a_name_it_serves",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/caller_reach/module_getattr.rs",
+]

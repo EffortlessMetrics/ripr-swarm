@@ -1,0 +1,18 @@
+# A changed field of a returned struct literal that no test reads (#22907).
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/tests/changed_field_no_test_reads.rs::a_line_whose_changed_fields_are_all_read_keeps_its_credit",
+  "crates/ripr/tests/changed_field_no_test_reads.rs::a_line_with_a_field_no_test_reads_is_not_exposed",
+]
+fixtures = [
+  "fixtures/two_changed_error_fields_all_read",
+  "fixtures/two_changed_error_fields_one_unread",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/two_changed_error_fields_all_read",
+  "fixtures/two_changed_error_fields_one_unread",
+]

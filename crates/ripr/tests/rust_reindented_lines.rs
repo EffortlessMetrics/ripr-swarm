@@ -222,11 +222,15 @@ fn reindented_string_text_keeps_its_finding() -> Result<(), String> {
     String::new()
 }
 ";
+    // The changed text of the string is reported. The `let` itself has no
+    // finding of its own: only the changed `return` reads it (#21212).
     let found = findings(old, new)?;
-    assert!(
-        found.iter().any(|text| text.contains("let text = \"a")),
-        "{found:?}"
-    );
+    for reported in ["b\";", "return text.to_string()"] {
+        assert!(
+            found.iter().any(|text| text.contains(reported)),
+            "{reported}: {found:?}"
+        );
+    }
     Ok(())
 }
 

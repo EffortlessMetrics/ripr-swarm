@@ -1,0 +1,8 @@
+[[extend]]
+id = "RIPR-SPEC-0099"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/tests/linked_root_tests.rs::a_test_that_loads_the_linked_project_folder_reaches_the_owner",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/related_tests.rs",
+]

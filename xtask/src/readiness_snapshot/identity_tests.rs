@@ -63,6 +63,11 @@ impl Fixture {
         Ok(fixture)
     }
 
+    /// The fixture repository's work tree.
+    pub(super) fn root(&self) -> &std::path::Path {
+        &self.root
+    }
+
     fn git(&self, args: &[&str]) -> Result<String, String> {
         let args = args.iter().map(|v| (*v).to_string()).collect::<Vec<_>>();
         let output = crate::run::capture_output_in_dir(

@@ -1,0 +1,6 @@
+# Section headers and continued lines of setup.cfg and tox.ini (#23420).
+[[extend]]
+id = "RIPR-SPEC-0238"
+tests = [
+  "crates/ripr/src/analysis/language/python/collection_config_tests.rs::an_indented_bracket_line_is_no_section_header",
+]

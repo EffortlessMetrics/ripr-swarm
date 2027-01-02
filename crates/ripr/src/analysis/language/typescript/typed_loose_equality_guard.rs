@@ -145,7 +145,7 @@ impl<'t> ImportedOwnerView<'t> {
                 && import.imported.as_deref() == Some(owner.name.as_str())
                 && import_source_matches_owner(import, &test.file, owner, alias_map, workspace_root)
         });
-        let aliases = import_alias_owner_locals(test, owner, alias_map, workspace_root);
+        let aliases = imported_owner_locals(test, owner, alias_map, workspace_root);
         Some(Self {
             test,
             receivers,

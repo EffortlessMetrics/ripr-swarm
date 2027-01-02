@@ -127,6 +127,10 @@ The server enables TypeScript by default for such a project only one folder
 down, or two folders down under a workspace container such as `packages/`; for a
 deeper one, set `languages.enabled` in `ripr.toml` (#16340).
 
+A Python package added below the root while the editor is open, such as
+`libs/a/pyproject.toml`, turns Python on without a restart unless `ripr.toml`
+sets `languages.enabled` (#22083).
+
 Starting the server and enabling TypeScript are separate decisions. Without
 a root `ripr.toml`, a TypeScript project marker (`tsconfig.json`,
 `jsconfig.json`, `deno.json` or `deno.jsonc`) alone can enable TypeScript at
@@ -498,7 +502,13 @@ When the nearest finding is on another line, has no fix-site test, or the
 test cannot be opened, nothing is copied and the command names the setting
 instead: set `ripr.diagnosticProfile` to
 `full` (with `ripr.seamDiagnostics` on), then run
-**ripr: Refresh Full Analysis**. If only refresh/setup actions are available and the
+**ripr: Refresh Full Analysis**. A gap or spot diagnostic on another line
+of the file does not take the command away from a finding on the cursor
+line: that finding's own start (its TypeScript repair instructions, or the
+fix-site test above) is tried first, and the nearest gap or spot is used
+only when the finding has none or its fix-site test could not be opened
+(the command then acts on that gap or spot instead of naming the setting).
+A gap or spot on the cursor line keeps priority (#23060). If only refresh/setup actions are available and the
 server names no reason, the command reports that no current bounded repair
 action is available.
 

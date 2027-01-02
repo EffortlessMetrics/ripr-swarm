@@ -154,3 +154,69 @@ fn a_step_the_reading_cannot_follow_keeps_its_verdict() -> Result<(), String> {
         "exposed",
     )
 }
+
+/// #23002: each shape of a loop over rows, first with rows that agree on both
+/// versions and then with a row that tells them apart. Every pair was compiled
+/// and run on both versions.
+#[test]
+fn rows_read_by_field_or_taken_apart_are_judged_one_by_one() -> Result<(), String> {
+    for shape in [
+        "for row in [ROWS] { assert_eq!(cut(row.0), row.1); }",
+        "for row in &[ROWS] { assert_eq!(cut(row.0), row.1); }",
+        "for row in vec![ROWS] { let (x, w) = row; assert_eq!(cut(x), w); }",
+        "for row in [ROWS] { let (x, w) = row; assert_eq!(cut(x), w); }",
+        "for row in &[ROWS] { let (x, w) = *row; assert_eq!(cut(x), w); }",
+        "for row in &[ROWS] { let &(x, w) = row; assert_eq!(cut(x), w); }",
+        "for row in [ROWS] { let x = row.0; let w = row.1; assert_eq!(cut(x), w); }",
+        "for (x, w) in &[ROWS] { let x = *x; assert_eq!(cut(x), *w); }",
+        "for (x, w) in &[ROWS] { let (x, w) = (*x, *w); assert_eq!(cut(x), w); }",
+    ] {
+        expect_class(
+            &[&shape.replace("ROWS", "(0, 0), (1, 0)")],
+            "weakly_exposed",
+        )?;
+        expect_class(&[&shape.replace("ROWS", "(0, 0), (6, 3)")], "exposed")?;
+    }
+    expect_class(
+        &[
+            "for ((x, _), w) in [((0, 9), 0), ((1, 9), 0)] { assert_eq!(cut(x), w); }",
+            "for row in [((0, 9), 0), ((1, 9), 0)] { let (p, w) = row; let (x, _) = p; assert_eq!(cut(x), w); }",
+        ],
+        "weakly_exposed",
+    )?;
+    expect_class(
+        &[
+            "for ((x, _), w) in [((0, 9), 0), ((6, 9), 3)] { assert_eq!(cut(x), w); }",
+            // The names change places, or take another value or field.
+            "for (w, x) in [(3, 6), (0, 0)] { let (x, w) = (x, w); assert_eq!(cut(x), w); }",
+            "for (x, w) in [(3, 6), (0, 0)] { let (w, x) = (x, w); assert_eq!(cut(x), w); }",
+            "for (x, w) in [(0, 3), (1, 3)] { let x = x + 6; assert_eq!(cut(x), w); }",
+            "for row in [(0, 6, 3)] { { let x = row.1; assert_eq!(cut(x), row.2); } }",
+        ],
+        "exposed",
+    )
+}
+
+/// #23002: rows after the one that ends the loop never reach the call.
+#[test]
+fn a_loop_that_ends_early_runs_only_its_first_rows() -> Result<(), String> {
+    expect_class(
+        &[
+            "for (x, w) in [(0, 0), (6, 3)] { assert_eq!(cut(x), w); break; }",
+            "for (x, w) in [(0, 0), (6, 3)] { assert_eq!(cut(x), w); return; }",
+            "for row in [(0, 0), (6, 3)] { assert_eq!(cut(row.0), row.1); break; }",
+            "for (x, w) in [(0, 0), (1, 0), (6, 3)] { assert_eq!(cut(x), w); if x == 1 { break; } }",
+        ],
+        "weakly_exposed",
+    )?;
+    expect_class(
+        &[
+            "for (x, w) in [(6, 3), (0, 0)] { assert_eq!(cut(x), w); break; }",
+            "for (x, w) in [(0, 0), (6, 3), (1, 0)] { assert_eq!(cut(x), w); if x == 6 { break; } }",
+            "for (x, w) in [(0, 0), (6, 3)] { assert_eq!(cut(x), w); if x == 9 { break; } }",
+            // Which row this one ends at is not worked out.
+            "for (x, w) in [(0, 0), (6, 3)] { assert_eq!(cut(x), w); if x > 6 { break; } }",
+        ],
+        "exposed",
+    )
+}

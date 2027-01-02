@@ -110,6 +110,22 @@ gate follow the same rule: `review-comments` and `baseline diff` and `update`
 for their range, input and output flags, and `baseline create` for `--out`
 (#21654).
 
+#23746 extends the rule to the single-value flags of the remaining commands
+that kept the last value: the flags that name a file or directory to read or
+write, a revision, or a value the command records. The `ONCE_FLAGS` table in
+`crates/ripr/tests/gate_repeated_input_flags.rs` lists them.
+`evidence-health --out a --out b` and `pr-ledger record --gate a --gate b` are
+usage errors (exit 2) that name both values, and for these flags the same
+value twice is accepted. An empty second value is a different value.
+Alternate spellings of one flag, such as `--output-dir` and `--out-dir`, count
+as one flag. A `--help` on the same line is still answered. On those commands
+the selectors and limits keep the last-wins override (`--mode`, `--format`
+where the command did not already refuse two formats, `--max-seams`,
+`--max-related-tests`, `--max-inline-comments`, `--top`, `--timeout-ms`, and
+`reports ci-summary --upload-sarif` and `--comment-mode`), and `--label`,
+`--labels`, `--exclude`, `--proof` and the scope `--path` of `explain` and
+`context` accumulate (#23746).
+
 The evaluator must not:
 
 - post GitHub comments;
@@ -340,6 +356,23 @@ same id from a guidance card's seam file, owner, kind and expression, records it
 as `check_gap_id`, and treats it as a second spelling of the canonical gap id
 for these rules (issue #20363). `ripr baseline diff` and `ripr baseline update`
 apply the same divergence, one-entry-one-gap and `check_gap_id` rules.
+
+A canonical gap id holds the file of the gap's function, so a function that moves
+to another file gets a new id (issue #20369). A candidate that is still new after
+the rules above is compared once more with the entries whose canonical gap id no
+candidate carries. It takes such an entry, and is not new, when all of these hold:
+
+- the id computed from the candidate's own facts, with the entry's recorded
+  owner in place of its own, equals the entry's id. The owners name the same
+  function in different files;
+- the candidate's file declares a function of that name;
+- the entry's file no longer does, or is gone. The gate sees gaps on changed
+  lines only, so the reviewed gap of a function that was copied may still be
+  there unseen.
+
+One entry still covers one gap. The decision records the entry's id as
+`moved_from_gap_id`; `ripr baseline diff` and `ripr baseline update` join the
+entry through that field and leave its id unchanged.
 
 Rule 5 is the legacy fallback selector. It is the least stable identity: a
 stale entry left behind by a source edit, or a genuinely different gap that

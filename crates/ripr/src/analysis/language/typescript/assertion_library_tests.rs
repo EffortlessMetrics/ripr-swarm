@@ -1050,6 +1050,48 @@ it('adds', () => {
     );
 }
 
+/// `equal` of the strict module is its `strictEqual`, so it compares objects by
+/// identity too. The loose `equal`, chai's `equal` and `deepEqual` do not.
+#[test]
+fn equal_of_the_strict_module_compares_as_strict_equal_does() {
+    let flags = |import: &str, call: &str| -> Vec<bool> {
+        only_assertions(
+            "test/calc.test.mjs",
+            &format!("{import}\nit('adds', () => {{\n  {call}(add(1, 2), 3)\n}})\n"),
+        )
+        .iter()
+        .map(|assertion| assertion.compares_reference_identity)
+        .collect()
+    };
+    for (import, call, strict) in [
+        (
+            "import assert from 'node:assert/strict'",
+            "assert.equal",
+            true,
+        ),
+        ("import { equal } from 'assert/strict'", "equal", true),
+        (
+            "const assert = require('node:assert').strict",
+            "assert.equal",
+            true,
+        ),
+        ("import assert from 'node:assert'", "assert.equal", false),
+        ("import { assert } from 'chai'", "assert.equal", false),
+        (
+            "import assert from 'node:assert/strict'",
+            "assert.deepEqual",
+            false,
+        ),
+        (
+            "import assert from 'node:assert/strict'",
+            "assert.notEqual",
+            false,
+        ),
+    ] {
+        assert_eq!(flags(import, call), [strict], "{import}: {call}");
+    }
+}
+
 /// Positive control (#4638 review): an AVA / tape receiver that does not
 /// collide with an imported assertion binding keeps its own mapping.
 #[test]

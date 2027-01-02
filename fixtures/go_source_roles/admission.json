@@ -1,0 +1,55 @@
+{
+  "module": "example.test/calc",
+  "directory": "pkg",
+  "selected": {
+    "pkg/core.go": [
+      "calc",
+      "Production"
+    ],
+    "pkg/core_test.go": [
+      "calc",
+      "SamePackageTest"
+    ],
+    "pkg/client_test.go": [
+      "calc_test",
+      "ExternalTest"
+    ]
+  },
+  "omitted": {
+    "pkg/gen.go": "Generated",
+    "vendor/example.test/lib/v.go": "Vendor",
+    "testdata/t.go": "Testdata",
+    "pkg/.hidden.go": "Ignored",
+    "pkg/_ignored.go": "Ignored",
+    "_build/out.go": "Ignored",
+    ".cache/pkg/mod/decoy.go": "Ignored"
+  },
+  "scope": {
+    "file": "pkg/core.go",
+    "identifier": "x",
+    "uses": [
+      {
+        "use_span": [
+          60,
+          61
+        ],
+        "declaration_span": [
+          43,
+          44
+        ],
+        "kind": "Short"
+      },
+      {
+        "use_span": [
+          73,
+          74
+        ],
+        "declaration_span": [
+          25,
+          26
+        ],
+        "kind": "Parameter"
+      }
+    ]
+  }
+}

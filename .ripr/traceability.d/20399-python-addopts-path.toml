@@ -1,0 +1,17 @@
+# RIPR-SPEC-0238: a path in `addopts` is where pytest starts collection (#20399).
+[[extend]]
+id = "RIPR-SPEC-0238"
+tests = [
+  "crates/ripr/src/analysis/language/python/collection_config_tests.rs::a_path_in_addopts_is_a_collection_root",
+]
+fixtures = [
+  "fixtures/python_addopts_test_path_control",
+  "fixtures/python_addopts_path_leaves_test_out",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/python_addopts_test_path_control",
+  "fixtures/python_addopts_path_leaves_test_out",
+]

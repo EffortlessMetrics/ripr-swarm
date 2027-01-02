@@ -373,7 +373,8 @@ in-root join names a real directory with no sibling file module
 a directory index) when the manifest exists, else to `<dir>/index`. An
 unreadable or invalid manifest, a non-string, absolute, root-escaping or
 unresolvable `main`, a symlink, or a join that escaped the root keeps the
-lexical module (fail-closed). The alias branch is unchanged.
+lexical module (fail-closed). The alias branch is unchanged. The workspace
+root itself may be opened through a symlink (#23579).
 
 Node's lookup order amendment (#22594): `.`, `..` and a specifier that ends in
 `/`, `/.` or `/..` name the directory also beside a file module of the same
@@ -460,6 +461,9 @@ names a file or a directory's `index`, and is not tied when both have a source.
   runs a known bundler and never `tsc` on this config.
 - No `tsc` layout is used under `noEmit`, `emitDeclarationOnly` or `outFile`,
   also from a local base, unless a script passes `--noEmit false`.
+- Two project files that a package compiles and that state the same `rootDir`
+  and `outDir` write one file from one source, so they count as one (#23585).
+  With another `rootDir`, or with none stated, they are two builds.
 - Who wrote the file. The config says where `tsc` writes, not what else does,
   so the first two layouts, and a `rootDir` below the workspace root, also need
   the package's own scripts to agree: a build or test script runs `tsc` on this

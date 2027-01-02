@@ -221,6 +221,10 @@ pub(crate) struct CallIdentityMemos {
     /// outside those roots and the workspace; then the names that
     /// `workspace_glob_roots` gives. One workspace pass per index.
     entry_prelude_macro_shape: std::sync::OnceLock<(bool, bool, BTreeSet<String>)>,
+    /// #23184: per library root file, the audited macro names a
+    /// `#[macro_use] extern crate` may take from it.
+    pub(super) macro_use_names:
+        crate::analysis::sync_memo::SyncMemo<BTreeMap<PathBuf, Option<Arc<BTreeSet<String>>>>>,
     /// #22068: what the reading of untouched parts asks of the workspace.
     pub(super) part_read_workspace:
         std::sync::OnceLock<super::untouched_part_read::PartReadWorkspace>,
@@ -2451,10 +2455,23 @@ fn moved_module_segments_of(index: &RustIndex, file: &Path) -> Option<Vec<String
 /// `include_bytes!`, which yield a value and no item). A source that
 /// spells an invocation and does not parse cleanly counts.
 fn source_includes_a_file(source: &str) -> bool {
-    use ra_ap_syntax::{AstNode, ast};
     if !spells_include_invocation(source) {
         return false;
     }
+    // #13754: pure in the text; a long-lived server keeps the answer.
+    static KEPT: std::sync::LazyLock<TextFlagMemo> = std::sync::LazyLock::new(Default::default);
+    crate::analysis::process_text_memo::kept_by_text(
+        &KEPT,
+        source,
+        |_| 1,
+        || parsed_source_includes_a_file(source),
+    )
+}
+
+/// [`source_includes_a_file`] for a source that spells an `include`
+/// invocation: the parse-based answer.
+fn parsed_source_includes_a_file(source: &str) -> bool {
+    use ra_ap_syntax::{AstNode, ast};
     let Some(parse) = crate::analysis::syntax::parse_clean_source_file(source) else {
         return true;
     };
@@ -2629,6 +2646,20 @@ fn declaration_is_private_to_its_crate(index: &RustIndex, owner: &FunctionSummar
 /// other `#[path]`, a `cfg_attr`, an inline module, a nested declaration, a
 /// parse error, or a backslash anywhere in a gate fails closed (`false`).
 fn path_attributes_only_select_cfg_alternatives(source: &str) -> bool {
+    // #13754: pure in the text and parsed for every file with a `#[path]`
+    // by every index a save builds; a long-lived server keeps the answer.
+    static KEPT: std::sync::LazyLock<TextFlagMemo> = std::sync::LazyLock::new(Default::default);
+    crate::analysis::process_text_memo::kept_by_text(
+        &KEPT,
+        source,
+        |_| 1,
+        || path_attributes_only_select_cfg_alternatives_uncached(source),
+    )
+}
+
+type TextFlagMemo = crate::analysis::process_text_memo::ProcessTextMemo<(), bool>;
+
+fn path_attributes_only_select_cfg_alternatives_uncached(source: &str) -> bool {
     use ra_ap_syntax::{
         AstNode,
         ast::{self, HasAttrs, HasModuleItem, HasName},
@@ -7654,15 +7685,19 @@ pub(in crate::analysis) fn test_body_glob_overrides_file_root_fn_rival(
     owner: &FunctionSummary,
     test: &TestSummary,
 ) -> bool {
-    if test.file == owner.file
-        || owner.item.container != FunctionContainer::Free
-        || !index.functions().iter().any(|function| {
-            function.file == test.file
-                && unraw_identifier(&function.name) == unraw_identifier(&owner.name)
-                && function.item.container == FunctionContainer::Free
-                && function.item.has_body
-        })
-    {
+    if test.file == owner.file || owner.item.container != FunctionContainer::Free {
+        return false;
+    }
+    // Asked for every related test of every verdict, over every function of
+    // the workspace: the name is compared first, since a path comparison
+    // walks both paths' components and nearly every function fails the name.
+    let owner_name = unraw_identifier(&owner.name);
+    if !index.functions().iter().any(|function| {
+        unraw_identifier(&function.name) == owner_name
+            && function.item.container == FunctionContainer::Free
+            && function.item.has_body
+            && function.file == test.file
+    }) {
         return false;
     }
     let Some(facts) = index.files().get(&test.file) else {
@@ -9892,3 +9927,6 @@ mod source_may_splice_tests;
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod kept_reading_tests;

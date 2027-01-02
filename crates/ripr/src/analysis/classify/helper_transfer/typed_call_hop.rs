@@ -23,6 +23,8 @@
 //!   trait method can take the call first (`Iterator::count` by value);
 //! - no item inside the caller's body holds the name: a call in a nested `fn`
 //!   runs only when something calls that `fn`;
+//! - a path handed to a standard method that runs it, `rows.iter().map(Self::name)`,
+//!   is a call there (#22144);
 //! - one call sits outside every `cfg` and outside every closure or `async`
 //!   block that a `let` stores or the caller returns: it may never run;
 //! - where the type is named and not only `Self`, the caller's file takes that
@@ -224,7 +226,7 @@ fn called_in_code_that_runs(caller: &FunctionSummary, name: &str, index: &RustIn
             kept_back |= crate::analysis::classify::related_tests::has_cfg_attribute(&node)
                 || is_bound_and_not_run(&node);
         }
-        runs |= !kept_back && precedes_call(&token);
+        runs |= !kept_back && (precedes_call(&token) || is_run_by_a_method(&token));
     }
     runs
 }
@@ -287,4 +289,32 @@ fn precedes_call(token: &SyntaxToken) -> bool {
     std::iter::successors(token.next_token(), SyntaxToken::next_token)
         .find(|next| !next.kind().is_trivia())
         .is_some_and(|next| matches!(next.text(), "(" | "::" | ":"))
+}
+
+/// Whether `token` ends a path handed to a standard method that runs it:
+/// `rows.iter().map(Self::price)` (#22144).
+fn is_run_by_a_method(token: &SyntaxToken) -> bool {
+    let argument = token
+        .parent()
+        .and_then(|name| name.parent())
+        .and_then(ast::PathSegment::cast)
+        .and_then(|segment| segment.syntax().parent())
+        .and_then(|path| path.parent())
+        .and_then(ast::PathExpr::cast);
+    let Some(argument) = argument else {
+        return false;
+    };
+    let Some(list) = argument.syntax().parent().and_then(ast::ArgList::cast) else {
+        return false;
+    };
+    let Some(method) = list.syntax().parent().and_then(ast::MethodCallExpr::cast) else {
+        return false;
+    };
+    let count = list.args().count();
+    let at = list
+        .args()
+        .position(|other| other.syntax() == argument.syntax());
+    at.zip(method.name_ref()).is_some_and(|(at, name)| {
+        crate::analysis::extract::method_runs_argument(name.text(), at, count)
+    })
 }

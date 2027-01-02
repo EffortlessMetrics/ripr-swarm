@@ -1,0 +1,11 @@
+# Registers the #23468 proofs under RIPR-SPEC-0238.
+[[extend]]
+id = "RIPR-SPEC-0238"
+tests = [
+  "crates/ripr/src/analysis/language/python/doctest_tests/elsewhere/tests.rs::examples_the_project_runs_elsewhere_are_not_called_unreached",
+  "crates/ripr/src/analysis/language/python/doctest_tests/elsewhere/tests.rs::without_an_example_or_a_doctest_run_the_function_stays_unreached",
+  "crates/ripr/src/analysis/language/python/doctest_tests/elsewhere/tests.rs::a_related_test_keeps_its_own_reading",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/doctest_tests/elsewhere.rs",
+]

@@ -1,0 +1,24 @@
+# #23446: `target` is Cargo's build output by position, not by name, so a
+# module directory or workspace member of that name is analyzed.
+[[extend]]
+id = "RIPR-SPEC-0309"
+tests = [
+  "crates/ripr/tests/module_named_target.rs::a_change_in_a_module_directory_named_target_is_analyzed",
+  "crates/ripr/tests/module_named_target.rs::a_change_in_a_module_directory_named_editors_is_analyzed",
+  "crates/ripr/tests/module_named_target.rs::tests_in_a_module_directory_named_target_are_evidence",
+  "crates/ripr/tests/module_named_target.rs::a_workspace_member_named_target_is_analyzed",
+  "crates/ripr/tests/module_named_target.rs::a_real_build_directory_stays_unread",
+  "crates/ripr/tests/module_named_target.rs::a_gitignored_tree_below_a_directory_named_target_is_not_listed",
+  "crates/ripr/tests/module_named_target.rs::a_target_directory_beside_a_source_tree_needs_no_manifest",
+  "crates/ripr/tests/module_named_target.rs::a_root_member_named_target_reads_its_tests_and_flat_root",
+  "crates/ripr/tests/module_named_target.rs::a_target_directory_outside_the_usual_source_trees_is_analyzed",
+  "crates/ripr/tests/module_named_target.rs::a_committed_packaged_copy_seeds_nothing",
+  "crates/ripr/tests/module_named_target.rs::the_build_output_of_a_member_named_target_stays_unread",
+  "crates/ripr/tests/module_named_target.rs::each_cargo_marker_alone_names_a_build_directory",
+  "crates/ripr/tests/module_named_target.rs::the_analyzed_file_list_names_files_below_a_source_target",
+]
+code = [
+  "crates/ripr/src/analysis/workspace/discover.rs",
+  "crates/ripr/src/analysis/workspace/source_role.rs",
+  "crates/ripr/src/analysis/language/rust/mod.rs",
+]

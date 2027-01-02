@@ -1,0 +1,13 @@
+# A function passed by name to a method that runs it is called there (#22144).
+[[extend]]
+id = "RIPR-SPEC-0159"
+tests = [
+  "crates/ripr/tests/filter_and_map_by_name.rs::a_test_that_runs_a_function_through_an_adapter_is_related",
+  "crates/ripr/tests/filter_and_map_by_name.rs::a_name_that_no_adapter_runs_stays_without_a_path",
+  "crates/ripr/src/analysis/extract/calls/passed_by_name/tests.rs::a_function_handed_to_a_method_that_runs_it_is_called_there",
+  "crates/ripr/src/analysis/extract/calls/passed_by_name/tests.rs::any_other_mention_of_the_name_is_no_call",
+  "crates/ripr/src/analysis/extract/calls/passed_by_name/tests.rs::a_fact_that_shows_the_argument_is_kept_instead",
+]
+code = [
+  "crates/ripr/src/analysis/extract/calls/passed_by_name.rs",
+]

@@ -1,0 +1,8 @@
+[[extend]]
+id = "RIPR-SPEC-0122"
+tests = [
+  "crates/ripr/src/output/human/agent_tests.rs::agent_incomplete_run_lists_its_limited_rows",
+]
+code = [
+  "crates/ripr/src/output/human/agent.rs",
+]

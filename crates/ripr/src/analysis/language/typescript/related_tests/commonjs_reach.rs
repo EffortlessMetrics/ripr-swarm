@@ -82,7 +82,7 @@ impl ReExportIndex {
     /// value.
     fn commonjs_export_is(&self, module: &str, name: &str, target: &TypeScriptOwner) -> bool {
         if name == "default" {
-            return target.commonjs_whole_function && target.commonjs_default_export;
+            return target.commonjs_default_export && !target.class_default_export;
         }
         name == target.name
             && import_of_owner_name_reaches_declaration(name, target)

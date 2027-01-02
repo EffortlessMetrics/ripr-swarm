@@ -1,0 +1,9 @@
+diff --git a/caller.go b/caller.go
+--- a/caller.go
++++ b/caller.go
+@@ -2,4 +2,4 @@
+ 
+ import "example.test/calc/lib"
+ 
+-var Previous = lib.Value
++var Result = lib.Value

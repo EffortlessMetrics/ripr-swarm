@@ -23,10 +23,12 @@ mod builtins;
 mod equal_answers;
 mod raised;
 mod telling_input;
+mod told_apart;
 mod witness;
 
 pub(super) use equal_answers::{equal_answers, forwarded_answers_alike};
 use raised::{Answer, Raised};
+pub(super) use told_apart::{Told, compares_whole_results, keeps_the_conditions, tests_tell};
 pub(super) use witness::WitnessSite;
 
 /// Expressions and statements one version may run for one test.

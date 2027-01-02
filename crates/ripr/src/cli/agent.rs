@@ -828,8 +828,8 @@ fn parse_agent_repair_command(args: &[String]) -> Result<AgentCommand, String> {
 /// `agent brief` (`exactly one of ...`) already refuse repeats — so a repeat
 /// is a usage error, not a silent last-win that lets
 /// `agent verify --before a --before b` compare `b` against itself. `--root`
-/// deliberately stays last-win everywhere, including the pattern-setting
-/// parsers, so scripted double-root invocations keep working.
+/// is the exception: an identical repeat is absorbed so scripted double-root
+/// invocations keep working, and a different value is refused (#9008).
 fn refuse_repeated_flag(slot_filled: bool, command: &str, flag: &str) -> Result<(), String> {
     if slot_filled {
         return Err(format!("{command} takes {flag} once"));

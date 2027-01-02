@@ -4579,8 +4579,9 @@ fn tracked_change_detector_detects_tracked_edit() -> std::io::Result<()> {
 
 /// #19023: one probe says whether the tracked files on disk are the content
 /// of a named commit. An uncommitted edit (unstaged or staged) and a checkout
-/// of another commit both differ; an untracked file and a restored edit do
-/// not; a revision that is not a resolved id is never read as a match.
+/// of another commit both differ; a restored edit and an untracked file that
+/// is not Rust source do not; an untracked Rust source file is named
+/// (#20354); a revision that is not a resolved id is never read as a match.
 #[test]
 fn worktree_commit_match_tells_the_head_commit_from_every_other_tracked_state()
 -> std::io::Result<()> {
@@ -4603,8 +4604,66 @@ fn worktree_commit_match_tells_the_head_commit_from_every_other_tracked_state()
     // The checkout is at `second`, so it is not the content of `first`.
     assert_eq!(probe(&first), WorktreeCommitMatch::Differs);
 
-    fs::write(dir.join("scratch.rs"), "fn scratch() {}\n")?;
+    // #20354: an untracked Rust source file is evidence the commit does not
+    // hold. Any other untracked file is not.
+    fs::write(dir.join("scratch.txt"), "scratch\n")?;
     assert_eq!(probe(&second), WorktreeCommitMatch::Matches);
+    fs::write(dir.join("scratch.rs"), "fn scratch() {}\n")?;
+    assert_eq!(
+        probe(&second),
+        WorktreeCommitMatch::UntrackedEvidence {
+            files: vec!["scratch.rs".to_string()],
+            total: 1
+        }
+    );
+    // A tracked difference is reported first, whatever is untracked.
+    assert_eq!(probe(&first), WorktreeCommitMatch::Differs);
+    fs::create_dir_all(dir.join("target/debug"))?;
+    fs::write(dir.join("target/debug/built.rs"), "fn built() {}\n")?;
+    // Only Rust files are named: the guidance the gate reads is projected
+    // from Rust evidence, so a Python or TypeScript file is not evidence here.
+    for extra in ["a.rs", "b.rs", "c.py", "d.ts", "e.rs", "f.rs", "g.rs"] {
+        fs::write(dir.join(extra), "\n")?;
+    }
+    assert_eq!(
+        probe(&second),
+        WorktreeCommitMatch::UntrackedEvidence {
+            files: ["a.rs", "b.rs", "e.rs", "f.rs", "g.rs"]
+                .map(str::to_string)
+                .to_vec(),
+            total: 6
+        }
+    );
+    for extra in ["a.rs", "b.rs", "e.rs", "f.rs", "g.rs", "scratch.rs"] {
+        fs::remove_file(dir.join(extra))?;
+    }
+    assert_eq!(probe(&second), WorktreeCommitMatch::Matches);
+    for extra in ["c.py", "d.ts"] {
+        fs::remove_file(dir.join(extra))?;
+    }
+    // A gitignored file in a folder merely named like a dependency folder is
+    // still read by the walk, so it is still named.
+    fs::create_dir_all(dir.join("tests/vendor"))?;
+    fs::write(dir.join("tests/vendor/main.rs"), "\n")?;
+    fs::write(dir.join(".git/info/exclude"), "tests/vendor/main.rs\n")?;
+    assert_eq!(
+        probe(&second),
+        WorktreeCommitMatch::UntrackedEvidence {
+            files: vec!["tests/vendor/main.rs".to_string()],
+            total: 1
+        }
+    );
+    ignore_remove_dir_all(&dir.join("tests"));
+    // A link is not read as source, whether it points nowhere (an editor
+    // lock) or at a file.
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink("nobody@nowhere.1", dir.join(".#lock.rs"))?;
+        std::os::unix::fs::symlink("README", dir.join("linked.rs"))?;
+        assert_eq!(probe(&second), WorktreeCommitMatch::Matches);
+        fs::remove_file(dir.join(".#lock.rs"))?;
+        fs::remove_file(dir.join("linked.rs"))?;
+    }
 
     fs::write(dir.join("README"), "edited\n")?;
     assert_eq!(probe(&second), WorktreeCommitMatch::Differs);
