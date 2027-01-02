@@ -5388,10 +5388,71 @@ test that is not closed keeps its reading, and the same tests without the
 module-level replacement keep `exposed`.
 
 Known limits, kept as the existing reading: a stand-in whose docstring or
-body names itself, a module that lists the name in `__all__`, and a
-replacement under `if True:` still read `exposed`. A fixture that a plugin
+body names itself, and a module that lists the name in `__all__`, still read
+`exposed`. A fixture that a plugin
 installs around every test, or an autouse fixture a test module imports by
 name, is not read and gets the stand-in reading.
+
+## Imported Module Name Taken Again Amendment (#23225)
+
+A test that calls the changed function through an import (`from pkg import
+core`, then `core.limit(10)`) credits it only while the imported name still
+holds the changed module, or an object of it, when the file has run. The name
+is taken by a later assignment, `for`, `with`, `case`, `class`, `def` or
+walrus, also inside a block, by an import from another module inside a block,
+by `global core` in a function, by a write such as `globals()["core"] = ..`,
+and by a star import of a workspace module that binds it. In
+`pkg/__init__.py` the same statements take the name from the submodule, since
+`from pkg import core` returns what the package holds. Bindings are followed
+through at most six files. Of an `if` on a constant or on `TYPE_CHECKING`
+(false when tests run) only the branch that runs counts. A `globals()` write
+above the last import of the name does not take it.
+
+An `except` branch counts when the `try` body may stop: an import in it, or in
+a file it imports, names something the workspace does not hold, or that file
+raises an error itself. A star import from a module whose `__all__` is not read
+says nothing about the name.
+
+A `try` that imports from a package the workspace does not hold, beside a
+handler or an earlier line that gives the changed module, leaves open which of
+the two runs, and so does any `if` whose condition is not a constant and that
+has a path on which the name holds the changed module: the credit stays. The credit also stays
+when the same module is bound again (`importlib.import_module("pkg.core")`,
+`pkg.core`, `global core` with `from pkg import core`), and when a second file
+could be the imported one (`core.py` and `tests/core.py`).
+
+An assigned value takes the name only when it is known to be another object: a
+constant or container, a name or member that leads to another file's object, or
+a call of a class or function of the workspace. The body of that class or
+function must import nothing, look nothing up by name (`getattr`,
+`import_module`, `__getattr__`) and name nothing that leads to the changed
+module. Any other value, such as a lazy loader or the result of an unread call,
+leaves the question open and the credit stays.
+
+The credit stays when the import of the changed module comes last, when the new
+value is made from the name itself (`core = importlib.reload(core)`), when a
+star import leads to no workspace module that binds the name, when the test
+itself holds an import that names the module or the function, and when another import of the file brings the changed
+function. When every import of the changed module has lost its name, no
+assertion of the file is aligned with the change.
+
+## Guarded Test Import Amendment (#23274)
+
+A module-level block of a test file that holds only imports is read as those
+imports, since a test that uses the name can only pass when they ran:
+
+- `try` with `ImportError` or `ModuleNotFoundError` handlers that pass, give an
+  imported name `None`, or import it from the same module under another
+  absolute path (`from .pkg.core import limit` may find another file);
+- `if` without `else`, unless its test is a constant or calls code of the
+  project (`if limit(1) != 2:`);
+- `with warnings.catch_warnings():` or `pytest.warns(..)`, also beside calls
+  that set warning filters.
+
+An `if TYPE_CHECKING:` block of imports does not run and is left out. A block
+stays as written when it binds the name to anything else, may skip the file,
+sets a flag such as `HAS_CORE = False`, or when the file asks whether the name
+was imported (`skipif(core is None)`).
 
 ## Missing branch input guidance (#10705)
 

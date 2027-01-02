@@ -305,8 +305,13 @@ fn no_call_path_is_withheld_for_every_hidden_or_unprovable_reach() -> Result<(),
             NO_CALL_PATH_CONTROL.to_string(),
         ),
         (
+            "module-level if that calls the owner",
+            "from src.subject import score\n\nif score(0):\n    import sys\n\n",
+            NO_CALL_PATH_CONTROL.to_string(),
+        ),
+        (
             "module-level try import",
-            "try:\n    import src.other\nexcept ImportError:\n    pass\n\n",
+            "try:\n    import src.other\nexcept Exception:\n    pass\n\n",
             NO_CALL_PATH_CONTROL.to_string(),
         ),
         (
@@ -452,6 +457,8 @@ fn no_call_path_is_withheld_for_every_hidden_or_unprovable_reach() -> Result<(),
         "LIMIT = 3\n\n",
         "from src.other import OB\n\nOBJ = 1\n\n",
         "import a.b.c\n\nLIMIT = 1\n\n",
+        // Read as the import alone (#23274).
+        "try:\n    import src.other\nexcept ImportError:\n    pass\n\n",
         "import pytest\n\n@pytest.mark.skipif(False, reason='x')\ndef helper():\n    pass\n\n",
     ] {
         let finding = closed_row_case(prefix, NO_CALL_PATH_CONTROL)?;
