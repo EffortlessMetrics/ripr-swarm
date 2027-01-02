@@ -11045,6 +11045,11 @@ id = "RIPR-SPEC-0147"
 name = "typed analysis outcome projection"
 spec = "docs/specs/RIPR-SPEC-0147-analysis-outcome-projection.md"
 tests = [
+  "crates/ripr/tests/attribute_edits.rs::behavior_bearing_attribute_edits_are_not_judged",
+  "crates/ripr/tests/attribute_edits.rs::inert_and_behavior_neutral_edits_stay_a_no_behavior_run",
+  "crates/ripr/tests/attribute_edits.rs::a_test_only_attribute_edit_keeps_the_evidence_only_disclosure",
+  "crates/ripr/tests/attribute_edits.rs::an_imported_clone_derive_is_not_assumed_to_be_std",
+  "crates/ripr/tests/attribute_edits.rs::human_output_does_not_read_an_unjudged_attribute_as_clean",
   "crates/ripr/src/output/human/agent_tests.rs::a_limits_only_refusal_does_not_name_a_gap_the_header_denies",
   "crates/ripr/tests/cli_smoke/parse_failure_path_outcome.rs::syntax_errors_keep_partial_json_for_all_path_spellings",
   "crates/ripr/tests/cli_smoke/parse_failure_path_outcome.rs::valid_files_do_not_acquire_parse_limitations",
@@ -11135,7 +11140,11 @@ tests = [
   "crates/ripr/src/output/github/tests.rs::render_discloses_complete_outcome_advisory_limitations",
   "crates/ripr/src/output/github/tests.rs::render_discloses_empty_complete_outcome_advisory_limitations",
 ]
+fixtures = [
+  "fixtures/rust_attribute_edit_not_judged",
+]
 code = [
+  "crates/ripr/src/analysis/probes/attribute_edits.rs",
   "crates/ripr/src/cli/commands.rs",
   "crates/ripr/src/cli/commands/check.rs",
   "crates/ripr/src/cli/commands_context.rs",

@@ -1,0 +1,13 @@
+{
+  "schema_version": "0.2",
+  "tool": "ripr",
+  "mode": "fast",
+  "root": "fixtures/rust_attribute_edit_not_judged/input",
+  "summary": {"changed_rust_files":1,"probes":0,"findings":0,"exposed":0,"weakly_exposed":0,"reachable_unrevealed":0,"no_static_path":0,"infection_unknown":0,"propagation_unknown":0,"static_unknown":0,"changed_files_by_language":[{"language":"rust","files":1}]},
+  "analysis_outcome": {
+    "analysis_complete": false,
+    "outcome": {"schema_version":"0.1","kind":"partial_with_limitations","identity":{"repository_identity":null,"root_identity":null,"config_identity":null,"base_revision":null,"input_identity":"sha256:e278a8783e87850dee2a6f4a8c3e1cc6b35b040aec3da76c4c2c90ed5032954f","snapshot_identity":null,"git_candidate_subject":null},"counts":{"changed_file_count":1,"changed_line_count":4,"candidate_line_count":0,"probe_count":0,"finding_count":0},"limitations":[{"kind":"language_scope_unsupported","producer_stage":"probe_generation","path":"src/lib.rs","affected_items":2,"bounded_detail":"attribute_change_not_judged: changed attribute(s) in src/lib.rs can change behavior and were not judged: `error` line 4, `serde` line 10","recovery":{"kind":"verify_separately","detail":"attribute_change_not_judged: ripr does not expand attributes, so whether a test notices this edit is unknown. Run the tests that observe what the attribute produces (for example an error message, a serialized name, a command-line flag or a feature-gated build)."}}],"claim_boundary":"Static analysis outcome only; no correctness, test-adequacy, runtime-execution, or merge-readiness claim."}
+  },
+  "findings": [
+  ]
+}

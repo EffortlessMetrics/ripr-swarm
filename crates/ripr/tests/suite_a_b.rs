@@ -78,6 +78,8 @@ mod associated_type_name_receiver;
 mod async_hop_inherent_owner;
 #[path = "attempt_file_fifos.rs"]
 mod attempt_file_fifos;
+#[path = "attribute_edits.rs"]
+mod attribute_edits;
 #[path = "awaited_async_test_helper.rs"]
 mod awaited_async_test_helper;
 #[path = "awaited_matches_pin.rs"]

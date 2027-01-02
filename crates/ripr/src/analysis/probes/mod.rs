@@ -1,3 +1,4 @@
+mod attribute_edits;
 mod binding_predicate;
 mod binding_return;
 mod classify;
@@ -28,6 +29,7 @@ use crate::analysis::diagnostic_origin::ParserByteSpan;
 use crate::domain::Probe;
 use std::collections::BTreeMap;
 
+pub(crate) use attribute_edits::unjudged_attribute_edits;
 #[cfg(test)]
 pub(crate) use binding_predicate::PredicateOperandSide;
 pub(crate) use binding_predicate::{
@@ -40,6 +42,7 @@ pub(crate) use binding_return::{
 };
 pub(crate) use classify::parser_expression_for_probe;
 pub(crate) use diff::changed_lines_only_in_test_code;
+pub(crate) use diff::file_is_composed_test_evidence;
 pub(crate) use diff::probes_for_file_with_relations;
 pub(crate) use diff::resolve_probe_base_line;
 pub(crate) use diff::resolve_probe_source_currentness;

@@ -1,0 +1,19 @@
+diff --git a/src/lib.rs b/src/lib.rs
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -1,13 +1,13 @@
+ /// Errors of a range scan.
+ #[derive(Debug, thiserror::Error)]
+ pub enum ScanError {
+-    #[error("Zero is not a valid parameter step")]
++    #[error("Zero is not a valid step")]
+     ZeroStep,
+ }
+ 
+ #[derive(serde::Serialize)]
+ pub struct Row {
+-    #[serde(rename = "exit_codes")]
++    #[serde(rename = "exitCodes")]
+     pub codes: u32,
+ }
+ 
