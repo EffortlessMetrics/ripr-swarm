@@ -68,7 +68,9 @@ an `include!` of a member file compile nothing ripr has not read. Then:
    from the invoking file's directory, lies inside the member; a target that
    is not `.rs` is read under the same rule. An included file names no
    `#[path]` or `include!` itself, because pasted text resolves them from the
-   includer's context.
+   includer's context. An `include!` of the member's build output is allowed
+   too, under the RIPR-SPEC-0197 rule that no source may write a mount into it
+   (#14116).
 5. Every crate target path the member's manifest names (`[lib]`, `[[bin]]`,
    `[[test]]`, `[[bench]]`, `[[example]]`, `package.build`), resolved from the
    member's directory, lies inside the member and is read under the same
