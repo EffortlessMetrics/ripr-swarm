@@ -1,0 +1,9 @@
+diff --git a/lib/URI/Split.pm b/lib/URI/Split.pm
+index 667311c..eb68544 100644
+--- a/lib/URI/Split.pm
++++ b/lib/URI/Split.pm
+@@ -37,3 +37,3 @@ sub uri_join {
+     }
+-    $uri .= "#$frag" if defined $frag;
++    $uri .= "$frag" if defined $frag;
+     $uri;
