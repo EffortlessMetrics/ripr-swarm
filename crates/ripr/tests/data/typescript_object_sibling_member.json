@@ -1,0 +1,136 @@
+[
+ {
+  "name": "the other member alone",
+  "source": "export const api: any = {\n  add(a: any, b: any) {\n    return @@;\n  },\n  sub(a: number, b: number) {\n    return a - b;\n  },\n};\n",
+  "old": "a + b",
+  "new": "a + b + 1",
+  "test": "import { expect, it } from \"vitest\";\nimport { api } from \"./m\";\nit(\"sub\", () => {\n  expect(api.sub(3, 2)).toBe(1);\n});\n",
+  "class": "weakly_exposed"
+ },
+ {
+  "name": "a helper that asserts the changed member",
+  "source": "export const api: any = {\n  add(a: any, b: any) {\n    return @@;\n  },\n  sub(a: number, b: number) {\n    return a - b;\n  },\n};\n",
+  "old": "a + b",
+  "new": "a + b + 1",
+  "test": "import { expect, it } from \"vitest\";\nimport { api } from \"./m\";\nconst chk = (a: number, b: number, c: number) => expect(api.add(a, b)).toBe(c);\nit(\"sub\", () => {\n  expect(api.sub(3, 2)).toBe(1);\n});\nit(\"add\", () => {\n  chk(1, 2, 3);\n});\n",
+  "class": "exposed"
+ },
+ {
+  "name": "a check that throws",
+  "source": "export const api: any = {\n  add(a: any, b: any) {\n    return @@;\n  },\n  sub(a: number, b: number) {\n    return a - b;\n  },\n};\n",
+  "old": "a + b",
+  "new": "a + b + 1",
+  "test": "import { expect, it } from \"vitest\";\nimport { api } from \"./m\";\nit(\"c\", () => {\n  if (api.add(1, 2) !== 3) throw new Error(\"add\");\n  expect(api.sub(3, 2)).toBe(1);\n});\n",
+  "class": "exposed"
+ },
+ {
+  "name": "a condition before the assertion",
+  "source": "export const api: any = {\n  add(a: any, b: any) {\n    return @@;\n  },\n  sub(a: number, b: number) {\n    return a - b;\n  },\n};\n",
+  "old": "a + b",
+  "new": "a + b + 1",
+  "test": "import { expect, it } from \"vitest\";\nimport { api } from \"./m\";\nit(\"c\", () => {\n  expect.assertions(1);\n  for (const v of [3]) {\n    if (v !== api.add(1, 2)) continue;\n    expect(api.sub(3, 2)).toBe(1);\n  }\n});\n",
+  "class": "exposed"
+ },
+ {
+  "name": "a member that is replaced",
+  "source": "export const api: any = {\n  add(a: any, b: any) {\n    return @@;\n  },\n  sub(a: number, b: number) {\n    return a - b;\n  },\n};\n",
+  "old": "a + b",
+  "new": "a + b + 1",
+  "test": "import { expect, it } from \"vitest\";\nimport { api } from \"./m\";\nit(\"c\", () => {\n  api.sub = (a: number, b: number) => api.add(a, -b);\n  expect(api.sub(3, 2)).toBe(1);\n});\n",
+  "class": "exposed"
+ },
+ {
+  "name": "a member that is replaced by the changed one",
+  "source": "export const api: any = {\n  add(a: any, b: any) {\n    return @@;\n  },\n  sub(a: number, b: number) {\n    return a - b;\n  },\n};\n",
+  "old": "a + b",
+  "new": "a + b + 1",
+  "test": "import { expect, it } from \"vitest\";\nimport { api } from \"./m\";\napi.sub = api.add;\nit(\"c\", () => {\n  expect(api.sub(3, -2)).toBe(1);\n});\n",
+  "class": "exposed"
+ },
+ {
+  "name": "a member replaced in a list",
+  "source": "export const api: any = {\n  add(a: any, b: any) {\n    return @@;\n  },\n  sub(a: number, b: number) {\n    return a - b;\n  },\n};\n",
+  "old": "a + b",
+  "new": "a + b + 1",
+  "test": "import { expect, it } from \"vitest\";\nimport { api } from \"./m\";\nit(\"c\", () => {\n  [api.sub] = [(a: number, b: number) => api.add(a, -b)];\n  expect(api.sub(3, 2)).toBe(1);\n});\n",
+  "class": "exposed"
+ },
+ {
+  "name": "a member replaced through Object.assign",
+  "source": "export const api: any = {\n  add(a: any, b: any) {\n    return @@;\n  },\n  sub(a: number, b: number) {\n    return a - b;\n  },\n};\n",
+  "old": "a + b",
+  "new": "a + b + 1",
+  "test": "import { expect, it } from \"vitest\";\nimport { api } from \"./m\";\nit(\"c\", () => {\n  Object.assign(api, { sub: (a: number, b: number) => api.add(a, -b) });\n  expect(api.sub(3, 2)).toBe(1);\n});\n",
+  "class": "exposed"
+ },
+ {
+  "name": "a member replaced under another name",
+  "source": "export const api: any = {\n  add(a: any, b: any) {\n    return @@;\n  },\n  sub(a: number, b: number) {\n    return a - b;\n  },\n};\n",
+  "old": "a + b",
+  "new": "a + b + 1",
+  "test": "import { expect, it } from \"vitest\";\nimport { api } from \"./m\";\nit(\"c\", () => {\n  const other = api;\n  other.sub = (a: number, b: number) => other.add(a, -b);\n  expect(api.sub(3, 2)).toBe(1);\n});\n",
+  "class": "exposed"
+ },
+ {
+  "name": "the changed member called and dropped",
+  "source": "export const api: any = {\n  add(a: any, b: any) {\n    return @@;\n  },\n  sub(a: number, b: number) {\n    return a - b;\n  },\n};\n",
+  "old": "a + b",
+  "new": "a + b + 1",
+  "test": "import { expect, it } from \"vitest\";\nimport { api } from \"./m\";\nit(\"c\", () => {\n  api.add(1, 2);\n  expect(api.sub(3, 2)).toBe(1);\n});\n",
+  "class": "weakly_exposed"
+ },
+ {
+  "name": "the changed member fails on the new version",
+  "source": "export const api: any = {\n  add(a: any, b: any) {\n    return @@;\n  },\n  sub(a: number, b: number) {\n    return a - b;\n  },\n};\n",
+  "old": "a.x?.y",
+  "new": "a.x.y",
+  "test": "import { expect, it } from \"vitest\";\nimport { api } from \"./m\";\nit(\"c\", () => {\n  api.add({}, 2);\n  expect(api.sub(3, 2)).toBe(1);\n});\n",
+  "class": "exposed"
+ },
+ {
+  "name": "the changed member fails for a big number",
+  "source": "export const api: any = {\n  add(a: any, b: any) {\n    return @@;\n  },\n  sub(a: number, b: number) {\n    return a - b;\n  },\n};\n",
+  "old": "a + b",
+  "new": "a + b + 1",
+  "test": "import { expect, it } from \"vitest\";\nimport { api } from \"./m\";\nit(\"c\", () => {\n  api.add(1n, 2n);\n  expect(api.sub(3, 2)).toBe(1);\n});\n",
+  "class": "exposed"
+ },
+ {
+  "name": "a member read under another name",
+  "source": "export const api: any = {\n  add(a: any, b: any) {\n    return @@;\n  },\n  sub(a: number, b: number) {\n    return a - b;\n  },\n};\n",
+  "old": "a + b",
+  "new": "a + b + 1",
+  "test": "import { expect, it } from \"vitest\";\nimport { api } from \"./m\";\nit(\"c\", () => {\n  const { add } = api;\n  if (add(1, 2) !== 3) throw new Error(\"add\");\n  expect(api.sub(3, 2)).toBe(1);\n});\n",
+  "class": "exposed"
+ },
+ {
+  "name": "a check in another file",
+  "source": "export const api: any = {\n  add(a: any, b: any) {\n    return @@;\n  },\n  sub(a: number, b: number) {\n    return a - b;\n  },\n};\n",
+  "old": "a + b",
+  "new": "a + b + 1",
+  "test": "import { expect, it } from \"vitest\";\nimport { api } from \"./m\";\nit(\"sub\", () => {\n  expect(api.sub(3, 2)).toBe(1);\n});\n",
+  "files": {
+   "src/n.test.ts": "import { expect, it } from \"vitest\";\nimport { api } from \"./m\";\nconst chk = (a: number, b: number, c: number) => expect(api.add(a, b)).toBe(c);\nit(\"add\", () => {\n  chk(1, 2, 3);\n});\n"
+  },
+  "class": "exposed"
+ },
+ {
+  "name": "a caller of the changed member",
+  "source": "export const api: any = {\n  add(a: any, b: any) {\n    return @@;\n  },\n  sub(a: number, b: number) {\n    return a - b;\n  },\n};\n",
+  "old": "a + b",
+  "new": "a + b + 1",
+  "test": "import { expect, it } from \"vitest\";\nimport { api } from \"./m\";\nimport { twice } from \"./twice\";\nconst chk = (a: number, b: number) => expect(twice(a)).toBe(b);\nit(\"sub\", () => {\n  expect(api.sub(3, 2)).toBe(1);\n});\nit(\"c\", () => {\n  chk(2, 4);\n});\n",
+  "files": {
+   "src/twice.ts": "import { api } from \"./m\";\nexport const twice = (a: number) => api.add(a, a);\n"
+  },
+  "class": "exposed"
+ },
+ {
+  "name": "a weak check of the changed member",
+  "source": "export const api: any = {\n  add(a: any, b: any) {\n    return @@;\n  },\n  sub(a: number, b: number) {\n    return a - b;\n  },\n};\n",
+  "old": "a + b",
+  "new": "a + b + 1",
+  "test": "import { expect, it } from \"vitest\";\nimport { api } from \"./m\";\nit(\"sub\", () => {\n  expect(api.sub(3, 2)).toBe(1);\n});\nit(\"add\", () => {\n  expect(api.add(1, 2)).toBeDefined();\n});\n",
+  "class": "weakly_exposed"
+ }
+]
