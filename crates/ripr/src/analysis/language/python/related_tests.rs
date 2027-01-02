@@ -5115,8 +5115,8 @@ pub(super) fn module_callees_named(
 /// Locals the test body binds exactly once to the result of an owner call
 /// through one of `callees` (`result = utils.sign(0)`), so an assertion on the
 /// local observes the owner's output (#4567). For a coroutine owner
-/// (`awaited`), `result = await sign(0)` binds the value its body returned
-/// too; awaiting any other owner's result reads a different value.
+/// (`awaited`), `result = await sign(0)` or `result = asyncio.run(sign(0))`
+/// binds the value its body returned too; awaiting any other owner's result reads a different value.
 pub(super) fn owner_result_locals(
     test: &PythonTest,
     callees: &[String],
@@ -5140,24 +5140,35 @@ pub(super) fn owner_result_locals(
         }
         let mut value_start = start + eq + 1 + (value.len() - value.trim_start().len());
         let mut value = value.trim_start();
+        let mut run_end = None;
         if awaited {
-            let Some(rest) = value
+            if let Some(rest) = value
                 .strip_prefix("await")
                 .filter(|rest| rest.starts_with([' ', '\t', '(']))
-            else {
-                continue;
-            };
-            value_start += value.len() - rest.trim_start().len();
-            value = rest.trim_start();
+            {
+                value_start += value.len() - rest.trim_start().len();
+                value = rest.trim_start();
+            } else {
+                // `got = asyncio.run(load(1))` binds what the body returned
+                // too (#23508).
+                run_end = super::wrapped_call::coroutine_run_end(body, value_start, test, &|at| {
+                    whole_owner_call_end(body, at, callees)
+                });
+                if run_end.is_none() {
+                    continue;
+                }
+            }
         }
         // The whole assigned value must be the owner call, so the local holds
         // its result on every path (`r = sign(0)`, not `r = sign(0) or 1`).
         // A sole-argument materializer (`r = list(gen(0))`) keeps that result.
-        let is_whole_call = whole_owner_call_end(body, value_start, callees).is_some_and(|end| {
-            let after = body[end..].split('\n').next().unwrap_or_default();
-            let after = after.trim();
-            after.is_empty() || after.starts_with('#')
-        });
+        let is_whole_call = run_end
+            .or_else(|| whole_owner_call_end(body, value_start, callees))
+            .is_some_and(|end| {
+                let after = body[end..].split('\n').next().unwrap_or_default();
+                let after = after.trim();
+                after.is_empty() || after.starts_with('#')
+            });
         if super::static_limits::is_simple_python_identifier(target)
             && !value.starts_with('=')
             && is_whole_call
