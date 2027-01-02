@@ -1,0 +1,8 @@
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/tests/commonjs_inline_export_tests.rs::an_inline_export_keeps_its_tests_beside_other_declarations",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/owners.rs",
+]
