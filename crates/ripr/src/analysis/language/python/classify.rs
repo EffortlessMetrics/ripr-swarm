@@ -2650,6 +2650,7 @@ fn classify_change_for_owner_inner<'a>(
             )
         })
     });
+    let raw_predicate_boundary = boundary.clone();
     let loop_boundary_unknown = boundary.as_ref().is_some_and(|e| {
         matches!(
             e.activation,
@@ -2773,6 +2774,9 @@ fn classify_change_for_owner_inner<'a>(
                         .to_string(),
             })
         });
+    let guard_boundary_evidence = raw_predicate_boundary
+        .clone()
+        .or(compound_atom_boundary.clone());
     let boundary = line_boundary.or(compound_atom_boundary);
     let boundary_gap_for_missing = boundary_gap.clone().or_else(|| {
         compound_atom_downgrade
@@ -3196,6 +3200,22 @@ fn classify_change_for_owner_inner<'a>(
                     &related_candidates,
                     &focus,
                 )
+            })
+            .or_else(|| {
+                matches!(family, ProbeFamily::Predicate).then(|| {
+                    message_pin::guard_raise_match::python_guard_raise_match_gap(
+                        &message_pin::guard_raise_match::GuardRaiseMatchGate {
+                            owner,
+                            owner_source,
+                            line,
+                            line_text,
+                            old_line_text,
+                            boundary: guard_boundary_evidence.as_ref(),
+                            related_candidates: &related_candidates,
+                            focus: &focus,
+                        },
+                    )
+                })?
             })
             .or_else(|| {
                 // #21907: an argument that only sets an attribute of the
