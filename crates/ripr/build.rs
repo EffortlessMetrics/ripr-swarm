@@ -235,19 +235,32 @@ fn checkout_identity(dir: &Path, is_release: bool) -> Option<(String, bool)> {
         .iter()
         .map(|input| format!(":(top){input}"))
         .collect();
-    let mut status = vec![
+    let has_changes = |command: &[&str]| {
+        let mut args = command.to_vec();
+        args.push("--");
+        args.extend(sources.iter().copied());
+        args.extend(top_inputs.iter().map(String::as_str));
+        git(dir, &args).map(|names| !names.is_empty())
+    };
+    // Cargo compiles the files on disk. If an edit is staged and the file
+    // restored to the commit, unstaging it can change `git status` without
+    // touching any build input. Watching the index would rebuild even for
+    // staging unrelated docs (#19433).
+    let tracked = has_changes(&[
         "--no-optional-locks",
-        "status",
-        "--porcelain",
-        "--untracked-files=normal",
-        "--",
-    ];
-    status.extend(sources.iter().copied());
-    status.extend(top_inputs.iter().map(String::as_str));
-    // A status that cannot be read leaves the build unidentified. Treat it
-    // as dirty for the watch list, so the refs stay watched and a later
-    // commit retries it.
-    let dirty = git(dir, &status).map(|changes| !changes.is_empty());
+        "diff",
+        "--name-only",
+        // Override diff.relative so the workspace and sibling contract count.
+        "--no-relative",
+        "--no-ext-diff",
+        "--no-textconv",
+        &commit,
+    ]);
+    // A diff alone misses new sources and unresolved merges whose files
+    // happen to match the commit. Either failed query leaves the identity
+    // unknown and keeps the refs watched for a retry.
+    let other = has_changes(&["ls-files", "--others", "--unmerged", "--exclude-standard"]);
+    let dirty = tracked.zip(other).map(|(tracked, other)| tracked || other);
 
     // Always re-run when an input the dirty flag covers changes. Only
     // existing paths are emitted: Cargo treats a missing path as always
