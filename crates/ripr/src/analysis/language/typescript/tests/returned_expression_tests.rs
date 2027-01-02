@@ -250,6 +250,41 @@ fn identity_operands_refuse_coercion_and_respect_negative_zero() -> Result<(), S
 }
 
 #[test]
+fn an_edited_literal_the_result_hides_withdraws_exposed() -> Result<(), String> {
+    // #23613: both versions give the asserted value for every number.
+    for (index, (old, new, expected)) in [
+        ("(n > 3 ? n * 2 : 0) * 0", "(n > 3 ? n * 3 : 0) * 0", "0"),
+        ("(n > 3 ? n * 2 : 0, 7)", "(n > 3 ? n * 3 : 0, 7)", "7"),
+        ("(n > 3 ? n * 2 : 0) && 5", "(n > 3 ? n * 3 : 0) && 5", "5"),
+        ("n * 2 * 0", "n * 3 * 0", "0"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let source = format!("export function f(n: number) {{\n  return {new};\n}}\n");
+        let test = format!(
+            "import {{ f }} from \"../src/owner\";\ntest(\"f\", () => {{\n  expect(f(5)).toBe({expected});\n}});\n"
+        );
+        let finding = finding_for(
+            &format!("hidden-literal-{index}"),
+            &source,
+            &format!("  return {old};"),
+            &test,
+        )?;
+        assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{new}");
+        assert!(
+            finding
+                .missing
+                .iter()
+                .any(|text| text.contains("ripr found no input on which the two versions differ")),
+            "{new}: {:?}",
+            finding.missing
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn numeric_identity_needs_a_whole_call_without_global_folds() -> Result<(), String> {
     let owner = "export function clamp(a: number) {\n  return a + 0;\n}\n";
     for assertion in [

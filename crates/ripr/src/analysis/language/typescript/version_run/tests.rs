@@ -159,6 +159,80 @@ fn an_expression_has_the_value_javascript_gives_it() {
 }
 
 #[test]
+fn an_edited_literal_the_result_hides_is_unseen() -> Result<(), String> {
+    // #23613: no input tells these versions apart.
+    for (source, old, new, call) in [
+        (
+            "export const f = (n: number) => n * @@ * 0;\n",
+            "2",
+            "3",
+            "f(5)",
+        ),
+        (
+            "export const f = (n: number) => (n > 3 ? n * @@ : 0) && 5;\n",
+            "2",
+            "3",
+            "f(5)",
+        ),
+        (
+            "export const f = (n: number) => (n > 3 ? n * @@ : 0, 7);\n",
+            "2",
+            "3",
+            "f(5)",
+        ),
+        (
+            "export const f = ({ a = @@ }: any) => !a;\n",
+            "4",
+            "8",
+            "f({})",
+        ),
+        (
+            "export function f({ c = @@ }: any) {\n  return \"x\" !== c;\n}\n",
+            "4",
+            "8",
+            "f({})",
+        ),
+    ] {
+        let test = format!(
+            "import {{ f }} from \"./m\";\nit(\"t\", () => {{\n  expect({call}).toBe(1);\n}});\n"
+        );
+        let unseen = unseen(source, old, new, &test, &[call])
+            .ok_or_else(|| format!("{source}: the edit shows"))?;
+        assert!(unseen.literal_is_hidden, "{source}");
+        assert_eq!(unseen.example, None, "{source}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_rewrite_that_keeps_the_result_is_not_called_unseen() {
+    let source = "export const f = (n: number) => @@;\n";
+    let test = "import { f } from \"./m\";\nit(\"t\", () => {\n  expect(f(5)).toBe(1);\n});\n";
+    for (old, new) in [
+        ("n * 2", "n + n"),
+        ("n * 1000", "n * 1_000"),
+        ("n * 4 / 2", "n * 6 / 3"),
+        ("n + 1", "1 + n"),
+    ] {
+        assert!(
+            unseen(source, old, new, test, &["f(5)"]).is_none(),
+            "{old} to {new}"
+        );
+    }
+}
+
+#[test]
+fn a_hidden_literal_needs_results_that_can_be_compared() {
+    // Nobody knows what the returned function gives.
+    let source = "export function f(n: number) {\n  const k = n * @@;\n  return [n, () => k];\n}\n";
+    let test = "import { f } from \"./m\";\nit(\"t\", () => { expect(f(1)).toEqual([1, g]); });\n";
+    assert!(unseen(source, "2", "3", test, &["f(1)"]).is_none());
+    // The number beside it is the same with both.
+    let test = "import { f } from \"./m\";\nit(\"t\", () => { expect(f(1)[0]).toBe(1); });\n";
+    assert!(unseen(source, "2", "3", test, &["f(1)[0]"]).is_some());
+}
+
+#[test]
 fn an_expression_outside_the_model_is_not_read() {
     let cases = [
         "Date.now()",

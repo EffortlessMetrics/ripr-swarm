@@ -33,6 +33,7 @@ mod budget;
 mod builtins;
 mod facts;
 mod interpreter;
+mod one_literal;
 mod pattern;
 mod test_scope;
 #[cfg(test)]
@@ -74,6 +75,9 @@ pub(super) struct ObservingFile {
 pub(super) struct Unseen {
     /// A call on which the versions differ, with both results.
     pub(super) example: Option<Example>,
+    /// The edit changes the value of one literal, and no call that was tried
+    /// tells the versions apart (#23613).
+    pub(super) literal_is_hidden: bool,
     /// Built-in globals the reading used; the caller checks that no test
     /// file replaces one.
     pub(super) globals: BTreeSet<&'static str>,
@@ -90,7 +94,7 @@ const MAX_SOURCE: usize = 200_000;
 const MAX_ASSERTIONS: usize = 200;
 
 /// `Some` when every observed expression has the same value on both versions
-/// and a nearby input separates them.
+/// and a nearby input separates them, or the edit only changes one literal.
 pub(super) fn change_is_unseen(owner: OwnerVersions, files: Vec<ObservingFile>) -> Option<Unseen> {
     let observed: usize = files.iter().map(|file| file.observed.len()).sum();
     if !(1..=MAX_ASSERTIONS).contains(&observed)
@@ -132,15 +136,43 @@ pub(super) fn change_is_unseen(owner: OwnerVersions, files: Vec<ObservingFile>) 
         if new.run.owner_calls.is_empty() || !new.keeps_shared() || !old.keeps_shared() {
             return None;
         }
-        let example = separating_call(&mut old, &mut new)?;
+        let found = separating_call(&mut old, &mut new);
+        let literal_is_hidden = found.is_none();
+        if literal_is_hidden
+            && !(one_literal::is_the_only_edit(
+                path,
+                &owner.old_source,
+                &owner.new_source,
+                allocator,
+            ) && tested_results_agree(&mut old, &mut new))
+        {
+            return None;
+        }
         if !budget::is_left() {
             return None;
         }
         let globals = old.run.globals.union(&new.run.globals).copied().collect();
-        Some(Unseen { example, globals })
+        Some(Unseen {
+            example: found.flatten(),
+            literal_is_hidden,
+            globals,
+        })
     })
     .ok()
     .flatten()
+}
+
+/// Whether every call the tests make returns the same on both versions. Two
+/// functions in a result are not known to be the same.
+fn tested_results_agree<'a>(old: &mut Version<'a>, new: &mut Version<'a>) -> bool {
+    let (before, after) = (old.owner.clone(), new.owner.clone());
+    new.run.owner_calls.clone().into_iter().all(|call| {
+        let results = (
+            old.run.call(&before, call.clone()),
+            new.run.call(&after, call),
+        );
+        matches!(results, (Some(before), Some(after)) if before.same(&after))
+    })
 }
 
 /// Whether the owner returns different values on the two versions when it is
