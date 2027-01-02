@@ -92,6 +92,20 @@ that name, an assignment, a string that names it in a call such as `spyOn`, or,
 in the test file and the file of the changed method, any object with a member of
 that name.
 
+A test that calls the changed method itself, on an object that no other rule
+follows, is named in the same way (#22994): a variable that gets a second object
+(`a = new A(1)`), one that a hook sets again or clears, a property of an object
+literal (`s.a.m(5)`), an element of a list, the parameter of a callback given to
+a function of the test file that makes the object (`run((s) => s.m(5))`). The words are "through an object ripr
+does not follow". For a getter or setter, `x.member = ..`, its partner in the
+class and a key of `new Known({ member: .. })` or `make({ member: .. })` put
+nothing in its place, and neither does a key or a word of that name elsewhere in
+the file of the class, unless `Object.defineProperties(..)` or the like takes
+it. `expect(x.member)` runs the getter.
+Not named is a test file that may get another method: it mocks the module, also
+by a path that is not read here, or loads a module that writes the method.
+`typeof x.m` runs nothing.
+
 A test file with an asserting test that calls the changed function in a top-level
 statement of its own, as immer's suites do with `enableMapSet()`, is named too
 (#21371), with the words "outside any test". A statement that passes a function,

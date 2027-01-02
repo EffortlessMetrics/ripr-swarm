@@ -45,10 +45,10 @@ fn assert_related(label: &str, test_source: &str) -> Result<(), String> {
 
 fn assert_unrelated(label: &str, test_source: &str) -> Result<(), String> {
     let finding = total_finding(label, CART, test_source)?;
-    assert_eq!(
+    assert!(
+        relates_no_test(&finding),
+        "{label}: the receiver is not a Cart, {:?}, evidence: {:?}",
         finding.class,
-        ExposureClass::NoStaticPath,
-        "{label}: the receiver is not a Cart, evidence: {:?}",
         finding.evidence
     );
     Ok(())
@@ -1117,7 +1117,11 @@ describe('target', () => {
             Some("javascript:src/cart.js::total"),
             "{label}"
         );
-        assert_eq!(finding.class, expected, "{label}");
+        if expected == ExposureClass::NoStaticPath {
+            assert!(relates_no_test(finding), "{label}: {:?}", finding.class);
+        } else {
+            assert_eq!(finding.class, expected, "{label}");
+        }
     }
     Ok(())
 }

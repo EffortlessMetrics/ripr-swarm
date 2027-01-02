@@ -821,6 +821,172 @@ fn a_method_or_constructor_is_followed_where_its_class_is_named() -> Result<(), 
     Ok(())
 }
 
+/// A test that calls the changed method itself, on an object that the
+/// related-test graph does not follow (#22994).
+#[test]
+fn a_method_called_on_an_object_that_is_not_followed_is_named() -> Result<(), String> {
+    let size = "export class Size {\n  k: number;\n  constructor(k: number) {\n    this.k = k;\n  }\n  of(n: number) {\n    return n + 1;\n  }\n}\n";
+    let file = |body: &str| {
+        format!(
+            "import {{ afterEach, beforeEach, expect, it, vi }} from \"vitest\";\nimport {{ Size }} from \"../src/size\";\n{body}\n"
+        )
+    };
+    let says = "`test/persist.test.ts` uses `of` through an object ripr does not follow";
+    for (label, body) in [
+        (
+            "object-second",
+            "it(\"grows\", () => {\n  let s = new Size(0);\n  expect(s.of(1)).toBe(2);\n  s = new Size(1);\n  expect(s.of(5)).toBe(6);\n});",
+        ),
+        (
+            "object-hook",
+            "let s = new Size(1);\nafterEach(() => {\n  s = new Size(1);\n});\nit(\"grows\", () => {\n  expect(s.of(5)).toBe(6);\n});",
+        ),
+        (
+            "object-cleared",
+            "let s: Size | null = null;\nbeforeEach(() => {\n  s = new Size(1);\n});\nafterEach(() => {\n  s = null;\n});\nit(\"grows\", () => {\n  expect(s!.of(5)).toBe(6);\n});",
+        ),
+        (
+            "object-literal",
+            "it(\"grows\", () => {\n  const all = { s: new Size(1) };\n  expect(all.s.of(5)).toBe(6);\n});",
+        ),
+        (
+            "object-handed",
+            "const run = (use: (s: Size) => number) => {\n  const s = new Size(1);\n  return use(s);\n};\nit(\"grows\", () => {\n  expect(run((s) => s.of(5))).toBe(6);\n});",
+        ),
+        (
+            "object-handed-inside",
+            "function withSize(use: (s: Size) => void) {\n  use(new Size(1));\n}\nit(\"grows\", () => {\n  withSize((s) => {\n    expect(s.of(5)).toBe(6);\n  });\n});",
+        ),
+    ] {
+        let test = file(body);
+        let files = [
+            ("src/size.ts", size),
+            ("test/persist.test.ts", test.as_str()),
+        ];
+        reached(label, "src/size.ts", &files, says)?;
+    }
+    for (label, body) in [
+        // The method is of another class, or a stand-in.
+        (
+            "object-other",
+            "class Other {\n  of() {\n    return 6;\n  }\n}\nit(\"grows\", () => {\n  let s = new Other();\n  s = new Other();\n  expect(s.of()).toBe(6);\n  expect(new Size(1).k).toBe(1);\n});",
+        ),
+        (
+            "object-spied",
+            "it(\"grows\", () => {\n  let s = new Size(0);\n  s = new Size(1);\n  vi.spyOn(s, \"of\").mockReturnValue(6);\n  expect(s.of(5)).toBe(6);\n});",
+        ),
+        (
+            "object-own-member",
+            "class Mine extends Size {\n  of() {\n    return 6;\n  }\n}\nit(\"grows\", () => {\n  let s = new Mine(0);\n  s = new Mine(1);\n  expect(s.of()).toBe(6);\n});",
+        ),
+        (
+            "object-handed-other",
+            "const run = (use: (s: { of(n: number): number }) => number) => use({ of: () => 6 });\nconst size = () => new Size(1);\nit(\"grows\", () => {\n  expect(run((s) => s.of(5))).toBe(6);\n});",
+        ),
+        // The test may get a stand-in from a mock whose path is not read.
+        (
+            "object-mocked",
+            "const target = \"../src/size\";\nvi.mock(target);\nit(\"grows\", () => {\n  let s = new Size(0);\n  s = new Size(1);\n  expect(s.of(5)).toBe(6);\n});",
+        ),
+        // The test does not call it, or checks nothing.
+        (
+            "object-typeof",
+            "it(\"grows\", () => {\n  expect(typeof new Size(1).of).toBe(\"function\");\n});",
+        ),
+        (
+            "object-handed-unchecked",
+            "function withSize(use: (s: Size) => void) {\n  use(new Size(1));\n}\nit(\"grows\", () => {\n  withSize((s) => {\n    s.of(5);\n  });\n});",
+        ),
+        (
+            "object-not-called",
+            "it(\"grows\", () => {\n  let s = new Size(0);\n  s = new Size(1);\n  expect(s.k).toBe(1);\n});",
+        ),
+        (
+            "object-unchecked",
+            "it(\"grows\", () => {\n  let s = new Size(0);\n  s = new Size(1);\n  s.of(5);\n});\nit(\"other\", () => {\n  expect(1).toBe(1);\n});",
+        ),
+    ] {
+        let test = file(body);
+        let files = [
+            ("src/size.ts", size),
+            ("test/persist.test.ts", test.as_str()),
+        ];
+        let found = finding(label, "src/size.ts", &files)?;
+        assert_eq!(found.class, GAP, "{label}");
+    }
+    Ok(())
+}
+
+/// `s.wide = 3` runs the setter and leaves the getter in place, and a key
+/// handed to `new` is an option (#22994).
+#[test]
+fn a_getter_beside_its_setter_is_named() -> Result<(), String> {
+    let size = "export class Size {\n  #k: number;\n  k: number;\n  constructor(from: { wide: number }) {\n    this.#k = from.wide;\n    this.k = 1;\n  }\n  get wide() {\n    const n = this.#k;\n    return n + 1;\n  }\n  set wide(k: number) {\n    this.#k = k;\n  }\n}\n";
+    let file = |body: &str| {
+        format!(
+            "import {{ expect, it }} from \"vitest\";\nimport {{ Size }} from \"../src/size\";\nit(\"grows\", () => {{\n{body}\n}});\n"
+        )
+    };
+    let says = "`test/persist.test.ts` uses `wide` through an object ripr does not follow";
+    let test = file("  const s = new Size({ wide: 1 });\n  s.wide = 3;\n  expect(s.wide).toBe(4);");
+    let files = [
+        ("src/size.ts", size),
+        ("test/persist.test.ts", test.as_str()),
+    ];
+    reached("getter-set", "src/size.ts", &files, says)?;
+    let test = file(
+        "  let s = new Size({ wide: 1 });\n  s = new Size({ wide: 2 });\n  expect(s.wide).toBe(3);",
+    );
+    let files = [
+        ("src/size.ts", size),
+        ("test/persist.test.ts", test.as_str()),
+    ];
+    reached("getter-checked", "src/size.ts", &files, says)?;
+    // luxon's `year`: other objects of the class's file have the key too, and
+    // a test hands it to the function that makes the object.
+    let made = size.replace(
+        "  set wide(k: number)",
+        "  static make(from: { wide: number }) {\n    return new Size(from);\n  }\n  all() {\n    return { wide: format(this, \"wide\") };\n  }\n  set wide(k: number)",
+    );
+    let test = file("  expect(Size.make({ wide: 1 }).wide).toBe(2);");
+    let files = [
+        ("src/size.ts", made.as_str()),
+        ("test/persist.test.ts", test.as_str()),
+    ];
+    reached("getter-keys", "src/size.ts", &files, says)?;
+    let defined =
+        format!("{made}Object.defineProperties(Size.prototype, {{ wide: {{ get: () => 3 }} }});\n");
+    let files = [
+        ("src/size.ts", defined.as_str()),
+        ("test/persist.test.ts", test.as_str()),
+    ];
+    let found = finding("getter-defined", "src/size.ts", &files)?;
+    assert_eq!(found.class, GAP);
+    for (label, body) in [
+        (
+            "getter-mocked",
+            "  const s = vi.fn().mockReturnValue({ wide: 4 });\n  expect(s().wide).toBe(4);\n  expect(new Size({ wide: 1 }).k).toBe(1);",
+        ),
+        (
+            "getter-fake",
+            "  const fake = { wide: 4 };\n  expect(fake.wide).toBe(4);\n  expect(new Size({ wide: 1 }).k).toBe(1);",
+        ),
+        (
+            "getter-replaced",
+            "  let s = new Size({ wide: 1 });\n  s = new Size({ wide: 2 });\n  Object.defineProperty(s, \"wide\", { value: 4 });\n  expect(s.wide).toBe(4);",
+        ),
+    ] {
+        let test = file(body);
+        let files = [
+            ("src/size.ts", size),
+            ("test/persist.test.ts", test.as_str()),
+        ];
+        let found = finding(label, "src/size.ts", &files)?;
+        assert_eq!(found.class, GAP, "{label}");
+    }
+    Ok(())
+}
+
 /// Cut down from immer, whose suites call `enableMapSet()` once per file.
 #[test]
 fn a_test_file_that_calls_the_function_outside_any_test_is_named() -> Result<(), String> {

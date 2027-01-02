@@ -124,8 +124,7 @@ fn a_testing_module_that_does_not_hand_back_the_class_stays_unrelated() -> Resul
         ),
     ] {
         let finding = finding(label, &spec(module, resolve))?;
-        assert_eq!(finding.class, ExposureClass::NoStaticPath, "{label}");
-        assert!(finding.related_tests.is_empty(), "{label}");
+        assert!(relates_no_test(&finding), "{label}: {:?}", finding.class);
     }
     Ok(())
 }
@@ -215,8 +214,7 @@ fn a_test_body_receiver_that_may_hold_another_object_stays_unrelated() -> Result
         ),
     ] {
         let finding = finding(label, &body_spec(module, resolve, between))?;
-        assert_eq!(finding.class, ExposureClass::NoStaticPath, "{label}");
-        assert!(finding.related_tests.is_empty(), "{label}");
+        assert!(relates_no_test(&finding), "{label}: {:?}", finding.class);
     }
     Ok(())
 }

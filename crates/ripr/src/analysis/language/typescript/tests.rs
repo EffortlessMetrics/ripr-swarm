@@ -15709,6 +15709,17 @@ pub(super) fn ts_unique_tempdir(label: &str) -> Result<PathBuf, String> {
     Ok(dir)
 }
 
+/// The finding relates no test and earns no credit. A test that calls the
+/// method on an object ripr does not follow leaves it open (`static_unknown`)
+/// whether one runs it (#22994).
+pub(super) fn relates_no_test(finding: &Finding) -> bool {
+    finding.related_tests.is_empty()
+        && matches!(
+            finding.class,
+            ExposureClass::NoStaticPath | ExposureClass::StaticUnknown
+        )
+}
+
 pub(super) fn ts_write_file(path: &Path, contents: &str) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)
