@@ -42,10 +42,10 @@
         "discriminate": {"state":"weak","confidence":"high","summary":"Only smoke oracle found, such as unwrap/expect or execution without a discriminator"}
        },
       "evidence_stages": [
-        {"stage":"reach","state":"yes","confidence":"medium"},
+        {"stage":"reach","state":"yes","confidence":"medium","tests":[{"role":"establishing","related_test_index":0}]},
         {"stage":"infect","state":"unknown","confidence":"low"},
         {"stage":"propagate","state":"unknown","confidence":"low"},
-        {"stage":"observe","state":"yes","confidence":"medium"},
+        {"stage":"observe","state":"yes","confidence":"medium","tests":[{"role":"establishing","related_test_index":0}]},
         {"stage":"discriminate","state":"weak","confidence":"high"}
       ],
       "evidence_path": ["reach yes: Related tests appear to reach number: parses_a_plain_version", "infection unknown: Changed boundary input is unresolved: the changed boundary `s.len() > 1` decides the result only when `s.starts_with('0') = true`, and ripr does not read which test rows reach it here (for example a guard that may be rebound, a moved threshold, operators that agree at the boundary, a boundary value it cannot see, or rows that do not spell each guard as a literal); activation/infection is unknown", "propagation unknown: Propagation unknown: the related tests reach `number` only through a caller that does not forward its result unchanged (helper_result_not_forwarded)", "observation yes: A related test observes a value or effect near the changed behavior", "discriminator weak: Only smoke oracle found, such as unwrap/expect or execution without a discriminator", "local flow reaches error variant: Result::Err(ParseError::LeadingZero) (line 17)", "related test tests/existing.rs:4 parses_a_plain_version uses smoke only oracle: assert!(parse(\"1.2.3\").is_ok());", "source assertion argument value \"1.2.3\" at line 5", "missing discriminator ParseError::LeadingZero: No exact error variant assertion for ParseError::LeadingZero"],

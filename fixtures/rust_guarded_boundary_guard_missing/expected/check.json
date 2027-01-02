@@ -42,10 +42,10 @@
         "discriminate": {"state":"yes","confidence":"medium","summary":"Strong oracle found: exact value or pattern assertion"}
        },
       "evidence_stages": [
-        {"stage":"reach","state":"yes","confidence":"medium"},
+        {"stage":"reach","state":"yes","confidence":"medium","tests":[{"role":"establishing","related_test_index":0},{"role":"establishing","related_test_index":1}]},
         {"stage":"infect","state":"unknown","confidence":"low"},
         {"stage":"propagate","state":"yes","confidence":"medium"},
-        {"stage":"observe","state":"yes","confidence":"medium"},
+        {"stage":"observe","state":"yes","confidence":"medium","tests":[{"role":"establishing","related_test_index":0},{"role":"establishing","related_test_index":1}]},
         {"stage":"discriminate","state":"yes","confidence":"medium"}
       ],
       "evidence_path": ["reach yes: Related tests appear to reach shipping_cost: express_orders_pay_double_at_the_threshold", "infection unknown: Changed boundary input is unresolved: the changed boundary `order_cents >= FREE_OVER_CENTS` decides the result only when `express = false`, and no related test row with `express = false` passes `order_cents` at the boundary value `FREE_OVER_CENTS` (5_000), so ripr cannot tell whether a test reaches it; activation/infection is unknown", "propagation yes: Changed behavior appears to influence returned value: 0", "observation yes: A related test observes a value or effect near the changed behavior", "discriminator not established (infection_unknown); related oracle: Strong oracle found: exact value or pattern assertion", "local flow reaches returned value: 0 (line 5)", "related test tests/shipping.rs:4 express_orders_pay_double_at_the_threshold uses strong exact value oracle: assert_eq!(shipping_cost(100, 5000, true), 200);", "related test tests/shipping.rs:4 express_orders_pay_double_at_the_threshold uses strong exact value oracle: assert_eq!(shipping_cost(100, 4999, true), 200);", "source assertion argument value 200 at line 5", "source function argument value express = true at line 5", "source function argument value order_cents = 5000 at line 5", "source function argument value weight_g = 100 at line 5", "source assertion argument value 200 at line 6", "source function argument value express = true at line 6", "source function argument value order_cents = 4999 at line 6", "source function argument value weight_g = 100 at line 6"],

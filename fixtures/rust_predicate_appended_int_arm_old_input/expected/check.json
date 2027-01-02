@@ -42,10 +42,10 @@
         "discriminate": {"state":"weak","confidence":"high","summary":"Only relational oracle found; it may not discriminate the changed value exactly"}
        },
       "evidence_stages": [
-        {"stage":"reach","state":"yes","confidence":"medium"},
+        {"stage":"reach","state":"yes","confidence":"medium","tests":[{"role":"establishing","related_test_index":0},{"role":"establishing","related_test_index":1}]},
         {"stage":"infect","state":"weak","confidence":"medium"},
         {"stage":"propagate","state":"yes","confidence":"medium"},
-        {"stage":"observe","state":"yes","confidence":"medium"},
+        {"stage":"observe","state":"yes","confidence":"medium","tests":[{"role":"establishing","related_test_index":0},{"role":"establishing","related_test_index":1}]},
         {"stage":"discriminate","state":"weak","confidence":"high"}
       ],
       "evidence_path": ["reach yes: Related tests appear to reach is_small: one_is_small, three_is_not_small", "infection weak: Related tests contain input values, but the equality-boundary check is missing", "propagation yes: Changed behavior appears to influence returned value: n == 1 || n == 2", "observation yes: A related test observes a value or effect near the changed behavior", "discriminator weak: Only relational oracle found; it may not discriminate the changed value exactly", "local flow reaches returned value: n == 1 || n == 2 (line 2)", "related test src/lib.rs:9 one_is_small uses weak relational check oracle: assert!(is_small(1));", "related test src/lib.rs:11 three_is_not_small uses weak relational check oracle: assert!(!is_small(3));", "source function argument value n = 1 at line 9", "source function argument value n = 3 at line 11", "missing discriminator n == 2: No related test call uses n equal to 2; observed n values: 1, 3; target 2 value: 2"],
@@ -166,7 +166,7 @@
         "discriminate": {"state":"weak","confidence":"medium","summary":"Discriminator unconfirmed: no assertion text references this probe's changed expression (observation_unverified)"}
        },
       "evidence_stages": [
-        {"stage":"reach","state":"yes","confidence":"medium"},
+        {"stage":"reach","state":"yes","confidence":"medium","tests":[{"role":"establishing","related_test_index":0},{"role":"establishing","related_test_index":1}]},
         {"stage":"infect","state":"weak","confidence":"medium"},
         {"stage":"propagate","state":"yes","confidence":"high"},
         {"stage":"observe","state":"yes","confidence":"medium"},

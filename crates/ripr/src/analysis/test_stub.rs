@@ -628,6 +628,7 @@ fn rust_test_stub_for_target(
     };
     if replaced_condition.is_none()
         && let Some((was, separating::Comparison::Differ(_))) = compared.as_ref()
+        && matches!(was.trim(), "true" | "false")
     {
         replaced_condition = Some(was.to_string());
     }
@@ -1935,19 +1936,18 @@ fn separating_boundary_literals(
     };
     let new = seam.expression().trim();
     let new = new.strip_prefix("if ").unwrap_or(new).trim();
-    if let Some(literal) = comparison_with_file_const_limits(new, source) {
-        if let Some((left, value)) = super::classify::threshold_move_separating_input(was, &literal)
+    if let Some(literal) = comparison_with_file_const_limits(new, source)
+        && let Some((left, value)) = super::classify::threshold_move_separating_input(was, &literal)
+    {
+        if let Some(inputs) = separating::writable_inputs_for_compared_quantity(&left, value) {
+            return inputs;
+        }
+        if left
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+            && !left.contains('.')
         {
-            if let Some(inputs) = separating::writable_inputs_for_compared_quantity(&left, value) {
-                return inputs;
-            }
-            if left
-                .chars()
-                .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
-                && !left.contains('.')
-            {
-                return vec![(left, value.to_string())];
-            }
+            return vec![(left, value.to_string())];
         }
     }
     choices

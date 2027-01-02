@@ -696,9 +696,7 @@ pub(crate) fn named_constant_limit_weak_oracle_input(
     entry: &ClassifiedSeam,
     changed: Option<&ChangedLineIndex>,
 ) -> Option<(String, i128)> {
-    if boundary_weak_oracle_related_test(entry, true).is_none() {
-        return None;
-    }
+    boundary_weak_oracle_related_test(entry, true)?;
     let fact = entry.evidence.missing_discriminators.first()?;
     let name = named_constant_boundary_token(&fact.value)?;
     let new = new_limit_from_missing_reason(&fact.reason)?;
@@ -758,9 +756,7 @@ pub(crate) fn const_comparison_limit_separating_input(
     if let Some(pair) = named_constant_limit_weak_oracle_input(entry, changed) {
         return Some(pair);
     }
-    if boundary_weak_oracle_related_test(entry, false).is_none() {
-        return None;
-    }
+    boundary_weak_oracle_related_test(entry, false)?;
     let (changed, source) = (changed?, owner_source?);
     let name = comparison_limit_const_name(entry.seam.expression())?;
     let file = crate::analysis::stable_path_text(entry.seam.file());

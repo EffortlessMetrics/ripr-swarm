@@ -1240,8 +1240,19 @@ fn plan_stub_decision<'a>(
         analysis::seam_kind_for_probe_family(kind)?;
         scoped_file(root, &file)?;
     } else if let Some(name) = finding.probe.changed_const_name() {
-        return const_consumer_route(root, config, &file, line, name, seam_index, old, changed)
-            .map(PendingStubDecision::Known);
+        return const_consumer_route(
+            &mut ConstConsumerRouteEnv {
+                root,
+                config,
+                seam_index,
+                old,
+                changed,
+            },
+            &file,
+            line,
+            name,
+        )
+        .map(PendingStubDecision::Known);
     }
     let resolution =
         match resolve_at_location(root, config, &file, line, Some(kind), seam_index, old) {
@@ -1370,22 +1381,26 @@ const CONSUMER_KINDS_COMPARISON_LIMIT: [&str; 4] =
 /// The most consuming functions of a changed constant tried for a stub.
 const CONSUMER_FN_LIMIT: usize = 6;
 
+struct ConstConsumerRouteEnv<'a> {
+    root: &'a Path,
+    config: &'a RiprConfig,
+    seam_index: &'a mut Option<analysis::FileSeamIndex>,
+    old: OldCondition<'a>,
+    changed: Option<&'a ChangedLineIndex>,
+}
+
 /// A changed `const`/`static` has no seam, so the route goes to the first
 /// function in the same file that names it: a stub for that function is the
 /// place to pin the constant's effect. The first consumer that yields a stub
 /// wins; otherwise the first refusal names why. `None` when no consumer is
 /// found or none resolves, so nothing is printed.
 fn const_consumer_route(
-    root: &Path,
-    config: &RiprConfig,
+    env: &mut ConstConsumerRouteEnv<'_>,
     file: &str,
     const_line: usize,
     name: &str,
-    seam_index: &mut Option<analysis::FileSeamIndex>,
-    old: OldCondition<'_>,
-    changed: Option<&ChangedLineIndex>,
 ) -> Option<StubRouteDecision> {
-    let raw = std::fs::read_to_string(root.join(file)).ok()?;
+    let raw = std::fs::read_to_string(env.root.join(file)).ok()?;
     let source = analysis::rust_source_text(raw.as_bytes()).text;
     let lines = source.lines().collect::<Vec<_>>();
     let code = code_lines_of(&source);
@@ -1439,24 +1454,42 @@ fn const_consumer_route(
         let code_line = code.get(index).map(String::as_str).unwrap_or("");
         // A comparison whose limit moved: only the predicate stub looks for an
         // input that tells the old limit from the new one (#22282).
-        let limit_moved =
-            resolve_at_location(root, config, file, line, Some("predicate"), seam_index, old)
-                .is_ok_and(|resolution| {
-                    resolution.outcome.is_ok() && !resolution.old_condition_unknown
-                });
+        let limit_moved = resolve_at_location(
+            env.root,
+            env.config,
+            file,
+            line,
+            Some("predicate"),
+            env.seam_index,
+            env.old,
+        )
+        .is_ok_and(|resolution| resolution.outcome.is_ok() && !resolution.old_condition_unknown);
         let kinds = if limit_moved {
             &CONSUMER_KINDS_COMPARISON_LIMIT[..1]
         } else {
             consumer_kinds_for_const_use(code_line, name)
         };
         for kind in kinds {
-            let Ok(resolution) =
-                resolve_at_location(root, config, file, line, Some(kind), seam_index, old)
-            else {
+            let Ok(resolution) = resolve_at_location(
+                env.root,
+                env.config,
+                file,
+                line,
+                Some(kind),
+                env.seam_index,
+                env.old,
+            ) else {
                 continue;
             };
-            let mut resolution =
-                reuse_classified_at_entry(root, config, file, Some(kind), resolution, old, changed);
+            let mut resolution = reuse_classified_at_entry(
+                env.root,
+                env.config,
+                file,
+                Some(kind),
+                resolution,
+                env.old,
+                env.changed,
+            );
             if let Some(guidance) = resolution.weak_oracle_guidance.take() {
                 return Some(StubRouteDecision::WeakOracle { guidance });
             }
@@ -1467,8 +1500,14 @@ fn const_consumer_route(
                     // seam's own line, or skip a consumer that cannot be
                     // reproduced exactly (#8444).
                     let stub_line = if resolution.at_note.is_some() {
-                        match verified_seam_line(root, config, file, kind, &resolution, seam_index)
-                        {
+                        match verified_seam_line(
+                            env.root,
+                            env.config,
+                            file,
+                            kind,
+                            &resolution,
+                            env.seam_index,
+                        ) {
                             Some(seam_line) => seam_line,
                             None => continue,
                         }

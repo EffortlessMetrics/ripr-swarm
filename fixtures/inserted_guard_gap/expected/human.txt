@@ -2,10 +2,10 @@ ripr static RIPR exposure analysis
 mode: fast
 root: fixtures/inserted_guard_gap/input
 
-Summary: 2 changed behaviors checked: 0 appear noticed by tests, 2 partly noticed, 0 reached but not noticed, 0 no test path. 2 found, 0 suppressed by your settings
+Summary: 2 changed behaviors checked: 2 partly noticed
 
 Analysis outcome: findings below (analysis complete)
-  Counts: 1 changed file(s), 3 changed line(s), 2 candidate line(s), 2 changed behavior(s) checked, 2 finding(s)
+  Counts: 1 changed file, 3 changed lines
   Evidence terms:
     Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
       propagation = changed effect reaches output; observation = related test/assertion evidence;
@@ -21,7 +21,7 @@ Analysis outcome: findings below (analysis complete)
 
 Start here:
   State: a test gap to inspect or repair
-  Safe next action: follow the Next step below; this is static advisory evidence only
+  Next step: Add a related test input that enters `if amount < 0`; no related test call runs the changed line, so no assertion can observe it yet
   File: ./src/lib.rs:2
   Static exposure: weak (severity: warning, confidence 0.92)
   Why weak: a related test reaches this change, but no assertion tells the old and new behavior apart
@@ -29,7 +29,6 @@ Start here:
   Changed behavior: amount < 0
   Missing check: if amount < 0
   Related test (1 of 2 matched rows): tests/pricing.rs:4 below_threshold_has_no_discount (no test input reaches `if amount < 0`)
-  Next step: Add a related test input that enters `if amount < 0`; no related test call runs the changed line, so no assertion can observe it yet
   Evidence: reach yes · infection weak · propagation yes · observation yes · assertion missing
     - reach yes: Related tests appear to reach discounted_total: below_threshold_has_no_discount, far_above_threshold_discounts
     - infection weak: No related test call enters guard `if amount < 0`; observed `amount` values: `10_000`, `50`
@@ -40,14 +39,13 @@ Next: drill into the top finding:
   ripr explain --root <cwd>/fixtures/inserted_guard_gap/input --diff <cwd>/fixtures/inserted_guard_gap/diff.patch --mode fast probe:src_lib.rs:predicate:a2396351
   ripr context --root <cwd>/fixtures/inserted_guard_gap/input --diff <cwd>/fixtures/inserted_guard_gap/diff.patch --mode fast --at probe:src_lib.rs:predicate:a2396351
   no repair start offered: this root is not the exact Git top-level (<cwd>), and a repair attempt starts only there; rerun `ripr check` from <cwd>, then use the start it prints there
-Write a test for it:
-  Inputs from the changed code: amount = -1
-  ripr agent stub --root <cwd>/fixtures/inserted_guard_gap/input --at src/lib.rs:2 --kind predicate --was false
+No test stub here: the proposed boundary input returns the same value with both comparison operators, so asserting on that return value cannot distinguish them
+Inspect the intended behavior. Add a test if you find an input or observable side effect that distinguishes the change.
 
 Hidden:
   1 lower-priority finding(s) omitted from default human output.
-    - ./src/lib.rs:3 (weak); kind: return_value; reason: Missing check value: if amount < 0
+    - ./src/lib.rs:3 (weak)
+  For the reason behind a row: run the `explain` command above with FILE:LINE in place of the finding id
   Hidden classes:
     weak = linked to a test, with only weak evidence of a check
-  Full evidence: rerun with --format human-full
-  Machine data: rerun with --format json
+  More: rerun with --format human-full (full evidence) or --format json (machine data)
