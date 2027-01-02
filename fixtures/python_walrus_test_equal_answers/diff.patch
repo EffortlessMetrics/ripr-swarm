@@ -1,0 +1,9 @@
+diff --git a/src/lib.py b/src/lib.py
+--- a/src/lib.py
++++ b/src/lib.py
+@@ -1,4 +1,4 @@
+ def pick(num):
+     if (size := abs(num)) > 1:
+-        return size + 2
++        return size * 2
+     return 0
