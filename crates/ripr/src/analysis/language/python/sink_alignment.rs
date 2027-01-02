@@ -1214,6 +1214,7 @@ pub(super) struct AlignmentPrep<'a> {
 thread_local! {
     pub(super) static ALIGNMENT_PREPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(super) static ALIGNMENT_LOOKUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(super) static ALIGNMENT_PASSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 impl<'a> AlignmentPrep<'a> {
@@ -1308,6 +1309,7 @@ pub(super) fn classify_sink_alignment_with_old(
 }
 
 /// Row-level sink-alignment states aligned with `related` order (#5574).
+#[cfg(test)]
 pub(in crate::analysis::language::python) fn row_sink_alignments_prepared(
     owner: &PythonOwner,
     line_text: &str,
@@ -1618,6 +1620,8 @@ pub(super) fn sink_alignment_and_rows(
     site: AlignmentSite<'_>,
     change: SinkAlignmentChange<'_>,
 ) -> (SinkAlignment, Vec<PythonRowSinkAlignment>, bool) {
+    #[cfg(test)]
+    ALIGNMENT_PASSES.set(ALIGNMENT_PASSES.get() + 1);
     let SinkAlignmentChange {
         line_text,
         old_line_text,

@@ -1,0 +1,5 @@
+[[extend]]
+id = "RIPR-SPEC-0224"
+tests = [
+  "crates/ripr/src/analysis/language/python/row_miss_tests.rs::direct::same_named_checks_keep_separate_dict_key_evidence_in_one_pass_per_row",
+]

@@ -78,7 +78,7 @@ use super::row_discriminator_coverage::evaluate_row_discriminator_coverage;
 use super::row_reach::row_cannot_reach_owner;
 use super::sink_alignment::{
     AlignmentPrep, AlignmentSite, ChangedLineFacts, PythonRowSinkAlignmentState,
-    SinkAlignmentChange, classify_sink_alignment_prepared, row_sink_alignments_prepared,
+    SinkAlignmentChange, sink_alignment_and_rows,
 };
 use super::{PythonOwner, PythonTest};
 use crate::domain::{
@@ -344,7 +344,9 @@ fn strong_row_miss(
     {
         return Some(RelatedTestMiss::MissingInput);
     }
-    let alignment = classify_sink_alignment_prepared(
+    // The miss needs the credit decision and, when credit is withheld,
+    // this row's state. Keep both from the same single-row evaluation (#5488).
+    let (alignment, row_states, _) = sink_alignment_and_rows(
         change.owner,
         std::slice::from_ref(row),
         prep,
@@ -385,28 +387,6 @@ fn strong_row_miss(
             == super::row_discriminator_coverage::PythonRowDiscriminatorCoverage::ObservesSurfaceButNotExact)
             .then_some(RelatedTestMiss::MissingExactAssertion);
     }
-    let row_states = row_sink_alignments_prepared(
-        change.owner,
-        change.line_text,
-        change.old_line_text,
-        std::slice::from_ref(row),
-        prep,
-        change.line_facts,
-        AlignmentSite {
-            literal_pair: change.literal_pair,
-            result_selectors: change.result_selectors,
-            other_member: change.other_member,
-            none_pins: None,
-            module_globals: change.module_globals,
-            feeds_return: change.feeds_return,
-            unreturned_field_store: change.unreturned_field_store,
-            self_returned_fields: change.self_returned_fields,
-            owner_source: change.owner_source,
-            fields_apart: change.fields_apart,
-            unread_store: change.unread_store,
-            unread_members: change.unread_members,
-        },
-    );
     match row_states.first().map(|state| state.state) {
         Some(PythonRowSinkAlignmentState::AffirmativelyOtherSink) => None,
         _ => Some(RelatedTestMiss::ObservationUnconfirmed),
