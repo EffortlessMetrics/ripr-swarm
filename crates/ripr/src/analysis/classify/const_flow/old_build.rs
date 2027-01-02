@@ -157,7 +157,10 @@ impl OldProject {
             Err(_) => None,
         };
         let Some(inputs) = inputs else {
-            return Err("the old project's inputs were taken by a failed build".to_string());
+            return Err(
+                "the old project's inputs were taken by a failed build; re-run the check"
+                    .to_string(),
+            );
         };
         let context = &self.context;
         let work = Mutex::new(Some(move || {
@@ -184,7 +187,7 @@ impl OldProject {
                 // the ones waiting for this answer.
                 pool.build_scoped(worker, |pool| pool.install(|| run_once(&work)))
                     .map_err(|error| {
-                        format!("no pool to index the project before the diff on: {error}")
+                        format!("no pool to index the project before the diff on: {error}; re-run the check once the host has threads to spare")
                     })
             })
         };
@@ -206,7 +209,7 @@ impl OldProject {
                     })
                     .and_then(|built| built),
                 Err(error) => Err(format!(
-                    "no thread to index the project before the diff on: {error}"
+                    "no thread to index the project before the diff on: {error}; re-run the check once the host has threads to spare"
                 )),
             }
         });
