@@ -251,12 +251,16 @@ keep a gap advisory. For that example's boundary change:
 | `calibrated-gate` (needs a baseline) | `advisory` without calibration input; a new gap blocks only when supplied calibration supports it |
 
 `calibrated-gate` also blocks, with no calibration input, when a changed Rust
-file could not be parsed, or when a changed file is missing from the working
+source file could not be parsed (an unparsed file under `tests/` did not block
+in our runs), or when a changed file is missing from the working
 tree ([exit codes](EXIT_CODES.md)). A Python or TypeScript file with a syntax
-error did not block it in our runs: the gate reported `pass`. The same boundary change in Python and in
-TypeScript (preview analysis) was reported by `ripr check` but gave the gate
-nothing to evaluate: `advisory` in `visible-only` and `pass` in the other three
-modes.
+error did not block it in our runs: `ripr gate check` reported `advisory`. The
+generated workflow hands the gate its `ripr check` report as well, and there
+an unparsed changed file in any language is a `config_error` (exit `2`) in
+every mode. The same boundary change in Python and in
+TypeScript (preview analysis) was reported by `ripr check` but did not block in
+any mode: `ripr gate check` evaluated no candidate and the generated workflow
+listed one non-blocking candidate, and both read `advisory`.
 
 Two Rust cases stayed out of the blocking set in enforcing modes: a crate with
 no tests at all (`advisory`, `missing repair_target`, because ripr does not

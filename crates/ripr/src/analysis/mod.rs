@@ -79,6 +79,7 @@ pub(crate) use pipeline::{
 };
 pub(crate) use pipeline::{names_parsed_file_limitation, unsupported_diff_outcomes};
 pub(crate) use syntax::enable_process_assertion_readings;
+pub(crate) use syntax::rust_source_has_syntax_error;
 mod diff_intake_disclosure;
 pub(crate) mod evidence_only;
 /// Honest seam-count reports for repo-scope inventory progress (#8643).
@@ -304,6 +305,7 @@ pub(crate) use workspace::path_enters_ignored_dir;
 pub(crate) use workspace::resolve_workspace_root;
 pub(crate) use workspace::seeds_diff_probes;
 pub(crate) use workspace::seeds_repo_seams;
+pub(crate) use workspace::walk_enters;
 pub(crate) use workspace::{ImplicitRootReason, resolve_project_root};
 pub(crate) use workspace::{UnlinkedPythonTests, discover_python_test_files};
 pub(crate) use workspace::{enclosing_cargo_package_above, owning_manifest_dir};

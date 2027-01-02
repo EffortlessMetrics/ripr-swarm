@@ -143,7 +143,7 @@ pub(super) fn functions_nothing_runs(source: &str, body: &[Stmt]) -> BTreeSet<St
         "f_globals",
         ".module",
     ];
-    if DYNAMIC.iter().any(|needle| source.contains(needle))
+    if DYNAMIC.iter().any(|needle| spells_lookup(source, needle))
         || file_rebinds_dynamically(source, body)
     {
         return dead;
@@ -155,33 +155,171 @@ pub(super) fn functions_nothing_runs(source: &str, body: &[Stmt]) -> BTreeSet<St
             .iter()
             .any(|prefix| lower.starts_with(prefix))
     };
-    let candidates: Vec<&str> = body
-        .iter()
-        .filter_map(|stmt| match stmt {
-            Stmt::FunctionDef(function) => Some((&function.name, &function.decorator_list)),
-            Stmt::AsyncFunctionDef(function) => Some((&function.name, &function.decorator_list)),
-            _ => None,
-        })
-        .filter(|(name, decorators)| decorators.is_empty() && !run_by_name(name.as_str()))
-        .map(|(name, _)| name.as_str())
-        .collect();
-    if candidates.is_empty() {
+    // Each candidate with the span of its body. Its decorators, defaults and
+    // annotations run at import, so only the body counts as its own.
+    let mut bodies: std::collections::BTreeMap<&str, Option<std::ops::Range<usize>>> =
+        std::collections::BTreeMap::new();
+    for stmt in body {
+        let (name, decorators, range, statements) = match stmt {
+            Stmt::FunctionDef(function) => (
+                &function.name,
+                &function.decorator_list,
+                function.range,
+                &function.body,
+            ),
+            Stmt::AsyncFunctionDef(function) => (
+                &function.name,
+                &function.decorator_list,
+                function.range,
+                &function.body,
+            ),
+            _ => continue,
+        };
+        if !decorators.is_empty() || run_by_name(name.as_str()) {
+            continue;
+        }
+        let end = usize::from(range.end());
+        let start = statements.first().map_or(end, |first| {
+            usize::from(rustpython_parser::ast::Ranged::range(first).start())
+        });
+        // Two definitions of one name: neither is read as unrun.
+        let _ = bodies
+            .entry(name.as_str())
+            .and_modify(|span| *span = None)
+            .or_insert(Some(start..end));
+    }
+    if bodies.is_empty() {
         return dead;
     }
-    let mut spelled: std::collections::BTreeMap<&str, usize> =
-        candidates.into_iter().map(|name| (name, 0)).collect();
+    // Where the file spells each candidate, its own `def` included.
+    let mut spelled: std::collections::BTreeMap<&str, Vec<usize>> =
+        bodies.keys().map(|name| (*name, Vec::new())).collect();
+    let mut at = 0;
     for word in source.split(|ch: char| !word_char(ch)) {
-        if let Some(times) = spelled.get_mut(word) {
-            *times += 1;
+        if let Some(places) = spelled.get_mut(word) {
+            places.push(at);
+        }
+        at += word.len();
+        at += source
+            .get(at..)
+            .and_then(|rest| rest.chars().next())
+            .map_or(0, char::len_utf8);
+    }
+    // A candidate stays while every spelling but its `def` sits in the body of
+    // a candidate that stays: functions that only call each other run no more
+    // than one that nothing names. Dropping one may drop those it alone names.
+    //
+    // `spans` are the bodies in file order; top-level functions do not overlap,
+    // so one search finds the body a place sits in.
+    let mut spans: Vec<(std::ops::Range<usize>, &str)> = bodies
+        .iter()
+        .filter_map(|(name, span)| span.clone().map(|span| (span, *name)))
+        .collect();
+    spans.sort_by_key(|(span, _)| span.start);
+    // Per line of the file: where it starts, and from where on it is a
+    // doctest example. An example runs under `--doctest-modules`, whatever
+    // function holds the docstring. The prompt may follow the opening quotes
+    // (`""">>> helper()"""`), so everything after a `>>>` counts; Python has
+    // no such operator. A `...` line continues an example, and so does the
+    // line after a backslash that ends an example line.
+    let mut lines: Vec<(usize, Option<usize>)> = Vec::new();
+    let mut start = 0;
+    let mut carried = false;
+    for line in source.split_inclusive('\n') {
+        let text = line.trim_end_matches(['\n', '\r']);
+        let example = if carried || text.trim_start().starts_with("...") {
+            Some(start)
+        } else {
+            text.find(">>>").map(|at| start + at)
+        };
+        carried = example.is_some() && text.ends_with('\\');
+        lines.push((start, example));
+        start += line.len();
+    }
+    let holder = |place: usize| {
+        let line = lines.partition_point(|(start, _)| *start <= place);
+        if line
+            .checked_sub(1)
+            .and_then(|at| lines.get(at))
+            .and_then(|(_, example)| *example)
+            .is_some_and(|example| example <= place)
+        {
+            return None;
+        }
+        let next = spans.partition_point(|(span, _)| span.start <= place);
+        next.checked_sub(1)
+            .and_then(|at| spans.get(at))
+            .filter(|(span, _)| span.contains(&place))
+            .map(|(_, name)| *name)
+    };
+    // Per candidate: its spellings in no candidate's body, and whose bodies
+    // hold the others.
+    let mut outside: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
+    let mut named_in: std::collections::BTreeMap<&str, Vec<&str>> =
+        std::collections::BTreeMap::new();
+    for (name, places) in &spelled {
+        let mut count = 0;
+        for place in places {
+            match holder(*place) {
+                Some(body) => named_in.entry(body).or_default().push(name),
+                None => count += 1,
+            }
+        }
+        let _ = outside.insert(name, count);
+    }
+    let mut staying: BTreeSet<&str> = spans.iter().map(|(_, name)| *name).collect();
+    let mut leaving: Vec<&str> = staying
+        .iter()
+        .copied()
+        .filter(|name| outside.get(name) != Some(&1))
+        .collect();
+    while let Some(name) = leaving.pop() {
+        if !staying.remove(name) {
+            continue;
+        }
+        // What only this body named is now named by code that may run.
+        for named in named_in.get(name).map_or(&[][..], Vec::as_slice) {
+            if let Some(count) = outside.get_mut(named) {
+                *count += 1;
+            }
+            if staying.contains(named) {
+                leaving.push(named);
+            }
         }
     }
-    dead.extend(
-        spelled
-            .into_iter()
-            .filter(|(_, times)| *times == 1)
-            .map(|(name, _)| name.to_string()),
-    );
+    dead.extend(staying.into_iter().map(str::to_string));
     dead
+}
+
+/// Whether `source` holds `needle` as a lookup. A needle that starts a name
+/// (`dir(`) counts only where no letter or digit runs into it, so `os.mkdir(`
+/// is not a call of `dir`. An underscore before a call still counts: `_vars`
+/// is a common name for an imported `vars`. A call needle also counts without
+/// its bracket where the bare name stands as a word of its own, since
+/// `from builtins import vars as myvars` or `look = vars` gives it another
+/// name to be called by; `tmp_dir` is not such a word.
+fn spells_lookup(source: &str, needle: &str) -> bool {
+    let starts_name = needle.chars().next().is_some_and(word_char);
+    let Some(word) = needle.strip_suffix('(').filter(|_| starts_name) else {
+        return source.match_indices(needle).any(|(at, _)| {
+            !starts_name
+                || !source
+                    .get(..at)
+                    .and_then(|before| before.chars().next_back())
+                    .is_some_and(char::is_alphanumeric)
+        });
+    };
+    source.match_indices(word).any(|(at, _)| {
+        let before = source.get(..at).and_then(|text| text.chars().next_back());
+        let after = source
+            .get(at + word.len()..)
+            .and_then(|text| text.chars().next());
+        if after == Some('(') {
+            !before.is_some_and(char::is_alphanumeric)
+        } else {
+            !before.is_some_and(word_char) && !after.is_some_and(word_char)
+        }
+    })
 }
 
 /// Reads the functions of a test file again when something outside it may run

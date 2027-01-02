@@ -14407,6 +14407,22 @@ fn parse_repo_exposure_static_seams(json: &str) -> Result<Vec<StaticSeamRecord>,
         .get("seams")
         .and_then(Value::as_array)
         .ok_or_else(|| "repo exposure JSON is missing `seams` array".to_string())?;
+    // #23777: a `seam_file` snapshot holds one file's seams; these reports
+    // speak for the repository, so only a `repo` document (or one that
+    // predates the member) is read. A null `scope_file` names no file.
+    match (
+        value.get("scope"),
+        value.get("scope_file").filter(|file| !file.is_null()),
+    ) {
+        (None, None) => {}
+        (Some(Value::String(scope)), None) if scope == "repo" => {}
+        (scope, _) => {
+            return Err(format!(
+                "repo exposure JSON does not cover the repository (scope {}); pass a file written by `ripr check --format repo-exposure-json` (in a repository past the seam limit, with `RIPR_REPO_EXPOSURE_SEAM_LIMIT=0`)",
+                scope.map_or_else(|| "none".to_string(), Value::to_string)
+            ));
+        }
+    }
 
     let mut records = Vec::new();
     for seam in seams {
@@ -23679,6 +23695,24 @@ pub(crate) fn non_rust_programming_retention_reason(path: &str) -> Option<&'stat
             "The #10760 CLI and MCP test analyzes the same TypeScript owner and test.for rows that Vitest executes. The Rust mcp_stdio target owns the replay.",
         );
     }
+    if path.ends_with(".go")
+        && [
+            "fixtures/go_build_context/input/",
+            "fixtures/go_moduleless/input/",
+            "fixtures/go_package_conflict/input/",
+            "fixtures/go_redirected_import/input/",
+            "fixtures/go_source_roles/input/",
+            "fixtures/go_workspace_member/input/",
+            "fixtures/go_workspace_nonmember/input/",
+        ]
+        .iter()
+        .any(|root| path.starts_with(root))
+    {
+        return Some(
+            "RIPR-SPEC-0414 requires literal Go source for the governed package, workspace, build and source-role challenge fixtures (#6370).",
+        );
+    }
+
     if path.starts_with("fixtures/")
         && (path.ends_with(".ts")
             || path.ends_with(".tsx")

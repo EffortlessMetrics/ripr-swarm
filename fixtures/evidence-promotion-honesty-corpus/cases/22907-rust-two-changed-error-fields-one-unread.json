@@ -1,0 +1,25 @@
+{
+  "id": "22907-rust-two-changed-error-fields-one-unread",
+  "language": "rust",
+  "tier": "pure",
+  "source_fixture": "fixtures/two_changed_error_fields_one_unread",
+  "vector": "a_line_that_changes_two_fields_with_one_unread",
+  "control": "must_stay_weakly_exposed",
+  "probe_family": "return_value",
+  "assertions": [
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "weakly_exposed"
+    }
+  ]
+}

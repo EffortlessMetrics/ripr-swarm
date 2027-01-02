@@ -3,7 +3,8 @@
 
 use super::{
     CausalDeltaArtifact, ClassifiedSeam, PacketBound, PacketCommandContext, RepoExposureLimit,
-    TASK_WRITE_TARGETED_TEST, render_agent_seam_packets_json_with_root, task_for,
+    TASK_WRITE_TARGETED_TEST, packet_manifest_command_root,
+    render_agent_seam_packets_json_with_root, task_for,
 };
 use crate::analysis_outcome::AnalysisLimitation;
 
@@ -54,6 +55,7 @@ pub(crate) fn render_agent_seam_packets_json_for_root_with_limitations(
         None,
         false,
         PacketCommandContext::Standalone { root },
+        packet_manifest_command_root(PacketCommandContext::Standalone { root }),
         declined,
         bound,
         evidence_limitations,

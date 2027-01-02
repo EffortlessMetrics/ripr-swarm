@@ -15,6 +15,9 @@ pub(super) struct ReceiptSnapshot {
     pub(super) movement: String,
     pub(super) verify_artifact: Option<String>,
     pub(super) next_action: Option<AgentReviewNextAction>,
+    /// What the receipt's comparison covered when its snapshots held one
+    /// production file's seams (#23777); `None` for a whole pair.
+    pub(super) scope_statement: Option<String>,
 }
 
 pub(super) fn receipt_snapshot(value: &Value) -> Option<ReceiptSnapshot> {
@@ -46,6 +49,7 @@ pub(super) fn receipt_snapshot(value: &Value) -> Option<ReceiptSnapshot> {
             .and_then(|provenance| provenance.get("verify_artifact"))
             .and_then(|artifact| string_field(artifact, "path")),
         next_action,
+        scope_statement: crate::output::agent_receipt::snapshot_scope_statement(value),
     })
 }
 

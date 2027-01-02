@@ -166,7 +166,7 @@ fn may_define_unseen(source: &str, name: &str) -> bool {
 /// A method call is another function.
 fn calls(test: &TestFact, name: &str) -> bool {
     test.body.contains(name)
-        && !test.let_bindings.iter().any(|binding| binding.name == name)
+        && !crate::analysis::extract::test_binds_an_asserted_or_every_call(test, name)
         && !test.body.contains("stringify!")
         && !call_paths(&test.body, name).is_empty()
 }

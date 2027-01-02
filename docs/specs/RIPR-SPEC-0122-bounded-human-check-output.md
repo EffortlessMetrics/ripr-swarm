@@ -329,8 +329,8 @@ remainder that does not exist:
 - The remainder line (`… and N more omitted finding(s): …`) stands directly
   under the rows it continues, above the shared stub command and `Hidden
   classes:`.
-- Byte-identical hidden rows (same location, class, kind, reason and any
-  stub sub-block) collapse into one bullet ending ` (xN)`, where `N` is the
+- Byte-identical hidden rows (same location, class, kind, reason, test note
+  and any stub sub-block) collapse into one bullet ending ` (xN)`, where `N` is the
   number of findings it stands for (#8389), and same-owner rows group as
   described below (#14299). The count line and the `… and N more`
   continuation keep counting findings, not bullets, so no finding disappears
@@ -347,6 +347,39 @@ after that blank line, so exactly one blank line separates them; a report
 with no trailing note keeps its final blank line (#14318).
 `--format human-full` follows the same rule: its last finding block ends
 with one blank line, and a trailing `Note:` opens directly after it.
+
+A `Hidden:` row prints its reason whole, on one line, with whitespace
+collapsed (#20248). One exception keeps the report bounded: a reason longer
+than 900 characters, which only a very long quoted source expression produces,
+prints its first and last 400 characters around
+`… (<N> characters left out) …`, so the claim and the hedge at its end still
+print. The reason is the one the row
+already named (the static limitation, else the first missing entry, else the
+class's stage summary); the row writes no reason of its own.
+
+A gap row may add one note after the reason. A gap row is a `weak`,
+`unrevealed` or `no path` finding that is current on the candidate side, has no
+static limitation, has no untraced reach witness and whose digest would not
+call its missing entry an `Analyzer limit`. No other row takes a note. A note
+follows the reason without the reason's final period:
+
+```text
+- src/lib.rs:10 (weak); kind: predicate; reason: <reason>; test file: tests/label.rs
+- src/lib.rs:21 (no path); kind: predicate; reason: <reason>; test file: tests/label.rs (no call path found)
+```
+
+The test file is the producer's suggested test file, else the related test the
+digest would name. It is noted only when the selected finding names it neither
+as its related test nor as its suggested test file. A `no path` row reads
+`test file: <file> (no call path found)`; a `weak` or `unrevealed` row
+whose reach is not established reads
+`test file: <file> (test reach not confirmed)`.
+
+A gap row with no test ripr can name takes no note.
+
+Rows group (#14299) on the whole text after `kind:`, so rows whose reasons or
+notes differ stay apart. `same as above` stands for the reason alone; the row
+keeps its own note.
 
 Hidden finding locations use the same shared location renderer as selected
 and full findings: paths under the analysis root carry `./` and a
@@ -398,8 +431,8 @@ take the first 20 omitted findings in report order and keep the ones that offer
 a stub route, so a routed stub row can fall outside the displayed `Hidden:`
 window and a row inside that window can have no stub route (#14687).
 
-Omitted findings that share file, owner, class, currentness label and reason
-(findings with no resolved owner never group)
+Omitted findings that share file, owner, class, currentness label, reason
+and test note (findings with no resolved owner never group)
 print as one row that names the members' lines, the count, the owner and the
 kinds. The lines print as their consecutive runs (`3, 5` or `10-12, 15`)
 when there are at most three runs, so such a row never names a line that no
@@ -868,7 +901,9 @@ the function, token for token:
   new, and `true` when the added condition guards code that ran before. Two
   guards added together leave it unknown, because the other one still answers;
 - for a changed constant, the consumer's comparison with the old literal,
-  when the consuming function did not change.
+  when the consuming function did not change. `ripr check` then prints the
+  `--kind predicate` stub, also where the comparison decides a returned value
+  (#22282).
 
 Every other constant the function reads must be unchanged as well, through the
 constants and `const fn`s it is made of, its imports and the diff's other files.
@@ -910,7 +945,13 @@ finding. Two equally near seams of that kind whose source spans do not nest
 Concrete match arms use their parser ranges, so a long pattern cannot make
 its sibling arm on the same line appear nested. The stub then follows the
 selected classified entry's inline or integration-file placement. The block is
-printed only when the resolver produces a stub. When it refuses, the block is replaced by one line,
+printed only when the resolver produces a stub. When the repair route for the
+same selected finding refuses because its bound seam is gripped whole
+(`ripr repair` has no gap to start from; #19534 item 1, #10702), no stub
+command is printed for that finding on any check surface, human or JSON: the
+conflicting-evidence advisory and its Next step are the whole follow-up, and
+a stub beside them would offer a test for a gap repair already counts as
+noticed. Hidden rows keep their own stub routes. When it refuses, the block is replaced by one line,
 `No test stub here: <reason>`, naming the producer's refusal. When that
 finding also prints no repair start, one further line follows (#10710):
 `Write this test by hand: <what to call and assert>. ripr has no repair
@@ -1021,10 +1062,19 @@ In order:
    (#21745): it carries only `test`, `allow`, `expect`, `warn`, `deny` or
    `doc` attributes (not `ignore`, which is collected but not run, and not a
    path attribute such as `#[tokio::test]`), the call sits under no `if`,
-   `match`, loop, `let .. else` block or `&&`/`||`, and before it in the
-   test comes no `return`, `?` or `break` (an earlier macro's tokens
-   included) and no macro other than a standard one, which may expand to a
-   `return` (an earlier `panic!()` or `process::exit` is not read); the
+   `match`, loop, `let .. else` block or `&&`/`||` and in no labeled block
+   with a `break` before it, and before it in the test comes no `return`
+   or `?` (an earlier macro's tokens included) and no macro that may
+   expand to one (#23318): every macro before the call, and every macro
+   called in its tokens, is an unqualified one from the input copy's
+   standard list (so `include_str!`, a qualified `std::println!` and
+   `assert!(skip_if_offline!(..))` refuse, while `assert_eq!(v, vec![1])`
+   does not), the file defines no macro named like one of those macros, no
+   `use` path or rename in it ends in the name of one of those macros or
+   of an attribute the test carries (so `use tokio::test;` refuses every
+   donor of the file), and it has no `#[macro_use]` when a macro comes
+   before the call. A glob import, another file's macros and a diverging
+   call before it (`panic!()`, `todo!()`, `process::exit`) are not read; the
    test function is an item of the test
    module itself (not of a module nested in it, and not declared inside
    another function, a `const` block or an impl), and
@@ -1095,7 +1145,9 @@ the expected value stays a `todo!()`. The values are copied only when:
   literal argument per parameter, and it is authored at the top level of the
   test's own body, as a statement or `let` initializer or as an asserted
   operand (not a message argument) of a statement `assert!`, `assert_eq!` or
-  `assert_ne!`;
+  `assert_ne!`; when both operands of one assertion are such calls, the
+  second is read if the first does not meet the conditions in this list
+  (#17454);
 - it sits in a `#[test]` function that is not `should_panic`, `ignore` or a
   ripr stub and carries only plain attributes (`test`, lint levels, `doc`),
   outside closures, `async` blocks and `cfg`, with no `return` or `?` before
@@ -1278,7 +1330,17 @@ path for the written inputs is decided by:
 
 and the returned expression on that path is a constant: a literal, a unit
 variant of a file-local enum (inline test module only), `None`, a tuple of
-constants, `Some`/`Ok`/`Err` of one constant, or a written parameter. A file
+constants, `Some`/`Ok`/`Err` of one constant, a written parameter, or integer
+arithmetic on written parameters and literals (#17454): `+`, `-`, `*`, `/`,
+`%`, unary `-` inside them, parentheses and `as` to an integer type, read by
+the same evaluator that compares two results below. The label then names
+the computed value (`n * 2` for `n = 10` reads `20`). No value is named
+when a step leaves the range of the type an operand shows, since the code
+panics or wraps there (`MIN % -1` included), when a division has a zero
+divisor, when no operand shows a type (two literals alone), or when a
+parameter in the expression is written with a type that is not an integer
+primitive (an alias hides its range), or when the file declares or imports
+a name spelled like an integer primitive. A file
 that redeclares, imports or renames `Some`, `Ok`, `Err` or `None` by name
 refuses.
 
@@ -1470,6 +1532,16 @@ completeness, with the shared repair-packet validator as the only authority:
   already says that no repair starts (#20589). A closing clause that names
   another cause, or a sentence of its own, stays, and `human-full`, JSON and
   SARIF print the whole text.
+
+- A selected Rust finding in a changed file that does not parse asks for
+  `cargo check` before a test (#23085). The line under `State:` is then `Next
+  step: run ...: ripr's parser reports a syntax error in <file>. (...)`,
+  for `top_gap` and `static_limited` alike, and the digest's own step is not
+  printed. It says what to do when `cargo check` passes too, because valid
+  syntax of an older edition or a newer compiler is refused as well. `ripr
+  repair` refuses with the same step when the only changed Rust lines are in
+  such a file. A file declined for its nesting or because it is not UTF-8 keeps
+  its own text. The finding, its class, JSON and SARIF are unchanged.
 
 ### Exhaustive human output
 
@@ -2230,6 +2302,12 @@ drill-in targets the first printed record. The terminal stays `stop=`; `limit=`
 names what ripr could not establish, never a runtime outcome or a value to
 assert.
 
+An incomplete analysis prints the same records (#21275): one test title ripr
+cannot index makes a run incomplete, and the changed lines are still where to
+look. The terminal is then
+`stop=analysis incomplete; retained findings are advisory, not a complete result`,
+never `open=`, and no repair start is offered.
+
 ### Owner Lines On Every Agent Record
 
 Every `check --format agent` record (gap, `open=` limited, and `stop=` limited
@@ -2243,6 +2321,7 @@ owner and nothing else; it adds no verdict.
 
 ## Test Mapping
 
+- `crates/ripr/src/output/human/agent_tests.rs::agent_incomplete_run_lists_its_limited_rows` — #21275: an incomplete run lists its limited rows, bounded, under the incomplete terminal.
 - `crates/ripr/src/output/human/triage/removal_action/tests.rs::removed_lines_name_their_static_evidence` — #15335 positive: removed lines name their class counts.
 - `crates/ripr/src/output/human/triage/removal_action/tests.rs::a_moved_line_keeps_the_earlier_wording` — #15335 negative: a moved line keeps the generic base-side line.
 - `crates/ripr/src/output/human/triage/removal_action/tests.rs::unresolved_or_empty_sets_keep_the_earlier_wording` — #15335 negative: unresolved currentness and empty sets.

@@ -1,0 +1,7 @@
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/assertion_library_tests.rs::equal_of_the_strict_module_compares_as_strict_equal_does",
+  "crates/ripr/tests/typescript_default_applied.rs::an_equal_of_the_strict_assert_module_checks_the_changed_default",
+]
+code = ["crates/ripr/src/analysis/language/typescript/oracle.rs"]

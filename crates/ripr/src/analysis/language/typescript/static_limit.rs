@@ -370,6 +370,16 @@ struct RelativeImportGap {
     build_output: bool,
 }
 
+/// Whether a relative import plausibly targets `owner`.
+fn relative_import_name_matches(owner: &TypeScriptOwner, import: &TypeScriptImport) -> bool {
+    match &import.imported {
+        Some(name) if name == "default" => owner.exported_as_default || import.local == owner.name,
+        Some(name) => name == &owner.name,
+        // Namespace imports cannot pin a single owner name — skip.
+        None => false,
+    }
+}
+
 /// The first unattributable relative import of the owner in `test`'s file.
 fn relative_import_gap(
     owner: &TypeScriptOwner,
@@ -381,13 +391,7 @@ fn relative_import_gap(
         if !is_relative_specifier(&import.source) {
             continue;
         }
-        let name_matches = match &import.imported {
-            Some(name) if name == "default" => import.local == owner.name,
-            Some(name) => name == &owner.name,
-            // Namespace imports cannot pin a single owner name — skip.
-            None => false,
-        };
-        if !name_matches {
+        if !relative_import_name_matches(owner, import) {
             continue;
         }
         // An escaping join cannot name an in-workspace package. It
@@ -1946,3 +1950,5 @@ pub(crate) fn derived_boundary_operand_limitation(
 
 #[cfg(test)]
 mod dynamic_why_tests;
+#[cfg(test)]
+mod relative_import_default_binding_tests;

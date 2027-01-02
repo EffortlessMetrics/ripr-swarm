@@ -1,0 +1,7 @@
+[[extend]]
+id = "RIPR-SPEC-0061"
+tests = [
+  "crates/ripr/tests/guarded_boundary_repo_seam.rs::an_iterator_binding_keeps_the_iterator_route_against_a_field",
+  "crates/ripr/tests/guarded_boundary_repo_seam.rs::a_closure_parameter_keeps_the_closure_route_against_a_field",
+  "crates/ripr/tests/guarded_boundary_repo_seam.rs::a_local_compared_with_a_field_uses_the_member_route",
+]

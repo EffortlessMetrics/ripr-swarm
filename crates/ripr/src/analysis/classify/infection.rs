@@ -1566,6 +1566,11 @@ pub(in crate::analysis) fn infection_evidence_for_owner(
                         )
                         .then_some(crate::analysis::test_grip_evidence::InvisibilityReason::SameValueAtEveryAssertedInput)
                     })
+                    .or_else(|| {
+                        // #23192: the owner takes a `bool` beside its integers.
+                        flagged_owner_change_is_invisible(owner, (before, &probe.expression, old_owner), related_tests, index)
+                            .then_some(crate::analysis::test_grip_evidence::InvisibilityReason::SameValueAtEveryAssertedInput)
+                    })
                 })
             {
                 // #8659: every related test fails to tell the changed
@@ -3246,6 +3251,39 @@ fn is_wildcard_discard(expression: &str) -> bool {
     // `value_is_swallowed` consumes the same authority, so the two stages
     // cannot drift apart on `let _ =` vs `let _=` vs `let _ :` tokenizations.
     super::text::is_wildcard_discard_binding(expression)
+}
+
+/// #23192: whether every related test calls an owner of integers and `bool`
+/// flags where the closed owner reading returns one value on both versions,
+/// although some other input separates them.
+fn flagged_owner_change_is_invisible(
+    owner: &FunctionSummary,
+    (before, after, old_owner): (&str, &str, Option<&str>),
+    tests: &[&TestSummary],
+    index: &RustIndex,
+) -> bool {
+    let current = owner.body.as_str();
+    // The closed reading does not evaluate the payload of an `Err(..)`.
+    if before == after
+        || before.contains("Err")
+        || after.contains("Err")
+        || current.matches(after).count() != 1
+    {
+        return false;
+    }
+    let baseline = old_owner.map_or_else(|| current.replacen(after, before, 1), str::to_string);
+    let Some(change) =
+        super::owner_value::ClosedChange::read_versions(current, &baseline, &owner.name)
+    else {
+        return false;
+    };
+    crate::analysis::test_grip_evidence::flagged_change_is_invisible(
+        owner,
+        &baseline,
+        tests,
+        |path| Some(&*index.files().get(path)?.data().source),
+        |arguments| change.agree_at(arguments),
+    )
 }
 
 mod compared_operand;

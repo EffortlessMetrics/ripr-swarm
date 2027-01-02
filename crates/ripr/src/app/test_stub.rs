@@ -1419,7 +1419,18 @@ fn const_consumer_route(
         if tried > CONSUMER_FN_LIMIT {
             break;
         }
-        for kind in CONSUMER_KINDS {
+        // A comparison whose limit moved: only the predicate stub looks for an
+        // input that tells the old limit from the new one (#22282).
+        let limit_moved =
+            resolve_at_location(root, config, file, line, Some("predicate"), seam_index, old)
+                .is_ok_and(|resolution| {
+                    resolution.outcome.is_ok() && !resolution.old_condition_unknown
+                });
+        let kinds = limit_moved
+            .then_some("predicate")
+            .into_iter()
+            .chain(CONSUMER_KINDS);
+        for kind in kinds {
             let Ok(resolution) =
                 resolve_at_location(root, config, file, line, Some(kind), seam_index, old)
             else {
@@ -2818,7 +2829,8 @@ pub(crate) fn run_command(
         TestStubPlacement::NewIntegrationFile { .. }
         | TestStubPlacement::ExistingIntegrationFile { .. } => Some(format!(
             "cargo test --manifest-path {manifest}{select} --test {} {}",
-            target?, stub.test_name
+            shell_arg(target?),
+            stub.test_name
         )),
         _ => Some(format!(
             "cargo test --manifest-path {manifest}{select} {}",
@@ -2867,9 +2879,11 @@ pub(crate) fn suggested_new_test_run_command(
     test_name: &str,
 ) -> String {
     let filter = shell_arg(test_name);
-    let normalized = test_file.replace('\\', "/");
-    let relative = normalized.strip_prefix("./").unwrap_or(&normalized);
-    let file_path = Path::new(relative);
+    // `recommended_test.file` uses stable/display path escaping (`%25` for a
+    // literal `%`, `%5C` for a Unix backslash), so decode with the shared owner
+    // before looking up `Cargo.toml` on disk.
+    let decoded_file = crate::analysis::decode_stable_path_text(test_file);
+    let file_path = decoded_file.strip_prefix(".").unwrap_or(&decoded_file);
     if file_path.is_absolute()
         || file_path.components().any(|component| {
             !matches!(
@@ -2890,9 +2904,22 @@ pub(crate) fn suggested_new_test_run_command(
     }) else {
         return format!("cargo test {filter}");
     };
-    let manifest_text = manifest.to_string_lossy().replace('\\', "/");
-    let manifest_display = manifest_text.strip_prefix("./").unwrap_or(&manifest_text);
-    let manifest_arg = shell_arg(manifest_display);
+    // A non-UTF-8 Unix manifest path cannot be spelled losslessly in a UTF-8
+    // command string here; keep the bare-filter fallback instead of U+FFFD.
+    if manifest.to_str().is_none() {
+        return format!("cargo test {filter}");
+    }
+    // Preserve literal Unix backslashes (`%5C` in the stable path) while
+    // normalizing Windows separators, matching other manifest renderers.
+    let manifest_text = root_path_display(&manifest);
+    let clean_manifest = manifest_text.strip_prefix("./").unwrap_or(&manifest_text);
+    // A leading `-` makes Cargo read the `--manifest-path` value as a flag.
+    let manifest_display = if clean_manifest.starts_with('-') {
+        format!("./{clean_manifest}")
+    } else {
+        clean_manifest.to_string()
+    };
+    let manifest_arg = shell_arg(&manifest_display);
     let package = package_outside_default_members(root, &manifest);
     let select = package
         .map(|name| format!(" -p {}", shell_arg(&name)))

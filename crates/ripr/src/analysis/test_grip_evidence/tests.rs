@@ -13,6 +13,7 @@ mod pool_relation;
 mod predicate_boundary_pairing;
 mod rebound_assertion_macro;
 mod shared_execution_context;
+mod small_stage;
 mod unread_owner_result_field;
 mod unselected_arm;
 mod warm_entrypoint;
@@ -19772,6 +19773,149 @@ fn unresolved_reach_case(
     Ok((evidence, class))
 }
 
+/// #23804: every dispatch root used to list every function its calls reach
+/// and then drop the ones already recorded. Thirty `Display` impls that all
+/// call one five-function chain examined the chain thirty times; now a name
+/// whose functions are all recorded is skipped by later roots (the root after
+/// the recording one examines it once more and settles it), and the table
+/// records the same five functions.
+#[test]
+fn dispatch_rounds_examine_a_shared_callee_chain_once() -> Result<(), String> {
+    const ROOTS: usize = 30;
+    const CHAIN: usize = 5;
+    let mut source = String::new();
+    let mut test = String::from("use ripr_fixture::*;\n#[test] fn renders() {\n");
+    for root in 0..ROOTS {
+        source.push_str(&format!(
+            "pub struct Amount{root}(pub u32);\n\
+             impl std::fmt::Display for Amount{root} {{\n\
+                 fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {{\n\
+                     write!(f, \"{{}}\", chain_0(self.0))\n\
+                 }}\n\
+             }}\n"
+        ));
+        test.push_str(&format!(
+            "    assert_eq!(Amount{root}(1).to_string(), \"1\");\n"
+        ));
+    }
+    test.push_str("}\n");
+    for link in 0..CHAIN {
+        let next = if link + 1 < CHAIN {
+            format!("chain_{}(value)", link + 1)
+        } else {
+            "value + 1".to_string()
+        };
+        source.push_str(&format!(
+            "fn chain_{link}(value: u32) -> u32 {{ {next} }}\n"
+        ));
+    }
+    let files = [
+        (PathBuf::from("src/lib.rs"), source.as_str()),
+        (PathBuf::from("tests/amount.rs"), test.as_str()),
+    ];
+    let index = index_from_files(&files)?;
+    let context = CompactGripContext::new(&index);
+    let before = reach_limit::dispatch_callees_examined();
+    let table = context.type_mentions();
+    let examined = reach_limit::dispatch_callees_examined() - before;
+    let roots = table.dispatch_roots();
+    assert_eq!(
+        roots.len(),
+        CHAIN,
+        "fixture: every chain function is recorded as run from a trait method: {roots:?}"
+    );
+    assert!(
+        roots
+            .iter()
+            .all(|(_, method, self_type)| method == "fmt" && self_type == "Amount0"),
+        "the first root records the chain: {roots:?}"
+    );
+    assert!(
+        (CHAIN..=CHAIN * 2).contains(&examined),
+        "the chain is examined by the root that records it and the next one, not by every root: {examined} functions examined"
+    );
+    Ok(())
+}
+
+/// #23804: a name is skipped by later roots only once every function with
+/// that name is recorded. `Amount`'s `fmt` root records `Amount::cmp` and
+/// puts `Inner::cmp` off (nothing runs `Ord` for `Inner` yet); `Bmount`'s
+/// root reaches the name `cmp` again with one function recorded and one not.
+/// `Outer::partial_cmp` then runs `Ord` for the `Inner` its body builds (no
+/// field holds one, so `bigger`'s `>` does not), and its own walk must still
+/// be shown `cmp`, so `Inner::cmp` is recorded from it. A
+/// name settled too early leaves `Inner::cmp` to the retry list, which
+/// records it from the root that first put it off.
+#[test]
+fn a_name_with_a_put_off_callee_stays_visible_to_later_dispatch_roots() -> Result<(), String> {
+    let files = [
+        (
+            PathBuf::from("src/lib.rs"),
+            "pub struct Amount(pub u32);\n\
+             impl std::fmt::Display for Amount {\n\
+                 fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {\n\
+                     let _ = self.0.cmp(&self.0);\n\
+                     write!(f, \"a\")\n\
+                 }\n\
+             }\n\
+             pub struct Bmount(pub u32);\n\
+             impl std::fmt::Display for Bmount {\n\
+                 fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {\n\
+                     let _ = self.0.cmp(&self.0);\n\
+                     write!(f, \"b\")\n\
+                 }\n\
+             }\n\
+             impl Ord for Amount {\n\
+                 fn cmp(&self, other: &Self) -> std::cmp::Ordering { other.0.min(self.0); std::cmp::Ordering::Equal }\n\
+             }\n\
+             pub struct Inner(pub u32);\n\
+             impl Ord for Inner {\n\
+                 fn cmp(&self, other: &Self) -> std::cmp::Ordering { other.0.max(self.0); std::cmp::Ordering::Equal }\n\
+             }\n\
+             pub struct Outer(pub u32);\n\
+             impl PartialOrd for Outer {\n\
+                 fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {\n\
+                     Some(Inner(self.0).cmp(&Inner(other.0)))\n\
+                 }\n\
+             }\n\
+             pub fn bigger(a: Outer, b: Outer) -> bool { a > b }\n",
+        ),
+        (
+            PathBuf::from("tests/amount.rs"),
+            "use ripr_fixture::*;\n\
+             #[test] fn renders() {\n\
+                 assert_eq!(Amount(1).to_string(), \"a\");\n\
+                 assert_eq!(Bmount(1).to_string(), \"b\");\n\
+                 assert!(bigger(Outer(2), Outer(1)));\n\
+             }\n",
+        ),
+    ];
+    let index = index_from_files(&files)?;
+    let context = CompactGripContext::new(&index);
+    let roots = context.type_mentions().dispatch_roots();
+    let inner_cmp = roots
+        .iter()
+        .find(|(callee, _, _)| callee.contains("Inner") && callee.ends_with("cmp"))
+        .ok_or_else(|| format!("fixture: `Inner::cmp` must be dispatch-reached: {roots:?}"))?;
+    assert_eq!(
+        (inner_cmp.1.as_str(), inner_cmp.2.as_str()),
+        ("partial_cmp", "Outer"),
+        "{roots:?}"
+    );
+    // Fixture control: the name `cmp` was reached with one function recorded
+    // before `Outer`'s root, from a root that put `Inner::cmp` off.
+    assert!(
+        roots
+            .iter()
+            .any(|(callee, method, self_type)| callee.contains("Amount")
+                && callee.ends_with("cmp")
+                && method == "fmt"
+                && self_type == "Amount"),
+        "{roots:?}"
+    );
+    Ok(())
+}
+
 #[test]
 fn reach_limit_lookup_skips_the_producer_for_a_summary_without_a_limit_token() -> Result<(), String>
 {
@@ -20903,7 +21047,7 @@ fn trait_impl_for_a_primitive_is_opaque_when_test_reached_code_names_the_trait()
              impl Encode for u32 {\n\
                  fn encode(&self) -> u8 { let amount = *self; if amount > 100 { 1 } else { 0 } }\n\
              }\n\
-             pub fn encode_all<T: Encode>(items: &[T]) -> Vec<u8> { items.iter().map(Encode::encode).collect() }\n",
+             pub fn encode_all<T: Encode>(items: &[T]) -> Vec<u8> { items.iter().map(|item| writer::run(item)).collect() }\n",
         ),
         (
             "tests/encode.rs",
@@ -20918,6 +21062,41 @@ fn trait_impl_for_a_primitive_is_opaque_when_test_reached_code_names_the_trait()
     );
     assert!(
         evidence.reach.summary.contains("trait method of `u32`"),
+        "{}",
+        evidence.reach.summary
+    );
+    assert_eq!(class, SeamGripClass::Opaque);
+    Ok(())
+}
+
+/// #22144: `map(Encode::encode)` runs the method, so the path is named.
+#[test]
+fn trait_method_passed_by_name_is_opaque_through_the_function_that_runs_it() -> Result<(), String> {
+    let (evidence, class) = unresolved_reach_case(&[
+        (
+            "src/lib.rs",
+            "pub trait Encode { fn encode(&self) -> u8; }\n\
+             impl Encode for u32 {\n\
+                 fn encode(&self) -> u8 { let amount = *self; if amount > 100 { 1 } else { 0 } }\n\
+             }\n\
+             pub fn encode_all<T: Encode>(items: &[T]) -> Vec<u8> { items.iter().map(Encode::encode).collect() }\n",
+        ),
+        (
+            "tests/encode.rs",
+            "#[test] fn bulk() { let items: [u32; 1] = [150]; assert_eq!(ripr_fixture::encode_all(&items), vec![1]); }\n",
+        ),
+    ])?;
+    assert_eq!(
+        evidence.reach.state,
+        StageState::Opaque,
+        "{:?}",
+        evidence.reach
+    );
+    assert!(
+        evidence
+            .reach
+            .summary
+            .contains("calls `encode_all`, which may lead to `encode`"),
         "{}",
         evidence.reach.summary
     );

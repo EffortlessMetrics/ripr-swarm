@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- A very long Rust assertion with thousands of type arguments or discarded tuple and array elements no longer slows `ripr check`. Reading what the assertion compares restarted at the beginning after every rewrite, so 3,000 `Vec::<Error>::new().len()` terms took about 8 seconds instead of under 2; the read now continues where the last rewrite happened and gives the same result (#23363).

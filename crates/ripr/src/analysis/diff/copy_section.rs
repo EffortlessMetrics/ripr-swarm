@@ -6,7 +6,7 @@
 //! detection (`git diff --no-renames`).
 
 use super::model::{ChangedFile, ChangedLine};
-use super::parse::diff_changed_line_limit_from_env_core;
+use super::parse::{ChangedLineBudget, diff_changed_line_limit_from_env_core};
 use crate::core_error::CoreError;
 use crate::diff_scope_guard::DiffScopeOversized;
 use std::path::{Path, PathBuf};
@@ -42,7 +42,10 @@ fn expand_within(
     limit: usize,
 ) -> Result<bool, CoreError> {
     let payload = |file: &ChangedFile| file.added_lines.len() + file.removed_lines.len();
-    let mut total = changed_files.iter().map(payload).sum::<usize>();
+    let mut budget = ChangedLineBudget::new(limit);
+    for file in changed_files.iter() {
+        budget.add(&file.path, payload(file));
+    }
     let mut expanded = false;
     for file in changed_files.iter_mut() {
         if !copy_destinations.contains(&file.path) {
@@ -60,14 +63,14 @@ fn expand_within(
         else {
             continue;
         };
-        let others = total.saturating_sub(payload(file));
-        let allowance = limit.saturating_sub(others);
-        let added = whole_file_as_added(&source, allowance.saturating_add(1));
-        if added.len() > allowance {
-            let count = others.saturating_add(added.len());
-            return Err(DiffScopeOversized::copied_at_least_changed_lines(limit, count).into());
-        }
-        total = others + added.len();
+        budget.give_back(&file.path, payload(file));
+        let room = budget.room(&file.path);
+        let added = whole_file_as_added(&source, room.saturating_add(1));
+        budget.add(&file.path, added.len());
+        budget.check(
+            &file.path,
+            DiffScopeOversized::copied_at_least_changed_lines,
+        )?;
         expanded |= !added.is_empty();
         file.removed_lines.clear();
         file.added_lines = added;

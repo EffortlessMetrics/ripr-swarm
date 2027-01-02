@@ -186,8 +186,11 @@ On a host with less than 24 GiB of memory and more than one CPU, local
 In a 4-core, 15 GB container, whole-workspace Clippy was stopped by the memory
 limit at the default job count and once at two jobs (#13705). A `covered_by`
 build or listing that selects only small `ripr` integration tests
-(`-p ripr --test …`, each at most 2 MiB with the files its root mounts) has one large unit and
-runs with up to four jobs instead on a host with at least 12 GiB
+(`-p ripr --test …`, each at most 4 MiB with the files its root mounts) has one large unit and
+runs with up to four jobs instead on a host with at least 15 GiB
+(below that it runs at one job, like the other children). When a test
+program over the size limit puts such a build back to one job, precommit
+names it on stderr
 (RIPR-SPEC-0280 Rule 8, #14201).
 `CARGO_INCREMENTAL=0` keeps `target/` from filling a small disk.
 
@@ -203,6 +206,26 @@ cannot be settled fails it. This is a local check with the limits listed in
 RIPR-SPEC-0280 Rule 11; hosted qualification lints the whole unit and
 decides. Set `RIPR_PRECOMMIT_WHOLE_CLIPPY=1` to run
 the single call instead (it needs the swap file below).
+
+`RIPR_PRECOMMIT_HOSTED_LINT=1` is an opt-in, on x86_64 Linux only, that
+leaves the `ripr` lint to the hosted `Focused checks (format, Clippy, goldens)` job
+instead (RIPR-SPEC-0280 Rule 13, #14201). In a per-package plan `precommit`
+then runs no `ripr` package Clippy and no Rust-only `ripr` library Clippy; it
+still lints every other impacted package, because the dependency features
+of `xtask` and the other packages differ in the workspace build. A workspace
+plan is left to the hosted job whole, `xtask` included: nothing is linted locally. When a step was left
+out the run exits 0 but its report status is `hosted_lint_pending`, not
+`pass`: the steps are `skipped` rows, and the last line printed gives the
+dispatch command, whose ref is the branch name on the remote. `precommit` also
+reads uncommitted files and the hosted job lints only what is pushed, so
+commit and push these changes first, start the job and wait for it to succeed
+on the commit that holds them before applying `merge-ready`; the closing line
+says when the run included uncommitted changes. Until then the `ripr` lint has
+not run anywhere. On Windows, macOS or a Linux host with another
+processor the variable is ignored, with one line saying so, and the full
+local lint runs, because the x86_64 Linux job does not lint code built only
+for those hosts. Any other value of the variable,
+`ci-policy` and the native gate ignore it.
 
 ### Lib unit tests on a small host
 

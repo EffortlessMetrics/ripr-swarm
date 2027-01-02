@@ -1,0 +1,10 @@
+# a helper that only class methods call is reached by the tests that call those methods (#23362), RIPR-SPEC-0028.
+[[extend]]
+id = "RIPR-SPEC-0028"
+tests = [
+  "crates/ripr/tests/python_method_entries.rs",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/related_tests/method_entries.rs",
+  "crates/ripr/src/analysis/language/python/related_tests.rs",
+]

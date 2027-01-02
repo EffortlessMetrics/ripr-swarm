@@ -26,6 +26,9 @@ use plain_code::{Kind, Module, Rest, argument_is, read_rest};
 /// Matchers that assert only that the call throws (or rejects).
 const THROW_MATCHERS: [&str; 2] = ["toThrow", "toThrowError"];
 
+mod advice;
+pub(crate) use advice::ts_boundary_throw_argument;
+
 fn is_identifier_char(c: char) -> bool {
     crate::analysis::is_name_letter(c) || matches!(c, '_' | '$')
 }
@@ -669,7 +672,7 @@ pub(crate) fn ts_throw_boundary_pin_facts(
                 && import.imported.as_deref() == Some(owner.name.as_str())
                 && import_source_matches_owner(import, &test.file, owner, alias_map, workspace_root)
         });
-        let aliases = import_alias_owner_locals(test, owner, alias_map, workspace_root);
+        let aliases = imported_owner_locals(test, owner, alias_map, workspace_root);
         let names = ts_owner_call_names(candidate, owner, alias_map, workspace_root);
         for assertion in test
             .assertions

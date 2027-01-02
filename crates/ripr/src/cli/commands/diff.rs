@@ -185,6 +185,13 @@ pub(in crate::cli) fn diff(args: &[String]) -> Result<(), String> {
 }
 
 fn parse_diff_options(args: &[String]) -> Result<DiffOptions, String> {
+    // #23746: a repeat of one of these with a different value is refused.
+    crate::cli::parse::refuse_conflicting_repeats(
+        args,
+        "diff",
+        &["--base", "--head"],
+        &["--root", "--mode", "--format"],
+    )?;
     let mut options = DiffOptions {
         root: PathBuf::from("."),
         root_explicit: false,

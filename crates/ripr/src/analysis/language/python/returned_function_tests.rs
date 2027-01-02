@@ -170,3 +170,149 @@ fn a_mark_that_other_code_acts_on_keeps_the_limit() {
         assert_eq!(decorators(&marks, wraps), [true], "{store}");
     }
 }
+
+const COMPAT: &str = "import sys\n\nif sys.version_info >= (3, 12):\n    from typing import override\nelse:\n    from typing_extensions import override\n";
+const MARKED: &str = "from pkg.marks import override\n\n\nclass Shop:\n    @override\n    def price(self, x):\n        return x * 2\n";
+
+#[test]
+fn given_a_typing_marker_handed_on_by_a_workspace_module_then_the_method_is_handed_back() {
+    for compat in [
+        COMPAT.to_string(),
+        "try:\n    from typing import override\nexcept ImportError:\n    from typing_extensions import override\n".to_string(),
+        "try:\n    from typing import override\nexcept ImportError:\n    def override(method):\n        \"\"\"Doc.\"\"\"\n        return method\n".to_string(),
+        "from typing_extensions import override\n".to_string(),
+        // The fallback sets what the typing modules' own marker sets.
+        "try:\n    from typing import override\nexcept ImportError:\n    def override(method, /):\n        try:\n            method.__override__ = True\n        except (AttributeError, TypeError):\n            pass\n        return method\n".to_string(),
+        "try:\n    from typing import override\nexcept ImportError:\n    def override(method):\n        method.__override__ = True\n        return method\n".to_string(),
+        "try:\n    from typing import override\nfinally:\n    from typing import final as override\n".to_string(),
+        // Prose that names a guarded word is no code.
+        format!("\"\"\"Shims for optional modules.\"\"\"\n{COMPAT}"),
+        // Another function of the module does not count for the name.
+        format!("{COMPAT}\ndef same(method):\n    return method\n"),
+        "from typing import final as override\n".to_string(),
+        COMPAT.replace("else:", "elif sys.version_info >= (3, 8):"),
+    ] {
+        assert!(handed_back(&compat, MARKED, false), "{compat}");
+    }
+    assert!(handed_back(
+        COMPAT,
+        &MARKED.replace("pkg.marks", ".marks"),
+        false
+    ));
+}
+
+#[test]
+fn given_a_marker_module_that_may_bind_another_function_then_the_limit_stays() {
+    let fallback = "try:\n    from typing import override\nexcept ImportError:\n    def override(method):\n        return method\n";
+    for compat in [
+        // Another module's function of the name.
+        COMPAT.replace("typing_extensions", "pkg.wrappers"),
+        COMPAT.replace("from typing_extensions", "from .typing_extensions"),
+        COMPAT.replace(
+            "typing_extensions import override",
+            "typing_extensions import deprecated as override",
+        ),
+        "from typing import overload as override\n".to_string(),
+        "from typing import cast as override\n".to_string(),
+        // A fallback that is not the identity.
+        fallback.replace("return method", "return wrap(method)"),
+        fallback.replace("def override(method)", "def override(method, other=None)"),
+        fallback.replace("    def override", "    @wrap\n    def override"),
+        fallback.replace(
+            "        return method",
+            "        method.done = True\n        return method",
+        ),
+        fallback.replace("return method", "return wrap"),
+        fallback.replace("def override(method)", "def override(method=None)"),
+        fallback.replace("def override(method)", "def override(method, *rest)"),
+        fallback.replace("def override(method)", "def override(method, **rest)"),
+        fallback.replace("def override(method)", "def override(method, *, other)"),
+        fallback.replace("        return method", "        method.__override__ = wrap\n        return method"),
+        fallback.replace("        return method", "        other.__override__ = True\n        return method"),
+        fallback.replace("        return method", "        try:\n            method.__override__ = True\n        except TypeError:\n            return wrap\n        return method"),
+        fallback.replace("        return method", "        try:\n            method.__override__ = True\n        except (yield method):\n            pass\n        return method"),
+        fallback.replace("        return method", "        try:\n            method.__override__ = True\n        except pick(method):\n            pass\n        return method"),
+        // The marker is replaced in the typing module before the import.
+        "import typing\ntyping.final = wrap\nfrom typing import final as override\n".to_string(),
+        "import typing\ntyping.override = wrap\nfrom typing import override\n".to_string(),
+        "try:\n    from typing import override\nfinally:\n    override = wrap\n".to_string(),
+        // An identity function of another name beside a rebinding.
+        format!("{COMPAT}\ndef same(method):\n    return method\n\noverride = wrap\n"),
+        // Writes behind the walk.
+        format!("{COMPAT}\nimport sys\nsys.override = wrap\n"),
+        "from typing import TYPE_CHECKING\n\nif TYPE_CHECKING:\n    from typing import override\nelse:\n    def __getattr__(name):\n        return wrap\n".to_string(),
+        format!("{COMPAT}\nframe().f_globals['override'] = wrap\n"),
+        format!("{COMPAT}\nframe().f_locals['override'] = wrap\n"),
+        format!("{COMPAT}\nnamespace(inspect.currentframe())['override'] = wrap\n"),
+        format!("{COMPAT}\nnamespace(sys._getframe())['override'] = wrap\n"),
+        fallback.replace("        return method", "        try:\n            method.__override__ = True\n        except TypeError as method:\n            pass\n        return method"),
+        fallback.replace("        return method", "        try:\n            method.__override__ = True\n        except TypeError:\n            pass\n        else:\n            method = wrap\n        return method"),
+        fallback.replace("        return method", "        try:\n            method.__override__ = True\n        except TypeError:\n            pass\n        finally:\n            method = wrap\n        return method"),
+        format!("{COMPAT}\nfrom sys import modules\nmodules[__name__] = Other()\n"),
+        format!("{COMPAT}\nfrom sys import modules as table\ntable[__name__] = other\n"),
+        format!("{COMPAT}\nimport sys as system\nsystem.modules[__name__] = other\n"),
+        format!("{COMPAT}\nimport sys as system\ngetattr(system, 'modules')[__name__] = other\n"),
+        // A binding beside the accepted ones.
+        format!("{COMPAT}\noverride = wrap\n"),
+        format!("{COMPAT}\ndef install():\n    global override\n    override = wrap\n"),
+        format!("{COMPAT}\nfor override in []:\n    pass\n"),
+        format!(
+            "{COMPAT}\nwith open('x') as handle:\n    from typing import override\n    override = handle\n"
+        ),
+        format!("{COMPAT}\nif (override := wrap):\n    pass\n"),
+        format!("{COMPAT}\nfrom pkg.wrappers import *\n"),
+        format!("{COMPAT}\nglobals()['override'] = wrap\n"),
+        format!("{COMPAT}\ndel override\n"),
+        format!("{COMPAT}\nclass Other:\n    def override(self):\n        return 1\n"),
+        // No typing import at all, and a function that does not hand back.
+        "def override(method):\n    return wrap(method)\n".to_string(),
+    ] {
+        assert!(!handed_back(&compat, MARKED, false), "{compat}");
+    }
+    // Another file may rebind the name in the marker module.
+    assert!(!handed_back(COMPAT, MARKED, true));
+    // The call form runs the marker on something else.
+    assert!(!handed_back(
+        COMPAT,
+        &MARKED.replace("@override", "@override(1)"),
+        false
+    ));
+    // The owner's file binds the name a second time.
+    assert!(!handed_back(
+        COMPAT,
+        &format!("{MARKED}\noverride = wrap\n"),
+        false
+    ));
+}
+
+#[test]
+fn given_a_workspace_module_named_typing_then_the_marker_is_not_trusted() {
+    let file = Path::new("pkg/calc.py");
+    let calc = MARKED;
+    for (shadow, expected) in [("typing_extensions.py", false), ("pkg/other.py", true)] {
+        let sources: HashMap<PathBuf, String> = [
+            (file.to_path_buf(), calc.to_string()),
+            (PathBuf::from("pkg/marks.py"), COMPAT.to_string()),
+            (
+                PathBuf::from(shadow),
+                "def override(f):\n    return wrap(f)\n".to_string(),
+            ),
+        ]
+        .into();
+        let mut owners = extract_owners(file, calc);
+        mark_returned_functions(
+            &mut owners,
+            file,
+            &sources,
+            &|_, _| false,
+            &Default::default(),
+        );
+        assert_eq!(
+            owners
+                .iter()
+                .any(|owner| owner.name == "price" && !owner.returned_by_decorators.is_empty()),
+            expected,
+            "{shadow}"
+        );
+    }
+}

@@ -23,7 +23,7 @@ mod source_role;
 
 pub(crate) use assertion_dependency::{
     AnyhowIdentity, JsonRootEligibilityMemo, MetadataProbeFailure, ProviderPass,
-    config_snapshot_identity, locked_audited_version,
+    config_snapshot_identity, locked_audited_version, locked_audited_versions,
 };
 #[cfg(test)]
 pub(crate) use assertion_dependency::{
@@ -68,7 +68,7 @@ pub use discover::discover_rust_files;
 pub(crate) use discover::{
     changed_source_files_absent_from_worktree, discover_preview_language_files,
     discover_preview_language_files_bounded, discover_python_test_files,
-    discover_readable_rust_files, discover_routed_language_files,
+    discover_readable_rust_files, discover_routed_language_files, discover_rust_evidence_files,
     discover_rust_files_tolerating_unreadable, discover_unanalyzed_source_files_bounded,
     has_inspectable_source_file, limitations_for_absent_changed_files,
     limitations_for_unreadable_unchanged_paths, refuse_unreadable_dir_over_changed_path,
@@ -77,7 +77,8 @@ pub(crate) use discover::{
     worktree_regular_source_file,
 };
 pub(crate) use discover::{
-    clear_command_walk_prune_cache, is_ignored_dir_name, path_enters_ignored_dir,
+    clear_command_walk_prune_cache, is_ignored_dir_name, is_source_target_dir,
+    path_enters_ignored_dir, walk_enters, walk_skips_build_dir, walk_skips_rust_dir,
 };
 pub(crate) use module_graph::{keep_module_tree_scans, stored_module_tree_edges};
 pub(crate) use named_dependent_scope::{

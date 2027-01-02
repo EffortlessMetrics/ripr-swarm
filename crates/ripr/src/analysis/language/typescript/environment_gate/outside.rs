@@ -99,20 +99,24 @@ impl<'a> Visit<'a> for Names {
 }
 
 /// Whether `condition` reads nothing the test file made. `leaves` says whether
-/// the branch it guards can end the test; it is asked before the imports are.
+/// the branch it guards can end the test and is asked before the imports are.
+/// Whether a name is imported and never redeclared depends only on this file.
+/// Reuse that answer within a single chain, never the whole condition's verdict.
 pub(super) fn decides_from_outside(
     condition: &Expression<'_>,
     source: &str,
+    outside_names: &mut std::collections::BTreeMap<String, bool>,
     leaves: impl FnOnce() -> bool,
 ) -> bool {
     let mut names = Names::default();
     names.visit_expression(condition);
     !names.own
         && leaves()
-        && names
-            .imported
-            .iter()
-            .all(|name| is_imported(source, name) && !is_declared(source, name))
+        && names.imported.into_iter().all(|name| {
+            *outside_names
+                .entry(name)
+                .or_insert_with_key(|name| is_imported(source, name) && !is_declared(source, name))
+        })
 }
 
 fn has_name(text: &str, name: &str) -> bool {
@@ -125,6 +129,8 @@ fn has_name(text: &str, name: &str) -> bool {
 /// Whether an `import .. from` of the file, or a `const .. = require(..)`,
 /// names `name`.
 fn is_imported(source: &str, name: &str) -> bool {
+    #[cfg(test)]
+    super::OUTSIDE_NAME_READS.set(super::OUTSIDE_NAME_READS.get() + 1);
     let by_import = source.match_indices("import").any(|(at, word)| {
         let starts = source[..at]
             .chars()

@@ -909,6 +909,14 @@ fn extract_source_facts_with(
             .into_iter()
             .map(|(class, ancestors)| (class, ancestors.map(std::sync::Arc::new)))
             .collect();
+    // A class itself: a subclass may have no method of its own (#23553).
+    for owner in snapshot
+        .owners
+        .iter_mut()
+        .filter(|owner| owner.is_class_definition())
+    {
+        owner.class_facts.ancestors = class_ancestors.get(&owner.name).cloned().flatten();
+    }
     let mut class_descendants = std::collections::BTreeMap::new();
     for owner in snapshot
         .owners
@@ -928,11 +936,13 @@ fn extract_source_facts_with(
             .clone();
     }
     // #18358: a name dispatch is read only where `getattr` is the builtin.
+    // A write on a method's own object (`setattr(self, key, value)`,
+    // `self.__dict__.update(..)`) leaves the builtin alone (#21643).
     if snapshot
         .owners
         .iter()
         .any(|owner| !owner.same_class_dispatch.is_empty())
-        && !super::module_constants::ModuleBindingFacts::of(source, &module.body).unbound("getattr")
+        && !super::getattr_builtin_gate::getattr_is_the_builtin(source, &module.body)
     {
         for owner in &mut snapshot.owners {
             owner.same_class_dispatch.clear();

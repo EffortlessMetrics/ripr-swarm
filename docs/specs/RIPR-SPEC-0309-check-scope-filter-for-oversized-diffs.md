@@ -110,7 +110,30 @@ still refused (#14307).
    stay whole-diff and conservative.
 6. Rust files with a generator header, `cargo vendor` crates and a repository
    root `target/` directory are skipped with a named limitation before the
-   caps, as before; a nested `target` directory is ordinary source.
+   caps, as before; a nested `target` directory is ordinary source, and so is
+   a package named `target` with its own `src` (#23446).
+
+   The workspace walk skips a `target` directory by position, not by name
+   (#23446): beside a `Cargo.toml`, at the analysis root or beside a `src/`
+   (outside every source tree), or carrying Cargo's `CACHEDIR.TAG`,
+   `.rustc_info.json` or a `debug` or `release` `.cargo-lock`. A gitignored
+   tree below a source `target` is pruned like any other. Any other `target` is
+   source (`src/target/mod.rs`, `tests/target/mod.rs`, `lib/target/`,
+   `crates/target/foo/`): its changes seed probes and its tests are evidence.
+   A `target` holding its own `Cargo.toml` is a package of that name; when
+   Cargo also builds into it, its output directories are not read. The source
+   roles and the root `target/` rule take the walk's answer for the file, so a
+   package's tests are not read as build output and a packaged copy in a build
+   directory is not read as production. An `editors/` or `xtask/` directory
+   below a `src` is production source; `editors/` or a root `xtask/` elsewhere
+   keeps its role. A whole-workspace run's analyzed-file list names the walked
+   production files below a source `target` like any other; a reader of that list does
+   not judge the name from the path, and a path the list does not name is not
+   covered.
+
+   Still skipped, as before: a module directory named `target` directly beside
+   a `Cargo.toml` (`[lib] path = "lib.rs"` with `mod target;`), and one that
+   carries a Cargo marker.
 7. A scoped `ripr check` prints its `--path`/`--exclude` flags (shell-quoted)
    on the explain, context, and `check --json` drill-in commands. `ripr explain`
    and `ripr context` accept the same flags and apply the same intake filter,

@@ -2768,3 +2768,191 @@ fn owner_opt_out_count_without_ids_refuses_the_comparison() {
         }
     }
 }
+
+// --- #23777: a comparison of seam-file snapshots states its scope, and a
+// mixed pair is refused ---
+
+fn scoped_snapshot_json(scope_file: Option<&str>, grip_class: &str) -> String {
+    // The one seam sits in the snapshot's own file.
+    let mut snapshot = serde_json::json!({
+        "schema_version": "0.5",
+        "scope": "repo",
+        "seams": [{"seam_id": "seam-a", "kind": "predicate_boundary", "file": scope_file.unwrap_or("src/pricing.rs"), "line": 3, "grip_class": grip_class}]
+    });
+    if let Some(file) = scope_file {
+        snapshot["scope"] = Value::String("seam_file".to_string());
+        snapshot["scope_file"] = Value::String(file.to_string());
+    }
+    snapshot.to_string()
+}
+
+fn scoped_pair_report(
+    before: Option<&str>,
+    after: Option<&str>,
+) -> Result<TargetedTestOutcomeReport, String> {
+    targeted_test_outcome_report_from_json(
+        &scoped_snapshot_json(before, "weakly_gripped"),
+        &scoped_snapshot_json(after, "strongly_gripped"),
+        "before.json".to_string(),
+        "after.json".to_string(),
+    )
+}
+
+#[test]
+fn seam_file_pair_states_its_scope_in_every_render() -> Result<(), String> {
+    let report = scoped_pair_report(Some("src/pricing.rs"), Some("src/pricing.rs"))?;
+    assert_eq!(report.seam_file_scope(), Some("src/pricing.rs"));
+    let statement = seam_file_scope_statement("src/pricing.rs");
+    // The statement says what was and was not compared, and nothing about
+    // the seams of other files.
+    assert_eq!(
+        statement,
+        "This comparison covered only the seams of `src/pricing.rs`; seams in other files were not compared."
+    );
+    let verify: Value = serde_json::from_str(&render_agent_verify_json_with_currentness(
+        &report,
+        Some("historical_noncurrent"),
+        &test_agent_verify_binding(),
+    )?)
+    .map_err(|err| err.to_string())?;
+    let expected = serde_json::json!({
+        "kind": "seam_file",
+        "file": "src/pricing.rs",
+        "statement": statement,
+    });
+    assert_eq!(verify["snapshot_scope"], expected);
+    let outcome: Value = serde_json::from_str(&render_targeted_test_outcome_json(&report)?)
+        .map_err(|err| err.to_string())?;
+    assert_eq!(outcome["snapshot_scope"], expected);
+    let markdown = render_targeted_test_outcome_md(&report);
+    assert!(
+        markdown.contains("- scope: This comparison covered only the seams of `src/pricing.rs`; seams in other files were not compared."),
+        "{markdown}"
+    );
+    Ok(())
+}
+
+/// Whole-repository renders carry no scope member, so their bytes are as
+/// they were before the seam-file scope existed.
+#[test]
+fn whole_pair_renders_carry_no_scope_member() -> Result<(), String> {
+    let report = scoped_pair_report(None, None)?;
+    assert_eq!(report.seam_file_scope(), None);
+    let verify = render_agent_verify_json_with_currentness(
+        &report,
+        Some("historical_noncurrent"),
+        &test_agent_verify_binding(),
+    )?;
+    let outcome = render_targeted_test_outcome_json(&report)?;
+    let markdown = render_targeted_test_outcome_md(&report);
+    for (name, rendered) in [
+        ("verify", &verify),
+        ("outcome", &outcome),
+        ("markdown", &markdown),
+    ] {
+        assert!(
+            !rendered.contains("snapshot_scope") && !rendered.contains("scope:"),
+            "{name}: {rendered}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn mixed_scope_pairs_are_refused_with_a_next_step() -> Result<(), String> {
+    for (before, after, what) in [
+        (None, Some("src/pricing.rs"), "repo before, seam_file after"),
+        (Some("src/pricing.rs"), None, "seam_file before, repo after"),
+        (Some("src/pricing.rs"), Some("src/checkout.rs"), "two files"),
+    ] {
+        let Err(error) = scoped_pair_report(before, after) else {
+            return Err(format!("{what}: a mixed pair must be refused"));
+        };
+        assert!(
+            error.contains("cover different scopes")
+                && error.contains("`ripr repair` lists each gap's start command"),
+            "{what}: {error}"
+        );
+    }
+    // A seam-file snapshot that names no file is refused on its own.
+    let unnamed = scoped_snapshot_json(Some("src/pricing.rs"), "weakly_gripped")
+        .replace("\"scope_file\":\"src/pricing.rs\"", "\"other\":1");
+    let Err(error) = targeted_test_outcome_report_from_json(
+        &unnamed,
+        &scoped_snapshot_json(Some("src/pricing.rs"), "weakly_gripped"),
+        "before.json".to_string(),
+        "after.json".to_string(),
+    ) else {
+        return Err("an unnamed seam-file snapshot must be refused".to_string());
+    };
+    assert!(error.contains("names no `scope_file`"), "{error}");
+    // A seam-file snapshot lists only its own file's seams, as `agent verify`
+    // requires: one carrying a seam of another file is refused.
+    let foreign = scoped_snapshot_json(Some("src/pricing.rs"), "weakly_gripped").replace(
+        "\"file\":\"src/pricing.rs\"",
+        "\"file\":\"src/checkout.rs\"",
+    );
+    assert!(foreign.contains("\"scope_file\":\"src/pricing.rs\""));
+    let Err(error) = targeted_test_outcome_report_from_json(
+        &foreign,
+        &scoped_snapshot_json(Some("src/pricing.rs"), "weakly_gripped"),
+        "before.json".to_string(),
+        "after.json".to_string(),
+    ) else {
+        return Err("a seam of another file must be refused".to_string());
+    };
+    assert!(
+        error.contains("lists a seam of another file")
+            && error.contains("`ripr repair` lists each gap's start command"),
+        "{error}"
+    );
+    Ok(())
+}
+
+/// #23777 review: a scope this reader cannot state is refused, never read as
+/// the whole analysis. Against a whole snapshot, a narrower document under
+/// an unknown scope name would make every seam it lacks read as removed.
+#[test]
+fn unsupported_scope_spellings_are_refused_not_read_as_whole() -> Result<(), String> {
+    let whole = scoped_snapshot_json(None, "weakly_gripped");
+    // Control: a null `scope_file` names no file; the document stays whole.
+    let null_file = whole.replace(
+        "\"scope\":\"repo\"",
+        "\"scope\":\"repo\",\"scope_file\":null",
+    );
+    assert_ne!(null_file, whole, "the fixture must change");
+    targeted_test_outcome_report_from_json(
+        &null_file,
+        &whole,
+        "before.json".to_string(),
+        "after.json".to_string(),
+    )?;
+    for (spelling, replacement) in [
+        ("an unknown scope", "\"scope\":\"directory\""),
+        ("a near miss", "\"scope\":\"seam-file\""),
+        ("a non-string scope", "\"scope\":7"),
+        (
+            "repo with a scope_file",
+            "\"scope\":\"repo\",\"scope_file\":\"src/pricing.rs\"",
+        ),
+    ] {
+        let odd = whole.replace("\"scope\":\"repo\"", replacement);
+        assert_ne!(odd, whole, "{spelling}: the fixture must change");
+        for (before, after) in [(&odd, &whole), (&whole, &odd)] {
+            let Err(error) = targeted_test_outcome_report_from_json(
+                before,
+                after,
+                "before.json".to_string(),
+                "after.json".to_string(),
+            ) else {
+                return Err(format!("{spelling} must be refused"));
+            };
+            assert!(
+                error.contains("unsupported scope")
+                    && error.contains("`ripr check --format repo-exposure-json`"),
+                "{spelling}: {error}"
+            );
+        }
+    }
+    Ok(())
+}

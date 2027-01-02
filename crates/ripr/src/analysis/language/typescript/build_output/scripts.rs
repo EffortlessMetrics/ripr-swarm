@@ -281,13 +281,8 @@ impl BuildScripts {
         if projects.is_empty() {
             return Some("tsconfig.json".to_string());
         }
-        let covering = self.covering_targets(workspace, directory, joined);
-        let unique_covering: std::collections::BTreeSet<&str> = covering
-            .iter()
-            .map(|target| target.project.as_str())
-            .collect();
-        if unique_covering.len() == 1 {
-            return unique_covering.into_iter().next().map(str::to_string);
+        if let [project] = self.covering_projects(workspace, directory, joined)[..] {
+            return Some(project.to_string());
         }
         if projects.len() == 1 {
             return projects.into_iter().next().map(str::to_string);
@@ -295,16 +290,32 @@ impl BuildScripts {
         None
     }
 
-    fn covering_targets<'a>(
-        &'a self,
-        workspace: &Path,
-        directory: &str,
-        joined: &str,
-    ) -> Vec<&'a TscTarget> {
-        self.tsc_targets
+    /// The project files that may have written `joined`, by name. Those with
+    /// the same stated `rootDir` and `outDir` write the same file from the same
+    /// source, as a `tsconfig.test.json` beside the package's own does, so the
+    /// first one stands for them (#23585).
+    fn covering_projects(&self, workspace: &Path, directory: &str, joined: &str) -> Vec<&str> {
+        let covering: std::collections::BTreeSet<(&str, Option<&str>)> = self
+            .tsc_targets
             .iter()
             .filter(|target| target_covers(workspace, directory, target, joined))
-            .collect()
+            .map(|target| (target.project.as_str(), target.out_dir.as_deref()))
+            .collect();
+        let layout = |project: &str, out_dir: Option<&str>| {
+            let root = project_root_dir(workspace, directory, project)??;
+            Some((normalize_config_dir(&root)?, out_dir?.to_string()))
+        };
+        let mut projects: Vec<(&str, Option<(String, String)>)> = Vec::new();
+        for (project, out_dir) in covering {
+            let layout = layout(project, out_dir);
+            let known = projects
+                .iter()
+                .any(|(name, known)| *name == project || layout.is_some() && *known == layout);
+            if !known {
+                projects.push((project, layout));
+            }
+        }
+        projects.into_iter().map(|(project, _)| project).collect()
     }
 
     /// Why `joined`, an import relative to the package, may not be what `tsc`
@@ -364,17 +375,10 @@ impl BuildScripts {
         directory: &str,
         joined: &str,
     ) -> Option<UnmappedCause> {
-        let projects: std::collections::BTreeSet<&str> = self
-            .covering_targets(workspace, directory, joined)
-            .iter()
-            .map(|target| target.project.as_str())
-            .collect();
-        if projects.len() <= 1 {
+        let projects = self.covering_projects(workspace, directory, joined);
+        let [first, second, ..] = projects[..] else {
             return None;
-        }
-        let mut names = projects.into_iter();
-        let first = names.next().unwrap_or_default();
-        let second = names.next().unwrap_or_default();
+        };
         Some(UnmappedCause::OtherBuild {
             script: "build".to_string(),
             tool: format!("tsc -p {first} and tsc -p {second}"),

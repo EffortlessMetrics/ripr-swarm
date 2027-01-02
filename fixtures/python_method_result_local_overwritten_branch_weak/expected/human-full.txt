@@ -50,7 +50,7 @@ Evidence
   - source function argument value status == 500 at line 5
 
 Weakness
-  - A strong Python oracle reaches `headers_for`, but its assertion does not observe the changed owner's output; static evidence cannot confirm the changed behavior is discriminated. Add an assertion on the changed owner's output
+  - A strong Python oracle reaches `headers_for`, but ripr cannot tell whether it would notice this change. Break the changed line and run `test_headers_for` (tests/test_view.py:4); if it still passes, check that a test runs `headers_for`, and add an assertion that fails when the line is wrong
   - missing discriminator status == 500: changed Python equality-boundary at line 4 lacks a concrete repair discriminator
 
 Next step
@@ -88,4 +88,4 @@ Drill in:
   ripr explain --root <cwd>/fixtures/python_method_result_local_overwritten_branch_weak/input --diff <cwd>/fixtures/python_method_result_local_overwritten_branch_weak/diff.patch --mode fast probe:app_view.py:python_preview:fc7a0995
   ripr context --root <cwd>/fixtures/python_method_result_local_overwritten_branch_weak/input --diff <cwd>/fixtures/python_method_result_local_overwritten_branch_weak/diff.patch --mode fast --at probe:app_view.py:python_preview:fc7a0995
 
-Note: 1 Python file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.
+Note: 1 Python file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.

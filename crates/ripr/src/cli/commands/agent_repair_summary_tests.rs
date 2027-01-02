@@ -47,6 +47,28 @@ fn repair_summary_names_movement_and_next_action_from_the_receipt() {
 /// #14079: a recorded caller-reported run replaces "none recorded" with
 /// its counts; a reported failure is named and is never a pass. Without
 /// one, a `verification_not_run` receipt keeps the "none recorded" line.
+/// #23777: a receipt from a seam-file pair prints what was compared, right
+/// after the result it qualifies; a whole-repository receipt prints no such
+/// line (the test above pins those lines exactly).
+#[test]
+fn repair_summary_states_the_seam_file_scope_of_the_receipt() {
+    let receipt = r#"{
+            "status": "advisory",
+            "seam": {"seam_id": "67fc764ba37d77bd"},
+            "provenance": {"before_class": "weakly_gripped", "after_class": "strongly_gripped", "movement": "improved"},
+            "snapshot_scope": {"kind": "seam_file", "file": "src/pricing.rs", "statement": "ignored: the line is built from `file`"},
+            "summary": {"next_action": {"summary": "Static grip improved.", "recommended_action": "Run the focused test."}}
+        }"#;
+    assert_eq!(
+        repair_receipt_summary_lines(receipt, None, None),
+        vec![
+            "result for gap `67fc764ba37d77bd`: weak -> exposed (weakly_gripped -> strongly_gripped, improved). Static grip improved.".to_string(),
+            "scope: This comparison covered only the seams of `src/pricing.rs`; seams in other files were not compared.".to_string(),
+            "next: Run the focused test.".to_string(),
+        ]
+    );
+}
+
 #[test]
 fn repair_summary_reports_a_recorded_caller_run_instead_of_none_recorded() {
     use crate::output::agent_receipt::ReportedTestRun;

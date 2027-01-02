@@ -165,7 +165,7 @@ mod tests {
     }
 
     /// The one other test command the workflow may run (#17207, #20418): the
-    /// non-default `lang-perl` library tests at the end of the PR evidence job.
+    /// non-default `lang-perl` library tests in the Perl library tests job.
     /// It is no substitute for a declared row. `rust_gate_workflow_contract`
     /// owns its position, conditions and failure.
     const PERL_LIBRARY_TESTS: &str =
@@ -606,6 +606,16 @@ mod tests {
                 "    name: PR evidence\n",
                 "    name: PR evidence\n    continue-on-error: true\n",
                 "a job in the required workflow declares `continue-on-error:`",
+            ),
+            (
+                "    name: Perl library tests\n",
+                "    name: Perl library tests\n    continue-on-error: true\n",
+                "a job in the required workflow declares `continue-on-error:`",
+            ),
+            (
+                "    name: Perl library tests\n",
+                "    name: Perl library tests\n    if: ${{ false }}\n",
+                "a job in the required workflow declares `if:`",
             ),
             (
                 tests_step,

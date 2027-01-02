@@ -59,7 +59,11 @@ fn receipt_with_build(
     let git = |args: &[&str]| -> Result<String, String> {
         crate::git::run_git(fixture.path(), args).map_err(|err| err.to_string())
     };
-    let head_sha = git(&["rev-parse", "HEAD"])?.trim().to_string();
+    // The corpus copy sits in the temporary folder. Where that folder is inside
+    // a checkout, the gate compares the receipt with its `HEAD`; elsewhere (a
+    // Windows runner) there is no checkout, and the gate compares nothing.
+    let head_sha =
+        git(&["rev-parse", "HEAD"]).map_or_else(|_| "0".repeat(40), |head| head.trim().to_string());
     let base_sha = git(&["rev-parse", "main"])
         .map(|value| value.trim().to_string())
         .or_else(|_| git(&["rev-parse", "HEAD~1"]).map(|value| value.trim().to_string()))

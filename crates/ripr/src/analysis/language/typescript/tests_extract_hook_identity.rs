@@ -336,6 +336,12 @@ fn callback_can_reenter(function: &oxc_ast::ast::Function<'_>) -> bool {
 
 impl<'a> Visit<'a> for Scan<'_> {
     fn enter_node(&mut self, kind: AstKind<'a>) {
+        // Count the root as well: the cloned scan starts at walk_statement,
+        // bypassing visit_statement for the first conditional in a region.
+        #[cfg(test)]
+        if self.collecting_region && matches!(kind, AstKind::IfStatement(_)) {
+            HOOK_REGION_IFS.set(HOOK_REGION_IFS.get() + 1);
+        }
         match kind {
             AstKind::Function(function) => {
                 self.function_frame(

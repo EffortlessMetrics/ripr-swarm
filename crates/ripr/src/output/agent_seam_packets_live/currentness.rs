@@ -301,6 +301,20 @@ pub(crate) fn evaluate_gap_record_source_currentness(
         }
     };
 
+    // #23777: a seam-file snapshot holds one production file's seams. The
+    // ledger this source stands behind is a whole-repository statement, so
+    // such a source is not evaluated as its currentness authority.
+    if let Some(file) = validated.scope.seam_file() {
+        return GapRecordSourceCurrentness::not_evaluated(
+            format!(
+                "repo-exposure source covers only the seams of `{file}` (a seam-file snapshot), not the repository; regenerate the source with `ripr check --format repo-exposure-json` (in a repository past the seam limit, with `RIPR_REPO_EXPOSURE_SEAM_LIMIT=0`) and the ledger before assignment"
+            ),
+            refresh_commands,
+            source_kind_owned,
+            source_path_owned,
+        );
+    }
+
     // Recompute the producer identity from the selected checkout. The
     // validator's tracked-only dirty check intentionally does not see a newly
     // added untracked ripr.toml, even though its consumed fields affect the

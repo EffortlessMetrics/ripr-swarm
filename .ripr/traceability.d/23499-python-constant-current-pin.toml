@@ -1,0 +1,9 @@
+[[extend]]
+id = "RIPR-SPEC-0028"
+tests = [
+  "crates/ripr/src/analysis/language/python/module_value_tests.rs::an_assertion_of_the_new_value_notices_the_edit",
+  "crates/ripr/src/analysis/language/python/module_value_tests.rs::a_new_table_row_or_lambda_body_is_pinned_by_its_new_value",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/module_value.rs",
+]

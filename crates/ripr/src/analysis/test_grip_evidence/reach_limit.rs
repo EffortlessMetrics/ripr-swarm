@@ -105,6 +105,20 @@ thread_local! {
     static HELD_TYPE_WALKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Functions the dispatch rounds of [`TypeMentionIndex::build`] have
+    /// examined as a root's callees on this thread.
+    static DISPATCH_CALLEES_EXAMINED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Functions the dispatch rounds have examined as a root's callees on this
+/// thread.
+#[cfg(test)]
+pub(in crate::analysis::test_grip_evidence) fn dispatch_callees_examined() -> usize {
+    DISPATCH_CALLEES_EXAMINED.with(std::cell::Cell::get)
+}
+
 /// The first uses of one gated trait's call syntax.
 #[derive(Default)]
 struct TraitUses {
@@ -190,6 +204,8 @@ impl TypeMentionIndex {
         // Gated callees a root reached before their trait's syntax was seen;
         // retried each round, since later roots may add that syntax.
         let mut deferred: Vec<(&FunctionSummary, DispatchRoot)> = Vec::new();
+        // Names whose functions are all reached, by the reach index's name id.
+        let mut settled_names: Vec<bool> = Vec::new();
         for _ in 0..MAX_TRANSITIVE_DEPTH {
             let mut grew = false;
             for (callee, root) in std::mem::take(&mut deferred) {
@@ -222,12 +238,27 @@ impl TypeMentionIndex {
                 index.add_function_trait_uses(method);
                 let calls = calls_after_definition(&method.name, &method.calls);
                 // Only callees not yet reached are recorded, so only they
-                // need ordering.
-                let mut callees: Vec<&FunctionSummary> = reach
-                    .functions_reached_from(calls, MAX_TRANSITIVE_DEPTH)
-                    .into_iter()
-                    .filter(|&callee| !reached.contains(callee))
-                    .collect();
+                // are collected and ordered. A name whose functions are all
+                // reached stays that way, so later roots skip it (#23804).
+                let mut callees: Vec<&FunctionSummary> = Vec::new();
+                reach.for_each_unsettled_name_reached_from(
+                    calls,
+                    MAX_TRANSITIVE_DEPTH,
+                    &mut settled_names,
+                    |named| {
+                        let before = callees.len();
+                        #[cfg(test)]
+                        DISPATCH_CALLEES_EXAMINED
+                            .with(|examined| examined.set(examined.get() + named.len()));
+                        callees.extend(
+                            named
+                                .iter()
+                                .copied()
+                                .filter(|&callee| !reached.contains(callee)),
+                        );
+                        callees.len() == before
+                    },
+                );
                 callees.sort_by_key(|&callee| reached.position(callee));
                 for callee in callees {
                     // Name matching reaches every same-named method; a gated
@@ -256,6 +287,19 @@ impl TypeMentionIndex {
         }
         index.held_types = BTreeMap::new();
         index
+    }
+
+    /// Each function the dispatch rounds recorded as run from a trait
+    /// method: its id, and the method and self type of the root recorded
+    /// for it.
+    #[cfg(test)]
+    pub(in crate::analysis::test_grip_evidence) fn dispatch_roots(
+        &self,
+    ) -> Vec<(String, String, String)> {
+        self.dispatch_reached
+            .iter()
+            .map(|(callee, root)| (callee.clone(), root.method.clone(), root.self_type.clone()))
+            .collect()
     }
 
     fn add_dispatch_reached(&mut self, callee: &FunctionSummary, root: DispatchRoot) {
@@ -453,14 +497,14 @@ impl TypeMentionIndex {
     }
 }
 
-/// The function ids the dispatch walk has reached. Every walk returns most
-/// of a large workspace's functions, so each membership check is a lookup
-/// by address rather than a comparison of id strings.
+/// The function ids the dispatch walk has reached. A walk can reach most of
+/// a large workspace's functions, so each membership check is a lookup by
+/// address rather than a comparison of id strings.
 struct ReachedIds<'f> {
     /// Per function, by address: its position in `sort_functions` order,
     /// so callees sort by an integer instead of by path, and its id's slot.
     /// The keys are the reach graph's own `FunctionSummary` values, which
-    /// `production_functions` and `functions_reached_from` both borrow, so
+    /// `production_functions` and the walks from a root's calls both borrow, so
     /// every function the build meets today has a key; the lookups by id
     /// below only keep membership by id should that ever change.
     by_address: HashMap<*const FunctionSummary, (usize, usize)>,

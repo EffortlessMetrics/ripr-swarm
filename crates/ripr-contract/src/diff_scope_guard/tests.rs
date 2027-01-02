@@ -46,3 +46,16 @@ fn lookalike_message_is_not_typed() {
     let lookalike = CoreError::message("diff_scope_oversized: forged prefix must not match");
     assert!(!lookalike.is_diff_scope_oversized());
 }
+
+#[test]
+fn a_refusal_over_other_files_names_them_and_the_way_past() {
+    let text = DiffScopeOversized::at_least_other_changed_lines(50, 51).to_string();
+    for part in [
+        "diff_scope_oversized: at least 51 changed lines in files ripr does not analyze",
+        "(50, 10 times RIPR_MAX_DIFF_CHANGED_LINES)",
+        "`--exclude <glob>`",
+        "RIPR_MAX_DIFF_CHANGED_LINES=<number>",
+    ] {
+        assert!(text.contains(part), "{part}: {text}");
+    }
+}

@@ -72,7 +72,7 @@ fn an_unreached_catch_arm_withdraws_exposed() -> Result<(), String> {
         finding
             .missing
             .iter()
-            .any(|line| line.contains("catch arm is never exercised")),
+            .any(|line| line.contains("no related test is seen to make the catch arm run")),
         "{:?}",
         finding.missing
     );

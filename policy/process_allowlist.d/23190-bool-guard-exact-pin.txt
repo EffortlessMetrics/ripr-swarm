@@ -1,0 +1,2 @@
+crates/ripr/tests/bool_guard_exact_pin.rs|Command::new|2|rust-analysis|#23190: integration test runs git and the worktree-built ripr binary against isolated temporary Rust crates to compare a test that pins a changed guarded return with tests that pass on both versions; no shell, network, or user-repository mutation.
+crates/ripr/tests/bool_guard_exact_pin.rs|use std::process::Command|1|rust-analysis|#23190: integration test imports Command for the git and ripr runs above; no shell, network, or user-repository mutation.

@@ -370,6 +370,18 @@ pub(super) fn body_skips_unconditionally(
     imports: &[PythonImport],
     module: &[Stmt],
 ) -> bool {
+    body_skips_through(body, parameters, imports, module, &|_| false)
+}
+
+/// [`body_skips_unconditionally`], where a call that `helper_skips` answers for
+/// skips as well (#22845).
+pub(super) fn body_skips_through(
+    body: &[Stmt],
+    parameters: &[String],
+    imports: &[PythonImport],
+    module: &[Stmt],
+    helper_skips: &dyn Fn(&Expr) -> bool,
+) -> bool {
     let is_local = |root: &str| {
         parameters.iter().any(|parameter| parameter == root)
             || body.iter().any(|stmt| match stmt {
@@ -400,6 +412,9 @@ pub(super) fn body_skips_unconditionally(
         )
     };
     let skip_call = |value: &Expr| -> bool {
+        if helper_skips(value) {
+            return true;
+        }
         let Expr::Call(call) = value else {
             return false;
         };
@@ -460,7 +475,11 @@ impl SkipReader<'_> {
     /// `pytest.importorskip`.
     fn outright(&self, value: &Expr) -> bool {
         (self.call)(value)
-            && (self.resolve)(value).as_deref() != Some("pytest.importorskip")
+            // Neither a helper that skips: it may raise something else first.
+            && matches!(
+                (self.resolve)(value).as_deref(),
+                Some("pytest.skip" | "pytest.xfail" | "self.skipTest" | "cls.skipTest")
+            )
             && self.names_the_runner(value)
     }
 

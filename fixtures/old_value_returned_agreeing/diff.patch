@@ -1,0 +1,11 @@
+diff --git a/src/lib.rs b/src/lib.rs
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -13,6 +13,6 @@
+     }
+ 
+     pub fn next_id(&self) -> u32 {
+-        self.next.fetch_add(1, Ordering::Relaxed)
++        self.next.fetch_add(2, Ordering::Relaxed)
+     }
+ }

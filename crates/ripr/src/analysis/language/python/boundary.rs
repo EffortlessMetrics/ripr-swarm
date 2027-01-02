@@ -2418,7 +2418,11 @@ pub(super) fn predicate_condition(line_text: &str) -> String {
     if let Some(filter) = python_comprehension_filter(line_text) {
         return filter.condition.to_string();
     }
-    let text = line_text.trim().trim_end_matches(':').trim();
+    // A comment after the header (`if n >= 50:  # bulk`) is no part of it.
+    let text = super::truthiness_swap::strip_trailing_comment(line_text)
+        .trim()
+        .trim_end_matches(':')
+        .trim();
     for prefix in ["if ", "elif ", "while "] {
         if let Some(stripped) = text.strip_prefix(prefix) {
             return stripped.trim().to_string();
@@ -3193,15 +3197,23 @@ fn strong_candidates<'c, 'a>(
 ) -> Vec<&'c PythonRelatedCandidate<'a>> {
     related_candidates
         .iter()
-        .filter(|candidate| {
-            candidate.relation.uses_oracle()
-                && select_relevant_assertion(&candidate.test.assertions, Some(focus))
-                    .assertion()
-                    .is_some_and(|assertion| {
-                        assertion.oracle_strength.rank() >= OracleStrength::Strong.rank()
-                    })
-        })
+        .filter(|candidate| is_strong(candidate, focus))
         .collect()
+}
+
+/// Whether the family-selected assertion of a related test is strong, or
+/// `focus` reads the calls of a test whatever it asserts.
+pub(super) fn is_strong(
+    candidate: &PythonRelatedCandidate<'_>,
+    focus: &PythonAssertionFocus,
+) -> bool {
+    candidate.relation.uses_oracle()
+        && (focus.any_strength()
+            || select_relevant_assertion(&candidate.test.assertions, Some(focus))
+                .assertion()
+                .is_some_and(|assertion| {
+                    assertion.oracle_strength.rank() >= OracleStrength::Strong.rank()
+                }))
 }
 
 /// Whether the owner is called on a receiver, and how many leading parameters

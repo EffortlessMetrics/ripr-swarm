@@ -827,6 +827,105 @@ fn rebinding_scan_finds_parameter_later_on_the_line() {
     }
 }
 
+/// #23254: a call argument followed by a comma on an assignment line is no
+/// target. Only a name held by a call's own parentheses on the line is let
+/// go; every other spelling keeps the refusal.
+#[test]
+fn rebinding_scan_leaves_call_arguments_on_assignment_lines_alone() {
+    for (line, binds) in [
+        ("value = lookup(total, {})", false),
+        ("value = lookup(total, key=1)", false),
+        ("value = lookup(g(total), 1)", false),
+        ("value = 'a=b' if lookup(total, 1) else 0", false),
+        ("value = lookup(total,  # a = b", false),
+        ("value = lookup(total, 1) + \\", false),
+        ("value = rows[0](total, 1)", false),
+        ("value = make()(total, key=1)", false),
+        ("d[g(total, 1)] = 2", false),
+        ("show(total, file=out)", false),
+        ("total, other = 1, 2", true),
+        ("(total, other) = (1, 2)", true),
+        ("value = (other, total), rest = pair()", true),
+        ("[(total, other), rest] = pair()", true),
+        ("first = total, other = 1, 2", true),
+        // A display on the value side reads like a target list.
+        ("value = [total, 1]", true),
+        ("value = (total, 1) if flag(k=1) else 0", true),
+        // A statement that goes on below: the list may be a target whatever
+        // `=` stands before the name (review on #23716).
+        ("(total,  # a = b", true),
+        (" total,  # n=1", true),
+        ("total, d[\"a=b\"], \\", true),
+        ("total, d[g(k=1)[1]], \\", true),
+        ("first = (total,", true),
+        ("first = total, \\", true),
+        ("    total, row[idx(i=0)],", true),
+        ("    row[idx(i=0)], (total, _),", true),
+        ("x = 0; total, \\", true),
+        ("x = 0; (total,", true),
+        // Headers bind without an `=`; a keyword's parenthesis is no call.
+        ("for total, other in zip(rows, strict=True):", true),
+        ("for(total, _) in zip(rows, cols, strict=False):", true),
+        ("for\ttotal, _ in zip(rows, cols, strict=False):", true),
+        ("with open_pair(mode=1) as (total, other):", true),
+        ("    open_one() as total, open_two(mode=1) as other,", true),
+        ("case Point(x=total, y=1):", true),
+        // The scan cannot place a name behind an open string or a comment.
+        ("value = lookup('open, total, 1)", true),
+        ("value = 1  # lookup(total, 1)", true),
+        ("see g(\" \"\"\"; total, y = 1, 2", true),
+    ] {
+        assert_eq!(line_rebinds(line, "total", true), binds, "{line}");
+        // A reader that has not ruled out a `case` header keeps every one
+        // of these spellings but a statement with no `=` at all.
+        if line_is_assignment(line) && !line.contains('#') && !line.contains('\'') {
+            assert!(line_rebinds_parameter(line, "total"), "strict: {line}");
+        }
+    }
+    // A source with a `case` line keeps the call argument as a possible
+    // target: a class pattern captures inside what reads as a call.
+    let matched = "def quote(total):\n    value = lookup(total, {})\n    match value:\n        case 1:\n            pass\n    if total > 1000:\n        return 42\n";
+    assert!(parameter_rebound_before(matched, 1, 5, "total"));
+    let carriage = "def quote(total):\n    match value():\r        case Point(x=total, y=1):\n            pass\n    if total > 1000:\n        return 42\n";
+    assert!(parameter_rebound_before(carriage, 1, 3, "total"));
+    // A bare carriage return joins a call to the tuple target after it.
+    let joined = "def quote(total):\n    noop()\r    (total, other) = (2000, 0)\n    if total > 1000:\n        return 42\n";
+    assert!(parameter_rebound_before(joined, 1, 2, "total"));
+    // A `case` pattern split over lines keeps its capture, whatever its
+    // lines hold (review on #23716).
+    let split = "def quote(total):\n    match rows():\n        case {\n            \"a\": 1,\n            \"b\": Point(x=total, y=1),\n        }:\n            pass\n    if total > 1000:\n        return 42\n";
+    assert!(parameter_rebound_before(split, 1, 7, "total"));
+    for comment in [
+        "# it's the box",
+        "# 12\" ruler",
+        "# see (note",
+        "# 1) the pair",
+    ] {
+        let commented = split.replacen("case {", &format!("case {{  {comment}"), 1);
+        assert!(
+            parameter_rebound_before(&commented, 1, 7, "total"),
+            "{comment}"
+        );
+    }
+    let keyed = split.replacen("\"a\": 1,", "\"\"\"a#\"\"\": 1, \"\"\"}:\"\"\": 2,", 1);
+    assert!(parameter_rebound_before(&keyed, 1, 7, "total"));
+    let mentioned = split.replacen(
+        "    match rows():",
+        "    # never use ''' here\n    match rows():",
+        1,
+    );
+    assert!(parameter_rebound_before(&mentioned, 1, 8, "total"));
+    let continued = split.replacen("        case {", "        \\\n        case {", 1);
+    assert!(parameter_rebound_before(&continued, 1, 8, "total"));
+    // The guard stays readable below such a call.
+    let row = test_row(&[("total", "100.0")]);
+    let source = "def quote(total):\n    value = lookup(total, {})\n    if total > 1000:\n        return 42\n";
+    assert_eq!(
+        eval_comparison("total > 1000", 2, &row, &[], source, 0),
+        Some(false)
+    );
+}
+
 #[test]
 fn rebinding_after_guard_inside_loop_fails_open() {
     // A rebinding later in the loop body changes what the guard reads

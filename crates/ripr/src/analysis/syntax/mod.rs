@@ -55,6 +55,7 @@ pub(crate) use owner_pin::debug_assert_eq_calls;
 pub(crate) use owner_pin::dereferenced_identifier;
 pub(crate) use owner_pin::earlier_macro_takes_binding;
 pub(crate) use owner_pin::enable_process_assertion_readings;
+pub(crate) use owner_pin::is_row_access;
 pub(crate) use owner_pin::macro_binding_candidates;
 pub(crate) use owner_pin::macro_binding_scan_needed;
 pub(crate) use owner_pin::module_declaration_unestablished_gate;
@@ -128,8 +129,8 @@ pub(crate) use name_scope::{
 pub(crate) use nesting::nesting_parse_calls;
 pub(crate) use nesting::{
     WordHasher, block_comment_only_lines, non_code_token_end, parse_clean_expression,
-    parse_clean_source_file, parse_clean_source_file_memoized, rust_nesting_refusal, share_parses,
-    string_literal_continuation_lines,
+    parse_clean_source_file, parse_clean_source_file_memoized, rust_nesting_refusal,
+    rust_source_has_syntax_error, share_parses, string_literal_continuation_lines,
 };
 pub(crate) use parent_module_cfg_gate::owner_gated_by_parent_mod_declarations;
 pub(crate) use ra::awaited_wherever_named;
@@ -148,9 +149,10 @@ pub(crate) use ra::{
     enclosing_scopes, fn_name_binding_count, forwarded_callback_params, governed_cfg_test_modules,
     has_test_attribute, inline_unit_module_layout, invoked_callback_params,
     invoked_callback_params_many, lendable_names, macro_call_columns, module_item_scopes,
-    module_path_targets, module_statics_by_fn, opaque_callable_param_names, param_never_mentioned,
-    passes_call_making_closure, passes_call_making_closure_many,
-    unconditionally_invoked_param_positions, unresolved_module_path_literals,
+    module_path_targets, module_statics_by_fn, nested_module_path_literals,
+    opaque_callable_param_names, param_never_mentioned, passes_call_making_closure,
+    passes_call_making_closure_many, unconditionally_invoked_param_positions,
+    unresolved_module_path_literals,
 };
 use ra::{every_mention_awaited, helper_defers_code};
 pub(crate) use ra::{parser_oracles_for_function, parser_oracles_for_functions_many};

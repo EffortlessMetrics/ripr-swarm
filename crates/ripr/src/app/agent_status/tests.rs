@@ -3885,7 +3885,8 @@ fn pilot_routing_messages_name_the_commit_before_a_start_on_a_dirty_tree() -> Re
     // single-quoted on Unix, the #10833 expectation pattern), so the
     // anchored commit step stays discriminated on both hosts (#10996).
     let anchored = PilotGapStart::from_route("/repo root", &route(&["src/[ab].py"]));
-    let anchored_message = pilot_routed_to_check_message(&routes, "/repo root", Some(&anchored));
+    let anchored_message =
+        pilot_routed_to_check_message(&routes, "/repo root", "/repo root", Some(&anchored));
     let anchored_commit = format!(
         "git -C {} --literal-pathspecs commit -m \"<message>\" -- {}",
         shell_arg("/repo root"),
@@ -3896,13 +3897,13 @@ fn pilot_routing_messages_name_the_commit_before_a_start_on_a_dirty_tree() -> Re
         "Expected message to contain:\n{anchored_commit}\n\nActual message:\n{anchored_message}"
     );
 
-    let clean_routed = pilot_routed_to_check_message(&routes, ".", Some(&clean));
+    let clean_routed = pilot_routed_to_check_message(&routes, ".", ".", Some(&clean));
     let clean_card = pilot_python_repair_card_message(&card, ".", Some(&clean));
     for message in [&clean_routed, &clean_card] {
         assert!(message.contains(&format!("`{start}`")), "{message}");
         assert!(!message.contains("git commit"), "{message}");
     }
-    let dirty_routed = pilot_routed_to_check_message(&routes, ".", Some(&dirty));
+    let dirty_routed = pilot_routed_to_check_message(&routes, ".", ".", Some(&dirty));
     let dirty_card = pilot_python_repair_card_message(&card, ".", Some(&dirty));
     for message in [&dirty_routed, &dirty_card] {
         let start_at = message
@@ -4094,6 +4095,58 @@ fn open_gap_reading() -> AgentReceiptReading {
         verification_status: None,
         test_changed: None,
         reported_test_run: None,
+        snapshot_scope_file: None,
+    }
+}
+
+/// #23777 review: a receipt whose snapshots covered one production file
+/// says so wherever status reports its movement: the attempt table cell, the
+/// one-line receipt reading and the receipt JSON. A whole-repository receipt
+/// carries none of it.
+#[test]
+fn seam_file_receipt_states_its_scope_in_every_status_reading() {
+    const STATEMENT: &str = "This comparison covered only the seams of `src/pricing.rs`; seams in other files were not compared";
+    for scope in [Some("src/pricing.rs"), None] {
+        let receipt = AgentStatusAttemptReceipt::Issued {
+            path: "receipt.json".to_string(),
+            reading: Box::new(AgentReceiptReading {
+                snapshot_scope_file: scope.map(str::to_string),
+                ..open_gap_reading()
+            }),
+        };
+        let scoped = scope.is_some();
+
+        // The receipt object keeps its published shape; the scope is the
+        // attempt's sibling member.
+        let json = attempt_receipt_json(&receipt);
+        assert_eq!(json["movement"], "unchanged", "{json}");
+        assert!(json.get("snapshot_scope").is_none(), "{json}");
+        let attempt = with_receipt_snapshot_scope(
+            serde_json::json!({"receipt": json}),
+            attempt_receipt_snapshot_scope_json(&receipt),
+        );
+        if scoped {
+            let scope = &attempt["receipt_snapshot_scope"];
+            assert_eq!(scope["kind"], "seam_file", "{attempt}");
+            assert_eq!(scope["file"], "src/pricing.rs", "{attempt}");
+            assert_eq!(scope["statement"], format!("{STATEMENT}."), "{attempt}");
+        } else {
+            assert!(attempt.get("receipt_snapshot_scope").is_none(), "{attempt}");
+        }
+
+        let line = receipt_summary(&receipt);
+        assert!(line.contains("movement `unchanged`"), "{line}");
+        assert_eq!(line.contains(STATEMENT), scoped, "{line}");
+
+        let mut attempt = canonical_test_view();
+        attempt.receipt = receipt;
+        let cell = attempt_outcome(&attempt);
+        assert!(cell.contains("movement `unchanged`"), "{cell}");
+        assert_eq!(
+            cell.contains("(compared only the seams of `src/pricing.rs`)"),
+            scoped,
+            "{cell}"
+        );
     }
 }
 

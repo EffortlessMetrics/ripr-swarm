@@ -884,6 +884,17 @@ fn run_command_targets_the_package_that_owns_the_stub() -> Result<(), String> {
         run_command("Cargo.toml", Some("pricing"), &integration, Some("owner")).as_deref(),
         Some("cargo test --manifest-path Cargo.toml -p pricing --test owner owner_boundary")
     );
+    // A `[[test]]` name may hold a space or a sign that a shell reads.
+    for name in ["owner cases", "owner&cases"] {
+        let quoted = crate::agent::loop_commands::shell_arg(name);
+        assert_ne!(quoted, name);
+        assert_eq!(
+            run_command("Cargo.toml", None, &integration, Some(name)),
+            Some(format!(
+                "cargo test --manifest-path Cargo.toml --test {quoted} owner_boundary"
+            ))
+        );
+    }
     Ok(())
 }
 
@@ -2504,6 +2515,102 @@ fn suggested_new_test_run_command_omits_p_when_defaults_name_root_or_none_exist(
     assert_eq!(
         suggested_new_test_run_command(root_path, "tests/t.rs", "t_one"),
         "cargo test t_one"
+    );
+    Ok(())
+}
+
+#[test]
+fn suggested_new_test_run_command_decodes_stable_paths_and_escapes_dash_manifests()
+-> Result<(), String> {
+    let root = tempfile::tempdir().map_err(|err| format!("tempdir: {err}"))?;
+    let root_path = root.path();
+    std::fs::write(
+        root_path.join("Cargo.toml"),
+        "[package]\nname = \"rootpkg\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\
+         [workspace]\nmembers = [\"crates/b\"]\ndefault-members = [\"crates/b\"]\n",
+    )
+    .map_err(|err| format!("root manifest: {err}"))?;
+    for (dir, name) in [
+        ("crates/pricing%v2", "pricing_pct"),
+        ("-pricing", "dash_pkg"),
+    ] {
+        let dir_path = root_path.join(dir);
+        std::fs::create_dir_all(&dir_path).map_err(|err| format!("create {dir}: {err}"))?;
+        std::fs::write(
+            dir_path.join("Cargo.toml"),
+            format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n"),
+        )
+        .map_err(|err| format!("write {dir} manifest: {err}"))?;
+    }
+
+    assert_eq!(
+        suggested_new_test_run_command(
+            root_path,
+            "crates/pricing%25v2/tests/discount.rs",
+            "discount_test"
+        ),
+        format!(
+            "cargo test --manifest-path {} discount_test",
+            crate::agent::loop_commands::shell_arg("crates/pricing%v2/Cargo.toml")
+        )
+    );
+    assert_eq!(
+        suggested_new_test_run_command(root_path, "-pricing/tests/discount.rs", "dash_test"),
+        "cargo test --manifest-path ./-pricing/Cargo.toml dash_test"
+    );
+    Ok(())
+}
+
+/// Unix manifests whose names carry a literal backslash or non-UTF-8 bytes
+/// must never be rewritten into a different path by `\` -> `/` or U+FFFD.
+#[cfg(unix)]
+#[test]
+fn suggested_new_test_run_command_keeps_unix_backslash_and_non_utf8_manifests_honest()
+-> Result<(), String> {
+    use std::os::unix::ffi::OsStringExt;
+
+    let root = tempfile::tempdir().map_err(|err| format!("tempdir: {err}"))?;
+    let root_path = root.path();
+    std::fs::write(root_path.join("Cargo.toml"), "[workspace]\nmembers = []\n")
+        .map_err(|err| format!("root manifest: {err}"))?;
+
+    for (bytes, label) in [
+        (b"crates/a\\b".to_vec(), "backslash"),
+        (b"crates/nonutf8\xffpkg".to_vec(), "non-utf8"),
+        (b"crates/plainutf8".to_vec(), "control"),
+    ] {
+        let dir = root_path.join(std::ffi::OsString::from_vec(bytes));
+        std::fs::create_dir_all(&dir).map_err(|err| format!("create {label} dir: {err}"))?;
+        std::fs::write(
+            dir.join("Cargo.toml"),
+            format!("[package]\nname = \"{label}_pkg\"\nversion = \"0.1.0\"\nedition = \"2021\"\n"),
+        )
+        .map_err(|err| format!("write {label} manifest: {err}"))?;
+    }
+
+    // Literal backslash (`%5C` in stable path) survives in `--manifest-path`.
+    assert_eq!(
+        suggested_new_test_run_command(root_path, "crates/a%5Cb/tests/check.rs", "check_test"),
+        format!(
+            "cargo test --manifest-path {} check_test",
+            crate::agent::loop_commands::shell_arg("crates/a\\b/Cargo.toml")
+        )
+    );
+
+    // Non-UTF-8 byte (`%FF` in stable path) falls back to bare filter, never U+FFFD.
+    assert_eq!(
+        suggested_new_test_run_command(
+            root_path,
+            "crates/nonutf8%FFpkg/tests/check.rs",
+            "check_test"
+        ),
+        "cargo test check_test"
+    );
+
+    // UTF-8 control still binds the owning manifest.
+    assert_eq!(
+        suggested_new_test_run_command(root_path, "crates/plainutf8/tests/check.rs", "check_test"),
+        "cargo test --manifest-path crates/plainutf8/Cargo.toml check_test"
     );
     Ok(())
 }
