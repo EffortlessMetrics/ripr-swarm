@@ -286,6 +286,7 @@ test = [
   { name = "gate_repeated_input_flags", path = "tests/gate_repeated_input_flags.rs", test = false },
   { name = "gate_visible_only_warning", path = "tests/gate_visible_only_warning.rs", test = false },
   { name = "gated_doctest_unread", path = "tests/gated_doctest_unread.rs", test = false },
+  { name = "generated_include_placement", path = "tests/generated_include_placement.rs", test = false },
   { name = "generator_header_skip", path = "tests/generator_header_skip.rs", test = false },
   { name = "generic_trait_dispatch_reach", path = "tests/generic_trait_dispatch_reach.rs", test = false },
   { name = "glob_call_identity", path = "tests/glob_call_identity.rs", test = false },
