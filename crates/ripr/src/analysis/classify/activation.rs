@@ -364,7 +364,8 @@ struct ParameterValue {
     parameter: String,
     value: String,
     line: usize,
-    text: String,
+    // One captured line can supply many rows, each with several cells (#20749).
+    text: crate::analysis::facts::CallText,
     /// The test file whose call produced the row, so a fact built from it
     /// can be matched back to that test alone.
     file: Option<std::path::PathBuf>,
@@ -477,14 +478,15 @@ fn owner_call_argument_rows(text: &str, name: &str, free_owner: bool) -> Vec<Vec
         .filter_map(|(at, _)| {
             // Whitespace or a comment may separate the name from `(`; the
             // mask turns a comment into blanks, so the paren is the first
-            // non-blank byte after the name. Rebuild an adjacent spelling
-            // for the argument reader.
+            // non-blank byte after the name. Read from that paren without
+            // copying the rest of the line for each occurrence.
             let after = at + name.len();
             let open = after + (masked[after..].len() - masked[after..].trim_start().len());
             if !masked[open..].starts_with('(') {
                 return None;
             }
-            call_arguments(&format!("{name}{}", &text[open..]), name)
+            let contents = delimited_contents_at(&text[open..], 0)?;
+            Some(split_top_level_args(&contents))
         })
         .collect()
 }
@@ -684,6 +686,12 @@ fn path_value_context(path: &str) -> ValueContext {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    // Observe actual materialization before sort_value_facts hides duplicates (#20749).
+    static CALL_ARGUMENT_FACTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 fn value_facts_for_test(
     test: &TestSummary,
     owner_fn: Option<&FunctionSummary>,
@@ -699,7 +707,7 @@ fn value_facts_for_test(
         if !owner_name.is_empty() && call.name != owner_name {
             continue;
         }
-        let argument_rows = owner_call_argument_rows(&call.text, &call.name, free_owner);
+        let mut argument_rows = owner_call_argument_rows(&call.text, &call.name, free_owner);
         // The expansion must not newly label a rival or shadowed call's
         // arguments as owner inputs. Preserve the existing whole-line refusal.
         if argument_rows.len() > 1
@@ -710,6 +718,12 @@ fn value_facts_for_test(
         {
             continue;
         }
+        // Here the result is a sorted set of facts. After the identity check,
+        // identical argument lists on this call line produce identical facts,
+        // including their full source text. Expand each once. Parameter rows
+        // still read every occurrence in source order (#13373, #20749).
+        argument_rows.sort_unstable();
+        argument_rows.dedup();
         for arguments in argument_rows {
             for (idx, argument) in arguments.iter().enumerate() {
                 // #17961: a record literal passed to a parameter the owner
@@ -748,6 +762,8 @@ fn value_facts_for_test(
         }
     }
 
+    #[cfg(test)]
+    CALL_ARGUMENT_FACTS.set(facts.len());
     for assertion in &test.assertions {
         let assertion_arguments = macro_arguments(&assertion.text).unwrap_or_default();
         for argument in assertion_arguments {
@@ -1330,7 +1346,7 @@ fn observed_discriminator_values(
                 text: format!(
                     "{} | {}; {}",
                     row.first()
-                        .map(|cell| cell.text.clone())
+                        .map(|cell| cell.text.as_str())
                         .unwrap_or_default(),
                     left_value.provenance,
                     right_value.provenance,
@@ -1349,7 +1365,7 @@ fn observed_discriminator_values(
                 text: format!(
                     "{} | {}; replaced constant {}",
                     row.first()
-                        .map(|cell| cell.text.clone())
+                        .map(|cell| cell.text.as_str())
                         .unwrap_or_default(),
                     left_value.provenance,
                     old.text,
@@ -1378,7 +1394,7 @@ fn observed_discriminator_values(
             facts.push(ValueFact {
                 file: left_value.file.clone(),
                 line: left_value.line,
-                text: left_value.text.clone(),
+                text: left_value.text.to_string(),
                 value: format!("{left} == {right}"),
                 context: ValueContext::FunctionArgument,
             });
@@ -5517,7 +5533,7 @@ impl GuardedComparison {
             .map(|cell| ValueFact {
                 file: cell.file.clone(),
                 line: cell.line,
-                text: cell.text.clone(),
+                text: cell.text.to_string(),
                 // The value as fed, plus each guard as fed: same-test
                 // pairing matches only `parameter == literal` terms against
                 // the literals one call passes, so a call that misses a
@@ -12191,7 +12207,7 @@ fn owner_call_parameter_values_reporting(
                             parameter: (*parameter).clone(),
                             value: value.clone(),
                             line: call.line,
-                            text: call.text.to_string(),
+                            text: call.text.clone(),
                             file: Some(test.file.clone()),
                         })
                     })
@@ -12244,7 +12260,7 @@ fn owner_call_parameter_values_reporting(
                                 parameter: (*parameter).clone(),
                                 value: value.clone(),
                                 line: call.line,
-                                text: call.text.to_string(),
+                                text: call.text.clone(),
                                 file: Some(test.file.clone()),
                             })
                         })
@@ -12277,7 +12293,7 @@ fn owner_call_parameter_values_reporting(
                                 parameter: (*parameter).clone(),
                                 value: value.clone(),
                                 line: call.line,
-                                text: call.text.to_string(),
+                                text: call.text.clone(),
                                 file: Some(test.file.clone()),
                             })
                         })
@@ -12868,7 +12884,7 @@ fn bind_hop_step(
                 text: row
                     .first()
                     .map(|cell| cell.text.clone())
-                    .unwrap_or_default(),
+                    .unwrap_or_else(|| "".into()),
                 file: row.first().and_then(|cell| cell.file.clone()),
             });
         }
@@ -12946,7 +12962,7 @@ fn hop_probe_rows(
                 parameter: parameter.clone(),
                 value: "0".to_string(),
                 line: 0,
-                text: String::new(),
+                text: "".into(),
                 file: None,
             })
             .collect(),

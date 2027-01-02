@@ -1,0 +1,7 @@
+# Preserve every input row when repeated calls share their source line (#20749).
+[[extend]]
+id = "RIPR-SPEC-0001"
+tests = [
+  "crates/ripr/src/analysis/classify/activation/tests.rs::repeated_owner_calls_share_lines_and_keep_each_input_row",
+]
+code = ["crates/ripr/src/analysis/classify/activation.rs"]

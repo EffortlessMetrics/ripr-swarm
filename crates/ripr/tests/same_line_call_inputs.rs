@@ -255,6 +255,8 @@ fn mixed_owner_and_shadowed_calls_do_not_close_the_boundary() -> Result<(), Stri
     let owner = "pub fn band(n: u8) -> u8 {\n    if n > 9 { 2 } else { 1 }\n}\n";
     for test in [
         "use band::band;\nmod rival { pub fn band(_: u8) -> u8 { 1 } }\n#[test]\nfn mixed() { assert_eq!(band(10), 2); assert_eq!(rival::band(9), 1); }\n",
+        // Identical argument lists still require the full owner check before deduplication.
+        "use band::band;\nmod rival { pub fn band(_: u8) -> u8 { 1 } }\n#[test]\nfn mixed() { assert_eq!(band(9), 1); assert_eq!(rival::band(9), 1); }\n",
         "use band::band;\n#[test]\nfn shadow() { assert_eq!(band(10), 2); let band = |_: u8| 1; assert_eq!(band(9), 1); }\n",
     ] {
         let found = finding(owner, test)?;
