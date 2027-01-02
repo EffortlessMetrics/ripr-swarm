@@ -82,7 +82,7 @@ mod unmoved_argument;
 mod unowned_literal;
 mod untouched_part_read;
 pub(in crate::analysis) use unowned_literal::withhold_unowned_literal_gap;
-pub(in crate::analysis) use untouched_part_read::ReturnedParts;
+pub(in crate::analysis) use untouched_part_read::{ReturnedParts, unread_changed_field};
 
 // Equalities the diff itself lets hold on both versions (#21140, #20444).
 pub(in crate::analysis) use judged_uses::every_use_is_judged;
@@ -153,6 +153,7 @@ pub(in crate::analysis) use untouched_comparison::ChangedWrite;
 mod early_exit_format_literal_brace_tests;
 mod value_transfer;
 mod variant_field_pattern;
+mod wrapped_tail;
 mod written_field_read;
 
 pub(in crate::analysis) use absorbing_tail::absorbing_tail_sink;
@@ -239,7 +240,9 @@ pub(in crate::analysis) use decision::{
     self_comparison_next_step, stop_reasons,
 };
 pub(in crate::analysis) use diff_touched::{ChangedLineCounts, DiffTouchedTests};
-pub(in crate::analysis) use effect_carrier::{EffectObservation, EffectStateCarrier};
+pub(in crate::analysis) use effect_carrier::{
+    EffectObservation, EffectStateCarrier, call_name_changes_state,
+};
 pub(in crate::analysis) use element_field_pin::{
     drop_is_plain, drop_is_plain_in_closed_sources, observes_returned_element_field,
     returned_array_construction_plain, workspace_has_uncapitalised_non_plain_drop,
@@ -334,6 +337,9 @@ pub(in crate::analysis) use owner_pin::float_tail::{
     FloatWidth, float_literal_value as float_literal,
 };
 pub(in crate::analysis) use owner_pin::nested_parallelism_allowed;
+#[cfg(test)]
+pub(in crate::analysis) use owner_pin::owner_macro_binding_sites_built;
+pub(in crate::analysis) use owner_pin::prime_owner_macro_binding_sites;
 pub(in crate::analysis) use owner_pin::written_imports_reach_owner;
 pub(in crate::analysis) use owner_pin::{
     AssertionRefusal, EditedFiles, OwnerPinSyntax, OwnerReturnPin, WithheldMacroBindings,
@@ -425,6 +431,7 @@ pub(in crate::analysis) use reveal::HELPER_VALUE_REACH_ONLY_NEXT_STEP;
 pub(in crate::analysis) use reveal::RELATED_TESTS_RENDER_CAP;
 pub(in crate::analysis) use reveal::assertion_comparison_operands;
 pub(in crate::analysis) use uncalled_chain::UncalledChain;
+pub(in crate::analysis) use wrapped_tail::one_line_tail;
 // #13037: the row-miss wording reads the same self-comparison rule that caps
 // the strength, so the two cannot disagree.
 pub(in crate::analysis) use macro_item_names::macro_may_define_item_named;

@@ -1,0 +1,10 @@
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/tests/entered_exit_credit.rs::an_exit_the_pinned_call_takes_is_credited_and_no_other_is",
+  "crates/ripr/tests/guard_return_closed_pin.rs::an_exact_pin_whose_literal_takes_the_changed_guard_is_exposed",
+]
+code = [
+  "crates/ripr/src/analysis/classify/owner_pin.rs",
+  "crates/ripr/src/analysis/classify/owner_pin/entered_exit.rs",
+]

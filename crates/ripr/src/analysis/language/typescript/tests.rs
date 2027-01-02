@@ -283,7 +283,7 @@ fn class_method_no_static_path_guidance_names_current_supported_boundary() {
     owner.class_name = Some("Cart".to_string());
 
     let missing = no_static_path_missing(&owner);
-    let recommendation = no_static_path_recommendation(&owner);
+    let recommendation = no_static_path_recommendation(&owner, None);
 
     assert!(
         missing.contains("Direct same-file or imported `Class.method(...)` calls are supported")
@@ -14318,7 +14318,7 @@ fn qualified_owner_lanes_keep_their_own_guidance() -> Result<(), String> {
     // Method owner keeps the receiver-uncertainty qualifier.
     let mut method = test_owner("total", "src/cart.ts");
     method.owner_kind = OwnerKind::Method;
-    let method_step = no_static_path_recommendation(&method);
+    let method_step = no_static_path_recommendation(&method, None);
     assert!(
         method_step.contains("receiver"),
         "method guidance must keep the receiver qualifier; got: {method_step}"
@@ -14331,7 +14331,7 @@ fn qualified_owner_lanes_keep_their_own_guidance() -> Result<(), String> {
     let mut class_method = test_owner("build", "src/owners.ts");
     class_method.owner_kind = OwnerKind::ClassMethod;
     class_method.class_name = Some("Cart".to_string());
-    let class_step = no_static_path_recommendation(&class_method);
+    let class_step = no_static_path_recommendation(&class_method, None);
     assert!(
         class_step.contains("class-method relation"),
         "class-method guidance must keep its qualifier; got: {class_step}"
@@ -14343,7 +14343,7 @@ fn qualified_owner_lanes_keep_their_own_guidance() -> Result<(), String> {
     // Module-initializer owner keeps its own observer qualifier.
     let mut module_fn = test_owner("CART_LIMIT", "src/cart.ts");
     module_fn.owner_kind = OwnerKind::ModuleFunction;
-    let module_step = no_static_path_recommendation(&module_fn);
+    let module_step = no_static_path_recommendation(&module_fn, None);
     assert!(
         module_step.contains("module initializer observer"),
         "module-function guidance must keep its qualifier; got: {module_step}"
@@ -14354,7 +14354,7 @@ fn qualified_owner_lanes_keep_their_own_guidance() -> Result<(), String> {
     );
     // Alias-gap disclosure keeps its own unresolved-import route.
     let ordinary = test_owner("applyDiscount", "src/owner.ts");
-    let ordinary_step = no_static_path_recommendation(&ordinary);
+    let ordinary_step = no_static_path_recommendation(&ordinary, None);
     assert!(
         ordinary_step.contains("no statically linked test calls `applyDiscount(`"),
         "ordinary-owner guidance must name the owner; got: {ordinary_step}"
@@ -14449,7 +14449,7 @@ fn constructor_callback_owner_gets_its_own_no_static_path_wording() {
     callback.owner_kind = OwnerKind::ModuleFunction;
     callback.constructor_callback = true;
     let missing = no_static_path_missing(&callback);
-    let step = no_static_path_recommendation(&callback);
+    let step = no_static_path_recommendation(&callback, None);
     assert!(missing.contains("`ZodTransform`"), "got: {missing}");
     assert!(
         missing.contains("may run only when a value built from"),
@@ -14470,7 +14470,7 @@ fn constructor_callback_owner_gets_its_own_no_static_path_wording() {
     let mut constant = test_owner("CART_LIMIT", "src/cart.ts");
     constant.owner_kind = OwnerKind::ModuleFunction;
     let constant_missing = no_static_path_missing(&constant);
-    let constant_step = no_static_path_recommendation(&constant);
+    let constant_step = no_static_path_recommendation(&constant, None);
     assert!(constant_missing.contains("module-initializer observer"));
     assert!(constant_step.contains("expect(IMPORTED_CONST).toBe"));
 }
@@ -17288,6 +17288,21 @@ fn spec_0027_ambiguous_fallback_is_never_exposed_and_punctuation_is_ignored() ->
             "`{ignored}` carries no behavior"
         );
     }
+    // #22886: a comment in front of code hides none of it.
+    for (line, code) in [
+        ("  /* a */ if (x) {", "if (x) {"),
+        ("\u{feff}/* a *//* b */\u{feff} return 1; ", "return 1;"),
+        ("  end of note */ x = 1;", "end of note */ x = 1;"),
+        ("  */ x = 1;", "x = 1;"),
+        ("  /* a */ // b", "// b"),
+        ("  /* a */ }", "}"),
+        ("  /* runs on", ""),
+        ("  /* a */", ""),
+    ] {
+        assert_eq!(code_after_leading_comments(line), code, "{line}");
+        let empty = matches!(code, "" | "}" | "// b");
+        assert_eq!(should_ignore_typescript_changed_line(line), empty, "{line}");
+    }
     for kept in [
         "  if (x) {",
         "  } else {",
@@ -19173,11 +19188,10 @@ fn branch_return_expressions_keeps_plain_nesting_and_blanked_literals() {
 }
 
 /// #7433 / #10776 through the liveness decision: at the boundary input the
-/// real pair is 1/2, so pinning `3` is dead. The scan cannot read a one-line
-/// changed `if`, and the witness has already credited the pin, so the check
-/// withholds (`Some(false)`) rather than leave a dead pin standing.
+/// real pair is 1/2, so pinning `3` is dead and either of the two is live. A
+/// one-line changed `if` reads as the same guard over three lines (#23388).
 #[test]
-fn expected_side_is_live_withholds_a_one_line_changed_if() {
+fn expected_side_is_live_reads_a_one_line_changed_if() {
     let owner = TypeScriptOwner {
         source_text: Some(
             concat!(
@@ -19194,7 +19208,7 @@ fn expected_side_is_live_withholds_a_one_line_changed_if() {
         params: vec!["s".to_string(), "admin".to_string()],
         ..boundary_witness_owner()
     };
-    for expected in ["3", "2", "1"] {
+    for (expected, live) in [("3", false), ("2", true), ("1", true)] {
         assert_eq!(
             expected_side_is_live(
                 &owner,
@@ -19204,8 +19218,8 @@ fn expected_side_is_live_withholds_a_one_line_changed_if() {
                 &["404".to_string()],
                 expected,
             ),
-            Some(false),
-            "pin {expected}: an unreadable branch pair cannot show the pin is live"
+            Some(live),
+            "pin {expected}"
         );
     }
 }
@@ -23168,6 +23182,7 @@ mod commonjs_helper_reach_tests;
 mod commonjs_inline_class_tests;
 mod commonjs_inline_export_tests;
 mod commonjs_named_class_export_tests;
+mod commonjs_own_name_export_tests;
 mod commonjs_rebound_export_tests;
 mod commonjs_unexported_sibling_tests;
 mod comparison_edit_tests;
@@ -23177,6 +23192,7 @@ mod cross_module_entry_tests;
 mod custom_matcher_tests;
 mod decorated_reach_tests;
 mod default_class_declaration_tests;
+mod default_import_boundary_tests;
 mod default_object_local_write_tests;
 mod default_object_member_tests;
 mod default_parameter_witness_tests;
@@ -23193,6 +23209,9 @@ mod exported_class_entry_tests;
 mod factory_pass_through_tests;
 mod field_shadowed_method_tests;
 mod floating_promise_tests;
+
+mod assigned_getter_tests;
+
 mod folded_module_constant_tests;
 mod function_member_entry_tests;
 mod function_reference_callback_tests;
@@ -23231,6 +23250,7 @@ mod loop_declared_tests;
 mod loop_exit_tests;
 mod loop_scale_tests;
 mod match_object_tests;
+mod message_pattern_tests;
 mod method_result_side_channel_tests;
 mod mocha_hook_owner_tests;
 mod mock_call_count_tests;
@@ -23249,6 +23269,9 @@ mod named_object_member_tests;
 mod namespace_reexport_tests;
 mod nest_testing_module_tests;
 mod nested_callback_tests;
+
+mod named_and_default_class_tests;
+
 mod nullish_chain_tests;
 mod object_key_change_tests;
 mod object_member_hook_spy_tests;
@@ -23297,6 +23320,9 @@ mod spec0243_owner_tests;
 mod spy_module_object_tests;
 mod string_length_boundary_tests;
 mod string_write_scan_tests;
+
+mod prose_mention_tests;
+
 mod suite_factory_tests;
 mod table_case_tests;
 mod table_each_conditional_tests;
@@ -24505,3 +24531,6 @@ fn a_long_source_line_is_cut_between_characters() {
         assert!(cut.ends_with("日...") && cut.len() <= 163, "{cut}");
     }
 }
+
+#[cfg(unix)]
+mod linked_root_tests;

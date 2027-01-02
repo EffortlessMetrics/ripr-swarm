@@ -173,9 +173,9 @@ pub(crate) fn render_check_with_config_and_progress(
             },
         ),
         OutputFormat::BadgePlusJson | OutputFormat::RepoBadgePlusJson => {
-            let (mut summary, limit_info) =
+            let (mut summary, scan) =
                 ripr_plus_summary_from_disk(output, format.is_repo_scope(), config)?;
-            maybe_attach_repo_plus_projection(&mut summary, output, format, limit_info.as_ref());
+            maybe_attach_repo_plus_projection(&mut summary, output, format, scan.as_ref());
             if format.is_repo_scope() && summary.projection.is_some() {
                 return Ok(render_native_badge_with_persisted_source_report(
                     &mut summary,
@@ -185,7 +185,7 @@ pub(crate) fn render_check_with_config_and_progress(
                         maybe_attach_repo_plus_projection_with_source(
                             summary,
                             output,
-                            limit_info.as_ref(),
+                            scan.as_ref(),
                             source,
                         )
                     },
@@ -194,9 +194,9 @@ pub(crate) fn render_check_with_config_and_progress(
             Ok(badge::render_native_json(&summary))
         }
         OutputFormat::BadgePlusShields | OutputFormat::RepoBadgePlusShields => {
-            let (mut summary, limit_info) =
+            let (mut summary, scan) =
                 ripr_plus_summary_from_disk(output, format.is_repo_scope(), config)?;
-            maybe_attach_repo_plus_projection(&mut summary, output, format, limit_info.as_ref());
+            maybe_attach_repo_plus_projection(&mut summary, output, format, scan.as_ref());
             Ok(badge::render_shields_json(&summary))
         }
         OutputFormat::RepoSeamsJson => repo_inventory_with_progress(
@@ -682,13 +682,13 @@ fn maybe_attach_repo_plus_projection(
     summary: &mut badge::BadgeSummary,
     output: &CheckOutput,
     format: &OutputFormat,
-    limit_info: Option<&analysis::SeamLimitInfo>,
+    scan: Option<&RepoBadgeScan>,
 ) {
-    if format.is_repo_scope() && output.root.join(TEST_EFFICIENCY_REPORT_RELATIVE).exists() {
+    if format.is_repo_scope() {
         maybe_attach_repo_plus_projection_with_source(
             summary,
             output,
-            limit_info,
+            scan,
             Some(REPO_RIPR_PLUS_BADGE_SOURCE_REPORT),
         );
     }
@@ -697,35 +697,25 @@ fn maybe_attach_repo_plus_projection(
 /// `maybe_attach_repo_plus_projection` with the caller-resolved
 /// `source_report` (#6610): the native repo-badge-plus render reattaches with
 /// `None` when the named report could not be persisted.
+///
+/// The exposure half of the `ripr+` count comes from the same repo walk as
+/// the plain badge, so the projection is the plain badge's (#23536): a capped
+/// walk, or a walk that analyzed no seam and gives no verdict (diff-first
+/// preview languages only, no analyzable source, unparsed Rust), projects
+/// `limited` instead of a clean `0 actionable`.
 fn maybe_attach_repo_plus_projection_with_source(
     summary: &mut badge::BadgeSummary,
     output: &CheckOutput,
-    limit_info: Option<&analysis::SeamLimitInfo>,
+    scan: Option<&RepoBadgeScan>,
     source_report: Option<&str>,
 ) {
+    let Some(scan) = scan else {
+        return;
+    };
     if !output.root.join(TEST_EFFICIENCY_REPORT_RELATIVE).exists() {
         return;
     }
-    match limit_info {
-        Some(limit) => {
-            badge::attach_public_projection_with_optional_source(
-                summary,
-                source_report,
-                "limited_seam_cap",
-                Some(format!(
-                    "seam limit applied: analyzed {} of {} seams; unscanned seams are not counted",
-                    limit.analyzed, limit.total
-                )),
-            );
-            push_repo_badge_seam_limit_warning_once(summary, limit);
-        }
-        None => match source_report {
-            Some(source) => badge::attach_public_projection(summary, source),
-            None => {
-                badge::attach_public_projection_with_optional_source(summary, None, "full", None)
-            }
-        },
-    }
+    attach_repo_badge_projection(summary, scan, source_report, &output.root);
 }
 
 fn ripr_summary_with_suppressions(
@@ -916,8 +906,9 @@ fn attach_repo_badge_projection(
 ) {
     // #18309: diff-first preview languages emit no repo-mode seams; name them
     // so a zero-seam Python/TypeScript root is not read as a clean result.
-    // Set here, not in the shared summary builder, so the repo plus badge
-    // keeps its own preview semantics.
+    // Set here, not in the shared summary builder: the neutral repo plus
+    // badge (no test-efficiency report) carries no projection and stays as
+    // built; a measured one shares this projection (#23536).
     summary.preview_skipped = repo_diff_first_preview_languages(root);
     let (run_status, limited_reason) = match &scan.limit_info {
         Some(limit) => {
@@ -1076,7 +1067,7 @@ fn ripr_plus_summary_from_disk(
     output: &CheckOutput,
     repo_scope: bool,
     config: &RiprConfig,
-) -> Result<(badge::BadgeSummary, Option<analysis::SeamLimitInfo>), String> {
+) -> Result<(badge::BadgeSummary, Option<RepoBadgeScan>), String> {
     let report_path = output.root.join(TEST_EFFICIENCY_REPORT_RELATIVE);
     if !report_path.exists() {
         let warning = format!(
@@ -1126,7 +1117,7 @@ fn ripr_plus_summary_from_disk(
             test_efficiency,
             policy,
         );
-        Ok((summary, scan.limit_info))
+        Ok((summary, Some(scan)))
     } else {
         Ok((
             badge::ripr_plus_badge_summary_with_suppressions(

@@ -1566,8 +1566,25 @@ This order is the existing behavior and is normative:
      name. The read is a closed allow-list: it cannot prove a substitution's
      target unrelated to the owner, so any such form keeps the limit, while
      a fixture that uses none of them (data, `setenv`, `chdir`, `tmp_path`)
-     and a patching fixture the test cannot reach keep their credit. A
-     helper a fixture calls that itself substitutes is not followed.
+     and a patching fixture the test cannot reach keep their credit.
+   - The same code is followed into the helpers of its own file (#22845):
+     `self.<name>()`, `cls.<name>()`, a method of a named class, a function of
+     the module, and a setup hook inherited from a class of the file, also
+     through `super()`. A helper that patches a literal target, or stores an
+     attribute of an imported module, keeps the limit only when the target is
+     the owner, its class, its module, or a name the test itself uses. A helper
+     that replaces what the owner depends on (`sys.platform`, `requests.get`)
+     leaves the changed line running and the credit as it was. Any other
+     substitution form in a helper keeps the limit. `setattr(self, ...)` stores a
+     field and is no substitution. Code under `if __name__ == ...` and calls
+     handed to `addCleanup` or `addfinalizer` are left out. So is a helper
+     imported from another file.
+   - A hook, a fixture, top-level code or such a helper that puts a function
+     which compares nothing in the place of an assertion keeps the limit too
+     (#22845): `<object>.assert... = lambda *args: None`, or
+     `addTypeEqualityFunc` for a built-in value type. The function compares
+     nothing when it is a lambda, a function of the file or a mock that calls
+     nothing, asserts nothing and raises nothing.
 
    - The rules above that clear a patch in the test's own body (the literal
      stand-in, the replaced callee and the name the owner cannot reach) do not
@@ -1601,7 +1618,8 @@ This order is the existing behavior and is normative:
      module, an attribute the owner names); on the test's module a name the
      test mentions; or on what runs every test (`sys.meta_path`,
      `builtins.__import__`, `runtest`). A changed `sys.path`, a second name
-     for the module (`u = utils`) and a store in a helper are not followed.
+     for the module (`u = utils`) and a store in a helper of another file are not
+     followed.
    - When the limit stays because of a store, it names the file and line of
      the store.
 
@@ -2022,7 +2040,9 @@ else keep the earlier reading. Pinned by the `key_overridden` unit table.
    string that merely mentions the name does not: the name, or a dotted
    path holding it, is called (`"Cls(total=1)"`), follows `<` without closing it
    (`"<Cls []>"`, not `"<Cls>"`), is hyphenated to another word, or stands beside an
-   all-lower-case word on its line (`"Cls is frozen"`), #22161), through
+   all-lower-case word on its line (`"Cls is frozen"`), #22161; the target
+   of a patch that ends with its test, such as `with patch("m.Cls.get")`,
+   names only its last word, `get`, unless that is a special method, #23545), through
    `changed_sink_token` as today, or
    through rule 17 when the test calls the method on a local bound to its
    class. A method owner has no `alias` tokens: a class import alias is
@@ -3222,6 +3242,11 @@ mutant calibrates the rule; ripr reports only the static shape.
     patches the changed function around `super().run(result)` keep the prior
     reading. So does a test whose assertions all read as smoke checks, which
     hold no credit to withhold (a replaced `assertTrue`, #17331).
+    `setup.cfg` and `tox.ini` are read as pytest reads them (#23420): a
+    section header starts in the first column and may carry a comment, and an
+    indented line belongs to the value above it, also when it starts with
+    `[` (a bumpversion changelog entry). With no value above it pytest
+    refuses the file, and the config is unevaluated.
     A `norecursedirs` entry with
     exactly one trailing `/` and no other `/` (`env/`) is read as the
     basename pattern without the slash. A plain relative path with an
@@ -3284,6 +3309,11 @@ mutant calibrates the rule; ripr reports only the static shape.
     control nothing.
     `pytest.xfail(...)` in setup code counts like a skip (#18278): it raises
     before the test body runs.
+    Two skips outside the setup code itself do count (#22845): one in a helper
+    of the same file that a top-level statement of the setup code calls, and one
+    in a `setUp` or `setup_method` style hook inherited from a class of the file.
+    A generator, a helper that skips only under an `if` or in a `try`, and a
+    helper or base class of another file still control nothing.
     A hook counts only for the tests it runs before (#21955): `setup_function`
     for tests outside a class, `setUp` and `setUpClass` in no class that
     pytest runs by itself (`class TestA:` without a base), and `asyncSetUp` and
@@ -3385,6 +3415,14 @@ mutant calibrates the rule; ripr reports only the static shape.
     for the generated assertion. Every doctest pointer names its real file and
     the 1-based line of the prompt (`py-idioms-doctest-separator` credited,
     `py-idioms-doctest-short-input` stays a gap, #9619).
+    Doctests may also start in a way this rule does not read: a
+    `--doctest-modules` line of a root command file (`tox.ini`,
+    `noxfile.py`, `Makefile` and the like) or of a `.github/workflows` file,
+    or `doctest.testmod(..)` / `DocTestSuite(..)` with an argument in a test
+    file. A changed function with a `>>>` example that calls it and no
+    related test then abstains (`static_unknown`,
+    `opaque_custom_assertion_helper`) and names that file; no test relates
+    and nothing is credited (#23468).
     Text files are collected the same way through `--doctest-glob` (#17649).
     When `addopts` holds one or more `--doctest-glob` patterns (`=value` or
     the next token) and nothing else the refusals above name, the walk
@@ -4159,9 +4197,15 @@ store that annotation. A class body keeps its finding, also inside a
 function, and so do an attribute target (`self.x: int = n`), a line inside a
 bracket or string, a line continued with a backslash, a local under a
 `match` arm or `try`/`except*`, a line with a second statement after a `;`,
-and (at module scope too) an annotation that is more than names, dotted
-names, constants, subscripts, tuples, lists and `|`, such as one with a
-walrus, a `yield` or a call. A tool
+and (at module scope too) an annotation with a walrus, a `yield`, an
+`await`, a call, a `lambda`, a comprehension, a comparison or an `and` or
+`or`. The parts read are names, dotted names, constants, subscripts,
+tuples, lists and `|`; in a function body any other binary or unary operator
+between such parts is read too, since nothing applies it
+(`env: dict | None = None` to `env: dict & None = None`, #21137, the
+packaging `Pylock.select` instance), while at module scope that edit keeps
+its finding, because the operator runs and can raise. A name the edit adds
+to the annotation is not read as a use of that name. A tool
 that checks local annotations while the tests run (typeguard, beartype's
 import hook) is not read. The tests are
 `local_annotation_only_change_in_a_function_emits_no_probe` in
@@ -4200,6 +4244,11 @@ observe a call that both omits the default and reaches the end of the
 sequence. If the analyzer cannot confirm this on an otherwise credited
 lookup, row 1 applies with `unsupported_syntax`. When every call provides
 an explicit fallback, row 5 still applies.
+
+A statement on the line of its header (`if n: return [1, n]`, also under
+`else`, `while`, `case` and `def`) is read a second time without the header when
+the edit left the header as it was. The line is `exposed` only when both
+readings are (#23490).
 
 Confidence is 0.6 for `exposed`, 0.2 for `static_unknown` and 0.4
 otherwise. Python emits `reachable_unrevealed` only for row 2a, where every

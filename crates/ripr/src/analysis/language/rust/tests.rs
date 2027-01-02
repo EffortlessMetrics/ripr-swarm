@@ -7678,7 +7678,7 @@ fn probe_and_oracle_limit_sequence_lets_ffi_replace_wrapper_error() {
 fn changed_files_are_read_ahead_only_when_there_are_several() {
     let read_on = |files: &[usize]| {
         let threads = std::sync::Mutex::new(Vec::new());
-        let read = super::probes_read_ahead(files, |file| {
+        let read = super::files_read_ahead(files, |file| {
             if let Ok(mut threads) = threads.lock() {
                 let name = std::thread::current().name().map(str::to_string);
                 threads.push((
@@ -7686,7 +7686,6 @@ fn changed_files_are_read_ahead_only_when_there_are_several() {
                     name.is_some_and(|name| name.starts_with("ripr-probes-")),
                 ));
             }
-            Vec::new()
         });
         let mut threads = threads.into_inner().unwrap_or_default();
         threads.sort_unstable();
@@ -7703,6 +7702,59 @@ fn changed_files_are_read_ahead_only_when_there_are_several() {
     cancellation::with_token(&cancelled, || {
         assert_eq!(read_on(&[7, 1, 4]), (vec![], vec![]));
     });
+}
+
+/// #11613: the old sides that function-end alignment parses are read on the
+/// workers, and the files come back in diff order.
+#[test]
+fn function_ends_of_several_files_are_realigned_off_the_calling_thread() -> Result<(), String> {
+    use crate::analysis::syntax::{RaRustSyntaxAdapter, RustSyntaxAdapter, nesting_parse_calls};
+    let line = |number: usize, text: &str| ChangedLine {
+        line: number,
+        new_side_line: number,
+        text: text.to_string(),
+    };
+    // The edit of `scaled` with `added` appended: Git matched the old `}` of
+    // `scaled` with the one that closes `added`.
+    let source = "pub fn scaled() -> u64 {\n    3\n}\nfn added() {\n    noop();\n}\n";
+    let mut files = Vec::new();
+    let mut facts = std::collections::BTreeMap::new();
+    for n in [5, 0, 3, 1, 4, 2] {
+        let path = PathBuf::from(format!("src/m{n}.rs"));
+        facts.insert(
+            path.clone(),
+            RaRustSyntaxAdapter.summarize_file(&path, source)?,
+        );
+        let new = source.lines().enumerate().skip(1).take(4);
+        files.push(ChangedFile {
+            path,
+            added_lines: new.map(|(at, text)| line(at + 1, text)).collect(),
+            removed_lines: vec![line(2, "    2")],
+        });
+    }
+    let index = RustIndex::from_owned(crate::analysis::facts::OwnedRustIndex {
+        files: facts,
+        ..Default::default()
+    });
+
+    let parsed = |files: &[ChangedFile]| {
+        let before = nesting_parse_calls();
+        let read = super::with_function_ends_realigned(files, &index);
+        (read, nesting_parse_calls() - before)
+    };
+    let (realigned, parsed_here) = parsed(&files);
+    assert_eq!(parsed_here, 0, "the workers parse the old sides");
+    assert_eq!(realigned.len(), files.len());
+    for (file, read) in files.iter().zip(&realigned) {
+        assert_eq!(file.path, read.path);
+        let added: Vec<usize> = read.added_lines.iter().map(|l| l.new_side_line).collect();
+        assert_eq!(added, [2, 4, 5, 6], "{}", file.path.display());
+    }
+    // One file is read in line, with the same answer.
+    let (alone, parsed_here) = parsed(&files[..1]);
+    assert!(parsed_here > 0, "fixture premise: the old side is parsed");
+    assert_eq!(format!("{alone:?}"), format!("{:?}", &realigned[..1]));
+    Ok(())
 }
 
 /// Loaded files for the mention-read tests: `count` files, every one with a
@@ -7789,4 +7841,108 @@ fn mentions_of_a_fanned_out_set_equal_the_union_of_single_file_mentions() {
         whole.path_targets.keys().take(8).collect::<Vec<_>>()
     );
     assert!(whole.mentions(&None, "child_1"));
+}
+
+/// #21685: the stepping search answers what the search at every offset did.
+#[test]
+fn contains_bytes_agrees_with_a_search_at_every_offset() {
+    let at_every_offset = |haystack: &[u8], needle: &[u8]| {
+        needle.is_empty()
+            || haystack
+                .windows(needle.len())
+                .any(|window| window == needle)
+    };
+    // Every text of up to six bytes over a two-letter alphabet, against
+    // every needle of up to three: repeats, overlaps, ends and the empty text.
+    let texts = |longest: usize| -> Vec<Vec<u8>> {
+        let mut all = vec![Vec::new()];
+        let mut last = vec![Vec::new()];
+        for _ in 0..longest {
+            last = last
+                .iter()
+                .flat_map(|text: &Vec<u8>| {
+                    (*b"ab").map(|byte| {
+                        let mut longer = text.clone();
+                        longer.push(byte);
+                        longer
+                    })
+                })
+                .collect();
+            all.extend(last.iter().cloned());
+        }
+        all
+    };
+    let mut hits = 0;
+    let mut misses = 0;
+    for haystack in texts(6) {
+        for needle in texts(3) {
+            let expected = at_every_offset(&haystack, &needle);
+            assert_eq!(
+                contains_bytes(&haystack, &needle),
+                expected,
+                "{haystack:?} {needle:?}"
+            );
+            if expected {
+                hits += 1;
+            } else {
+                misses += 1;
+            }
+        }
+    }
+    assert!(hits > 100 && misses > 100, "{hits} {misses}");
+    assert!(contains_bytes(b"#[tokio::test]", b"test"));
+    assert!(contains_bytes(b"tes test", b"test"));
+    assert!(!contains_bytes(b"tes tes t", b"test"));
+    assert!(!contains_bytes(b"tes", b"test"));
+}
+
+/// #21685: dropping a repeated marker, or one that contains another, leaves
+/// "holds any marker" unchanged for every text.
+#[test]
+fn the_shortened_marker_list_marks_the_same_texts() {
+    use super::needles_no_other_implies;
+
+    let markers: Vec<&[u8]> = [
+        "test",
+        "test",
+        "rstest",
+        "quickcheck",
+        "test_case",
+        "spec",
+        "quickcheck",
+        "kani",
+        "bench",
+        "proptest",
+    ]
+    .map(str::as_bytes)
+    .to_vec();
+    let kept = needles_no_other_implies(markers.clone());
+    assert_eq!(
+        kept,
+        ["test", "quickcheck", "spec", "kani", "bench"].map(str::as_bytes),
+        "first spelling kept, in order; `rstest`, `test_case` and `proptest` hold `test`"
+    );
+    let texts: [&[u8]; 9] = [
+        b"#[rstest]",
+        b"#[test_case(1)]",
+        b"proptest! {}",
+        b"#[quickcheck]",
+        b"#[myco::spec]",
+        b"#[kani::proof]",
+        b"fn tes() { let t = 1; }",
+        b"rstes quickchec",
+        b"",
+    ];
+    let any =
+        |needles: &[&[u8]], text: &[u8]| needles.iter().any(|needle| contains_bytes(text, needle));
+    let marked = texts.map(|text| any(&markers, text));
+    assert_eq!(marked, texts.map(|text| any(&kept, text)));
+    assert_eq!(
+        marked,
+        [true, true, true, true, true, true, false, false, false]
+    );
+    // An empty marker is held by every text and by every other marker.
+    let with_empty = needles_no_other_implies(vec![b"test".as_slice(), b"".as_slice()]);
+    assert_eq!(with_empty, [b"".as_slice()]);
+    assert!(any(&with_empty, b"fn plain() {}"));
 }

@@ -41,6 +41,24 @@ fn validate(toml: &str) -> Result<(Option<i32>, String), String> {
 }
 
 fn warning(section: &str, language: &str) -> String {
+    // An adapter this build lacks cannot be listed (#20845).
+    let missing = match language {
+        "rust" if !cfg!(feature = "lang-rust") => Some("lang-rust"),
+        "python" if !cfg!(feature = "lang-python") => Some("lang-python"),
+        "typescript" if !cfg!(feature = "lang-typescript") => Some("lang-typescript"),
+        "perl" if !cfg!(feature = "lang-perl") => Some("lang-perl"),
+        _ => None,
+    };
+    if missing == Some("lang-perl") {
+        return format!(
+            "warning: {section} has no effect because languages.enabled does not list `perl`, and this ripr binary was built without Cargo feature `lang-perl`, so this build cannot analyze `perl` even when it is listed; remove the key; no released ripr setup analyzes Perl yet"
+        );
+    }
+    if let Some(feature) = missing {
+        return format!(
+            "warning: {section} has no effect because languages.enabled does not list `{language}`, and this ripr binary was built without Cargo feature `{feature}`, so this build cannot analyze `{language}` even when it is listed; remove the section, or use a ripr build with that feature and list `{language}` in languages.enabled"
+        );
+    }
     format!(
         "warning: {section} has no effect because languages.enabled does not list `{language}`; add `{language}` to languages.enabled, or remove the section"
     )

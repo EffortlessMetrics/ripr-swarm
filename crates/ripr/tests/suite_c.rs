@@ -46,6 +46,8 @@ mod cfg_disabled_module_mount;
 mod cfg_exclusive_alternative_links;
 #[path = "changed_constant_reader.rs"]
 mod changed_constant_reader;
+#[path = "changed_field_no_test_reads.rs"]
+mod changed_field_no_test_reads;
 #[path = "changed_line_branch_16524.rs"]
 mod changed_line_branch_16524;
 #[path = "check_agent_repair_route_agree.rs"]
@@ -174,6 +176,8 @@ mod constant_side_check;
 mod constant_tail_cfg_twin;
 #[path = "constant_tail_propagation.rs"]
 mod constant_tail_propagation;
+#[path = "constructor_cochange_invisibility_22396.rs"]
+mod constructor_cochange_invisibility_22396;
 #[path = "context_json_schema.rs"]
 mod context_json_schema;
 #[path = "context_packet_totals.rs"]

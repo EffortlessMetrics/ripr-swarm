@@ -447,13 +447,19 @@ pub(crate) fn apply_loaded_module_prototype_writes(
             &changed,
         );
         let mut merged: Vec<String> = tests[start].member_replacements_in_file.to_vec();
-        let before = merged.len();
+        let mut changed = false;
         for name in written {
+            // The module does more than assign the member (#23432).
+            let assigned = format!("{}{name}", super::tests_extract::MEMBER_ONLY_ASSIGNED);
+            let before = merged.len();
+            merged.retain(|entry| *entry != assigned);
+            changed |= merged.len() != before;
             if !merged.contains(&name) {
                 merged.push(name);
+                changed = true;
             }
         }
-        if merged.len() != before {
+        if changed {
             let shared: Shared<String> = merged.into();
             for test in &mut tests[start..end] {
                 test.member_replacements_in_file = shared.clone();

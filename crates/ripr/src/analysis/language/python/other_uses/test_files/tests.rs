@@ -1,6 +1,6 @@
 #![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 
-use super::mark_test_file_reach;
+use super::{LEAD_CHECKS, mark_test_file_reach};
 use crate::analysis::diff::{ChangedFile, ChangedLine};
 use crate::analysis::language::python::owners_tests::{extract_owners, extract_tests};
 use std::collections::HashMap;
@@ -52,6 +52,82 @@ fn reach(files: &[(&str, &str)]) -> Result<Option<(String, String)>, String> {
 fn through(body: &str) -> Result<Option<String>, String> {
     let found = reach(&[(TEST, &format!("{IMPORT}{body}"))])?;
     Ok(found.map(|(_, through)| through))
+}
+
+#[test]
+fn direct_callers_do_not_scan_each_other_for_helpers_or_hooks() -> Result<(), String> {
+    use std::fmt::Write;
+
+    let count = 128;
+    let mut body = String::from("GOT = price(1)\n\n");
+    for i in 0..count {
+        writeln!(
+            body,
+            "def test_{i:03}():\n    assert price({i}) == {i} + 1\n"
+        )
+        .map_err(|err| err.to_string())?;
+    }
+    // Only the final test reads another definition. It must still be found.
+    body.push_str("def test_last():\n    assert GOT == 2\n");
+    let tests = extract_tests(Path::new(TEST), &format!("{IMPORT}{body}"));
+    assert_eq!(tests.len(), count + 1);
+    let before = LEAD_CHECKS.get();
+    assert_eq!(through(&body)?.as_deref(), Some("GOT"));
+    let checks = LEAD_CHECKS.get() - before;
+    println!("{count} direct callers, one indirect caller, {checks} candidate checks");
+    assert!(
+        (1..=3 * count).contains(&checks),
+        "{checks} candidate checks"
+    );
+    Ok(())
+}
+
+#[test]
+fn the_first_definition_by_key_wins_before_framework_hooks() -> Result<(), String> {
+    let helpers = "def a():\n    return price(1)\n\ndef z():\n    return price(2)\n";
+    let hook = "def setup_module():\n    price(3)\n";
+    let test = "def test_sum():\n    assert z() + a() == 5\n";
+    assert_eq!(
+        through(&format!("{helpers}\n{hook}\n{test}"))?.as_deref(),
+        Some("a")
+    );
+
+    // A direct caller is already in the walk when its other use is found.
+    let both = "def test_both():\n    assert price(1) == a()\n";
+    assert_eq!(
+        through(&format!("{helpers}\n{both}"))?.as_deref(),
+        Some("a")
+    );
+
+    let entered = "class Box:\n    def __init__(self):\n        self.got = price(1)\n";
+    let test = "def test_box():\n    assert Box().got == 2\n";
+    assert_eq!(
+        through(&format!("{entered}\n{hook}\n{test}"))?.as_deref(),
+        Some("__init__")
+    );
+    Ok(())
+}
+
+#[test]
+fn hooks_keep_file_priority_and_only_apply_down_the_class_hierarchy() -> Result<(), String> {
+    let base = "class TestBase(unittest.TestCase):\n    def test_a(self):\n        self.assertEqual(other(1), 1)\n";
+    let derived = "class Derived(TestBase):\n    def setUp(self):\n        self.got = price(1)\n";
+    assert_eq!(through(&format!("{base}\n{derived}"))?, None);
+
+    let setup =
+        "class Base(unittest.TestCase):\n    def setUp(self):\n        self.got = price(1)\n";
+    let test =
+        "class TestPrice(Base):\n    def test_a(self):\n        self.assertEqual(self.got, 2)\n";
+    assert_eq!(
+        through(&format!("{setup}\n{test}"))?.as_deref(),
+        Some("setUp")
+    );
+    let file = "def setup_module():\n    price(2)\n";
+    assert_eq!(
+        through(&format!("{setup}\n{test}\n{file}"))?.as_deref(),
+        Some("setup_module")
+    );
+    Ok(())
 }
 
 #[test]

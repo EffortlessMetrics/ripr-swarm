@@ -147,6 +147,18 @@ callback, assert on the enclosing function's result. The rule does not check
 that the nested function escapes: one that is never used gets the same line,
 which withdraws the "add a test" advice and grants nothing.
 
+A method its standard-library base class calls (#23553) gets the same limitation:
+`default` of a `json.JSONEncoder`, `visit_*` of an `ast.NodeVisitor`, `run` of a
+`threading.Thread` and the other hooks listed in `base_class_hook.rs`. The file
+must import the base, or its module, from the standard library, and a test must
+use the method's class or reach a function of the module that does. A base class
+of the project in another file counts too when one of its own methods calls the
+method through `self`, or when a further base does; for a mixin, the test must
+use a class that joins it with such a base. Names are matched through the
+imports of the file that writes the class. The missing line names the base class, and the analyzer route is
+`analysis/python-base-class-hook-reach`. A method the base does not call, a base
+of the same name from another module, and a class no test uses keep their line.
+
 Since slice 2, a test that calls a class method reaching the owner is usually
 related through `helper_owner_call` first, so that entry call names the
 limitation only when that relation is withheld (see "Same-class caller
@@ -227,7 +239,10 @@ through imports, star imports, module objects (read by attribute, or handed on
 as a value) and pytest fixtures, which are asked for by parameter name. A
 method starts from its class, and is followed where the class and the method
 are both named or where the class calls it on `self`; a dunder method follows
-its class; a nested function starts from the function around it.
+its class; a nested function starts from the function around it. A module's own
+`__getattr__` starts from the names that other files import from the module, or
+read off it, and that it neither defines nor imports nor has as a submodule
+(#23403); a star import in it leaves none.
 
 A test file counts when a test in it that may run uses the place, or something
 that runs beside its tests does: a module-level statement, a fixture, or a
@@ -398,8 +413,15 @@ every method of its class that the name can spell. All of these hold:
   and `led = getattr(self, .., None) or self.method`, read in written order
   up to the first operand that always binds (any `self.name`, or a lookup
   whose default is not the literal `None`), and not at all when another kind of operand is present.
-  Any other binding of the local, anywhere in the method, keeps the lookup
-  unread;
+  A lookup bound by a walrus is read in one place (#21643): as the whole
+  test of an `if` or `elif` of the method's own statements, or compared
+  there with `is None` / `is not None`
+  (`if (led := getattr(self, .., None)) is not None:`), when that walrus is
+  the only binding of the name in the method and the only walrus that names
+  it. Any other binding of the local, anywhere in the method, keeps the
+  lookup unread. An unrelated walrus elsewhere in the method
+  (`if (size := len(items)) > 3:`) no longer leaves the method's dispatch
+  unread; a walrus that binds `getattr` or the receiver does;
 - `getattr` is the builtin: the module does not bind or assign the name and
   writes no namespace dynamically (`setattr`, `globals`, `patch` and the rest
   of the module-binding reading), and the method has no parameter or local of
@@ -429,9 +451,8 @@ The other guards of this relation are unchanged, so a subclass override in the
 file, a test that replaces the method and a test that does not call an entry
 method on the class still relate nothing. Which values the slot takes at run
 time is not read: a fitting method that no input selects is still related,
-which is why the reading stays weak. A dispatch table, a lookup bound by a
-walrus (`if (led := getattr(..)) is not None:`) and a lookup inside a nested
-function or lambda are not read.
+which is why the reading stays weak. A dispatch table and a lookup inside a
+nested function or lambda are not read.
 
 Known limits: the edge list over-approximates (a recorded `self.` call under a
 dead branch or after a `return` still counts); the class reference is read
@@ -633,3 +654,11 @@ Slice 2 (#18332) relates method-to-method tests as `helper_owner_call`.
 A `getattr` whose name has no literal part, a name built in a local before the
 lookup, a base-class visitor whose handlers live in a subclass, and functions
 passed as values (#18171) remain unrelated.
+
+A method that production code calls on a value of unknown class
+(`spec.agg(value)`, `getattr(spec, "agg")`, #23478) relates no test either.
+When a test hands an object of the class, or the class, to a call
+(`run(First(), 1)`), the finding reads `static_unknown` with a
+`dynamic_dispatch` limit that names the production line, instead of
+`no_static_path`. For an everyday name (`get`, `add`, `close`) that line must
+stand in the file of the class.

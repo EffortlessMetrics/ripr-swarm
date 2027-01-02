@@ -1,0 +1,24 @@
+{
+  "id": "python_guard_call_argument_not_rebinding",
+  "language": "python",
+  "tier": "pure",
+  "source_fixture": "fixtures/python_guard_call_argument_not_rebinding",
+  "vector": "a_call_argument_before_a_guard_is_no_rebinding",
+  "control": "must_stay_weakly_exposed",
+  "assertions": [
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "weakly_exposed"
+    }
+  ]
+}

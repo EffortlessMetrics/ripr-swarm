@@ -297,28 +297,38 @@ widest count measured). The decision is made from the host's memory and the
 child's arguments, and keeps the one-job cap unless all of these hold:
 
 - the host has at least 15 GiB of memory (the exception was measured on a
-  host reporting 15.7 GiB, where the four-job build peaked at 12.9 GB in
-  use, 1.7 GB above the one-job build). A host below that keeps the one-job
+  host reporting 15.7 GiB, where the four-job build peaked at 12.6 GiB in
+  use, 1.6 GiB above the one-job build). A host below that keeps the one-job
   build, which is the same check at the lower job count, not a skipped one;
 - the arguments are `test`, exactly one `-p`/`--package` naming `ripr`, one
   or more `--test NAME`, and otherwise only `--no-run`, `--locked`,
   `--offline` and test-name filters before `--`;
 - every `NAME` is a plain identifier whose program source is readable and
-  at most 2 MiB: the root `crates/ripr/tests/NAME.rs` plus every file the
+  at most 4 MiB: the root `crates/ripr/tests/NAME.rs` plus every file the
   root mounts, one level deep, by a `#[path = "…"]` attribute or a
   `mod name;` item that starts a line. A mount that cannot be read, a
   `cfg_attr` that names `path` or does not end on its line, and a line that
   starts with `include!` keep one job.
+
+When the first two hold and only the third fails, precommit says so on
+stderr, once for each distinct reason, naming the first selected program
+that is over the limit (with its size and the limit) or whose size could
+not be determined. The build or listing then runs at one job; it is slower, not
+skipped.
 
 So `--lib`, `--bin`, `--bins`, `--tests`, `--benches`, `--examples`,
 `--all-targets`, `--doc`, a selection with no `--test` (Cargo's default
 targets include the library unit tests), any other flag and any `xtask`
 selection keep one job. The mounts are read as text, line by line. Files that
 the mounted files mount themselves, a `mod` item a macro writes and the
-directory an inline module gives its children are not followed. The size limit is a guard,
-not a memory bound: the largest program in the measured build is `mcp_stdio`
-(0.46 MB with its mounts), and `cli_smoke` (3.1 MB with its mounts; 1.17 GB
-and 20 s to build alone at one job) is over the limit and keeps one job.
+directory an inline module gives its children are not followed. The size limit is a guard
+that keeps a second large unit away from the library, not a memory bound.
+It was 2 MiB at first, which kept `cli_smoke` (3.1 MB with its mounts then;
+1.17 GB and 20 s to build alone at one job) at one job. The grouped
+`suite_*` programs gain files daily and came within 2% of that limit, so
+it is 4 MiB, from the third measurement below. No program over 3.2 MB has
+been measured beside the library, and no build where several programs near
+4 MiB compile at once; the measured suites were at most 2.07 MB each.
 
 Measured on a 4-core, 15 GB host after an edit under `crates/ripr/src`, for
 the nine-target build `cargo test --no-run -p ripr --test …`
@@ -350,16 +360,36 @@ to the library:
 
 | Build | Jobs | Wall | Largest process | Memory in use, peak |
 | --- | --- | --- | --- | --- |
-| `CARGO_INCREMENTAL=0` | 1 | 561 s | 11.09 GB | 11.2 GB |
-| `CARGO_INCREMENTAL=0` | 4 | 406 s | 12.70 GB | 12.9 GB |
+| `CARGO_INCREMENTAL=0` | 1 | 561 s | 10.57 GiB | 10.96 GiB |
+| `CARGO_INCREMENTAL=0` | 4 | 406 s | 12.11 GiB | 12.61 GiB |
 
-The four-job peak is 12.0 GiB in use on that 15.7 GiB host, which leaves a
+(An earlier version of this table gave the same readings as 11.09, 11.2,
+12.70 and 12.9 "GB"; they are 11,086,616 and 12,699,100 kB of resident
+memory and 11,225 and 12,909 MiB in use.)
+
+The four-job peak is 12.6 GiB in use on that 15.7 GiB host, which leaves a
 12 GiB host, the first floor, no room. Neither build was tried on a smaller
 host, and the incremental rows were not measured again. The floor is 15 GiB:
 the measured host keeps the exception, and anything reporting less, where
 four jobs has not been measured, keeps one job. A machine sold as 16 GB that
 reports under 15 GiB (memory reserved for graphics or firmware) is one of
-those. One run per row; the saving is about a quarter of
+those.
+
+Measured a third time on 2027-01-01 on the same kind of host, for the size
+limit: `cargo test --no-run -p ripr` with `--test` for all eleven `suite_*`
+programs (0.67 to 2.07 MB each with their mounts) and `cli_smoke`
+(3,214,836 bytes), four jobs, `CARGO_INCREMENTAL=0`, after a comment-only
+edit to the library. It exited 0 in 349 s. The largest process, the
+library's compiler, reached 12.87 GiB resident, and memory in use on the
+host peaked at 13.40 GiB. In no 2 s sample did the compilers running
+together hold more than 12.85 GiB resident, under the 12.87 GiB the
+library's compiler reached alone. So in this run the twelve
+test programs, built up to four at a time, were not seen to raise the peak;
+a spike shorter than the sampling interval would not show. One run; the
+one-job build of this selection was not measured. The in-use peak is
+0.8 GiB above the day before, and the library's compiler is 0.76 GiB above
+it, which accounts for the rise. That peak leaves
+2.3 GiB on this host and 1.6 GiB on a host at the 15 GiB floor. One run per row; the saving is about a quarter of
 a full rebuild and little for an incremental one. The preparation key of each
 child carries the job count that child is started with.
 
@@ -543,11 +573,27 @@ any usage finding exists, any pass, passing ones included, whose dependency
 file cannot be identified. The failure shows the findings that were read and
 names `RIPR_PRECOMMIT_WHOLE_CLIPPY`.
 
+Three forms of the setting are read, and a file may use one of them, once.
+The one-line file
+gate `#![cfg(not(ripr_lib_test_skip = "<area>"))]` leaves the file out of a
+pass that skips the area. The same gate joined with one feature,
+`#![cfg(all(not(ripr_lib_test_skip = "<area>"), feature = "<name>"))]`, is
+read the same way when `default` names the feature, because the passes build
+with the default features; otherwise staging is not used. An inner
+`cfg_attr` whose predicate line is
+`any(not(test), ripr_lib_test_skip = "<area>"),`, directly between the
+`#![cfg_attr(` line and an `expect(` or `allow(` line, keeps the file in the
+unit with lints relaxed while the area is skipped (the dormant Go parser,
+#6352). No pass skips such an area, and its test files are linted in every
+pass: a pass that skipped it would be silent about dead code in that file,
+in the modules below it wherever they are mounted, and in everything only
+that code reaches.
+
 Staging is not used, and the single `--all-targets` call runs as before,
 when `cargo metadata` cannot be read, when `CARGO_BUILD_TARGET` or
 `RIPR_LIB_TEST_AREAS` is set, when
-a file under `crates/ripr/src` sets `ripr_lib_test_skip` in any form other
-than the one-line file gate (it could leave a file out unseen), when
+a file under `crates/ripr/src` sets `ripr_lib_test_skip` in a form not read
+here (it could leave a file out, or quiet it, unseen), when
 `RIPR_PRECOMMIT_WHOLE_CLIPPY` is set to anything but `0`, when the `ripr`
 package has a target the two calls of step 1 do not cover (a bench, a
 test or example with `bench = true`, an example built as a test, a binary
@@ -601,6 +647,84 @@ The check is stricter than a Cargo listing in two ways: an ignored test does not
 count, and a target that the workspace does not test on its own (`test = false`)
 does not count, because neither runs in the required tests.
 
+### Rule 13: local `precommit` can leave the `ripr` lint to the hosted job, and then reports pending
+
+On a host below 24 GiB a one-line `crates/ripr/src` edit spent about 1,650 s
+of a 3,143 s local `precommit` run linting `ripr`: 296 s and 175 s for Rule
+11's two other-target calls, 1,038 s for its four lib-test passes and 140 s
+for the Rust-only library Clippy (#14201). The `Focused checks (format,
+Clippy, goldens)` job of `focused-tests.yml` runs
+`cargo clippy --workspace --all-targets -- -D warnings` and
+`cargo clippy -p ripr --lib --locked --no-default-features --features lang-rust -- -D warnings`
+on a dispatched branch.
+
+The opt-in is the environment variable `RIPR_PRECOMMIT_HOSTED_LINT` set to
+exactly `1`. Any other value, or none, leaves the run as Rules 1 to 12
+describe. It applies to the `local_precommit` composition only; `ci-policy`
+and the native gate ignore it. It applies on an x86_64 Linux host only. The hosted
+job runs on `ubuntu-latest`, so it does not lint code built only for Windows,
+macOS or another processor such as aarch64. On any other host the variable is
+ignored: the full local lint
+runs, and one line says the variable was ignored and why. With it on, the
+lint stage:
+
+- with a workspace plan, does not run the workspace Clippy. Nothing is then
+  linted here, `xtask` included: the hosted job runs the same workspace
+  command;
+- with a per-package plan, does not run the `ripr` package Clippy, staged or
+  whole, and runs every other impacted package's Clippy here as before;
+- does not run the Rust-only `ripr` library Clippy.
+
+Policy gates, diff checks and the `ripr` contract tests are unchanged.
+
+A step that is left out is not a step that passed:
+
+- each one is a `skipped` row that names it and ends `left to the hosted
+  Focused checks job`, and none is in the report's command list;
+- the report status is `hosted_lint_pending`, not `pass`, and the report
+  carries the steps, the job name and the dispatch command
+  (`hosted_lint`). The markdown report has the same text;
+- the process exits 0 and prints once, at the end, which steps were not run
+  and not passed, the command
+  `gh api -X POST repos/EffortlessMetrics/ripr-swarm/actions/workflows/focused-tests.yml/dispatches -f ref=<branch>`
+  with the current branch filled in when `HEAD` is a branch with a plain
+  name, that the ref is the branch name on the remote, and that these
+  changes must be committed and pushed first and the job must succeed on the
+  commit that holds them before `merge-ready` is applied;
+- `precommit` also reads staged, unstaged and untracked files, and the
+  hosted job lints only what is pushed. When the change set has any such
+  file the report says so (`uncommitted_changes`) and the closing text adds
+  `This run included uncommitted changes; the hosted job lints only what is
+  pushed.`;
+- one line before the lint stage says that the workspace, `ripr` and
+  Rust-only `ripr` library Clippy steps of the plan are left out. It is
+  printed only when the plan has such a step;
+- when the plan selects none of the three steps the status stays `pass` and
+  the report names no hosted job;
+- a run that fails keeps its failure status. Its report names no hosted job:
+  a step the opt-in left out is listed as `was not run`, like any other
+  unrun step. The line printed before the lint stage may already have named
+  the job on standard error.
+
+Claim boundary: `hosted_lint_pending` is pre-queue evidence the person must
+still obtain. Nothing in the local run observes the hosted job, so the report
+says pending, not pass. The merge-queue lint remains the authority.
+
+In a per-package plan `xtask` and every other package stay local; a workspace
+plan is left to the hosted job whole, `xtask` included. Every unit of
+`cargo check -p ripr --all-targets` is in the `--workspace --all-targets`
+unit graph with the same features, for workspace members and for external
+dependencies, and the Rust-only command is the same text (unit graphs
+compared under #14201). The workspace command is the hosted command itself,
+so leaving a workspace plan to it drops nothing on x86_64 Linux. A build
+for another target chosen through Cargo configuration, or a host with
+another C library such as musl, is not detected; the hosted job lints the
+x86_64 GNU Linux build only.
+`-p xtask --all-targets` is not the same build: in
+the workspace graph `ripr-contract` also has the feature `test-fixtures`, and
+`libc`, `rmcp` and `tokio` have more features, so a finding of the package
+build need not appear in the workspace build.
+
 ## Decisions
 
 1. **Bound by attempts and by summed duration.** Adopted: both
@@ -652,6 +776,22 @@ does not count, because neither runs in the required tests.
    library and its 660 dependents on every pass, and it allows the three
    lints), reporting the lib-test lint as not run on a small host, and
    relying on each session to add swap.
+
+Decision 11 is recorded with Rule 12's text after the acceptance examples.
+
+12. **Leave the `ripr` lint to the hosted job only on request, and say
+   pending.** Adopted: an explicit opt-in on x86_64 Linux whose report status is
+   `hosted_lint_pending` and whose left-out steps are `skipped` rows, limited
+   to the commands the hosted job repeats unit for unit. Rejected: making it
+   the default on a small host (the local run would stop linting `ripr`
+   without anyone choosing that), reporting `pass` with a note (a reader of
+   the status alone would take the lint as run), a non-zero exit (the
+   remaining local checks did pass and scripts would read it as a failure),
+   honouring it on Windows, macOS or another processor (the x86_64 Linux job
+   does not lint code built only there), and, in a per-package plan, leaving `xtask` to the hosted job
+   too (its dependency features differ in the workspace graph; a workspace
+   plan is left whole, `xtask` included, because the hosted command is the
+   same one).
 
 ## Required Evidence
 
@@ -759,7 +899,7 @@ succeeds, the existing enumeration mode and packet acceptance checks apply.
    `cargo test --no-run -p ripr --test mcp_stdio --test npm_consumer` and
    the listings of those two selectors run with `CARGO_BUILD_JOBS=4`;
    adding `--lib` to the selection, or a test whose source with its
-   mounted files is over 2 MiB, puts it back to 1. On an 8 GiB or 14 GiB host all of them run with 1.
+   mounted files is over 4 MiB, puts it back to 1. On an 8 GiB or 14 GiB host all of them run with 1.
 12. Local `precommit` with only `crates/ripr/src/analysis/sort.rs` changed:
    the `xtask` and `repo-policy` selectors are not built and their rows say
    `package_unreached_by_local_change`; the `ripr` selectors are built and
@@ -783,6 +923,25 @@ succeeds, the existing enumeration mode and packet acceptance checks apply.
    while the others report the helper, and the run fails with the inner
    function's finding. With `RIPR_PRECOMMIT_WHOLE_CLIPPY=1`, or on
    a 32 GB host, the single `--all-targets` call runs.
+15. Local `precommit` with `RIPR_PRECOMMIT_HOSTED_LINT=1` on the branch
+   `topic/hosted-lint`, with `crates/ripr/src/lib.rs` and `xtask/src/lib.rs`
+   changed: one Clippy call is made, `-p xtask --all-targets`. The report
+   status is `hosted_lint_pending`, `skipped` has `Clippy for ripr left to
+   the hosted Focused checks job` and the Rust-only row, no `-p ripr` Clippy
+   is in the command list, and the report and stderr give the dispatch
+   command ending `-f ref=topic/hosted-lint`. The edits are not committed,
+   so the text says the run included uncommitted changes; with them
+   committed it does not. With only `rustfmt.toml` changed (a workspace
+   plan), no Clippy call is made, `xtask` included, no Clippy row is in the
+   command list and the status is pending. With only
+   `docs/guide.md` or only `xtask/src/lib.rs` changed, the status is `pass`
+   and no hosted job is named. With the policy gate, the `xtask` Clippy or
+   the `ripr` contract tests failing, the status is
+   `source_or_policy_failure` and the row reads `Clippy for ripr was not
+   run`; with a deferred instrument failure it is `infrastructure_failure`
+   with the same row. `ci-policy` with the variable set runs as without it.
+   On Windows, macOS or aarch64 Linux the variable is ignored and all three
+   Clippy calls are made.
 
 Source resolution precedes combined preparation: only the native remainder may
 reuse preparation, source-resolved rows remain explicitly not listed, and the
@@ -800,6 +959,14 @@ effect and form part of the effective preparation context.
   grammar, the split between both jobs, refused selectors and packet subjects.
 - `xtask/tests/rust_gate_workflow_contract.rs::covered_by_selectors_are_left_only_to_a_verifier_that_checks_them`:
   the workflow side of rule 12.
+
+- `xtask/src/precommit_v2.rs::tests::hosted_lint_mode_needs_the_exact_value_the_local_composition_and_linux`,
+  `hosted_lint_off_or_ignored_runs_the_full_local_lint`,
+  `hosted_lint_leaves_the_ripr_lint_out_and_reports_pending`,
+  `hosted_lint_notices_say_what_is_pending_and_only_when_something_is`,
+  `hosted_lint_is_pending_only_for_a_lint_it_left_out`,
+  `hosted_lint_failure_keeps_the_failure_status_and_names_no_hosted_job` and
+  `hosted_lint_dispatch_command_fills_in_only_a_plain_branch_name`: rule 13.
 
 - `xtask/src/policy/file_policy_native_receipt_tests.rs` checks Rule 10
   across the current ledger, host applicability, packet subjects, deadlines
@@ -876,6 +1043,12 @@ effect and form part of the effective preparation context.
 
 - `xtask/src/policy/file_policy_test_lists.rs`: `selection`,
   `partition_left_to_test_shards`, `check_selectors_in_test_lists` (rule 12).
+
+- `xtask/src/precommit_v2.rs`: `HOSTED_LINT_VARIABLE`, `hosted_lint_mode`,
+  `HostedLintMode`, `stages_ripr_clippy`, `hosted_lint_start_notice`,
+  `has_uncommitted_changes`, `HostedLint`, `disclaim_hosted_lint`,
+  `hosted_lint_dispatch_command`, `hosted_lint_notice` and the lint stage of
+  `run_composition_with` (rule 13).
 
 ## Metrics
 

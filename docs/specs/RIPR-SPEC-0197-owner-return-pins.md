@@ -541,7 +541,9 @@ wrong credits.
    without conditional, async, const, labeled, nested-item, attributed-node
    or prior root-return context. Root returns after the actual assertion execution
    point do not defeat it. For a bound closure, use the invocation position, not
-   its earlier definition; any closure return remains conservatively refused.
+   its earlier definition. A `return` or `?` in a closure refuses the assertions
+   that closure holds and no others: it leaves the closure, not the test (#23518,
+   `an_exit_of_another_closure_leaves_the_credit`).
    A non-async zero-argument closure is supported
    only when immediately invoked, or when its immutable simple binding has
    exactly one reference in the entire function: a subsequent zero-argument
@@ -648,8 +650,9 @@ wrong credits.
    written: the loop is in no other loop or closure, its pattern binds the row
    or its fields (`&` in front allowed), its body holds no `break`,
    `continue`, `return`, `?`, branch, inner loop, closure, `&&` or `||`, and a
-   row name is only passed whole to a check or to one call in it (`f(a)`,
-   `f(*a)`), not projected (`row.0`) or converted (`f(g(a))`). A `break` or
+   row name is only passed to a check or to one call in it (`f(a)`, `f(*a)`),
+   by field (`f(row.0)`, #23002) or taken apart by a `let`, not converted
+   (`f(g(a))`). A `break` or
    `continue` anywhere in the loop before the assertion refuses any table, as
    for `loop`.
    Non-empty literal ranges (#17829): the loop's iterable may also be a
@@ -1403,8 +1406,25 @@ wrong credits.
      crate; and a crate bound to itself (`extern crate alloc;`,
      `use std::{self};`) is not shown foreign and keeps the last-segment
      reading.
+     A name that only another crate can supply is not the workspace type
+     either (#21579): the test's module declares no item of the name, imports
+     it nowhere, calls no macro at item level, and its globs all name crates
+     whose library is not indexed (`use dep::prelude::*;`). A glob of `crate`,
+     `self`, `super` or a module written in the file, an indexed workspace
+     library, or an import inside the test's body keeps the reading; one plain
+     `use super::*;` in an inline module is followed to the module around it.
+     A module of that name in the test's module refuses, and so does
+     `T::new(..)` in an integration test when the inherent `new` is not `pub`:
+     the call can only be a trait's. A file under `tests/` that one target
+     compiles together with the type's file (through `#[path]`) is no such
+     test. Known limit: a facade outside the workspace that re-exports the
+     workspace type is not indexed, so a glob of it withholds the credit.
      The test's file must not import it from outside the workspace,
-     rename another item to it, or declare a `type` alias of it. A rename
+     rename another item to it, or declare a `type` alias of it. The names
+     under which the test's package imports the library of the changed
+     method, read from the manifests, are inside the workspace (#23399):
+     `use gauge::Cap;` in a member's `tests/`, or `use meter::Cap;` for a
+     renamed dependency. Another crate under such a name is outside. A rename
      refuses in either spelling: `r#Window` denotes `Window`, so a
      raw-identifier alias rebinds the same name (#7067). Related-test
      reach shares the single-file rename refusal: a rebound receiver keeps
@@ -1840,7 +1860,14 @@ general combinator, callback or mutation adequacy.
    `pub use self::{fs::score};` are refused, even beside an unrelated
    `mod fs`); a library `const` or `static` of that name; an `include!` in
    a library file or an unresolved include anywhere; or a file under the
-   package's `src/` whose crate root is not established. The same
+   package's `src/` whose crate root is not established. None of these signs
+   counts when the crate root names the callee itself (#23435): it declares
+   it, or has one plain `pub use cap::Cap;` from the file of a module it
+   mounts, and that file declares it. An explicit name hides a glob's, and a
+   second one does not compile. No `cfg` may stand on any of these items, and
+   the test's file may reach the name only as `krate::Name`, with no glob
+   import in a block or an inner module that could hide it (`super::*` and
+   the standard library's aside). The same
    own-crate reading serves every consumer of the same-name import defeat
    (the reveal-side owner binding, RIPR-SPEC-0229 arm withholding and tuple
    match observations), as the root package's names already did. So
@@ -4260,7 +4287,8 @@ owner pin when both versions of the owner fall inside the closed integer
 subset (`owner_value`, #12716). That subset covers integer parameters of one
 type, guards of the form `if COND { return RET; }`, and an integer or
 `Ok`/`Some`/`Err`/`None` tail. The changed line must be the whole statement,
-and the old and new texts must both be `return <value>`. The diff must replace
+apart from a comment behind it (#23471), and the old and new texts must both
+be `return <value>`. The diff must replace
 that one line and change no other line of the owner, and the diff's old text
 must match the line the gate rebuilds. Only that guard's returned value moves,
 so every condition and every other exit are the same in both versions. A diff
@@ -4291,8 +4319,8 @@ takes stays the per-call question above: `assert_eq!(capped(4), 11)` beside
 the tail `n` is `exposed`, and `assert_eq!(capped(2), 2)`, which takes the
 tail on both versions, stays `weakly_exposed`
 (`fixtures/guard_return_literal_parameter_tail_input_control`). The pin
-reads a bare owner call only; a crate-qualified call (`pkg::capped(4)`)
-keeps its earlier reading.
+reads a bare owner call and a call through a module path
+(`pkg::capped(4)`, #23479).
 
 A parameter may also be `bool` when at least one parameter is an integer
 (#23190). It is read only as a condition, `flag` or `!flag`, also joined by
@@ -5019,6 +5047,33 @@ single-assertion fallback to a weak observer of the owner's result (#20176): a
 assertion. An observer of anything else, a stronger assertion and a test that
 drops the owner's result gain nothing from it.
 
+### A changed field that no test reads (#22907)
+
+`Err(Er { code: n, m: "bad" })` became `Err(Er { code: n + n, m: "too long" })`.
+A test that compares only `run("long").unwrap_err().m` notices the line and
+passes with any `code`. The error-path, return-value and field findings of the
+line are then at most `weakly_exposed`, and the reason names the field.
+
+The rule applies when all of these are read:
+
+- the owner's only changed line writes a struct literal that the owner returns,
+  as it is or in `Ok`, `Some` or `Err`, and nothing outside the literal changed;
+- the old and the new text of the unread field can show only in the value they
+  give: literals, names, fields, `+`, `*`, comparisons and a closed list of
+  standard methods. An index, a division, a subtraction, a macro or a call of
+  workspace code may panic or act, so a test may notice it another way;
+- every use of the owner's result in the related tests picks a field, asks only
+  for the variant (`is_err()`), takes or compares the other side of the
+  `Result`, is dropped, or goes to an immutable local used that way;
+- nothing but those tests names the owner.
+
+A field that is only written in another way is not a changed field: other
+spaces, comments or parentheses, `1_000` for `1000`, `String::from("x")` or
+`"x".into()` for `"x".to_string()`, and the two sides of `+` or `*` swapped.
+
+Any other use keeps the earlier reading: a comparison of the whole value, a
+pattern, a getter, a helper and a format string may read every field.
+
 ### Another type's same-named call lends no boundary input (#21039)
 
 An assertion that the two readings above refuse as an observer (another
@@ -5560,7 +5615,10 @@ file has the same limit. This is a recorded limit. The rows are in
   use the same assertion-identity gate as whole returns, including whole-record
   equality and field reads. A local or imported shadow and an opaque in-scope
   expansion refuse credit and disclose the refusal; a qualified standard
-  assertion retains credit despite a local bare-name shadow. Every approved execution
+  assertion retains credit despite a local bare-name shadow. A test may also call
+  any other macro of the standard prelude by its path (`std::panic!`,
+  `std::println!`): it reads like the bare name, unless the file binds `std` or
+  `core` (#23513, `a_standard_macro_called_by_its_path_leaves_the_credit`). Every approved execution
   context must be a binary root, read from the selected manifest epoch:
   ordinary binary layouts or a literal `[[bin]] path`, including paths outside
   `src/`. Integration test, bench and example roots qualify the same way,
@@ -5590,6 +5648,8 @@ file has the same limit. This is a recorded limit. The rows are in
   of a withheld binary from any admitted file, nested packages included,
   returns that binary's macros to workspace scope; quote-delimited
   segments are all read, so an unpaired quote cannot hide a composed name.
+  A `cfg_attr` that says no `path` outside a string composes nothing
+  (`#[cfg_attr(ci, serial)]`, #23263).
   Shared library/module contexts, unresolved includes,
   unknown paths, unparsed files and missing manifests keep the conservative
   refusal. The narrowed dependent-scope scan applies the same boundary only
@@ -8113,6 +8173,7 @@ The closed integer reading (#14387) does not cover it, because the owner takes
 a text and returns one. ripr runs such an owner itself: the old and the new
 version, on the literal arguments of the pinned call. The pin is credited only
 when both results are known, they differ, and the pinned value is one of them.
+The call may be spelled with its path (`mycrate::label(101, "ab")`, #23479).
 
 The owner must be a plain free function whose parameters are integers of one
 type, `bool` or `&str`, and which returns an integer, `bool`, `&str` or
@@ -8125,7 +8186,8 @@ a branch that ends it, and it is the only line of the owner the diff changes.
 
 There is no credit when:
 
-- an argument or the pinned value is not a literal;
+- an argument is not a literal, or the pinned value is neither a literal nor a
+  name for one, as described below;
 - the call runs a `let`, a loop, a macro other than `format!`, a format
   specification such as `{x:>4}`, or any other form not listed above, in
   either version. Such a form in a branch the call does not take is not read;
@@ -8152,6 +8214,14 @@ both versions give one value, for example because `flag` is `false`, the pin
 stays uncredited (#21370 withholds the same case on the lines other readings
 credit). Where this witness is the only one, no other reading of an assertion
 stands in for the pin.
+
+The pinned value may be a name (#23398): a local the test binds once with a
+plain `let` to a literal, or the one constant of that name in scope, a number
+also through a second such name. This holds here and for the closed reading of
+#14387. A `mut` local, a name bound twice, a path (`limits::MAX`) and a computed
+value are not followed. A constant is not followed either when a removed line of
+the diff may have held its old value, because a function and a constant that
+move together pass the test on both versions.
 
 The refusal for a call that never lets the changed comparison decide (#19523)
 also reads `(x >= 100) && flag` and `!(x >= 100) || flag` (#21403), in any

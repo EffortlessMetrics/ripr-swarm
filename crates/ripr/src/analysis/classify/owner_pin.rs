@@ -58,6 +58,8 @@ mod converting_exit;
 pub(in crate::analysis::classify) mod deref_receiver;
 pub(super) mod dyn_box;
 pub(in crate::analysis::classify) mod entered_exit;
+mod named_expected;
+pub(in crate::analysis::classify) use named_expected::ReplacedConstants;
 mod exit_record_types;
 mod expected_binding;
 pub(super) mod factory_receiver;
@@ -67,8 +69,11 @@ mod fixture_receiver;
 pub(super) mod float_tail;
 mod followed_diff;
 pub(in crate::analysis) use followed_diff::EditedFiles;
+mod foreign_glob_type;
 mod free_module_path;
 mod helper_arguments;
+mod member_type_import;
+pub(super) use member_type_import::library_names as member_library_names;
 mod parent_declared_type;
 pub(in crate::analysis::classify) mod path_value;
 mod persisted_macro_scan;
@@ -134,9 +139,9 @@ use crate::analysis::syntax::{
     attribute_settles_test_outcome, cfg_if_module_name, claims_macro_names, claims_payload_variant,
     drop_in_assertion_leaf, eager_doctest_let_macros, empty_macro_binding_ambiguities,
     err_return_guard_key, generated_test_pins, is_test_scoped_trusted_macro,
-    local_empty_macro_names, macro_binding_scan, module_path_targets, owner_pin_assertions,
-    owner_pin_assertions_with_default_features, parse_clean_source_file, pattern_pins,
-    qualified_matches_paths, returns_leave_the_function, source_binds_value_name,
+    local_empty_macro_names, macro_binding_scan, module_path_targets, nested_module_path_literals,
+    owner_pin_assertions, owner_pin_assertions_with_default_features, parse_clean_source_file,
+    pattern_pins, qualified_matches_paths, returns_leave_the_function, source_binds_value_name,
     source_declares_value_name, source_imported_claims_macros, trusted_macro_binding_site_sets,
     trusted_macro_binding_sites,
 };
@@ -237,6 +242,9 @@ pub(in crate::analysis) struct OwnerReturnPin {
     /// `Err(\n    E::V(..),\n)` construction, so the gate was read against
     /// that enclosing construction and the line's own text holds no `Err(`.
     err_payload_line: bool,
+    /// #23398: the constants the diff replaces, for a pin that names the value
+    /// it expects. `None` until the diff was read.
+    replaced_constants: Option<std::sync::Arc<ReplacedConstants>>,
 }
 
 /// The tuple-struct owner's text, changed line and old text, and whether
@@ -8152,6 +8160,7 @@ impl OwnerReturnPin {
         index: &RustIndex,
         changed_files: Option<&ChangedRustFiles>,
     ) -> Option<Self> {
+        self.replaced_constants = changed_files.map(|changed| changed.replaced_constants().clone());
         // #21380: the two versions run in full, so the diff must change the
         // owner on this line alone and leave the names it uses their meaning.
         if let ReturnPathGate::EnteredExit(change) = &mut self.path {
@@ -8163,7 +8172,8 @@ impl OwnerReturnPin {
             return Some(self);
         };
         let old = sole_change?;
-        if old.trim() == old_line.trim() {
+        // The rebuilt line holds the statement alone; so must the removed one.
+        if without_trailing_comment(old).trim() == without_trailing_comment(old_line).trim() {
             return Some(self);
         }
         // #17440 item 12: a one-line tail `if` can change its condition and
@@ -8347,6 +8357,7 @@ impl OwnerReturnPin {
             float_tail: None,
             skip_current_literal_check: Cell::new(false),
             err_payload_line: false,
+            replaced_constants: None,
         })
     }
 
@@ -8817,6 +8828,7 @@ impl OwnerReturnPin {
             float_tail,
             skip_current_literal_check: Cell::new(false),
             err_payload_line: enclosing_err.is_some(),
+            replaced_constants: None,
         })
     }
 
@@ -8936,6 +8948,7 @@ impl OwnerReturnPin {
             float_tail: None,
             skip_current_literal_check: Cell::new(false),
             err_payload_line: false,
+            replaced_constants: None,
             awaited: declares_async(owner, index),
             poll_helpers: if declares_async(owner, index) {
                 super::poll_helper::verified_polling_helpers(index).clone()
@@ -9109,6 +9122,7 @@ impl OwnerReturnPin {
             float_tail: None,
             skip_current_literal_check: Cell::new(false),
             err_payload_line: false,
+            replaced_constants: None,
             awaited: declares_async(owner, index),
             poll_helpers: if declares_async(owner, index) {
                 super::poll_helper::verified_polling_helpers(index).clone()
@@ -9237,6 +9251,7 @@ impl OwnerReturnPin {
             float_tail: None,
             skip_current_literal_check: Cell::new(false),
             err_payload_line: false,
+            replaced_constants: None,
             awaited: declares_async(owner, index),
             poll_helpers: if declares_async(owner, index) {
                 super::poll_helper::verified_polling_helpers(index).clone()
@@ -11179,6 +11194,23 @@ impl OwnerReturnPin {
         {
             return false;
         }
+        // #23398: such a pin has to state what one version returns, and a test
+        // often names that value.
+        let named_value = matches!(
+            self.path,
+            ReturnPathGate::ClosedGuardReturn { .. } | ReturnPathGate::EnteredExit(_)
+        )
+        .then(|| {
+            named_expected::named_expected_value(
+                index,
+                test,
+                expected,
+                (&self.name, &self.owner_file),
+                self.replaced_constants.as_deref(),
+            )
+        })
+        .flatten();
+        let versions_pin = named_value.as_deref().unwrap_or(expected);
         // #14387: a guard-return pin holds only where the two versions
         // provably return different values for this call's literal arguments
         // and the pin names one of them.
@@ -11190,13 +11222,16 @@ impl OwnerReturnPin {
                 && call_text
                     .map(str::to_string)
                     .or_else(|| owner_call_in(&assertion.text, &self.name, false))
+                    // #23479: the gates of every pin settle which function a
+                    // path names; the runs only need the arguments.
+                    .map(|call| strip_module_path(call.trim(), &self.name).to_string())
                     .is_some_and(|call| match &tolerance_reading {
                         // RIPR-SPEC-0197 (#19534): the macro's check fails on
                         // exactly one version's returned float.
                         Some(reading) => closed
                             .guard_float_returns(&self.name, &call)
                             .is_some_and(|(before, after)| reading.separates(before, after)),
-                        None => closed.pin_discriminates(&self.name, &call, expected),
+                        None => closed.pin_discriminates(&self.name, &call, versions_pin),
                     }))
         {
             return false;
@@ -11214,7 +11249,7 @@ impl OwnerReturnPin {
                 && call_text
                     .map(str::to_string)
                     .or_else(|| owner_call_in(&assertion.text, &self.name, false))
-                    .is_some_and(|call| change.pin_discriminates(&self.name, &call, expected)))
+                    .is_some_and(|call| change.pin_discriminates(&self.name, &call, versions_pin)))
         {
             return false;
         }
@@ -14704,7 +14739,10 @@ fn closed_guard_return(
     before: Option<&str>,
     column: Option<usize>,
 ) -> Option<ReturnPathGate> {
-    let (expression, before) = (expression.trim(), before?.trim());
+    // Comments that differ between the two lines leave the whole old line here.
+    let before = without_trailing_comment(before?).trim();
+    let before = before.strip_suffix(';').unwrap_or(before).trim_end();
+    let expression = expression.trim();
     let value = |text: &str| !text.trim().is_empty() && !text.contains([';', '{', '}']);
     let returned = |text: &str| text.strip_prefix("return ").is_some_and(value);
     let after = body.lines().nth(changed_line)?;
@@ -14739,7 +14777,9 @@ fn closed_guard_return(
             after[at..].starts_with(statement.as_str()).then_some(at)
         })
     };
-    if after.trim() != statement && arm_at.is_none() {
+    // A comment behind the statement (`return n * 3; // tripled`) is none of it.
+    let code = without_trailing_comment(after);
+    if code.trim() != statement && arm_at.is_none() {
         return None;
     }
     let old_line = match arm_at {
@@ -14748,10 +14788,22 @@ fn closed_guard_return(
             &after[..at],
             &after[at + statement.len()..]
         ),
-        None => after.replacen(&statement, &old_statement, 1),
+        None => code.replacen(&statement, &old_statement, 1),
     };
     let change = super::owner_value::ClosedChange::read(body, name, changed_line, &old_line)?;
     Some(ReturnPathGate::ClosedGuardReturn { change, old_line })
+}
+
+/// The line without a comment at its end. `//` inside a string stays.
+fn without_trailing_comment(line: &str) -> &str {
+    let masked = mask_comments_and_strings(line);
+    let code = line.split_at(masked.trim_end().len().min(line.len()));
+    let rest = code.1.trim_start();
+    if rest.starts_with("//") || rest.starts_with("/*") {
+        code.0
+    } else {
+        line
+    }
 }
 
 /// RIPR-SPEC-0197: whether `payload` is a float, bool, plain string literal or
@@ -15609,6 +15661,24 @@ pub(super) struct OwnerMacroBindingSite {
     name: String,
     site: MacroBindingSite,
     roots: Option<BTreeSet<PathBuf>>,
+}
+
+/// Fills the [`owner_macro_binding_sites`] memo of `index` from a thread
+/// that classifies nothing itself, so the scan fans out over the pool
+/// ([`map_scans`]). The memo holds what its first consumer would compute.
+pub(in crate::analysis) fn prime_owner_macro_binding_sites(index: &RustIndex) {
+    owner_macro_binding_sites(index);
+}
+
+/// Test witness (#20591): whether the [`owner_macro_binding_sites`] memo of
+/// `index` is filled.
+#[cfg(test)]
+pub(in crate::analysis) fn owner_macro_binding_sites_built(index: &RustIndex) -> bool {
+    index
+        .call_identity_memos
+        .owner_macro_binding_sites
+        .get()
+        .is_some()
 }
 
 /// Every workspace binding site of a trusted non-returning macro name, with
@@ -22076,26 +22146,7 @@ pub(in crate::analysis) fn expected_operand_value(
     operand: &str,
     owner: &FunctionSummary,
 ) -> Option<String> {
-    let in_scope = constant_scope(index, test, &owner.file);
-    let mut seen = BTreeSet::new();
-    let mut current = mask_comments_and_strings(operand).trim().to_string();
-    let mut value = None;
-    while is_plain_identifier(&current) && current != owner.name && seen.insert(current.clone()) {
-        let next = match receiver_let_bindings(test, &current) {
-            Some(bindings) => match bindings.as_slice() {
-                [binding] => immutable_let_value(index, test, binding),
-                [] => single_constant_value(index, &current, &in_scope),
-                _ => None,
-            },
-            None => None,
-        };
-        let Some(next) = next else {
-            break;
-        };
-        current = next.trim().to_string();
-        value = Some(current.clone());
-    }
-    value
+    named_expected::follow_name(index, test, operand, (&owner.name, &owner.file), &|_| true)
 }
 
 /// The value of the test's one `let` binding `binding` (its text after the
@@ -24575,6 +24626,12 @@ fn binding_type(
             && matching_close(&masked, 0, b'(', b')')
                 .is_some_and(|closing| masked[closing + 1..].trim().is_empty())
             && constructor_returns_self(type_name, &call[..call_end], unwrapped, index)
+            && !foreign_glob_type::constructor_is_out_of_reach(
+                type_name,
+                &call[..call_end],
+                test,
+                index,
+            )
     } else {
         let rest = rest.trim_start();
         let (open, close) = if rest.starts_with('{') {
@@ -25325,6 +25382,9 @@ fn named_or_slice(
         || file_aliases_type(source, base)
         || test_module_shadows_type(test, source, base, Some(owner), index)
         || parent_chain_shadows_type(test, base, owner, index)
+        // #21579: only another crate's glob can bring the name here.
+        || (!type_text.split('<').next().is_some_and(|path| path.contains("::"))
+            && foreign_glob_type::test_names_another_type(test, base, index))
     {
         return None;
     }
@@ -25509,12 +25569,7 @@ pub(in crate::analysis) fn test_receiver_named_type(
         .map(|facts| facts.data().source.as_ref());
     let imports_foreign = |_: &Path, name: &str| {
         test_source.is_none_or(|source| {
-            super::reveal::indexed_file_imports_foreign_callee_name(
-                &test.file,
-                source,
-                name,
-                &index.package_names,
-            )
+            member_type_import::is_foreign(&test.file, source, name, owner, index)
         })
     };
     let syntax = OwnerPinSyntax::default();
@@ -25595,12 +25650,7 @@ pub(in crate::analysis) fn helper_receiver_named_type(
         .map(|facts| facts.data().source.as_ref());
     let imports_foreign = |_: &Path, name: &str| {
         source.is_none_or(|source| {
-            super::reveal::indexed_file_imports_foreign_callee_name(
-                &helper.file,
-                source,
-                name,
-                &index.package_names,
-            )
+            member_type_import::is_foreign(&helper.file, source, name, owner, index)
         })
     };
     match named_or_slice(bare, helper, source, index, &imports_foreign, owner)? {

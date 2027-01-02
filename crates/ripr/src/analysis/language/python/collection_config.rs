@@ -1404,32 +1404,32 @@ fn toml_words(value: &toml::Value) -> Option<Vec<String>> {
     }
 }
 
+/// The name of the section `line` opens: a `[` in the first column, closed by
+/// `]` once a comment is cut off, as pytest's ini reader has it.
+fn section_header(line: &str) -> Option<&str> {
+    line.split(['#', ';'])
+        .next()?
+        .trim_end()
+        .strip_prefix('[')?
+        .strip_suffix(']')
+}
+
 /// The `key = value` pairs of one ini section: Ok(None) when the section is
 /// absent, Err when the file is not a shape this reader understands.
 fn ini_section(text: &str, section: &str) -> Result<Option<BTreeMap<String, String>>, ()> {
     let mut found: Option<BTreeMap<String, String>> = None;
     let mut inside = false;
+    // A `key = value` line stands above, in whichever section.
+    let mut value_above = false;
     let mut last_key: Option<String> = None;
     for line in text.lines() {
         let trimmed = line.trim();
         if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with(';') {
             continue;
         }
-        let continuation = line.starts_with([' ', '\t']);
-        if continuation && let Some(key) = &last_key {
-            if let Some(options) = found.as_mut().filter(|_| inside)
-                && let Some(value) = options.get_mut(key)
-            {
-                value.push('\n');
-                value.push_str(trimmed);
-            }
-            continue;
-        }
-        if let Some(name) = trimmed.strip_prefix('[') {
-            let Some(name) = name.strip_suffix(']') else {
-                return Err(());
-            };
+        if let Some(name) = section_header(line) {
             inside = name == section;
+            value_above = false;
             last_key = None;
             if inside {
                 if found.is_some() {
@@ -1439,8 +1439,22 @@ fn ini_section(text: &str, section: &str) -> Result<Option<BTreeMap<String, Stri
             }
             continue;
         }
+        // pytest reads an indented line, and a `[` line that closes no header,
+        // as more of the value above it, and stops where there is none.
+        if line.starts_with([' ', '\t', '[']) {
+            if !value_above {
+                return Err(());
+            }
+            if let Some(options) = found.as_mut().filter(|_| inside)
+                && let Some(value) = last_key.as_ref().and_then(|key| options.get_mut(key))
+            {
+                value.push('\n');
+                value.push_str(trimmed);
+            }
+            continue;
+        }
+        value_above = true;
         if !inside {
-            last_key = None;
             continue;
         }
         let Some(split) = trimmed.find(['=', ':']) else {

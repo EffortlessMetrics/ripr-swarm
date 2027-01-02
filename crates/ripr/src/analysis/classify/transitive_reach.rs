@@ -162,6 +162,20 @@ pub(in crate::analysis) struct TransitiveReachIndex<'a> {
     reaching: Mutex<HashMap<String, ReachingSlot<'a>>>,
     /// [`OwnerDispatch`] by owner name.
     dispatch: Mutex<HashMap<String, DispatchSlot<'a>>>,
+    /// The settled helper chain of an owner, by owner id; `None` when the
+    /// owner is not indexed. See [`Self::first_failing_edge`].
+    settled_chains: Mutex<HashMap<String, Option<Arc<SettledChain>>>>,
+    #[cfg(test)]
+    settled_chains_resolved: std::sync::atomic::AtomicUsize,
+}
+
+/// What [`TransitiveReachIndex::first_failing_edge`] reads of one owner's
+/// helper chain.
+struct SettledChain {
+    owner: String,
+    /// The callers on the chain, from the owner up.
+    callers: Vec<String>,
+    stop_above: Option<String>,
 }
 
 type DispatchSlot<'a> = Arc<OnceLock<Arc<OwnerDispatch<'a>>>>;
@@ -2609,6 +2623,9 @@ impl<'a> TransitiveReachIndex<'a> {
             witnesses: WitnessMemo::default(),
             reaching: Mutex::new(HashMap::new()),
             dispatch: Mutex::new(HashMap::new()),
+            settled_chains: Mutex::new(HashMap::new()),
+            #[cfg(test)]
+            settled_chains_resolved: std::sync::atomic::AtomicUsize::new(0),
         }
     }
 
@@ -3131,6 +3148,68 @@ impl<'a> TransitiveReachIndex<'a> {
         depth: usize,
     ) -> Vec<&'a FunctionSummary> {
         let graph = self.graph();
+        let mut functions = Vec::new();
+        for id in self.name_ids_reached_from(calls, depth) {
+            if let Some(named) = self.functions_named(graph, id) {
+                functions.extend_from_slice(named);
+            }
+        }
+        functions
+    }
+
+    /// [`Self::functions_reached_from`] one name at a time, in the same
+    /// order: `visit` gets the production functions of one name, and returns
+    /// whether the caller has nothing more to learn from that name. A name
+    /// it settled is not visited again by a later walk that passes the same
+    /// `settled` set, though the walk still follows its calls. The set is
+    /// indexed by this index's name ids, so it is only good for this index. A
+    /// caller that records each function once (the trait-dispatch rounds)
+    /// then pays for a name only until all its functions are recorded,
+    /// instead of listing every reachable function from every root (#23804).
+    pub(in crate::analysis) fn for_each_unsettled_name_reached_from<'c>(
+        &self,
+        calls: impl IntoIterator<Item = &'c CallFact>,
+        depth: usize,
+        settled: &mut Vec<bool>,
+        mut visit: impl FnMut(&[&'a FunctionSummary]) -> bool,
+    ) {
+        let graph = self.graph();
+        for id in self.name_ids_reached_from(calls, depth) {
+            let slot = id as usize;
+            if settled.get(slot).copied().unwrap_or(false) {
+                continue;
+            }
+            let Some(named) = self.functions_named(graph, id) else {
+                continue;
+            };
+            if visit(named) {
+                if settled.len() <= slot {
+                    settled.resize(slot + 1, false);
+                }
+                if let Some(entry) = settled.get_mut(slot) {
+                    *entry = true;
+                }
+            }
+        }
+    }
+
+    fn functions_named<'g>(
+        &self,
+        graph: &'g ReachGraph<'a>,
+        id: u32,
+    ) -> Option<&'g [&'a FunctionSummary]> {
+        let names = graph.name_graph.get()?;
+        let name = names.names.get(id as usize)?;
+        graph.by_name.get(name).map(Vec::as_slice)
+    }
+
+    /// Ids of the names `calls` may run within `depth` hops, ascending.
+    fn name_ids_reached_from<'c>(
+        &self,
+        calls: impl IntoIterator<Item = &'c CallFact>,
+        depth: usize,
+    ) -> Vec<u32> {
+        let graph = self.graph();
         let names = graph
             .name_graph
             .get_or_init(|| NameGraph::build(&graph.by_name));
@@ -3169,10 +3248,6 @@ impl<'a> TransitiveReachIndex<'a> {
         }
         reached.sort_unstable();
         reached
-            .into_iter()
-            .filter_map(|id| names.names.get(id as usize))
-            .flat_map(|name| graph.by_name.get(name).into_iter().flatten().copied())
-            .collect()
     }
 
     /// The walk [`Self::functions_reached_from`] replaced, over names
@@ -3475,24 +3550,56 @@ impl<'a> TransitiveReachIndex<'a> {
         owner_id: &crate::domain::SymbolId,
         entry_name: &str,
     ) -> Option<String> {
-        let owner = self
-            .index
-            .functions()
-            .iter()
-            .find(|function| &function.id == owner_id)?;
-        let chain = super::LinkReading::Settled
-            .within(|| super::resolve_chain_for(owner, self.index, true, &[]));
-        if chain.hops.iter().any(|hop| hop.caller.name == entry_name) {
+        let chain = self.settled_chain(owner_id)?;
+        if chain.callers.iter().any(|caller| caller == entry_name) {
             return None;
         }
-        let lowest = chain
-            .hops
-            .last()
-            .map_or(owner.name.as_str(), |hop| hop.caller.name.as_str());
-        let stop = chain.stop_above?;
+        let lowest = chain.callers.last().unwrap_or(&chain.owner);
+        let stop = chain.stop_above.as_ref()?;
         Some(format!(
             "helper chain from the owner stops at `{lowest}`: {stop}"
         ))
+    }
+
+    /// The owner's helper chain over settled links. It reads only the
+    /// immutable index, and every probe of one changed function asks again:
+    /// between two releases of uv it was resolved 139 times for 29 functions,
+    /// more than a third of the check.
+    fn settled_chain(&self, owner_id: &crate::domain::SymbolId) -> Option<Arc<SettledChain>> {
+        if let Some(chain) = self
+            .settled_chains
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&owner_id.0)
+        {
+            return chain.clone();
+        }
+        // Without the lock: the answer is pure, so a racing worker can only
+        // insert the same one.
+        #[cfg(test)]
+        self.settled_chains_resolved
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let chain = self
+            .index
+            .functions()
+            .iter()
+            .find(|function| &function.id == owner_id)
+            .map(|owner| {
+                let chain = super::LinkReading::Settled
+                    .within(|| super::resolve_chain_for(owner, self.index, true, &[]));
+                let callers = chain.hops.into_iter().map(|hop| hop.caller.name);
+                Arc::new(SettledChain {
+                    owner: owner.name.clone(),
+                    callers: callers.collect(),
+                    stop_above: chain.stop_above,
+                })
+            });
+        self.settled_chains
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .entry(owner_id.0.clone())
+            .or_insert(chain)
+            .clone()
     }
 
     /// Every production function, for checks that scan impl owners.

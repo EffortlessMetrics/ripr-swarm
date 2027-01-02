@@ -68,6 +68,8 @@ mod other_receiver_method;
 mod out_parameter_oracle;
 #[path = "output_determinism.rs"]
 mod output_determinism;
+#[path = "output_for_named_scope_test_crate.rs"]
+mod output_for_named_scope_test_crate;
 #[path = "output_names_input_refusal.rs"]
 mod output_names_input_refusal;
 #[path = "output_profile_properties.rs"]
@@ -88,6 +90,8 @@ mod owner_module_constant;
 mod owner_pin_execution;
 #[path = "owner_pin_helper_wrapped_call.rs"]
 mod owner_pin_helper_wrapped_call;
+#[path = "owner_pin_named_expected.rs"]
+mod owner_pin_named_expected;
 #[path = "owner_result_binding_rebinding.rs"]
 mod owner_result_binding_rebinding;
 #[path = "owner_result_field_unicode_receiver.rs"]

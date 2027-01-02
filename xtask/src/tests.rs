@@ -7174,6 +7174,25 @@ fn rust_conversion_candidates_derive_retention_from_the_enforced_owner() -> Resu
 }
 
 #[test]
+fn go_admission_retains_only_fixture_input_source() {
+    assert!(
+        non_rust_programming_retention_reason(
+            "fixtures/go_source_roles/input/vendor/example.test/lib/v.go"
+        )
+        .is_some()
+    );
+    for path in [
+        "fixtures/go_source_roles/replay.go",
+        "fixtures/go_source_roles/input_backup/generated.go",
+        "fixtures/go_other/input/main.go",
+        "fixtures/go_source_roles/input/run.sh",
+        "tools/replay.go",
+    ] {
+        assert_eq!(non_rust_programming_retention_reason(path), None, "{path}");
+    }
+}
+
+#[test]
 fn rust_conversion_candidates_keep_muse_fixture_inputs_distinct() -> Result<(), String> {
     // Muse evaluation fixtures stay in the retained-fixture-input bucket so
     // the report keeps distinguishing analyzed inputs from runtime adapters.
@@ -9723,6 +9742,12 @@ jobs:
     steps:
       - name: Upload PR evidence
         if: failure() || inputs.upload-success-artifacts
+  perl-lib-tests:
+    runs-on: ${{ fromJSON(inputs.runner-config) }}
+    timeout-minutes: 90
+    steps:
+      - name: Perl adapter library tests (lang-perl)
+        run: cargo test -p ripr --lib --locked --features lang-perl -- perl
 defaults:
   run:
     shell: bash
@@ -52957,6 +52982,33 @@ fn mutation_calibration_imports_static_seams_and_runtime_outcomes() -> Result<()
     assert_eq!(mutants[0].mutation_operator, "replace >= with >");
     assert_eq!(mutants[0].runtime_outcome, "caught");
     assert_eq!(mutants[0].duration, Some("123".to_string()));
+    Ok(())
+}
+
+/// #23777: a seam-file snapshot holds one file's seams, so the repository
+/// reports refuse it and any scope they cannot state.
+#[test]
+fn repo_exposure_static_seams_refuse_a_document_that_is_not_the_repository() -> Result<(), String> {
+    assert!(parse_repo_exposure_static_seams(r#"{"seams": []}"#)?.is_empty());
+    assert!(parse_repo_exposure_static_seams(r#"{"scope": "repo", "seams": []}"#)?.is_empty());
+    assert!(
+        parse_repo_exposure_static_seams(r#"{"scope": "repo", "scope_file": null, "seams": []}"#)?
+            .is_empty()
+    );
+    for document in [
+        r#"{"scope": "seam_file", "scope_file": "src/a.rs", "seams": []}"#,
+        r#"{"scope": "directory", "seams": []}"#,
+        r#"{"scope": "repo", "scope_file": "src/a.rs", "seams": []}"#,
+    ] {
+        let Err(refusal) = parse_repo_exposure_static_seams(document) else {
+            return Err(format!("{document} must be refused"));
+        };
+        assert!(
+            refusal.contains("does not cover the repository")
+                && refusal.contains("`ripr check --format repo-exposure-json`"),
+            "{refusal}"
+        );
+    }
     Ok(())
 }
 

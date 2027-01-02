@@ -77,9 +77,21 @@ pub(crate) struct RepoExposureArtifactContext {
     /// Ids of the seams whose repair start `ripr check` refuses (#22136), read
     /// at render time only, like `repair_start_config`.
     pub(crate) refused_repair_starts: std::collections::BTreeSet<String>,
+    /// The one production file a seam-file snapshot covers (#23777), as the
+    /// snapshot spells a seam's `file`. `None` is the whole-repository
+    /// snapshot, whose bytes carry no scope member beyond `"scope": "repo"`.
+    pub(crate) seam_file_scope: Option<String>,
 }
 
 impl RepoExposureArtifactContext {
+    /// Mark the snapshot as covering only the seams of `file` (#23777). No
+    /// command writes that scope yet, so only tests build one.
+    #[cfg(test)]
+    pub(crate) fn with_seam_file_scope(mut self, file: Option<&Path>) -> Self {
+        self.seam_file_scope = file.map(crate::output::path::display_path);
+        self
+    }
+
     pub(crate) fn with_refused_repair_starts(
         mut self,
         refused: &std::collections::BTreeSet<String>,
@@ -237,6 +249,7 @@ impl RepoExposureArtifactContext {
             analyzed_production_files: None,
             repair_start_config: None,
             refused_repair_starts: std::collections::BTreeSet::new(),
+            seam_file_scope: None,
         })
     }
 }
@@ -827,6 +840,7 @@ pub(crate) fn validate_repo_exposure_artifact(
     let RepoExposureDocument {
         schema_version,
         scope,
+        scope_file,
         artifact: identity,
         seams,
         run_status,
@@ -852,10 +866,25 @@ pub(crate) fn validate_repo_exposure_artifact(
             schema_version
         ));
     }
-    if scope != "repo" {
+    // `repo` is the whole inventory; `seam_file` names the one production
+    // file whose seams the snapshot holds (#23777). Any other spelling, a
+    // `repo` snapshot that names a file, or a `seam_file` snapshot that names
+    // none, is not a scope this reader can state.
+    let snapshot_scope = match (scope.as_str(), scope_file) {
+        ("repo", None) => SnapshotScope::Repo,
+        ("seam_file", Some(file)) if !file.trim().is_empty() => SnapshotScope::SeamFile(file),
+        _ => {
+            return Err(format!(
+                "agent verify {label} artifact has unsupported scope `{}`; regenerate the {label} snapshot with the current ripr (`ripr agent verify --help` shows the loop)",
+                scope
+            ));
+        }
+    };
+    if let SnapshotScope::SeamFile(file) = &snapshot_scope
+        && seams.iter().any(|seam| seam.file != *file)
+    {
         return Err(format!(
-            "agent verify {label} artifact has unsupported scope `{}`; regenerate the {label} snapshot with the current ripr (`ripr agent verify --help` shows the loop)",
-            scope
+            "agent verify {label} artifact declares the seam-file scope `{file}` but lists a seam of another file; regenerate the {label} snapshot with the current ripr (`ripr agent verify --help` shows the loop)"
         ));
     }
     if seams.iter().any(|seam| {
@@ -869,7 +898,12 @@ pub(crate) fn validate_repo_exposure_artifact(
             "agent verify {label} artifact contains an invalid canonical seam; regenerate the {label} snapshot with the current ripr (`ripr agent verify --help` shows the loop)"
         ));
     }
-    validate_artifact_identity(root, raw, label, identity, &REPO_EXPOSURE_IDENTITY_SPEC)
+    validate_artifact_identity(root, raw, label, identity, &REPO_EXPOSURE_IDENTITY_SPEC).map(
+        |mut artifact| {
+            artifact.scope = snapshot_scope;
+            artifact
+        },
+    )
 }
 
 /// Producer tokens one validated artifact kind must carry in its identity
@@ -1373,6 +1407,9 @@ fn validate_artifact_identity(
         analysis_mode: identity.analysis.mode,
         analysis_profile: identity.analysis.profile,
         content_sha256: identity.content_sha256,
+        // The shared identity validator does not read the document's scope;
+        // the repo-exposure validator sets a seam-file scope after it.
+        scope: SnapshotScope::Repo,
     })
 }
 
@@ -1556,7 +1593,10 @@ fn byte_bounded_repo_exposure_refusal(subject: &str, seam_cut: &[&'static str]) 
 /// envelope. Substitution never uses these alone as authentication.
 fn repo_exposure_shape_markers(document: &Value) -> bool {
     document.get("schema_version").is_some_and(Value::is_string)
-        && document.get("scope").and_then(Value::as_str) == Some("repo")
+        && matches!(
+            document.get("scope").and_then(Value::as_str),
+            Some("repo" | "seam_file")
+        )
         && document.get("seams").is_some_and(Value::is_array)
 }
 
@@ -1674,6 +1714,36 @@ pub(crate) fn pair_currentness_label(
     }
 }
 
+/// What a validated snapshot covers (#23777). A comparison of two snapshots
+/// is a statement about this scope only.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum SnapshotScope {
+    /// The producer's whole analysis: the `repo` scope of a repo-exposure
+    /// snapshot, and every check-findings artifact, which has no seam-file
+    /// scope.
+    Repo,
+    /// Only the seams of this one production file, spelled as the snapshot
+    /// spells a seam's `file`. Seams in other files are absent, not resolved.
+    SeamFile(String),
+}
+
+impl SnapshotScope {
+    /// The file of a seam-file scope; `None` for the whole analysis.
+    pub(crate) fn seam_file(&self) -> Option<&str> {
+        match self {
+            Self::Repo => None,
+            Self::SeamFile(file) => Some(file),
+        }
+    }
+
+    fn described(&self) -> String {
+        match self {
+            Self::Repo => "the whole repository".to_string(),
+            Self::SeamFile(file) => format!("only the seams of `{file}`"),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ValidatedArtifact {
     pub(crate) currentness: ArtifactCurrentness,
@@ -1693,6 +1763,8 @@ pub(crate) struct ValidatedArtifact {
     /// envelope. Verify output binds this value so a later byte change to the
     /// artifact is detectable downstream (#2922 PR B).
     pub(crate) content_sha256: String,
+    /// What the snapshot covers (#23777); a pair must agree on it.
+    pub(crate) scope: SnapshotScope,
 }
 
 impl ValidatedArtifact {
@@ -1712,6 +1784,13 @@ impl ValidatedArtifact {
 pub(crate) enum ComparablePairError {
     /// The stable analysis input identities differ.
     InputDrift,
+    /// The two snapshots cover different scopes (#23777): a whole-repository
+    /// snapshot against a seam-file one, or two different files. A seam
+    /// missing from the narrower side was never analyzed there.
+    ScopeMismatch {
+        before: SnapshotScope,
+        after: SnapshotScope,
+    },
     /// Any other incomparability, with its rendered reason.
     Other(String),
 }
@@ -1720,6 +1799,12 @@ impl std::fmt::Display for ComparablePairError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             ComparablePairError::InputDrift => f.write_str("analysis input identities differ"),
+            ComparablePairError::ScopeMismatch { before, after } => write!(
+                f,
+                "the two snapshots cover different scopes (before covers {}, after covers {}), so a seam missing from one cannot be compared; start the repair attempt again (`ripr repair` lists each gap's start command)",
+                before.described(),
+                after.described()
+            ),
             ComparablePairError::Other(reason) => f.write_str(reason),
         }
     }
@@ -1735,6 +1820,12 @@ pub(crate) fn validate_comparable_pair(
     before: &ValidatedArtifact,
     after: &ValidatedArtifact,
 ) -> Result<(), ComparablePairError> {
+    if before.scope != after.scope {
+        return Err(ComparablePairError::ScopeMismatch {
+            before: before.scope.clone(),
+            after: after.scope.clone(),
+        });
+    }
     if before.base_revision != after.base_revision {
         return Err(ComparablePairError::Other(format!(
             "base revisions differ ({:?} vs {:?})",
@@ -1862,6 +1953,8 @@ pub(crate) fn validate_verify_movement(
 struct RepoExposureDocument {
     schema_version: String,
     scope: String,
+    #[serde(default)]
+    scope_file: Option<String>,
     artifact: ArtifactIdentity,
     seams: Vec<RepoExposureSeam>,
     #[serde(default)]

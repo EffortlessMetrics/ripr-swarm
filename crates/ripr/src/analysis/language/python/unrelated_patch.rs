@@ -187,6 +187,13 @@ fn mock_kind(callee: &str) -> Option<MockKind> {
     None
 }
 
+/// What [`literal_target`] reads of a mock site; `None` when `call` is none
+/// that [`mock_kind`] knows.
+pub(super) fn mock_site_target(call: &rustpython_parser::ast::ExprCall) -> Option<Option<String>> {
+    let kind = mock_kind(&expr_full_name(&call.func)?)?;
+    Some(literal_target(kind, call))
+}
+
 /// The dotted name a mock site substitutes, when it is one string literal
 /// (or a dotted expression plus a literal attribute for the object
 /// spellings). Anything else is not a literal dotted target.

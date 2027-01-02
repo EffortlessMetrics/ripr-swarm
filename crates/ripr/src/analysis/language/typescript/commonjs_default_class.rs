@@ -200,7 +200,7 @@ fn class_binding_gains_member(text: &str, compact: &str, name: &str) -> bool {
 
 /// An `Object.assign` / `defineProperty` / `defineProperties` /
 /// `setPrototypeOf` call whose first argument is `name`.
-fn object_call_on_binding(compact: &str, name: &str) -> bool {
+pub(super) fn object_call_on_binding(compact: &str, name: &str) -> bool {
     [
         "assign(",
         "defineProperty(",

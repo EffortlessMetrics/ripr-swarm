@@ -175,6 +175,24 @@ fn construct_lines(file: &Path, source: &str, jsx_text: bool) -> Option<Vec<(usi
     .flatten()
 }
 
+/// The byte ranges of the block comments the parser reports. `None` when the
+/// file does not parse or the worker refuses it.
+pub(super) fn block_comments(file: &Path, source: &str) -> Option<Vec<std::ops::Range<usize>>> {
+    parse_on_worker(file, source, move |file, source, allocator| {
+        let ret = oxc_parser::Parser::new(allocator, source, source_type_for(file)).parse();
+        (ret.errors.is_empty() && !ret.panicked).then(|| {
+            ret.program
+                .comments
+                .iter()
+                .filter(|comment| comment.is_block())
+                .map(|comment| comment.span.start as usize..comment.span.end as usize)
+                .collect()
+        })
+    })
+    .ok()
+    .flatten()
+}
+
 /// `source` with every comment the parser reports cut to one space. `None`
 /// when the file does not parse or the worker refuses it.
 pub(crate) fn without_comments(file: &Path, source: &str) -> Option<String> {

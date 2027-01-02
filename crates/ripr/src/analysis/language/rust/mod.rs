@@ -373,6 +373,7 @@ fn unreached_test_files<B: AsRef<[u8]> + Sync>(
             .filter(|segment| !segment.is_empty())
             .map(str::as_bytes),
     );
+    let needles = needles_no_other_implies(needles);
     let holds_tests = |bytes: &[u8]| needles.iter().any(|needle| contains_bytes(bytes, needle));
     let changed = changed_rust_paths
         .iter()
@@ -678,14 +679,47 @@ fn cargo_skipped_test_files<B: AsRef<[u8]> + Sync>(
     skipped
 }
 
-fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
-    // `windows(0)` panics; every haystack contains the empty needle.
-    if needle.is_empty() {
-        return true;
+/// `needles` without repeats and without any needle that contains another:
+/// a text holding `rstest` holds `test`, so "holds any of them" has the same
+/// answer for the shorter list (#21685). The built-in markers end in `test`
+/// a dozen times over, and every file holding none was searched once per
+/// entry.
+fn needles_no_other_implies(needles: Vec<&[u8]>) -> Vec<&[u8]> {
+    let mut kept: Vec<&[u8]> = Vec::new();
+    for needle in &needles {
+        let implied = needles
+            .iter()
+            .any(|other| other.len() < needle.len() && contains_bytes(needle, other));
+        if !implied && !kept.contains(needle) {
+            kept.push(needle);
+        }
     }
-    haystack
-        .windows(needle.len())
-        .any(|window| window == needle)
+    kept
+}
+
+fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
+    // Every haystack contains the empty needle.
+    let Some((first, rest)) = needle.split_first() else {
+        return true;
+    };
+    // Step from one occurrence of the first byte to the next; comparing
+    // the needle at every offset made this the largest single-thread cost
+    // of a large workspace's test-file pass (#21685).
+    let mut from = 0;
+    while let Some(at) = haystack
+        .get(from..)
+        .and_then(|tail| tail.iter().position(|byte| byte == first))
+    {
+        let after = from + at + 1;
+        if haystack
+            .get(after..)
+            .is_some_and(|tail| tail.starts_with(rest))
+        {
+            return true;
+        }
+        from = after;
+    }
+    false
 }
 
 /// The module names the loaded files mention: `mod <name>` declarations,
@@ -3668,6 +3702,13 @@ fn replace_witnessed_no_path_infection_summary(finding: &mut Finding) {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct RustAdapter;
 
+/// Whether the first component of a repository-relative path is `target`.
+fn is_under_root_target(path: &Path) -> bool {
+    path.components().next().is_some_and(
+        |component| matches!(component, std::path::Component::Normal(value) if value == "target"),
+    )
+}
+
 /// Return whether a Rust path is a conventional generated-source surface.
 ///
 /// This is deliberately conservative and always-on. Optional additive
@@ -3712,9 +3753,7 @@ pub(crate) fn is_generated_rust_file(path: &Path) -> bool {
     // A committed Cargo `target/` at the repository root is build output, not
     // source (#9277). Only the first component counts: a nested `target`
     // module or crate directory is ordinary hand-written layout.
-    let build_output_root = path.components().next().is_some_and(
-        |component| matches!(component, std::path::Component::Normal(value) if value == "target"),
-    );
+    let build_output_root = is_under_root_target(path);
     conventional_name || generated_directory || build_output_root
 }
 
@@ -3828,11 +3867,24 @@ impl<'a> GeneratedRustSources<'a> {
 
     fn is_convention_excluded(&self, path: &Path) -> bool {
         is_generated_rust_file(path)
+            && !self.is_in_root_target_package(path)
             && !self
                 .config
                 .handwritten_files
                 .iter()
                 .any(|declared| Path::new(declared) == path)
+    }
+
+    /// Whether the root `target/` is a package of that name and `path` is one
+    /// of its sources: the path rules would read it as build output, but the
+    /// walk enters it (#23446). The other generated names still apply.
+    fn is_in_root_target_package(&self, path: &Path) -> bool {
+        is_under_root_target(path)
+            && crate::analysis::committed_source::is_file_at(&self.root.join("target/Cargo.toml"))
+            && crate::analysis::workspace::walk_enters(self.root, path)
+            && path
+                .strip_prefix("target")
+                .is_ok_and(|inner| !is_generated_rust_file(inner))
     }
 
     fn has_stronger_exclusion(&self, path: &Path) -> bool {
@@ -3946,14 +3998,29 @@ pub(crate) struct DiffCoverage {
     pub(crate) renames: Vec<(std::path::PathBuf, std::path::PathBuf)>,
 }
 
-/// The probes of each of `files` (indices into the changed files), read on a
-/// pool of workers. Empty, so the caller reads each file in line, for fewer
-/// than two files or when the pool cannot be built. A cancelled run leaves
-/// out the files it did not reach.
-fn probes_read_ahead(
+/// The changed files with every function end that Git matched with appended
+/// code read as unchanged, in the order given (#21997). Deciding that can need
+/// a file's whole old side parsed, so several files are read side by side.
+fn with_function_ends_realigned(files: &[ChangedFile], index: &RustIndex) -> Vec<ChangedFile> {
+    let realigned =
+        |file: &ChangedFile| analysis_probes::realign_function_ends(file, index).into_owned();
+    let every_file: Vec<usize> = (0..files.len()).collect();
+    let mut read_ahead = files_read_ahead(&every_file, |file| realigned(&files[file]));
+    files
+        .iter()
+        .enumerate()
+        .map(|(at, file)| read_ahead.remove(&at).unwrap_or_else(|| realigned(file)))
+        .collect()
+}
+
+/// What `read` answers for each of `files` (indices into the changed files),
+/// read on a pool of workers. Empty, so the caller reads each file in line,
+/// for fewer than two files or when the pool cannot be built. A cancelled run
+/// leaves out the files it did not reach.
+fn files_read_ahead<T: Send>(
     files: &[usize],
-    read: impl Fn(usize) -> Vec<analysis_probes::SeededProbe> + Sync,
-) -> BTreeMap<usize, Vec<analysis_probes::SeededProbe>> {
+    read: impl Fn(usize) -> T + Sync,
+) -> BTreeMap<usize, T> {
     if files.len() < 2 {
         return BTreeMap::new();
     }
@@ -4170,6 +4237,11 @@ impl RustAdapter {
         let mut source_role_context = workspace::context_for_files(
             &options.root,
             analyzable_rust_files.iter().map(|path| path.as_path()),
+        );
+        // A changed file in a build directory is not among the indexed files.
+        source_role_context.record_target_dirs(
+            &options.root,
+            changed_rust_paths.iter().map(|path| path.as_path()),
         );
         source_role_context.production_like_targets = options.production_like_targets.clone();
         // Cargo-validated file-wide harness evidence (#3608): only
@@ -4484,10 +4556,8 @@ impl RustAdapter {
         // #21997: code appended after an edited function can take that
         // function's unchanged end as its own in Git's diff. Every line-level
         // reader below sees the function's end as unchanged instead.
-        let analyzable_changed_files = analyzable_changed_files
-            .iter()
-            .map(|changed| analysis_probes::realign_function_ends(changed, &index).into_owned())
-            .collect::<Vec<_>>();
+        let analyzable_changed_files =
+            with_function_ends_realigned(&analyzable_changed_files, &index);
         // #8387: tests this diff adds or changes lead their relation tier.
         // Ranking only; nothing is admitted or lifted.
         let diff_touched = classify::DiffTouchedTests::from_changed_files(
@@ -4767,7 +4837,7 @@ impl RustAdapter {
             })
             .map(|(changed_index, _)| changed_index)
             .collect();
-        let mut read_ahead = probes_read_ahead(&seeding, |changed_index| {
+        let mut read_ahead = files_read_ahead(&seeding, |changed_index| {
             analysis_probes::probes_for_file_with_relations(
                 &options.root,
                 &analyzable_changed_files[changed_index],

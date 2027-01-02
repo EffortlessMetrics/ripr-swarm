@@ -154,6 +154,8 @@ mod rust_generic_instantiation_receiver;
 mod rust_import_names_the_dependency;
 #[path = "rust_include_compilation_unit.rs"]
 mod rust_include_compilation_unit;
+#[path = "rust_inner_closure_exit.rs"]
+mod rust_inner_closure_exit;
 #[path = "rust_local_named_like_callee.rs"]
 mod rust_local_named_like_callee;
 #[path = "rust_macro_crate_scope.rs"]
@@ -166,14 +168,22 @@ mod rust_moved_item;
 mod rust_moved_module;
 #[path = "rust_named_scope_literal_mount.rs"]
 mod rust_named_scope_literal_mount;
+#[path = "rust_names_a_member_type.rs"]
+mod rust_names_a_member_type;
 #[path = "rust_only_pipeline_outcome.rs"]
 mod rust_only_pipeline_outcome;
 #[path = "rust_owner_named_like_its_method.rs"]
 mod rust_owner_named_like_its_method;
+#[path = "rust_path_to_standard_macro.rs"]
+mod rust_path_to_standard_macro;
 #[path = "rust_relational_boundary_earlier_return.rs"]
 mod rust_relational_boundary_earlier_return;
+#[path = "rust_root_item.rs"]
+mod rust_root_item;
 #[path = "rust_second_crate_type.rs"]
 mod rust_second_crate_type;
+#[path = "rust_shared_method_name.rs"]
+mod rust_shared_method_name;
 #[path = "rust_trait_default_override_receivers.rs"]
 mod rust_trait_default_override_receivers;
 #[path = "rust_trait_default_test_double_override.rs"]
@@ -182,3 +192,5 @@ mod rust_trait_default_test_double_override;
 mod rust_two_reexports;
 #[path = "rust_unchanged_code_line_edits.rs"]
 mod rust_unchanged_code_line_edits;
+#[path = "rust_use_of_another_glob.rs"]
+mod rust_use_of_another_glob;

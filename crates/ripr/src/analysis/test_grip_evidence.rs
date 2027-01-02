@@ -68,7 +68,9 @@ pub(in crate::analysis) use value_contradiction::{
     versions_differ_somewhere,
 };
 
-pub(in crate::analysis) use value_contradiction::compared_owner_call_arguments;
+pub(in crate::analysis) use value_contradiction::{
+    compared_owner_call_arguments, matched_owner_call_arguments,
+};
 
 pub(in crate::analysis) use value_contradiction::FoldHelpers;
 pub(in crate::analysis) use value_contradiction::{
@@ -447,6 +449,59 @@ pub(crate) fn evidence_for_seams_reporting_failure_with_shared_context<'index>(
     }
     let limitations = pass.limitations()?;
     Ok((evidence, limitations))
+}
+
+/// Runs `build`, the fill of one shared memo, ahead of the evidence pass
+/// that will read it, under the caller's cancellation token and
+/// committed-source overlay. A panic leaves the memo unset and is swallowed
+/// here: the pass that reads the memo then meets it as it would have without
+/// the head start (#11524).
+fn build_ahead_of_pass(
+    phase: &'static str,
+    token: Option<&cancellation::AnalysisCancellationToken>,
+    overlay: &Option<Arc<crate::analysis::committed_source::CommittedSourceOverlay>>,
+    build: impl FnOnce(),
+) {
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        cancellation::with_optional_token(token, || {
+            crate::analysis::committed_source::with_overlay(overlay.clone(), || {
+                if cancellation::checkpoint().is_err() {
+                    return;
+                }
+                let started = Instant::now();
+                build();
+                trace_latency_phase(phase, "primed", started.elapsed());
+            });
+        });
+    }));
+}
+
+/// Builds `context`'s trait-reach table ahead of the evidence pass. The
+/// table is a keyed memo of the index, so a seam's evidence does not depend
+/// on which thread built it.
+pub(crate) fn prime_type_mentions(
+    context: &CompactGripContext<'_>,
+    token: Option<&cancellation::AnalysisCancellationToken>,
+    overlay: &Option<Arc<crate::analysis::committed_source::CommittedSourceOverlay>>,
+) {
+    build_ahead_of_pass("evidence_type_mentions", token, overlay, || {
+        context.type_mentions();
+    });
+}
+
+/// Builds `index`'s owner-side macro binding sites ahead of the evidence
+/// pass. In a pass too small to warm its shared tables, the first seam to
+/// ask whether an owner's `vec!` or `format!` may be rebound would otherwise
+/// scan every candidate file in line while the other workers wait on the
+/// memo (#18222).
+pub(crate) fn prime_owner_macro_binding_sites(
+    index: &RustIndex,
+    token: Option<&cancellation::AnalysisCancellationToken>,
+    overlay: &Option<Arc<crate::analysis::committed_source::CommittedSourceOverlay>>,
+) {
+    build_ahead_of_pass("evidence_owner_macro_sites", token, overlay, || {
+        crate::analysis::classify::prime_owner_macro_binding_sites(index);
+    });
 }
 
 /// Whether `evidence` is the fail-closed stand-in of [`EvidencePass::incomplete_evidence`]
@@ -4289,13 +4344,7 @@ fn weaken_unselected_arm(
     let Some(owner) = owner_fn else {
         return;
     };
-    match super::classify::repo_seam_unselected_arm(
-        seam.file(),
-        seam.display_line(),
-        owner,
-        related,
-        context.index,
-    ) {
+    match super::classify::repo_seam_unselected_arm(seam, owner, related, context.index) {
         Some(super::classify::UnselectedArm::Named(fact)) => {
             *activate =
                 StageEvidence::new(StageState::Weak, Confidence::Medium, fact.reason.clone());
@@ -4319,8 +4368,7 @@ fn weaken_unselected_arm(
         .unwrap_or(seam.expression());
     if seam.expression().trim_end().ends_with("=>")
         && !super::classify::repo_seam_arm_selected(
-            seam.file(),
-            seam.display_line(),
+            seam,
             owner,
             related,
             context.index,
@@ -7267,6 +7315,15 @@ pub(crate) fn pins_other_arm(kind: &OracleKind, strength: &OracleStrength) -> bo
 /// Whether a related-test row may be named as an example for the reader to follow.
 pub(crate) fn related_test_is_example_to_follow(test: &RelatedTestGrip) -> bool {
     !pins_other_arm(&test.oracle_kind, &test.oracle_strength)
+}
+
+/// Whether a related-test row may be offered as a model assertion: it has a
+/// credited oracle. A row at strength `none` has nothing to imitate, whether
+/// the test asserts nothing, its assertion's credit was withheld, or it pins
+/// a different arm. Such a row can still be named as a place to work in
+/// ([`related_test_is_example_to_follow`]) (#12824).
+pub(crate) fn related_test_has_oracle_to_imitate(test: &RelatedTestGrip) -> bool {
+    test.oracle_strength != OracleStrength::None
 }
 
 pub(crate) fn first_related_test_to_follow<'a, I>(tests: I) -> Option<&'a RelatedTestGrip>

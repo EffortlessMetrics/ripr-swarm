@@ -1,0 +1,1 @@
+crates/ripr/tests/module_named_target.rs|Command::new|1|cli-tests|#23446: one helper runs the worktree-built ripr binary (CARGO_BIN_EXE_ripr, `check --format repo-exposure-json`) against a private temp fixture repository to read the repo-wide seam listing; git runs through the shared fixture_git helper. Direct argv spawn, no shell, no network, no writes outside the fixture.

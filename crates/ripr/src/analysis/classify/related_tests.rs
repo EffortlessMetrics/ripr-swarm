@@ -16,8 +16,8 @@ use super::super::rust_index::{
 };
 use super::text::is_rust_whitespace;
 use crate::analysis::extract::{
-    ShadowAuthority, direct_call_start_offset_in_body, mask_comments_and_strings,
-    string_literal_spans,
+    ShadowAuthority, direct_call_start_offset_in_body, is_passed_by_name,
+    mask_comments_and_strings, string_literal_spans,
 };
 use crate::analysis::facts::cfg_predicates::attribute_build_availability;
 use crate::analysis::facts::{FunctionContainer, FunctionImplContext, OracleFact};
@@ -1901,6 +1901,16 @@ fn collect_related_tests<'a>(
                     )
                 })
             });
+        // A doc example that only hands the function over by its name
+        // (`.map(halver::half)`, #22144) spells no call whose path the doctest
+        // reading below can settle, so it is related by that name alone.
+        let calls_owner_by_name = calls_owner_by_name
+            && (index.doctest_source(test).is_none()
+                || body_contains_owner_call(&test.body, owner_name)
+                || test
+                    .calls
+                    .iter()
+                    .any(|call| call.name == owner_name && !is_passed_by_name(call)));
         // A doctest compiles as a separate crate. Its file and the spelling
         // of a free call cannot establish that it calls the library owner.
         // An inherent method needs a receiver of its own type, imported from
@@ -9035,6 +9045,13 @@ fn inherent_receiver_call_resolves_with_method_return_proof(
             .external_import(&test.file, impl_type, || {
                 file_imports_name_from_external_crate(index, &test.file, impl_type)
             })
+        // #23399: `use meter::Cap;` in a package that renames the owner's
+        // crate names the owner's library under its key in the manifest.
+        && owner.is_none_or(|owner| {
+            let names = super::owner_pin::member_library_names(&test.file, &owner.file, index);
+            names.is_empty()
+                || file_imports_name_from_external_crate_but(index, &test.file, impl_type, &names)
+        })
     {
         return false;
     }
@@ -12401,6 +12418,17 @@ pub(in crate::analysis::classify) fn file_imports_name_from_external_crate(
     file: &Path,
     name: &str,
 ) -> bool {
+    file_imports_name_from_external_crate_but(index, file, name, &[])
+}
+
+/// [`file_imports_name_from_external_crate`] with the crate names `known`
+/// counted as the workspace's own.
+fn file_imports_name_from_external_crate_but(
+    index: &RustIndex,
+    file: &Path,
+    name: &str,
+    known: &[String],
+) -> bool {
     let Some(tree) = index.source_syntax.get(index, file).and_then(|s| s.tree()) else {
         return false;
     };
@@ -12447,6 +12475,7 @@ pub(in crate::analysis::classify) fn file_imports_name_from_external_crate(
                         && bound == name
                         && !matches!(root, "crate" | "self" | "super" | "")
                         && !local_items.contains(root)
+                        && !known.iter().any(|known| known == root)
                         && !members
                             .iter()
                             .any(|member| member.replace('-', "_") == root)

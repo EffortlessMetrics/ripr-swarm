@@ -387,6 +387,9 @@ mod guard_activation;
 mod guard_atoms;
 mod guard_credit;
 mod handler_entry;
+
+mod handed_object;
+
 mod header_annotations;
 mod helper_inline;
 mod import_adds_binding;
@@ -425,6 +428,7 @@ mod returned_function;
 mod test_local_literal;
 mod type_checking_block;
 mod type_guard;
+mod typing_marker_reexport;
 mod uncredited_bool_boundary;
 mod unevaluated_expression;
 mod verify_interpreter;
@@ -473,6 +477,7 @@ mod nested_result;
 mod new_error_test;
 mod new_function_test;
 mod no_behavior;
+mod one_line_body;
 mod operand_activation;
 mod oracles;
 mod other_uses;
@@ -1050,6 +1055,11 @@ impl PythonOwner {
 
     fn is_module_owner(&self) -> bool {
         self.qualified_name == "<module>"
+    }
+
+    /// Whether this is a class of the module's top level, not a method of it.
+    fn is_class_definition(&self) -> bool {
+        self.owner_kind.is_none() && !self.is_module_owner() && self.qualified_name == self.name
     }
 
     fn specificity_rank(&self) -> usize {
@@ -2900,6 +2910,16 @@ impl PythonAdapter {
                 glob_doctests.get_or_init(|| doctest_tests::GlobDoctests::collect(&options.root));
             all_tests.extend(glob_doctests.tests_for(&changed.path, new_source));
         }
+        doctest_tests::mark_examples_run_elsewhere(
+            &mut all_owners,
+            &all_tests,
+            &workspace_read.sources,
+            &python_changed_files
+                .iter()
+                .map(|changed| changed.path.as_path())
+                .collect::<Vec<_>>(),
+            &options.root,
+        );
         generated_machine::attach_generated_machine_reach(
             &mut all_owners,
             &generated_machines_by_file,
@@ -2907,6 +2927,14 @@ impl PythonAdapter {
                 .iter()
                 .map(|changed| changed.path.clone())
                 .collect(),
+        );
+        handed_object::mark_calls_on_values(
+            &mut all_owners,
+            &workspace_read.sources,
+            &python_changed_files
+                .iter()
+                .map(|changed| changed.path.as_path())
+                .collect::<Vec<_>>(),
         );
         for test in &mut all_tests {
             // A doctest example's file is where its prompt is written (a
@@ -4362,6 +4390,8 @@ mod inline_factory_return_tests;
 mod library_decorators_tests;
 #[cfg(test)]
 mod loop_walk_tests;
+#[cfg(test)]
+mod one_line_body_tests;
 #[cfg(test)]
 mod overload_stub_tests;
 #[cfg(test)]

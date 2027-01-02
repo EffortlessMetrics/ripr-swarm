@@ -21,6 +21,7 @@ use super::expr_full_name;
 use super::module_constants::{visit_exprs_in_statements, visit_statements};
 use super::owners_tests::names_unittest_case_base;
 use rustpython_parser::ast::{self, Expr, Stmt};
+use std::collections::HashMap;
 
 /// What the runner calls to run the test body and record its failure.
 const RUN_MEMBERS: [&str; 3] = ["__call__", "_callTestMethod", "run"];
@@ -36,20 +37,55 @@ const TYPED_EQUALITY: [&str; 6] = [
     "assertTupleEqual",
 ];
 
+/// What the tests of one class share. A class can hold thousands of tests, so
+/// its body is read once for all of them.
+pub(super) struct TestClass<'a> {
+    /// The class and its local bases before `TestCase`, in method resolution
+    /// order.
+    classes: Vec<&'a ast::StmtClassDef>,
+    /// The first `def` of each name along `classes`.
+    methods: HashMap<&'a str, &'a ast::StmtFunctionDef>,
+    /// The members asked for so far, and whether each is replaced.
+    replaced: HashMap<&'static str, bool>,
+}
+
+impl<'a> TestClass<'a> {
+    pub(super) fn new(classes: Vec<&'a ast::StmtClassDef>) -> Self {
+        let mut methods = HashMap::new();
+        for stmt in classes.iter().flat_map(|class| &class.body) {
+            if let Stmt::FunctionDef(function) = stmt {
+                methods.entry(function.name.as_str()).or_insert(function);
+            }
+        }
+        Self {
+            classes,
+            methods,
+            replaced: HashMap::new(),
+        }
+    }
+
+    fn replaces(&mut self, statements: &[Stmt], name: &'static str) -> bool {
+        let classes = &self.classes;
+        *self
+            .replaced
+            .entry(name)
+            .or_insert_with(|| replaced(classes, name) || assigned_after(classes, statements, name))
+    }
+}
+
 /// Whether a member the test depends on is replaced by something that may
-/// not check it. `classes` are the test's class and its local bases before
-/// `TestCase`, in method resolution order; `unittest` is whether the unittest
-/// machinery runs the test, `asserts` whether its own body holds an assertion.
-/// A test that checks nothing has no credit to withhold.
+/// not check it. `unittest` is whether the unittest machinery runs the test,
+/// `asserts` whether its own body holds an assertion. A test that checks
+/// nothing has no credit to withhold.
 pub(super) fn may_replace_the_check(
-    classes: &[&ast::StmtClassDef],
+    class: &mut TestClass<'_>,
     statements: &[Stmt],
     source: &str,
     test_body: &str,
     unittest: bool,
     asserts: bool,
 ) -> bool {
-    let read = members_read(classes, source, test_body);
+    let read = members_read(class, source, test_body);
     let reads = |name: &str| read.iter().any(|member| member == name);
     let checks = read.iter().any(|member| member.starts_with("assert"));
     if !asserts && !checks && !reads("fail") {
@@ -72,24 +108,19 @@ pub(super) fn may_replace_the_check(
                 || FAILURE_MEMBERS.contains(name)
         })
         .filter(|name| depends_on(name))
-        .any(|name| replaced(classes, name) || assigned_after(classes, statements, name))
+        .any(|name| class.replaces(statements, name))
 }
 
 /// The members the test body reads through `self`, followed through the
-/// methods of `classes` it calls that way.
-fn members_read(classes: &[&ast::StmtClassDef], source: &str, test_body: &str) -> Vec<String> {
+/// methods of `class` it calls that way.
+fn members_read(class: &TestClass<'_>, source: &str, test_body: &str) -> Vec<String> {
     let mut read = self_members(test_body);
     let mut next = 0;
     while next < read.len() {
-        let method = classes
-            .iter()
-            .flat_map(|class| &class.body)
-            .find_map(|stmt| match stmt {
-                Stmt::FunctionDef(function) if function.name.as_str() == read[next] => {
-                    source.get(std::ops::Range::<usize>::from(function.range))
-                }
-                _ => None,
-            });
+        let method = class
+            .methods
+            .get(read[next].as_str())
+            .and_then(|function| source.get(std::ops::Range::<usize>::from(function.range)));
         for member in method.map(self_members).unwrap_or_default() {
             if !read.contains(&member) {
                 read.push(member);

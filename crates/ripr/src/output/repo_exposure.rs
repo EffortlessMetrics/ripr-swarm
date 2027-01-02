@@ -534,6 +534,44 @@ pub(crate) fn seam_limit_cut_repair(controls: &[&str]) -> String {
     )
 }
 
+/// Refuse a repo-exposure document that does not cover the repository
+/// (#23777). A `"scope": "seam_file"` snapshot holds one production file's
+/// seams and reads `run_status: complete`, so only `scope` tells it from a
+/// whole-repository document. No command writes one yet; the repair attempt
+/// in a repository past the seam limit is the planned writer. A consumer that speaks for the repository
+/// (a calibration, a ledger, a badge count, a PR delta) calls this before it
+/// reads `seams[]`; `consequence` says what its result would wrongly claim.
+/// A document with no `scope` member predates the field and is a repository
+/// document.
+pub(crate) fn require_repo_scope(document: &Value, consequence: &str) -> Result<(), String> {
+    // A seam-file document comes from a repository past the seam limit, where
+    // a plain `ripr check` writes a seam-limited file these readers refuse
+    // too, so the step lifts the limit.
+    const WHOLE_FILE_STEP: &str = "produce a whole-repository file with `ripr check --format repo-exposure-json` (in a repository past the seam limit, set `RIPR_REPO_EXPOSURE_SEAM_LIMIT=0` for that run) and pass that instead";
+    // An explicit `"scope_file": null` names no file: it reads as absent, as
+    // the `agent verify` validator reads it.
+    let scope_file = document.get("scope_file").filter(|file| !file.is_null());
+    match (document.get("scope"), scope_file) {
+        (None, None) => Ok(()),
+        (Some(Value::String(scope)), None) if scope == "repo" => Ok(()),
+        (Some(Value::String(scope)), file) if scope == "seam_file" => {
+            let file = file.and_then(Value::as_str).unwrap_or("an unnamed file");
+            Err(format!(
+                "repo exposure JSON covers only the seams of `{file}` (`\"scope\": \"seam_file\"`, a snapshot of one file), not the repository, so {consequence}; next step: {WHOLE_FILE_STEP}"
+            ))
+        }
+        (scope, _) => Err(format!(
+            "repo exposure JSON declares scope {}{}, which is not the repository, so {consequence}; next step: {WHOLE_FILE_STEP}",
+            scope.map_or_else(|| "none".to_string(), Value::to_string),
+            if scope_file.is_some() {
+                " with a `scope_file`"
+            } else {
+                ""
+            }
+        )),
+    }
+}
+
 /// The full control list for a document cut both ways (#12226): the pilot byte
 /// budget first, then every seam-limit control `seam_cut` names. A file the
 /// byte bound and a seam limit both cut (the default above 2,000 seams) needs
@@ -786,6 +824,7 @@ fn write_repo_exposure_json<W: io::Write>(
             byte_bound,
             evidence_limitations,
             owner_opt_outs: &RepoOwnerOptOuts::default(),
+            seam_file_scope: None,
         },
         None,
         None,
@@ -856,6 +895,7 @@ pub(crate) fn write_repo_exposure_json_with_context<W: io::Write>(
         byte_bound: None,
         evidence_limitations,
         owner_opt_outs: &owner_opt_outs,
+        seam_file_scope: context.seam_file_scope.as_deref(),
     };
     // The hash pass streams the document through `Sha256Writer`, which
     // hashes each chunk without buffering it, so no destination I/O
@@ -1139,6 +1179,9 @@ struct RepoExposureJsonDisclosures<'a> {
     /// Seams withheld because their owner opted out (#14139); the top-level
     /// `owner_opt_outs` member renders only when the count is non-zero.
     owner_opt_outs: &'a RepoOwnerOptOuts,
+    /// The one production file a seam-file snapshot covers (#23777); `None`
+    /// is the whole-repository document, whose bytes are unchanged.
+    seam_file_scope: Option<&'a str>,
 }
 
 fn write_repo_exposure_json_document<W: io::Write>(
@@ -1158,6 +1201,7 @@ fn write_repo_exposure_json_document<W: io::Write>(
         byte_bound,
         evidence_limitations,
         owner_opt_outs,
+        seam_file_scope,
     } = disclosures;
     // The seams' own slice: the entry index below can never run past it.
     let metrics = ExposureMetrics::from(seams.order.iter().map(|idx| &seams.classified[*idx]));
@@ -1184,7 +1228,19 @@ fn write_repo_exposure_json_document<W: io::Write>(
             serde_json::Value::String(identity.to_string())
         )?;
     }
-    writeln!(out, "  \"scope\": \"repo\",")?;
+    match seam_file_scope {
+        None => writeln!(out, "  \"scope\": \"repo\",")?,
+        // #23777: a seam-file snapshot holds one production file's seams, so
+        // it says so instead of reading as the repository's inventory.
+        Some(file) => {
+            writeln!(out, "  \"scope\": \"seam_file\",")?;
+            writeln!(
+                out,
+                "  \"scope_file\": {},",
+                serde_json::Value::String(file.to_string())
+            )?;
+        }
+    }
 
     // run_status and limitations[]:
     //   - "complete" with no limitations array when nothing limits the run.

@@ -1,0 +1,18 @@
+# RIPR-SPEC-0280 Rule 13: opt-in that leaves the `ripr` lint to the hosted job.
+[[extend]]
+id = "RIPR-SPEC-0280"
+tests = [
+  "xtask/src/precommit_v2.rs::tests::hosted_lint_mode_needs_the_exact_value_the_local_composition_and_linux",
+  "xtask/src/precommit_v2.rs::tests::hosted_lint_off_or_ignored_runs_the_full_local_lint",
+  "xtask/src/precommit_v2.rs::tests::hosted_lint_notices_say_what_is_pending_and_only_when_something_is",
+  "xtask/src/precommit_v2.rs::tests::hosted_lint_leaves_the_ripr_lint_out_and_reports_pending",
+  "xtask/src/precommit_v2.rs::tests::hosted_lint_is_pending_only_for_a_lint_it_left_out",
+  "xtask/src/precommit_v2.rs::tests::hosted_lint_failure_keeps_the_failure_status_and_names_no_hosted_job",
+  "xtask/src/precommit_v2.rs::tests::hosted_lint_dispatch_command_fills_in_only_a_plain_branch_name",
+]
+code = [
+  "xtask/src/precommit_v2.rs",
+]
+outputs = [
+  "docs/agent-context/validation.md",
+]

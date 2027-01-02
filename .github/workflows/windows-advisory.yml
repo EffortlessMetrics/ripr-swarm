@@ -119,9 +119,15 @@ jobs:
     name: windows-advisory-integration-${{ matrix.part }}
     if: ${{ !inputs.runner_probe_only && (github.event_name != 'pull_request' || (contains(github.event.pull_request.labels.*.name, 'merge-ready') && (github.event.action == 'labeled' && github.event.label.name == 'merge-ready'))) && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || contains(github.event.pull_request.labels.*.name, 'windows-ci') || contains(github.event.pull_request.labels.*.name, 'full-ci')) }}
     runs-on: windows-latest
-    # Above the step deadlines below (15+5+45+30+65+65+65), which bound the work.
-    # Measured on 2026-11-21, a slow night: 19 to 23 minutes per sample.
-    timeout-minutes: 300
+    # Above the step deadlines below (15+5+45+30+90+90+65), which bound the work.
+    # Measured on 2026-11-21, a slow night: 19 to 23 minutes per sample. By
+    # 2026-12-30 and 12-31 the `rest` part took 57 to 58 minutes per sample
+    # (runs 52685713431, 52907601902; `a-c` 28 to 35, `d-o` 39 to 48), and on
+    # 2026-12-31 a 60-minute deadline cut both of its samples (run
+    # 52951132288), which leaves both samples without a completion summary
+    # (#20633). The run deadlines are 85 minutes so that part has room; they do
+    # not make it faster.
+    timeout-minutes: 350
     strategy:
       fail-fast: false
       matrix:
@@ -220,17 +226,17 @@ jobs:
 
       - name: Run this part's integration tests (advisory, run 1)
         if: ${{ !cancelled() }}
-        timeout-minutes: 65
+        timeout-minutes: 90
         shell: bash
         run: |
-          mkdir -p target; target/advisory-run/xtask.exe windows-advisory-run --timeout-minutes 60 --log "target/windows-integration-$PART-run1.log" --status "target/windows-integration-$PART-run1.status" -- cargo test --workspace --no-fail-fast ${TEST_ARGS:?} -- $ACL_SKIPS || echo "windows-advisory-run failed ($?); the missing status is reported by the summarizer"; exit 0
+          mkdir -p target; target/advisory-run/xtask.exe windows-advisory-run --timeout-minutes 85 --log "target/windows-integration-$PART-run1.log" --status "target/windows-integration-$PART-run1.status" -- cargo test --workspace --no-fail-fast ${TEST_ARGS:?} -- $ACL_SKIPS || echo "windows-advisory-run failed ($?); the missing status is reported by the summarizer"; exit 0
 
       - name: Run this part's integration tests (advisory, run 2)
         if: ${{ !cancelled() }}
-        timeout-minutes: 65
+        timeout-minutes: 90
         shell: bash
         run: |
-          mkdir -p target; target/advisory-run/xtask.exe windows-advisory-run --timeout-minutes 60 --log "target/windows-integration-$PART-run2.log" --status "target/windows-integration-$PART-run2.status" -- cargo test --workspace --no-fail-fast ${TEST_ARGS:?} -- $ACL_SKIPS || echo "windows-advisory-run failed ($?); the missing status is reported by the summarizer"; exit 0
+          mkdir -p target; target/advisory-run/xtask.exe windows-advisory-run --timeout-minutes 85 --log "target/windows-integration-$PART-run2.log" --status "target/windows-integration-$PART-run2.status" -- cargo test --workspace --no-fail-fast ${TEST_ARGS:?} -- $ACL_SKIPS || echo "windows-advisory-run failed ($?); the missing status is reported by the summarizer"; exit 0
 
       # Feature-combination testing (#2400, #16036): this part's `ripr`
       # integration targets with the Rust-only feature set. One step of
@@ -278,10 +284,10 @@ jobs:
     needs: windows-advisory-integration
     if: ${{ !cancelled() && !inputs.runner_probe_only && (github.event_name != 'pull_request' || (contains(github.event.pull_request.labels.*.name, 'merge-ready') && (github.event.action == 'labeled' && github.event.label.name == 'merge-ready'))) && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || contains(github.event.pull_request.labels.*.name, 'windows-ci') || contains(github.event.pull_request.labels.*.name, 'full-ci')) }}
     runs-on: windows-latest
-    # The hosted maximum. The cargo step deadlines below sum to 480 minutes
-    # (15+15+45+20+15+45+115+95+20+20+25+50: checks, runner build,
-    # no-default-features unit tests and doctests, the test-binary build, both unit runs, both
-    # doctest runs, real-ACL and file-policy), more than any job may run, so
+    # The hosted maximum. The cargo step deadlines below sum to 515 minutes
+    # (15+15+45+20+15+45+35+115+95+20+20+25+50: checks, runner build,
+    # no-default-features unit tests and doctests, the test-binary build and its
+    # second pass, both unit runs, both doctest runs, real-ACL and file-policy), more than any job may run, so
     # they cannot all be exhausted in one night. A night that does is cancelled
     # by this limit and fails the job; it cannot report green. Before the
     # integration targets moved to their own jobs, nights took about 4 hours
@@ -420,6 +426,29 @@ jobs:
         run: |
           mkdir -p target; target/advisory-run/xtask.exe windows-advisory-run --timeout-minutes 40 --log target/windows-build.log --status target/windows-build.status -- cargo test --workspace --no-run || echo "windows-advisory-run failed ($?); run 1 rebuilds and reports what is missing"; exit 0
 
+      # #20633: on hosted Windows the build above can fail two ways: rustc runs
+      # out of commit memory ("failed to mmap ... The paging file is too small
+      # (os error 1455)", cargo exit 101, run 52456475225), or the 40-minute
+      # deadline ends it (status 124, run 52907601902). Either leaves the
+      # executable list incomplete, so both samples are incomplete evidence.
+      # Cargo keeps the artifacts it finished, so a second pass resumes rather
+      # than starting over, and `--jobs 2` lowers peak memory. This does not
+      # make the first build fit, and a second failure still leaves both
+      # samples incomplete. The first pass's log and status are kept as
+      # `windows-build-pass1.*`; the summarizer reads only the second pass.
+      - name: Finish workspace test binaries after an incomplete build (advisory)
+        if: ${{ !cancelled() }}
+        timeout-minutes: 35
+        shell: bash
+        run: |
+          mkdir -p target
+          first="$(cat target/windows-build.status 2>/dev/null || echo missing)"
+          if [ "$first" = "0" ]; then echo "the workspace build finished; no second pass is needed"; exit 0; fi
+          mv -f target/windows-build.log target/windows-build-pass1.log 2>/dev/null || true
+          mv -f target/windows-build.status target/windows-build-pass1.status 2>/dev/null || true
+          printf '\nThe first workspace test-binary build did not finish (status %s); running a second pass with 2 jobs (issue 20633).\n' "$first" >> "$GITHUB_STEP_SUMMARY" || true
+          target/advisory-run/xtask.exe windows-advisory-run --timeout-minutes 30 --log target/windows-build.log --status target/windows-build.status -- cargo test --workspace --no-run --jobs 2 || echo "windows-advisory-run failed ($?); run 1 rebuilds and reports what is missing"; exit 0
+
       # Both runs now start from the binaries built above. Run 1 still pays the
       # first-use costs inside tests (the 2026-11-08 xtask unit binary took
       # 2024s in run 1 against 714s in run 2: a cold dev-profile build and the
@@ -481,9 +510,9 @@ jobs:
       # below takes its test executable from: the xtask package with its
       # default features and targets (`preparation_args_identity` in
       # `xtask/src/policy/file_policy.rs` asserts that a test-name filter
-      # changes which tests run, never what Cargo compiles, and xtask has no
-      # lib target, so there are no doctests). `--bin xtask` is deliberately
-      # absent because the facade step selects the whole package. The step runs under `!cancelled()` with its own 25-minute budget
+      # changes which tests run, never what Cargo compiles, and `--no-run`
+      # compiles no doctests). `--bin xtask` is deliberately absent because
+      # the facade step selects the whole package. The step runs under `!cancelled()` with its own 25-minute budget
       # and fails closed: a failed or timed-out warm-up fails this step and the
       # job, while the facade and admission steps still run under their own
       # `!cancelled()` guards and admission still refuses missing evidence. The
@@ -586,7 +615,7 @@ jobs:
       # reported spawn status 127, or an expected test is missing, duplicated or ignored
       # in the log. The guard is the step's last command, so its refusal is the step's
       # own exit status. The three doctor tests are `ripr` lib unit tests and the sweep
-      # test is a unit test of the `xtask` binary, which has no lib target, so the step
+      # test is a unit test of the `xtask` binary, not of the `xtask` lib, so the step
       # builds only lib and bin test targets, a subset of what runs 1 and 2 already built:
       # an integration target that fails to compile cannot delete the observation, and a
       # compile error is quoted in the summary and named by the guard (#17202).
@@ -703,6 +732,8 @@ jobs:
             target/windows-env.log
             target/windows-build.log
             target/windows-build.status
+            target/windows-build-pass1.log
+            target/windows-build-pass1.status
             target/windows-run1.log
             target/windows-run2.log
             target/windows-run1.status

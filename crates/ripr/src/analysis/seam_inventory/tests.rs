@@ -1397,6 +1397,47 @@ fn inventory_hands_admission_context_to_the_evidence_pass() -> Result<(), String
     Ok(())
 }
 
+/// #20591: a seam walk that an evidence pass follows fills that pass's two
+/// whole-index memos on spare threads while it walks; a walk nothing follows
+/// leaves both lazy, so a plain count pays for neither.
+#[test]
+fn seam_walk_fills_the_evidence_memos_only_ahead_of_a_pass() -> Result<(), String> {
+    let source = "pub struct C {\n    count: u32,\n}\n\nimpl C {\n    pub fn new() -> Self {\n        C { count: 0 }\n    }\n\n    pub fn bump(&mut self) {\n        self.count = 2;\n    }\n}\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n\n    #[test]\n    fn t() {\n        let mut c = C::new();\n        c.bump();\n        assert!(c.count > 0);\n    }\n}\n";
+    let path = PathBuf::from("src/counter.rs");
+    for (prime, filled) in [
+        (PrimeEvidenceTables::No, false),
+        (PrimeEvidenceTables::Yes, true),
+    ] {
+        let mut index = index_from_files(&[(path.clone(), source)])?;
+        let adapter = RaRustSyntaxAdapter;
+        index.extend_tests(adapter.summarize_file(&path, source)?.tests.iter().cloned());
+        // The table is started before the file after the one whose
+        // admission built the context, so the walk covers a second path.
+        let walked = [path.clone(), PathBuf::from("src/absent.rs")];
+        let (bounded, context) =
+            inventory_seams_from_index_bounded_with_context(prime, &walked, &index, None)?;
+        assert!(
+            bounded
+                .seams
+                .iter()
+                .any(|seam| seam.expression().starts_with("self.count")),
+            "the weakly read field write is admitted"
+        );
+        let context = context.ok_or("field admission builds its grip context on first need")?;
+        assert_eq!(
+            context.type_mentions_built(),
+            filled,
+            "trait-reach table, prime {filled}"
+        );
+        assert_eq!(
+            crate::analysis::classify::owner_macro_binding_sites_built(&index),
+            filled,
+            "owner macro binding sites, prime {filled}"
+        );
+    }
+    Ok(())
+}
+
 /// #11870: the start withholds when the owner's name is mentioned anywhere
 /// but in the placed weak read; a sibling test that does not mention it
 /// does not.
@@ -6741,7 +6782,7 @@ fn repo_seam_limit_counts_match_arms_without_parsing_their_spans() -> Result<(),
     assert_eq!(arms_with_spans, 2, "the fixture must include both arms");
 
     let before = crate::analysis::syntax::nesting_parse_calls();
-    let (fact, _) = repo_seam_limit_from_index(&paths, &index)?;
+    let (fact, _) = repo_seam_limit_from_index(&paths, &index, PrimeEvidenceTables::No)?;
     assert!(
         fact?.is_none(),
         "the small inventory must fit the default cap"

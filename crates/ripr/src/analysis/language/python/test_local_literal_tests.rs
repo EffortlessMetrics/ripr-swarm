@@ -134,6 +134,32 @@ fn enumerate_reads_the_index_from_its_start_and_the_item() {
     );
 }
 
+/// #23254: rows written in the loop header and unpacked by a tuple target.
+#[test]
+fn a_tuple_target_reads_its_column_of_literal_rows() {
+    let source = "def test_each():\n    for word, expected in ((\"cats\", \"cat\"), [\"dogs\", make()]):\n        assert f(word) == expected\n";
+    assert_eq!(
+        loop_values(source, "word", "f(word)"),
+        Some(vec!["\"cats\"".to_string(), "\"dogs\"".to_string()])
+    );
+    // The other column holds a call, so it stays unread.
+    assert_eq!(loop_values(source, "expected", "f(word)"), None);
+    for rows in [
+        // A row of another length, a starred element, a row that is not a
+        // display, and a column that is not a literal.
+        "((\"cats\", \"cat\"), (\"dogs\",))",
+        "((\"cats\", \"cat\"), (*pair,))",
+        "((\"cats\", \"cat\"), pair)",
+        "((name, \"cat\"), (\"dogs\", \"dog\"))",
+        "ROWS",
+    ] {
+        let source = format!(
+            "def test_each():\n    for word, expected in {rows}:\n        assert f(word) == expected\n"
+        );
+        assert_eq!(loop_values(&source, "word", "f(word)"), None, "{rows}");
+    }
+}
+
 #[test]
 fn a_loop_name_that_is_rebound_or_unreadable_stays_unread() {
     let rebound = "def test_each():\n    for i in range(3):\n        i -= 5\n        assert nth('abc', i) == 'a'\n";

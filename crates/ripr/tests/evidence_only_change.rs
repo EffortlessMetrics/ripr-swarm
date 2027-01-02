@@ -174,6 +174,11 @@ fn a_test_only_change_names_why_nothing_was_checked_in_every_format() -> Result<
     let detail = disclosed[0]["bounded_detail"].as_str().unwrap_or_default();
     assert!(detail.contains("(test: 1)"), "{detail}");
     assert!(detail.ends_with(": tests/it.rs"), "{detail}");
+    // #20835: nothing failed, so the recovery must not read as a failure.
+    assert_eq!(
+        disclosed[0]["recovery"]["kind"], "verify_separately",
+        "{json}"
+    );
 
     let human = fixture.run("human")?;
     assert!(
@@ -209,6 +214,11 @@ fn a_test_only_change_names_why_nothing_was_checked_in_every_format() -> Result<
         github
             .contains("Limitation: evidence_only_change: Every changed Rust file in scope is test"),
         "{github}"
+    );
+    let full = fixture.run("human-full")?;
+    assert!(
+        full.contains("evidence_only_change") && !full.contains("inspect the failure"),
+        "{full}"
     );
     Ok(())
 }

@@ -3807,6 +3807,38 @@ fn local_annotation_only_change_in_a_function_emits_no_probe() -> Result<(), Str
     {
         return Err("a local's annotation alone must emit no probe".to_string());
     }
+    // Nothing applies an operator in a local's annotation (#21137, the
+    // packaging `Pylock.select` instance).
+    if run(
+        local,
+        2,
+        "    env: str & None = None",
+        "    env: str | None = None",
+    )
+    .is_some()
+    {
+        return Err("an operator in a local's annotation must emit no probe".to_string());
+    }
+    if run(
+        local,
+        2,
+        "    env: -str | None = None",
+        "    env: str | None = None",
+    )
+    .is_some()
+    {
+        return Err("a unary operator in a local's annotation must emit no probe".to_string());
+    }
+    if run(
+        local,
+        2,
+        "    env: str & (kind := None) = None",
+        "    env: str | None = None",
+    )
+    .is_none()
+    {
+        return Err("a walrus under an operator must still classify".to_string());
+    }
     let bare = "def f(n):\n    if n:\n        env: str\n    env = n\n    return env\n";
     if run(bare, 3, "        env: str", "        env: int").is_some() {
         return Err("a bare local annotation under an `if` must emit no probe".to_string());
@@ -3824,6 +3856,19 @@ fn local_annotation_only_change_in_a_function_emits_no_probe() -> Result<(), Str
     let nested = "def f(n):\n    class Row:\n        env: str = n\n\n    return Row.env\n";
     if run(nested, 3, "        env: str = n", "        env: int = n").is_none() {
         return Err("a class body inside a function must still classify".to_string());
+    }
+    // There the operator runs when the class body does.
+    let nested_op =
+        "def f(n):\n    class Row:\n        env: str & None = n\n\n    return Row.env\n";
+    if run(
+        nested_op,
+        3,
+        "        env: str & None = n",
+        "        env: str | None = n",
+    )
+    .is_none()
+    {
+        return Err("an operator in a class inside a function must still classify".to_string());
     }
     let attribute = "def f(n):\n    f.env: str = n\n    return f.env\n";
     if run(attribute, 2, "    f.env: str = n", "    f.env: int = n").is_none() {
@@ -3911,6 +3956,11 @@ fn is_annotation_only_var_change_is_conservative() {
     )); // subscripted annotation, value identical
     // NOT annotation-only (must still analyze):
     assert!(!is_annotation_only_var_change("x: int = 5", "x: int = 6")); // value changed
+    // `&` between types raises where the annotation is evaluated.
+    assert!(!is_annotation_only_var_change(
+        "x: int | None = 5",
+        "x: int & None = 5"
+    ));
     assert!(!is_annotation_only_var_change("x: int", "x: int = 5")); // value added
     assert!(!is_annotation_only_var_change("x: int = 5", "x: int")); // value removed
     assert!(!is_annotation_only_var_change("a: int = 5", "b: int = 5")); // target rename

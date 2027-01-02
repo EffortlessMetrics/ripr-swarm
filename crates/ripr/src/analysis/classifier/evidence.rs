@@ -1056,8 +1056,9 @@ impl ClassifiedProbeEvidence {
             })
             .and_then(|owner| {
                 let file = context.index.files().get(&owner.file)?;
-                crate::analysis::test_grip_evidence::ReceiverConstructors::beside_owner(
+                crate::analysis::test_grip_evidence::ReceiverConstructors::across_change(
                     &file.source,
+                    context.owner_file_diff,
                     owner,
                 )
             });
@@ -1276,6 +1277,7 @@ impl ClassifiedProbeEvidence {
                     &test_summaries,
                     owner_has_other_callers,
                     context.index,
+                    context.owner_file_diff,
                 )
                 .unwrap_or(infect)
             }
@@ -4333,6 +4335,29 @@ impl ClassifiedProbeEvidence {
             && let Some(agreement) = context.deleted_guard_agreement.as_ref()
         {
             StageEvidence::new(StageState::Weak, Confidence::Medium, agreement.summary())
+        } else {
+            discriminate
+        };
+        // #22907: a line that writes several fields is noticed only in part
+        // while no test reads one of the changed ones.
+        let discriminate = if discriminate.state == StageState::Yes
+            && context.workspace_complete
+            && let Some(owner) = context.owner_fn
+            && let Some(old_line) = context.owner_sole_change.as_deref()
+            && let Some(field) = crate::analysis::classify::unread_changed_field(
+                context.probe,
+                owner,
+                old_line,
+                &context.related_tests,
+                context.index,
+            ) {
+            StageEvidence::new(
+                StageState::Weak,
+                Confidence::Medium,
+                format!(
+                    "Discriminator unconfirmed: no related test reads the changed field `{field}`"
+                ),
+            )
         } else {
             discriminate
         };

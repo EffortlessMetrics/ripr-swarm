@@ -1,0 +1,10 @@
+diff --git a/src/words.py b/src/words.py
+--- a/src/words.py
++++ b/src/words.py
+@@ -5,5 +5,5 @@
+ def singular(word):
+     rank = rank_of(word, {})
+     if word == "":
+-        return word
++        return None
+     return word.rstrip("s")
