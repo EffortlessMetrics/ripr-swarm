@@ -1,0 +1,6 @@
+# Registers the test for an import that the test does not use (#23007) under RIPR-SPEC-0238.
+[[extend]]
+id = "RIPR-SPEC-0238"
+tests = [
+  "crates/ripr/src/analysis/language/python/sink_alignment/kept_word_tests.rs::an_import_that_the_test_does_not_use_is_no_tie",
+]

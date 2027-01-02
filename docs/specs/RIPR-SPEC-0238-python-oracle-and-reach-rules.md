@@ -1732,7 +1732,10 @@ names, because it observes whether the guarded raise fired; the argument-raise
 gate (#18850) then checks the message it expects. For a changed method the fallback also needs a tie to its class: the
 test calls the method on an object bound to the class, names the class, or
 imports from its module. `Graph().stream({"mode": 0})` reads nothing of a
-changed `if self.mode == 0:` in `Seq.stream` (#22966). An error assertion needs
+changed `if self.mode == 0:` in `Seq.stream` (#22966). An import is a tie only
+when the test may use it (#23007): it names the import, or reads a name that is
+neither its own, a builtin nor imported from elsewhere, such as a fixture,
+`self` or a helper of the file. An error assertion needs
 no such tie. A changed plain local store
 that the owner rebinds before any read (`code = 20` to `code = 21`, then
 `code = 7` and `return {"stable": code}`) reaches no result, so no branch
