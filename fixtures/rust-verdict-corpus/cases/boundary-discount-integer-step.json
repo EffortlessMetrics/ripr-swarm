@@ -1,0 +1,52 @@
+{
+  "case_id": "boundary-discount-integer-step",
+  "subject_id": "authored-numeric-boundaries",
+  "diff": "cases/boundary-discount-integer-step.diff",
+  "anchor": {
+    "file": "src/lib.rs",
+    "line": 52
+  },
+  "edit_kind": "behavior_preserving_rewrite",
+  "behavior_family": "predicate_boundary",
+  "test_shape": "exact_pin_assert",
+  "hard_case": null,
+  "truth": {
+    "state": "discriminated",
+    "method": "runtime_mutant_kill",
+    "test_command": "cargo test --offline --lib",
+    "toolchain": "rustc 1.95.0 (59807616e 2026-04-14), x86_64-unknown-linux-gnu",
+    "mutants": [
+      {
+        "replacement": "n > 99",
+        "mutated_line": "if n > 99 {",
+        "outcome": "tests_failed",
+        "failing_test": "tests::both_sides_of_integer_step",
+        "equivalence_review": "At 100, discount_integer_step returns 90 instead of 100. This is the only changed return among all 65,536 inputs."
+      },
+      {
+        "replacement": "n > 101",
+        "mutated_line": "if n > 101 {",
+        "outcome": "tests_failed",
+        "failing_test": "tests::both_sides_of_integer_step",
+        "equivalence_review": "At 101, discount_integer_step returns 101 instead of 91. This is the only changed return among all 65,536 inputs."
+      }
+    ]
+  },
+  "expected": {
+    "ideal_verdict": "credited",
+    "acceptable_verdicts": [
+      "credited",
+      "limited",
+      "silent"
+    ]
+  },
+  "reasoning": "For integer inputs, greater than 100 and at least 101 select exactly the same values. The test pins the last full charge and the first discounted charge, detecting a one-step change in either direction.",
+  "labeling_observation": {
+    "ripr_commit": "ef8ea209b98d4aaadda11c4e7b58f2f1430e6c56",
+    "full_checkout_verdict": "credited",
+    "full_checkout_classifications": [
+      "exposed"
+    ],
+    "excerpt_parity": "matched"
+  }
+}

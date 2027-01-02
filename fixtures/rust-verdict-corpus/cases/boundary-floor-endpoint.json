@@ -1,0 +1,44 @@
+{
+  "case_id": "boundary-floor-endpoint",
+  "subject_id": "authored-signed-floor",
+  "diff": "cases/boundary-floor-endpoint.diff",
+  "anchor": {
+    "file": "src/lib.rs",
+    "line": 6
+  },
+  "edit_kind": "behavior_change",
+  "behavior_family": "predicate_boundary",
+  "test_shape": "exact_pin_assert",
+  "hard_case": null,
+  "truth": {
+    "state": "not_discriminated",
+    "method": "runtime_mutant_kill",
+    "test_command": "cargo test --offline --lib",
+    "toolchain": "rustc 1.95.0 (59807616e 2026-04-14), x86_64-unknown-linux-gnu",
+    "mutants": [
+      {
+        "replacement": "n <= -5",
+        "mutated_line": null,
+        "outcome": "tests_passed",
+        "failing_test": null,
+        "equivalence_review": "At -4, floor_endpoint returns -4 instead of -3. This is the only changed return among all 65,536 inputs."
+      }
+    ]
+  },
+  "expected": {
+    "ideal_verdict": "gap",
+    "acceptable_verdicts": [
+      "gap",
+      "limited"
+    ]
+  },
+  "reasoning": "The predicate changes at -3 and -4. At -3 both branches return -3. The test checks that fixed point and misses the change at -4.",
+  "labeling_observation": {
+    "ripr_commit": "ef8ea209b98d4aaadda11c4e7b58f2f1430e6c56",
+    "full_checkout_verdict": "gap",
+    "full_checkout_classifications": [
+      "weakly_exposed"
+    ],
+    "excerpt_parity": "matched"
+  }
+}

@@ -1,0 +1,8 @@
+diff --git a/src/lib.rs b/src/lib.rs
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -37,3 +37,3 @@
+ pub fn cap_positive(n: u16) -> u16 {
+-    if n >= 10 {
++    if n >= 12 {
+         return 10;

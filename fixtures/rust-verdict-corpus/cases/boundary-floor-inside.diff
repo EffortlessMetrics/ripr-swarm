@@ -1,0 +1,8 @@
+diff --git a/src/lib.rs b/src/lib.rs
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -13,3 +13,3 @@
+ pub fn floor_inside(n: i16) -> i16 {
+-    if n <= -3 {
++    if n <= -5 {
+         -3

@@ -1,0 +1,51 @@
+{
+  "case_id": "boundary-cap-fixed-point",
+  "subject_id": "authored-numeric-boundaries",
+  "diff": "cases/boundary-cap-fixed-point.diff",
+  "anchor": {
+    "file": "src/lib.rs",
+    "line": 45
+  },
+  "edit_kind": "behavior_preserving_rewrite",
+  "behavior_family": "predicate_boundary",
+  "test_shape": "exact_pin_assert",
+  "hard_case": null,
+  "truth": {
+    "state": "not_discriminated",
+    "method": "runtime_mutant_kill",
+    "test_command": "cargo test --offline --lib",
+    "toolchain": "rustc 1.95.0 (59807616e 2026-04-14), x86_64-unknown-linux-gnu",
+    "mutants": [
+      {
+        "replacement": "n >= 9",
+        "mutated_line": "if n >= 9 {",
+        "outcome": "tests_passed",
+        "failing_test": null,
+        "equivalence_review": "At 9, cap_fixed_point returns 10 instead of 9. This is the only changed return among all 65,536 inputs."
+      },
+      {
+        "replacement": "n >= 12",
+        "mutated_line": "if n >= 12 {",
+        "outcome": "tests_passed",
+        "failing_test": null,
+        "equivalence_review": "At 11, cap_fixed_point returns 11 instead of 10. This is the only changed return among all 65,536 inputs."
+      }
+    ]
+  },
+  "expected": {
+    "ideal_verdict": "gap",
+    "acceptable_verdicts": [
+      "gap",
+      "limited"
+    ]
+  },
+  "reasoning": "Moving the guard by one changes the chosen branch only at 10, where both branches return 10. The two further moves change 9 and 11 respectively. Checking 10 alone misses both.",
+  "labeling_observation": {
+    "ripr_commit": "ef8ea209b98d4aaadda11c4e7b58f2f1430e6c56",
+    "full_checkout_verdict": "gap",
+    "full_checkout_classifications": [
+      "weakly_exposed"
+    ],
+    "excerpt_parity": "matched"
+  }
+}

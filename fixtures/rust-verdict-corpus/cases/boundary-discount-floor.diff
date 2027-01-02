@@ -1,0 +1,8 @@
+diff --git a/src/lib.rs b/src/lib.rs
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -14,3 +14,3 @@
+ pub fn discount_floor(n: u16) -> u16 {
+-    if n >= 100 {
++    if n >= 200 {
+         n - 10

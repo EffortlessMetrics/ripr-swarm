@@ -1,0 +1,17 @@
+{
+  "subject_id": "authored-numeric-boundaries",
+  "origin": "authored",
+  "version_label": "authored 2027-01-01 numeric boundary controls",
+  "license": "MIT OR Apache-2.0",
+  "shared_corpus": null,
+  "retained_files": [
+    {
+      "path": "Cargo.toml",
+      "sha256": "65bea1642aba5a0eb5537d217c56920796ed2237f326f55a942a48bb3f77e1e9"
+    },
+    {
+      "path": "src/lib.rs",
+      "sha256": "de88194393a29e861fe7367d9a55327b3f0a5290193c4a0ca0feb4df26a54dfa"
+    }
+  ]
+}

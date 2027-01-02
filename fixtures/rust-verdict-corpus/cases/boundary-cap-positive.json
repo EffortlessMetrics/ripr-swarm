@@ -1,0 +1,44 @@
+{
+  "case_id": "boundary-cap-positive",
+  "subject_id": "authored-numeric-boundaries",
+  "diff": "cases/boundary-cap-positive.diff",
+  "anchor": {
+    "file": "src/lib.rs",
+    "line": 38
+  },
+  "edit_kind": "behavior_change",
+  "behavior_family": "predicate_boundary",
+  "test_shape": "weak_relational_assert",
+  "hard_case": null,
+  "truth": {
+    "state": "not_discriminated",
+    "method": "runtime_mutant_kill",
+    "test_command": "cargo test --offline --lib",
+    "toolchain": "rustc 1.95.0 (59807616e 2026-04-14), x86_64-unknown-linux-gnu",
+    "mutants": [
+      {
+        "replacement": "n >= 12",
+        "mutated_line": null,
+        "outcome": "tests_passed",
+        "failing_test": null,
+        "equivalence_review": "At 11, cap_positive returns 11 instead of 10. This is the only changed return among all 65,536 inputs."
+      }
+    ]
+  },
+  "expected": {
+    "ideal_verdict": "gap",
+    "acceptable_verdicts": [
+      "gap",
+      "limited"
+    ]
+  },
+  "reasoning": "The input is the only one that changes the return. Both 10 and 11 are positive, so the assertion still passes after the edit.",
+  "labeling_observation": {
+    "ripr_commit": "ef8ea209b98d4aaadda11c4e7b58f2f1430e6c56",
+    "full_checkout_verdict": "gap",
+    "full_checkout_classifications": [
+      "weakly_exposed"
+    ],
+    "excerpt_parity": "matched"
+  }
+}
