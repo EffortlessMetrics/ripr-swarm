@@ -84,6 +84,7 @@ use super::static_limits::{
 };
 use super::table_rows::python_unvaried_table_operand;
 use super::term_activation::python_inactive_term_evidence;
+use super::transitive_reach::related_entry::related_entry_reach;
 use super::transitive_reach::{apply_python_no_static_path_limit, has_named_reach_witness};
 use super::type_guard::removed_type_guard_credit;
 use super::{
@@ -1073,7 +1074,14 @@ fn classify_change_for_owner_inner<'a>(
                 .and_then(|memo| memo.caller_reach(owner))
         })
         .flatten()
-        .filter(|_| !has_named_reach_witness(owner, owners, all_tests));
+        .filter(|_| !has_named_reach_witness(owner, owners, all_tests))
+        // #23565: a test that is related to a method above the owner.
+        .or_else(|| {
+            let sources = related.as_deref().and_then(|memo| memo.sources());
+            (related_candidates.is_empty() && helper_callers.is_empty())
+                .then(|| related_entry_reach(owner, owners, all_tests, sources))
+                .flatten()
+        });
     related_candidates.extend(helper_callers.iter().map(|helper| helper.candidate));
     // A warning or log message is no part of a result, and none of these tests
     // looks at one. A number such as `stacklevel=2` has its own rule (#9226).

@@ -819,7 +819,7 @@ fn is_inert_decorator(decorator: &str) -> bool {
         )
 }
 
-fn contains_word(text: &str, word: &str) -> bool {
+pub(super) fn contains_word(text: &str, word: &str) -> bool {
     if word.is_empty() {
         return false;
     }

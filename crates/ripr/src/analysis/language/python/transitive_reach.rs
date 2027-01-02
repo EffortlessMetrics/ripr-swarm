@@ -752,5 +752,7 @@ fn limitation_detail_lines(
     ]
 }
 
+pub(super) mod related_entry;
+
 #[cfg(test)]
 mod tests;

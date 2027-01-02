@@ -1,0 +1,10 @@
+# Registers the #23565 proofs under RIPR-SPEC-0201.
+[[extend]]
+id = "RIPR-SPEC-0201"
+tests = [
+  "crates/ripr/src/analysis/language/python/transitive_reach/related_entry/tests.rs::a_test_of_the_public_method_names_the_private_one_behind_it",
+  "crates/ripr/src/analysis/language/python/transitive_reach/related_entry/tests.rs::a_test_that_does_not_run_such_a_method_changes_nothing",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/transitive_reach/related_entry.rs",
+]
