@@ -1,0 +1,35 @@
+{
+  "case_id": "perl-capture-discarded",
+  "subject_id": "authored-perl-testmore-captures",
+  "origin": "authored",
+  "anchor": "lib/Captures.pm:35",
+  "behavior_family": "closure_state",
+  "test_shape": "closure_return_discarded",
+  "hard_case": true,
+  "truth": "not_discriminated",
+  "ideal_verdict": "gap",
+  "observed_verdict": "gap",
+  "followed_retarget": false,
+  "changed_since_labeling": false,
+  "observed_classifications": [
+    "reachable_unrevealed"
+  ],
+  "observed_evidence": {
+    "static_limit_kinds": [],
+    "missing_discriminators": []
+  },
+  "observed_reach": [
+    {
+      "state": "yes",
+      "summary": "Perl fact packet relation evidence",
+      "related_tests_total": 1
+    }
+  ],
+  "stop_reasons": [],
+  "outcome": "ideal",
+  "contradictions": [],
+  "findings_scored": 1,
+  "findings_contradicted": 0,
+  "contradiction_counts": {},
+  "packet_provenance": "producer"
+}

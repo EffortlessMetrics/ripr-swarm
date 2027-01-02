@@ -1,0 +1,39 @@
+{
+  "case_id": "perl-capture-adder",
+  "subject_id": "authored-perl-testmore-captures",
+  "origin": "authored",
+  "anchor": "lib/Captures.pm:18",
+  "behavior_family": "return_value_arithmetic",
+  "test_shape": "closure_return_is",
+  "hard_case": true,
+  "truth": "discriminated",
+  "ideal_verdict": "credited",
+  "observed_verdict": "limited",
+  "followed_retarget": false,
+  "changed_since_labeling": false,
+  "observed_classifications": [
+    "static_unknown"
+  ],
+  "observed_evidence": {
+    "static_limit_kinds": [
+      "dynamic_dispatch"
+    ],
+    "missing_discriminators": []
+  },
+  "observed_reach": [
+    {
+      "state": "yes",
+      "summary": "Perl fact packet relation evidence",
+      "related_tests_total": 1
+    }
+  ],
+  "stop_reasons": [
+    "static_probe_unknown"
+  ],
+  "outcome": "abstained",
+  "contradictions": [],
+  "findings_scored": 1,
+  "findings_contradicted": 0,
+  "contradiction_counts": {},
+  "packet_provenance": "producer"
+}

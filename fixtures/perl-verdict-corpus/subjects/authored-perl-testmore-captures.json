@@ -1,0 +1,33 @@
+{
+  "subject_id": "authored-perl-testmore-captures",
+  "origin": "authored",
+  "version_label": "authored@677c623f",
+  "license": "MIT OR Apache-2.0",
+  "shared_corpus": null,
+  "retained_files": [
+    {
+      "path": "lib/Captures.pm",
+      "sha256": "1e57c45676a083a8c0774b1af1db64e0742c918f2a5311621ecb58fa315f2cd4"
+    },
+    {
+      "path": "t/adder.t",
+      "sha256": "3aff9394a8964f2b68f8bcf546aa06b3dedcf02af5d4983be52beec125610f63"
+    },
+    {
+      "path": "t/discount.t",
+      "sha256": "225da79742f5da7e29da29380995a1db53694f8358f810110d958e7f6b016eeb"
+    },
+    {
+      "path": "t/reading.t",
+      "sha256": "d9c11df3d41d9564c945624efee25038a86c66479ec46230ce9ecbaa30d7f448"
+    },
+    {
+      "path": "t/tickets.t",
+      "sha256": "20905987527878559fd20c35e2f748349a2b5430d3bfe41ee09fb8e146835e94"
+    },
+    {
+      "path": "t/total.t",
+      "sha256": "4c7fe28f6074cf675104127bda2698835081bc407daac13e63066de58b0acedf"
+    }
+  ]
+}

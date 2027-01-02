@@ -1,0 +1,13 @@
+diff --git a/lib/Captures.pm b/lib/Captures.pm
+index a2e24d7..7024dc5 100644
+--- a/lib/Captures.pm
++++ b/lib/Captures.pm
+@@ -24,7 +24,7 @@ sub adder {
+ 
+ sub reading {
+     my ($start) = @_;
+-    my $value = $start;
++    my $value = $start + 0;
+     return sub {
+         return $value;
+     };

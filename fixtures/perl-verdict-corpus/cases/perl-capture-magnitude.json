@@ -1,0 +1,58 @@
+{
+  "case_id": "perl-capture-magnitude",
+  "subject_id": "authored-perl-testmore-captures",
+  "diff": "cases/perl-capture-magnitude.diff",
+  "anchor": {
+    "file": "lib/Captures.pm",
+    "line": 27
+  },
+  "edit_kind": "behavior_preserving_rewrite",
+  "behavior_family": "return_value",
+  "test_shape": "closure_absolute_value",
+  "hard_case": "An exact comparison of the magnitude hides the sign of the captured value.",
+  "truth": {
+    "state": "partially_discriminated",
+    "method": "runtime_mutant_kill",
+    "test_command": "prove -l t",
+    "toolchain": "perl 5.40.1 (x86_64-linux-gnu-thread-multi), Test::More 1.302199, TAP::Harness 3.48",
+    "mutants": [
+      {
+        "replacement": "my $value = $start + 1;",
+        "mutated_line": "my $value = $start + 1;",
+        "outcome": "tests_failed",
+        "failing_test": "t/reading.t: magnitude of the reading",
+        "equivalence_review": "The signed reading before abs changes from 5 to 6."
+      },
+      {
+        "replacement": "my $value = -$start;",
+        "mutated_line": "my $value = -$start;",
+        "outcome": "tests_passed",
+        "failing_test": null,
+        "equivalence_review": "The signed reading before abs changes from 5 to -5."
+      }
+    ]
+  },
+  "expected": {
+    "ideal_verdict": "gap",
+    "acceptable_verdicts": [
+      "gap",
+      "limited"
+    ]
+  },
+  "reasoning": "t/reading.t checks abs($read->()) against 5. The reading 6 fails, while -5 passes. The producer links an exact oracle to the factory but supplies no changed observable or observed sink.",
+  "labeling_observation": {
+    "ripr_commit": "677c623fa31870807d0983f1ead70e62744895de",
+    "full_checkout_verdict": "limited",
+    "full_checkout_classifications": [
+      "static_unknown"
+    ],
+    "excerpt_parity": "matched"
+  },
+  "perl_facts": {
+    "packet": "packets/perl-capture-magnitude.json",
+    "sha256": "63545bf1795037319f5e347b9245f0dbb030f1d456d2759c07f973f099a46923",
+    "provenance": "producer"
+  },
+  "record_evidence": true,
+  "record_reach": true
+}

@@ -1,0 +1,58 @@
+{
+  "case_id": "perl-capture-deferred",
+  "subject_id": "authored-perl-testmore-captures",
+  "diff": "cases/perl-capture-deferred.diff",
+  "anchor": {
+    "file": "lib/Captures.pm",
+    "line": 44
+  },
+  "edit_kind": "behavior_preserving_rewrite",
+  "behavior_family": "return_value_arithmetic",
+  "test_shape": "closure_reference_only",
+  "hard_case": "The factory runs, but the test inspects only the type of the returned reference.",
+  "truth": {
+    "state": "not_discriminated",
+    "method": "runtime_mutant_kill",
+    "test_command": "prove -l t",
+    "toolchain": "perl 5.40.1 (x86_64-linux-gnu-thread-multi), Test::More 1.302199, TAP::Harness 3.48",
+    "mutants": [
+      {
+        "replacement": "my $amount = $start + 1;",
+        "mutated_line": "my $amount = $start + 1;",
+        "outcome": "tests_passed",
+        "failing_test": null,
+        "equivalence_review": "The price returned by a separate call with input 40 changes from 35 to 34."
+      },
+      {
+        "replacement": "my $amount = -$start;",
+        "mutated_line": "my $amount = -$start;",
+        "outcome": "tests_passed",
+        "failing_test": null,
+        "equivalence_review": "The price returned by a separate call with input 40 changes from 35 to 45."
+      }
+    ]
+  },
+  "expected": {
+    "ideal_verdict": "gap",
+    "acceptable_verdicts": [
+      "gap",
+      "limited"
+    ]
+  },
+  "reasoning": "In t/discount.t, 'discount is a callback' checks ref($apply) against CODE and never calls the callback. Both changes preserve the reference type. The oracle targets the factory, with no observed sink for the price.",
+  "labeling_observation": {
+    "ripr_commit": "677c623fa31870807d0983f1ead70e62744895de",
+    "full_checkout_verdict": "limited",
+    "full_checkout_classifications": [
+      "static_unknown"
+    ],
+    "excerpt_parity": "matched"
+  },
+  "perl_facts": {
+    "packet": "packets/perl-capture-deferred.json",
+    "sha256": "9b112d0b9c9aeccff861d062fd8e4372341a6682598b5ade92dcdfc326cf3f2f",
+    "provenance": "producer"
+  },
+  "record_evidence": true,
+  "record_reach": true
+}

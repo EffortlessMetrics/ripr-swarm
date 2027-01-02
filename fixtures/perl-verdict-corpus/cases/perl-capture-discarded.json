@@ -1,0 +1,58 @@
+{
+  "case_id": "perl-capture-discarded",
+  "subject_id": "authored-perl-testmore-captures",
+  "diff": "cases/perl-capture-discarded.diff",
+  "anchor": {
+    "file": "lib/Captures.pm",
+    "line": 35
+  },
+  "edit_kind": "behavior_preserving_rewrite",
+  "behavior_family": "closure_state",
+  "test_shape": "closure_return_discarded",
+  "hard_case": "The callback increments an issuance count and returns the next ticket number. The test checks only the count.",
+  "truth": {
+    "state": "not_discriminated",
+    "method": "runtime_mutant_kill",
+    "test_command": "prove -l t",
+    "toolchain": "perl 5.40.1 (x86_64-linux-gnu-thread-multi), Test::More 1.302199, TAP::Harness 3.48",
+    "mutants": [
+      {
+        "replacement": "my $next = $start + 1;",
+        "mutated_line": "my $next = $start + 1;",
+        "outcome": "tests_passed",
+        "failing_test": null,
+        "equivalence_review": "The first ticket number changes from 5 to 6."
+      },
+      {
+        "replacement": "my $next = -$start;",
+        "mutated_line": "my $next = -$start;",
+        "outcome": "tests_passed",
+        "failing_test": null,
+        "equivalence_review": "The first ticket number changes from 5 to -5."
+      }
+    ]
+  },
+  "expected": {
+    "ideal_verdict": "gap",
+    "acceptable_verdicts": [
+      "gap",
+      "limited"
+    ]
+  },
+  "reasoning": "t/tickets.t invokes the callback once. Its only assertion, 'one ticket was issued', checks the count. Both altered ticket numbers are discarded. The producer links the factory call but no oracle for the number.",
+  "labeling_observation": {
+    "ripr_commit": "677c623fa31870807d0983f1ead70e62744895de",
+    "full_checkout_verdict": "gap",
+    "full_checkout_classifications": [
+      "reachable_unrevealed"
+    ],
+    "excerpt_parity": "matched"
+  },
+  "perl_facts": {
+    "packet": "packets/perl-capture-discarded.json",
+    "sha256": "26b2749d5ade77b053f326127184c598bc7db42dd57c8ec3064656a3145bf4c9",
+    "provenance": "producer"
+  },
+  "record_evidence": true,
+  "record_reach": true
+}

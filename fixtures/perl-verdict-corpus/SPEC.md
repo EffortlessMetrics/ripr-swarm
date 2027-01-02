@@ -4,7 +4,7 @@ Spec: RIPR-SPEC-0245
 
 ## Given
 
-Nine small authored Perl distributions under `subjects/`, our own code under
+Ten small authored Perl distributions under `subjects/`, our own code under
 this repository's license: `authored-perl-testmore-shop` (Test::More),
 `authored-perl-test2-ledger` (Test2::V0),
 `authored-perl-testexception-account` (Test::Exception),
@@ -14,6 +14,7 @@ prefix regex, a class-only `throws_ok`, `is($@->message)` after `throws_ok`,
 `authored-perl-testdeep-inventory` (Test::Deep),
 `authored-perl-moose-profile` (Moose and blessed hashes),
 `authored-perl-idioms-toolkit` (closures, wantarray, local, regexes),
+`authored-perl-testmore-captures` (captured initializers, #9416),
 `authored-perl-hostile-source` (decoys, AUTOLOAD, generated subs) and
 `authored-perl-testmore-pathparts` (File::Spec::Unix::splitpath-shaped list
 return; Test::More `is_deeply` vs scalar-basename and self-comparison
@@ -22,6 +23,15 @@ one-line behavior-preserving rewrite under `cases/` with the fact packet the
 pinned `perl-ripr-facts` producer wrote for that diff under `packets/`.
 Each case is labeled with what `prove -l t` discriminates when each listed
 hand-written mutant of the rewritten line is applied.
+
+In the six `perl-capture-*` cases, each factory captures a numeric start.
+Adding zero preserves the value. Each case then adds one or negates the
+start in a separate run. The five test files each name one assertion.
+They cover the second call to a running total, an exact sum, an absolute
+value, a discarded ticket number and a callback checked only by type.
+No test calls `scale`. Separate calls establish that the changed initializers
+affect the returned values, even when the tests never request those values.
+Only the assertions in `prove -l t` determine the labels.
 
 A rewrite is behavior-preserving over the plain numeric, string and list
 arguments its subject's tests and callers use. Operator-overloaded objects are
@@ -35,7 +45,7 @@ it to carry a RIPR-SPEC-0235 fact the producer cannot emit yet. Their
 edit; their rates are reported apart from producer-packet rates.
 
 `spec-coverage.toml` lists RIPR-SPEC-0235 as the one in-scope spec and counts
-each of its 32 numbered examples once a case cites it in `spec_examples`. A
+each numbered example once a case cites it in `spec_examples`. A
 `perl-0235-*` case derived from another case keeps that case's diff and run
 truth, because a packet edit changes which facts ripr reads, not what
 `prove -l t` does with the rewrite; its base is named in `perl_facts.edits`.

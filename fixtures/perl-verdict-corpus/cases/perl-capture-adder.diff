@@ -1,0 +1,13 @@
+diff --git a/lib/Captures.pm b/lib/Captures.pm
+index a2e24d7..c466186 100644
+--- a/lib/Captures.pm
++++ b/lib/Captures.pm
+@@ -15,7 +15,7 @@ sub running_total {
+ 
+ sub adder {
+     my ($start) = @_;
+-    my $offset = $start;
++    my $offset = $start + 0;
+     return sub {
+         my ($input) = @_;
+         return $input + $offset;
