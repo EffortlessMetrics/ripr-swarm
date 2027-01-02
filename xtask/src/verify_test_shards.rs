@@ -1380,11 +1380,13 @@ struct Parsed {
 }
 
 /// Elements whose presence means a test did not simply pass.
-const OUTCOME_ELEMENTS: [&str; 5] = [
+const OUTCOME_ELEMENTS: [&str; 7] = [
     "failure",
     "error",
     "flakyFailure",
+    "flakyError",
     "rerunFailure",
+    "rerunError",
     "skipped",
 ];
 

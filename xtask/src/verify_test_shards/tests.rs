@@ -632,6 +632,46 @@ fn invalid_latest_attempt_never_falls_back_to_older_green_evidence() -> Result<(
 }
 
 #[test]
+fn latest_shard_rejects_nextest_retry_outcomes_even_with_zero_counts() -> Result<(), String> {
+    let root = crate::tests::temp_dir("latest-shard-nextest-retries");
+    put_attempt(&root, 1, 1)?;
+    put_attempt(&root, 2, 1)?;
+    let latest = put_attempt(&root, 2, 2)?.join("junit.xml");
+    let options = attempt_options(&root, 3);
+    let read = |outcome: &str| -> Result<Outcome, String> {
+        let xml = format!(
+            "<testsuites tests='1' failures='0' errors='0'>\
+             <testsuite tests='1' failures='0' errors='0'>\
+             <testcase classname='b2' name='case'>{outcome}\
+             <system-out><![CDATA[<flakyError/><rerunError/>]]></system-out>\
+             </testcase></testsuite></testsuites>"
+        );
+        fs::write(&latest, xml).map_err(|err| err.to_string())?;
+        Ok(verify(&options, Ok(attempt_blobs())))
+    };
+    let green = read("")?;
+    assert!(green.problems.is_empty(), "{:?}", green.problems);
+    assert!(
+        green
+            .context
+            .lines()
+            .any(|line| line == "verified_attempts=1,2")
+    );
+
+    for tag in ["flakyError", "rerunError", "flakyFailure", "rerunFailure"] {
+        let refused = read(&format!("<{tag}/>"))?;
+        assert!(
+            refused
+                .problems
+                .contains(&format!("shard 2: junit.xml contains a <{tag}> element")),
+            "{tag}: {:?}",
+            refused.problems
+        );
+    }
+    fs::remove_dir_all(root).map_err(|err| err.to_string())
+}
+
+#[test]
 fn aggregate_attempt_disclosure_cannot_come_from_source_shards() -> Result<(), String> {
     for selected in [[1, 1], [1, 2], [2, 2]] {
         let root = crate::tests::temp_dir("receipt-reserved-attempts");
