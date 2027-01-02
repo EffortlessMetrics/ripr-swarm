@@ -1,0 +1,7 @@
+# The names a Python file defines are read once per check (#20592).
+[[extend]]
+id = "RIPR-SPEC-0238"
+tests = [
+  "crates/ripr/src/analysis/language/python/print_readers/tests.rs::each_file_is_read_once_for_the_names_it_defines",
+]
+code = ["crates/ripr/src/analysis/language/python/print_readers.rs"]

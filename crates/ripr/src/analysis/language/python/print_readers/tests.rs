@@ -438,3 +438,47 @@ fn each_file_is_read_once_for_its_imports() -> Result<(), String> {
     assert_eq!(quiet, [0; 3]);
     Ok(())
 }
+
+/// A module word such as `utils` names many files, and every import of every
+/// test file asked each of them for the names it defines (#20592).
+#[test]
+fn each_file_is_read_once_for_the_names_it_defines() {
+    const PACKAGES: usize = 8;
+    let read = |test_files: usize| {
+        let mut sources: HashMap<PathBuf, String> = (0..PACKAGES)
+            .map(|number| {
+                (
+                    PathBuf::from(format!("pkg{number}/utils.py")),
+                    format!("class Quiet{number}:\n    pass\n\n\nasync def make{number}():\n    return 1\n"),
+                )
+            })
+            .collect();
+        sources.insert(PathBuf::from("app/tool.py"), TOOL.to_string());
+        let module = "from pkg0.utils import Quiet0, make0\nfrom pkg1.utils import Quiet1, Missing\n\n\ndef test_a():\n    with Quiet0() as made:\n        assert made\n";
+        let mut tests = Vec::new();
+        for number in 0..test_files {
+            let file = PathBuf::from(format!("tests/test_{number}.py"));
+            tests.extend(extract_tests(&file, module));
+            sources.insert(file, module.to_string());
+        }
+        let before = DEFINITION_READS.with(std::cell::Cell::get);
+        mark_output_reads(&mut tests, &sources, |file| {
+            file == Path::new("app/tool.py")
+        });
+        let reads = DEFINITION_READS.with(std::cell::Cell::get) - before;
+        let quiet: Vec<Vec<String>> = tests
+            .iter()
+            .map(|test| test.constant_rebinding.quiet_imports.to_vec())
+            .collect();
+        (reads, quiet)
+    };
+    let (reads, quiet) = read(2);
+    // Each of the eight `utils.py` once, whatever asks.
+    assert_eq!(reads, PACKAGES);
+    let (more_reads, more_quiet) = read(10);
+    assert_eq!(more_reads, PACKAGES);
+    // `Missing` is defined by no `utils.py`, so it is not a quiet name.
+    let names = ["Quiet0", "make0", "Quiet1"].map(String::from);
+    assert_eq!(quiet, vec![names.to_vec(); 2]);
+    assert_eq!(more_quiet, vec![names.to_vec(); 10]);
+}
