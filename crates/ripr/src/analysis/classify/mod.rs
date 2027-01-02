@@ -178,7 +178,7 @@ pub(in crate::analysis) use activation::{
     repo_seam_arm_direct_selections, repo_seam_arm_selected, repo_seam_enclosing_arms_selected,
     repo_seam_enclosing_if_unentered, repo_seam_owner_named_by_a_test, repo_seam_unselected_arm,
     returned_comparison_view, returns_ordering_comparison, signature_parameters,
-    test_binds_owner_type,
+    test_binds_owner_type, threshold_move_separating_input,
 };
 pub(crate) use activation::{MovedLimitValues, moved_limit_values};
 pub(in crate::analysis) use activation::{
@@ -229,6 +229,10 @@ pub(in crate::analysis) use const_flow::{
     ChangedConsts, ConstFlow, TestRules, associated_const_binding, const_items_are_plain,
     const_value_changes, evaluate_const_flow, mentions_call, module_scopes, readers_are_unedited,
     shares_module_scope, test_calls_the_readers, test_declares_its_own,
+};
+pub(crate) use const_flow::{
+    evaluated_const_declaration_line, named_const_integer_from_source,
+    old_named_const_integer_from_removed_lines,
 };
 pub(in crate::analysis) use const_readers::{const_reader_returns, same_file_const_readers};
 pub(in crate::analysis) use context::{ProbeContext, owner_import_crate_names};

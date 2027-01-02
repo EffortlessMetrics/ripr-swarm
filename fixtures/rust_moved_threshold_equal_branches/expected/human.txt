@@ -39,8 +39,7 @@ Next: drill into the top finding:
   ripr explain --root <cwd>/fixtures/rust_moved_threshold_equal_branches/input --diff <cwd>/fixtures/rust_moved_threshold_equal_branches/diff.patch --mode fast probe:src_lib.rs:predicate:cd72a96d
   ripr context --root <cwd>/fixtures/rust_moved_threshold_equal_branches/input --diff <cwd>/fixtures/rust_moved_threshold_equal_branches/diff.patch --mode fast --at probe:src_lib.rs:predicate:cd72a96d
   no repair start offered: this change moved a limit, and `ripr repair` reads only the new line, so it would ask for a test at 12, which does not tell the old line from the new one; write the test with 11 instead, then rerun `ripr check`
-Write a test for it:
-  Inputs from the changed code: n = 11
-  ripr agent stub --root <cwd>/fixtures/rust_moved_threshold_equal_branches/input --at src/lib.rs:2 --kind predicate --was 'n >= 10'
+No test stub here: the proposed boundary input returns the same value with both comparison operators, so asserting on that return value cannot distinguish them
+Inspect the intended behavior. Add a test if you find an input or observable side effect that distinguishes the change.
 
 More: rerun with --format human-full (full evidence) or --format json (machine data)

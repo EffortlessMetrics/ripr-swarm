@@ -42,10 +42,10 @@
         "discriminate": {"state":"weak","confidence":"high","summary":"Only relational oracle found; it may not discriminate the changed value exactly"}
        },
       "evidence_stages": [
-        {"stage":"reach","state":"yes","confidence":"medium"},
+        {"stage":"reach","state":"yes","confidence":"medium","tests":[{"role":"establishing","related_test_index":0},{"role":"establishing","related_test_index":1}]},
         {"stage":"infect","state":"weak","confidence":"medium"},
         {"stage":"propagate","state":"yes","confidence":"medium"},
-        {"stage":"observe","state":"yes","confidence":"medium"},
+        {"stage":"observe","state":"yes","confidence":"medium","tests":[{"role":"establishing","related_test_index":0},{"role":"establishing","related_test_index":1}]},
         {"stage":"discriminate","state":"weak","confidence":"high"}
       ],
       "evidence_path": ["reach yes: Related tests appear to reach is_separator: comma_separates, dot_does_not_separate", "infection weak: Related tests contain input values, but the equality-boundary check is missing", "propagation yes: Changed behavior appears to influence returned value: c ==     || c ==", "observation yes: A related test observes a value or effect near the changed behavior", "discriminator weak: Only relational oracle found; it may not discriminate the changed value exactly", "local flow reaches returned value: c ==     || c == (line 2)", "related test src/lib.rs:9 comma_separates uses weak relational check oracle: assert!(is_separator(','));", "related test src/lib.rs:11 dot_does_not_separate uses weak relational check oracle: assert!(!is_separator('.'));", "source function argument value c = ',' at line 9", "source function argument value c = '.' at line 11", "missing discriminator c == ';': No related test call uses c equal to ';'; observed c values: ',', '.'; target ';' value: ';'"],
@@ -166,7 +166,7 @@
         "discriminate": {"state":"weak","confidence":"medium","summary":"Discriminator unconfirmed: no assertion text references this probe's changed expression (observation_unverified)"}
        },
       "evidence_stages": [
-        {"stage":"reach","state":"yes","confidence":"medium"},
+        {"stage":"reach","state":"yes","confidence":"medium","tests":[{"role":"establishing","related_test_index":0},{"role":"establishing","related_test_index":1}]},
         {"stage":"infect","state":"weak","confidence":"medium"},
         {"stage":"propagate","state":"yes","confidence":"high"},
         {"stage":"observe","state":"yes","confidence":"medium"},

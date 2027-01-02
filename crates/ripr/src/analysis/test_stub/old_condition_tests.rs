@@ -376,6 +376,20 @@ fn a_changed_constant_names_the_old_limit() -> Result<(), String> {
         )
     };
     assert_eq!(old("10", "v >= MAX", "MAX")?, was("v >= 10"));
+    assert_eq!(
+        side_in(
+            &diff(
+                "src/lib.rs",
+                &source("11", "v >= MAX"),
+                &source("10", "v >= MAX")
+            ),
+            Some(("MAX", "const MAX: i64 = 11;")),
+            &source("10", "v >= MAX"),
+            "v >= MAX",
+        )?,
+        was("v >= 11"),
+        "a lowered limit should still name the old threshold in --was"
+    );
     assert_eq!(old("limit()", "v >= MAX", "MAX")?, OldSide::Unknown);
     assert_eq!(old("10", "v >= MAX", "MIN")?, OldSide::Unknown);
     // The function returns the constant too, or one made of it, so its old

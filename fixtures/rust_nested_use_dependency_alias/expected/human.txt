@@ -47,7 +47,7 @@ Next: drill into the top finding:
   no repair start offered: ripr cannot build a repair packet for this finding yet because it is still missing: a test assertion that pins the changed boundary value exactly; follow the Next step above, then rerun `ripr check`
 If no existing test covers it, start one:
   Inputs from the changed code: x = 101
-  ripr agent stub --root <cwd>/fixtures/rust_nested_use_dependency_alias/input --at src/internal.rs:2 --kind predicate
+  ripr agent stub --root <cwd>/fixtures/rust_nested_use_dependency_alias/input --at src/internal.rs:2 --kind predicate --was 'x > 100'
 
 Hidden:
   1 lower-priority finding(s) omitted from default human output.

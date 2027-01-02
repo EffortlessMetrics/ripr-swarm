@@ -280,7 +280,7 @@ pub(crate) fn resolve_test_stub_replacing(
                 .find(|entry| entry.seam.id().as_str() == id)
                 .ok_or_else(not_found)?;
             let source = read_owner_source(root, &entry.seam)?;
-            let mut resolution = resolution_for(root, config, entry, source, old);
+            let mut resolution = resolution_for(root, config, entry, source, old, None);
             // `ripr agent repair --phase before` still reads the capped
             // workspace inventory, so a repair start for a seam past the cap
             // would be refused: the route cannot be established, so it is
@@ -301,8 +301,15 @@ pub(crate) fn resolve_test_stub_replacing(
                 &mut seam_index,
                 old,
             )?;
-            resolution =
-                reuse_classified_at_entry(root, config, file, kind.as_deref(), resolution, old);
+            resolution = reuse_classified_at_entry(
+                root,
+                config,
+                file,
+                kind.as_deref(),
+                resolution,
+                old,
+                None,
+            );
             // #14377: the same capped before phase reads an `--at` stub's
             // seam, so its repair start is kept only when the seam is inside
             // the workspace seam cap. A seam the uncapped walk cannot place,
@@ -331,6 +338,7 @@ fn reuse_classified_at_entry(
     kind: Option<&str>,
     mut resolution: TestStubResolution,
     old: OldCondition<'_>,
+    changed: Option<&ChangedLineIndex>,
 ) -> TestStubResolution {
     let Some(entry) = inventory_entry_facts(root, config, file, &resolution.seam_id) else {
         return resolution;
@@ -342,7 +350,7 @@ fn reuse_classified_at_entry(
     if kind.is_some() && resolution.outcome.is_ok() && entry.class.is_headline_eligible() {
         let at_note = resolution.at_note.take();
         let at_off_target = resolution.at_off_target;
-        resolution = resolution_for(root, config, &entry, resolution.source, old);
+        resolution = resolution_for(root, config, &entry, resolution.source, old, changed);
         resolution.at_note = at_note;
         resolution.at_off_target = at_off_target;
     } else {
@@ -359,10 +367,13 @@ fn reuse_classified_at_entry(
             );
         }
         resolution.grip_class.get_or_insert(entry.class);
-        resolution.weak_oracle_guidance = resolution
-            .weak_oracle_guidance
-            .take()
-            .or_else(|| super::task_first::weak_oracle_guidance(&entry));
+        resolution.weak_oracle_guidance = resolution.weak_oracle_guidance.take().or_else(|| {
+            super::task_first::weak_oracle_guidance(
+                &entry,
+                changed,
+                Some(resolution.source.as_str()),
+            )
+        });
     }
     resolution
 }
@@ -521,7 +532,7 @@ impl<'a> AtCandidate<'a> {
                     was_scope,
                 }
             }
-            Self::Classified(entry) => resolution_for(root, config, entry, source, old),
+            Self::Classified(entry) => resolution_for(root, config, entry, source, old, None),
         }
     }
 }
@@ -702,7 +713,7 @@ fn seam_stub_outcome(
         Ok(source) => source,
         Err(error) => return SeamStubOutcome::Refused(format!("{error:?}")),
     };
-    let resolution = resolution_for(root, config, entry, source, old);
+    let resolution = resolution_for(root, config, entry, source, old, None);
     // The weak-oracle guidance wins, as it does in `agent stub` itself.
     match (resolution.weak_oracle_guidance, resolution.outcome) {
         (Some(guidance), _) => SeamStubOutcome::WeakOracle(guidance),
@@ -1229,8 +1240,19 @@ fn plan_stub_decision<'a>(
         analysis::seam_kind_for_probe_family(kind)?;
         scoped_file(root, &file)?;
     } else if let Some(name) = finding.probe.changed_const_name() {
-        return const_consumer_route(root, config, &file, line, name, seam_index, old)
-            .map(PendingStubDecision::Known);
+        return const_consumer_route(
+            &mut ConstConsumerRouteEnv {
+                root,
+                config,
+                seam_index,
+                old,
+                changed,
+            },
+            &file,
+            line,
+            name,
+        )
+        .map(PendingStubDecision::Known);
     }
     let resolution =
         match resolve_at_location(root, config, &file, line, Some(kind), seam_index, old) {
@@ -1252,7 +1274,7 @@ fn plan_stub_decision<'a>(
             _ => return None,
         };
     let mut resolution =
-        reuse_classified_at_entry(root, config, &file, Some(kind), resolution, old);
+        reuse_classified_at_entry(root, config, &file, Some(kind), resolution, old, changed);
     // #10683: the classified reuse above retains weak-oracle guidance and
     // refreshes it from a complete file inventory, including a second,
     // stronger observer. Never advertise a stub command it will refuse.
@@ -1351,8 +1373,21 @@ fn verified_seam_line(
 /// Seam kinds a constant's consumer is tried as, most common first.
 const CONSUMER_KINDS: [&str; 4] = ["return_value", "predicate", "error_path", "match_arm"];
 
+/// When the constant is a comparison limit on the use line, try predicate
+/// first and keep `return_value` as the last fallback (#22282).
+const CONSUMER_KINDS_COMPARISON_LIMIT: [&str; 4] =
+    ["predicate", "error_path", "match_arm", "return_value"];
+
 /// The most consuming functions of a changed constant tried for a stub.
 const CONSUMER_FN_LIMIT: usize = 6;
+
+struct ConstConsumerRouteEnv<'a> {
+    root: &'a Path,
+    config: &'a RiprConfig,
+    seam_index: &'a mut Option<analysis::FileSeamIndex>,
+    old: OldCondition<'a>,
+    changed: Option<&'a ChangedLineIndex>,
+}
 
 /// A changed `const`/`static` has no seam, so the route goes to the first
 /// function in the same file that names it: a stub for that function is the
@@ -1360,15 +1395,12 @@ const CONSUMER_FN_LIMIT: usize = 6;
 /// wins; otherwise the first refusal names why. `None` when no consumer is
 /// found or none resolves, so nothing is printed.
 fn const_consumer_route(
-    root: &Path,
-    config: &RiprConfig,
+    env: &mut ConstConsumerRouteEnv<'_>,
     file: &str,
     const_line: usize,
     name: &str,
-    seam_index: &mut Option<analysis::FileSeamIndex>,
-    old: OldCondition<'_>,
 ) -> Option<StubRouteDecision> {
-    let raw = std::fs::read_to_string(root.join(file)).ok()?;
+    let raw = std::fs::read_to_string(env.root.join(file)).ok()?;
     let source = analysis::rust_source_text(raw.as_bytes()).text;
     let lines = source.lines().collect::<Vec<_>>();
     let code = code_lines_of(&source);
@@ -1419,23 +1451,48 @@ fn const_consumer_route(
         if tried > CONSUMER_FN_LIMIT {
             break;
         }
+        let code_line = code.get(index).map(String::as_str).unwrap_or("");
         // A comparison whose limit moved: only the predicate stub looks for an
         // input that tells the old limit from the new one (#22282).
-        let limit_moved =
-            resolve_at_location(root, config, file, line, Some("predicate"), seam_index, old)
-                .is_ok_and(|resolution| {
-                    resolution.outcome.is_ok() && !resolution.old_condition_unknown
-                });
-        let kinds = limit_moved
-            .then_some("predicate")
-            .into_iter()
-            .chain(CONSUMER_KINDS);
+        let limit_moved = resolve_at_location(
+            env.root,
+            env.config,
+            file,
+            line,
+            Some("predicate"),
+            env.seam_index,
+            env.old,
+        )
+        .is_ok_and(|resolution| resolution.outcome.is_ok() && !resolution.old_condition_unknown);
+        let kinds = if limit_moved {
+            &CONSUMER_KINDS_COMPARISON_LIMIT[..1]
+        } else {
+            consumer_kinds_for_const_use(code_line, name)
+        };
         for kind in kinds {
-            let Ok(resolution) =
-                resolve_at_location(root, config, file, line, Some(kind), seam_index, old)
-            else {
+            let Ok(resolution) = resolve_at_location(
+                env.root,
+                env.config,
+                file,
+                line,
+                Some(kind),
+                env.seam_index,
+                env.old,
+            ) else {
                 continue;
             };
+            let mut resolution = reuse_classified_at_entry(
+                env.root,
+                env.config,
+                file,
+                Some(kind),
+                resolution,
+                env.old,
+                env.changed,
+            );
+            if let Some(guidance) = resolution.weak_oracle_guidance.take() {
+                return Some(StubRouteDecision::WeakOracle { guidance });
+            }
             match resolution.outcome {
                 Ok(ref stub) => {
                     let was = stub.replaced_condition.clone();
@@ -1443,8 +1500,14 @@ fn const_consumer_route(
                     // seam's own line, or skip a consumer that cannot be
                     // reproduced exactly (#8444).
                     let stub_line = if resolution.at_note.is_some() {
-                        match verified_seam_line(root, config, file, kind, &resolution, seam_index)
-                        {
+                        match verified_seam_line(
+                            env.root,
+                            env.config,
+                            file,
+                            kind,
+                            &resolution,
+                            env.seam_index,
+                        ) {
                             Some(seam_line) => seam_line,
                             None => continue,
                         }
@@ -1472,6 +1535,218 @@ fn const_consumer_route(
         }
     }
     first_refusal
+}
+
+/// Kind order for one line that names a changed constant in a consumer.
+fn consumer_kinds_for_const_use(code_line: &str, name: &str) -> &'static [&'static str] {
+    if constant_is_direct_comparison_operand(code_line, name) {
+        &CONSUMER_KINDS_COMPARISON_LIMIT
+    } else {
+        &CONSUMER_KINDS
+    }
+}
+
+/// Whether `>` before `(` closes a turbofish (`path::<Type>(`) rather than
+/// starting a parenthesized comparison operand (`MAX>(v)`).
+fn comparison_close_angle_is_turbofish(before: &str) -> bool {
+    before
+        .rfind("::<")
+        .is_some_and(|start| !before[start + 3..].contains(';'))
+}
+
+/// Whether `name` is a direct operand of a comparison on `text`, not merely
+/// mentioned (for example in `v + MAX`).
+fn constant_is_direct_comparison_operand(text: &str, name: &str) -> bool {
+    let mut index = 0;
+    while index < text.len() {
+        let Some(op_len) = comparison_operator_at(text, index) else {
+            index += 1;
+            continue;
+        };
+        let left = &text[..index];
+        let right = &text[index + op_len..];
+        if comparison_side_names_constant(left, true, name)
+            || comparison_side_names_constant(right, false, name)
+        {
+            return true;
+        }
+        index += op_len;
+    }
+    false
+}
+
+/// The byte length of a relational or equality operator at `at`, or `None` for
+/// `->`, `=>`, and other non-comparison uses of these characters.
+fn comparison_operator_at(text: &str, at: usize) -> Option<usize> {
+    let rest = text.get(at..)?;
+    if rest.starts_with(">>") || rest.starts_with("<<") {
+        return None;
+    }
+    if rest.starts_with(">=")
+        || rest.starts_with("<=")
+        || rest.starts_with("==")
+        || rest.starts_with("!=")
+    {
+        return Some(2);
+    }
+    if rest.starts_with('>') {
+        if rest.as_bytes().get(1) == Some(&b'(') && comparison_close_angle_is_turbofish(&text[..at])
+        {
+            return None;
+        }
+        if at > 0 {
+            let prev = text.as_bytes()[at - 1];
+            if prev == b'-' || prev == b'=' || prev == b'>' || prev == b'<' {
+                return None;
+            }
+        }
+        return Some(1);
+    }
+    if rest.starts_with('<') {
+        if at > 0 {
+            let prev = text.as_bytes()[at - 1];
+            if prev == b'<' || prev == b':' {
+                return None;
+            }
+        }
+        return Some(1);
+    }
+    None
+}
+
+fn comparison_side_names_constant(side: &str, left_operand: bool, name: &str) -> bool {
+    let Some(segment) = comparison_side_segment(side, left_operand) else {
+        return false;
+    };
+    if segment_contains_binary_arithmetic(segment) {
+        return false;
+    }
+    let token = if left_operand {
+        last_identifier(segment)
+    } else {
+        first_identifier(segment)
+    };
+    let Some(token) = token else {
+        return false;
+    };
+    direct_comparison_operand_name(token, name)
+}
+
+fn comparison_side_segment(side: &str, left_operand: bool) -> Option<&str> {
+    if left_operand {
+        let segment = side
+            .rsplit("||")
+            .next()?
+            .rsplit("&&")
+            .next()?
+            .split("=>")
+            .next()?
+            .trim_end_matches([';', '{', '}', ')', ','])
+            .trim_end();
+        let segment = segment.strip_prefix("return ").unwrap_or(segment);
+        let segment = strip_let_binding_prefix(segment).unwrap_or(segment);
+        (!segment.is_empty()).then_some(segment)
+    } else {
+        let segment = side
+            .trim_start()
+            .split("||")
+            .next()?
+            .split("&&")
+            .next()?
+            .split(';')
+            .next()?
+            .split('{')
+            .next()?
+            .split("=>")
+            .next()?
+            .trim_end_matches([',', ')', ';'])
+            .trim();
+        let segment = segment
+            .strip_prefix("if ")
+            .or_else(|| segment.strip_prefix("else if "))
+            .or_else(|| segment.strip_prefix("_ if "))
+            .or_else(|| segment.strip_prefix("return "))
+            .unwrap_or(segment)
+            .trim_start_matches('(')
+            .trim();
+        let segment = strip_let_binding_prefix(segment).unwrap_or(segment).trim();
+        (!segment.is_empty()).then_some(segment)
+    }
+}
+
+fn strip_let_binding_prefix(text: &str) -> Option<&str> {
+    let rest = text.strip_prefix("let ")?;
+    let (_, rhs) = rest.split_once('=')?;
+    Some(rhs.trim())
+}
+
+fn last_identifier(text: &str) -> Option<&str> {
+    let mut end = text.len();
+    while end > 0 && text.as_bytes()[end - 1].is_ascii_whitespace() {
+        end -= 1;
+    }
+    let mut start = end;
+    while start > 0 {
+        let byte = text.as_bytes()[start - 1];
+        if byte.is_ascii_alphanumeric() || byte == b'_' {
+            start -= 1;
+        } else if byte == b':' && start >= 2 && text.as_bytes()[start - 2] == b':' {
+            start -= 2;
+            while start > 0 {
+                let prefix = text.as_bytes()[start - 1];
+                if prefix.is_ascii_alphanumeric() || prefix == b'_' {
+                    start -= 1;
+                } else {
+                    break;
+                }
+            }
+            break;
+        } else {
+            break;
+        }
+    }
+    (start < end).then(|| &text[start..end])
+}
+
+fn first_identifier(text: &str) -> Option<&str> {
+    let start = text
+        .char_indices()
+        .find(|(_, ch)| ch.is_ascii_alphanumeric() || *ch == '_')
+        .map(|(index, _)| index)?;
+    let mut end = start;
+    if text
+        .get(start..)
+        .is_some_and(|rest| rest.starts_with("Self::"))
+    {
+        end = start + "Self::".len();
+    }
+    while let Some(ch) = text[end..].chars().next() {
+        if ch == '_' || ch.is_ascii_alphanumeric() || ch == ':' {
+            end += ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+    (end > start).then(|| &text[start..end])
+}
+
+fn direct_comparison_operand_name(operand: &str, name: &str) -> bool {
+    operand.strip_prefix("Self::").unwrap_or(operand).trim() == name
+}
+
+fn segment_contains_binary_arithmetic(segment: &str) -> bool {
+    segment.contains("<<")
+        || segment.contains(">>")
+        || segment.contains(['+', '*', '/', '%'])
+        || segment.char_indices().any(|(index, ch)| {
+            ch == '-'
+                && !segment[index + 1..].starts_with('>')
+                && segment[..index]
+                    .trim_end()
+                    .chars()
+                    .last()
+                    .is_some_and(|prev| prev.is_ascii_alphanumeric() || prev == '_' || prev == ')')
+        })
 }
 
 /// `source` with string, char and raw-string literals and comments blanked,
@@ -2216,6 +2491,7 @@ fn resolution_for(
     entry: &ClassifiedSeam,
     source: String,
     old: OldCondition<'_>,
+    changed: Option<&ChangedLineIndex>,
 ) -> TestStubResolution {
     let side = old.side(&entry.seam, &source);
     let outcome = rust_test_stub_for_classified_seam(root, entry, &source, was_of(&side));
@@ -2224,6 +2500,8 @@ fn resolution_for(
         .as_ref()
         .ok()
         .and_then(|stub| next_repair_for(root, config, entry, stub));
+    let weak_oracle_guidance =
+        super::task_first::weak_oracle_guidance(entry, changed, Some(source.as_str()));
     TestStubResolution {
         seam_id: entry.seam.id().as_str().to_string(),
         owner: entry.seam.owner().to_string(),
@@ -2235,7 +2513,7 @@ fn resolution_for(
         next_repair,
         seam_line: entry.seam.display_line(),
         seam_expression: entry.seam.expression().to_string(),
-        weak_oracle_guidance: super::task_first::weak_oracle_guidance(entry),
+        weak_oracle_guidance,
         old_condition_unknown: side == OldSide::Unknown,
         was_scope,
     }
@@ -3070,3 +3348,7 @@ mod tests;
 #[cfg(all(test, feature = "lang-rust"))]
 #[path = "test_stub_inventory_tests.rs"]
 mod inventory_lookup_tests;
+
+#[cfg(all(test, feature = "lang-rust"))]
+#[path = "const_consumer_route_tests.rs"]
+mod const_consumer_route_tests;

@@ -531,10 +531,12 @@ fn rust_test_stub_for_target(
             inputs,
         )
     };
-    let mut replaced_condition = None;
-    let body = match was.and_then(|was| {
+    let compared = was.and_then(|was| {
         separating::compare(seam, &signature, source, was).map(|compared| (was, compared))
-    }) {
+    });
+    let boundary_literals = separating_boundary_literals(compared.as_ref(), seam, source);
+    let mut replaced_condition = None;
+    let mut body = match compared.as_ref() {
         // #17454: inputs copied from an existing test may be the ones under
         // which both operators return the same value (`threshold = 100` for a
         // boundary at `amount = 0`). That says nothing about other inputs, so
@@ -545,6 +547,7 @@ fn rust_test_stub_for_target(
                 body_for(SeamInputs::Boundary {
                     replaces: false,
                     copies,
+                    literals: &boundary_literals,
                 })
             };
             match boundary(true) {
@@ -554,61 +557,82 @@ fn rust_test_stub_for_target(
         }
         Some((_, separating::Comparison::Same)) => return Err(TestStubRefusal::SameCondition),
         Some((was, separating::Comparison::Differ(choices))) => {
-            // The first input whose result differs, or is not known. A choice
-            // the stub cannot use for another reason ends the search there.
-            let operator_only =
-                choices.iter().all(Option::is_none) && !matches!(was.trim(), "true" | "false");
-            let mut chosen = Err(if operator_only {
-                TestStubRefusal::SameBoundaryOutput
+            // A moved file-const limit names a verified literal input; use it
+            // before generic separating choices such as `MAX + 1` (#22282).
+            if !boundary_literals.is_empty() {
+                replaced_condition = Some(was.to_string());
+                body_for(SeamInputs::Boundary {
+                    replaces: true,
+                    copies: false,
+                    literals: &boundary_literals,
+                })?
             } else {
-                TestStubRefusal::SameOldOutput
-            });
-            // Two inputs are tried at a few values only, so none of them
-            // passing the other operands proves nothing.
-            let mut pair_decided = false;
-            for choice in &choices {
-                let chosen_inputs = match choice {
-                    Some(separation) => separation.inputs.clone(),
-                    None => Some(boundary_inputs(seam, &signature))
-                        .filter(|inputs| !inputs.is_empty())
-                        .unwrap_or_else(|| length_inputs::length_inputs(seam, &signature, source)),
-                };
-                let stated;
-                let inputs = match siblings(seam, &signature, source, &chosen_inputs) {
-                    Siblings::Decide => {
-                        pair_decided |= chosen_inputs.len() > 1;
-                        continue;
-                    }
-                    Siblings::Unread => {
-                        stated = separating::stated(seam, was);
-                        SeamInputs::Separate(&stated)
-                    }
-                    Siblings::Leave => match choice {
-                        Some(separation) => SeamInputs::Separate(separation),
-                        None => SeamInputs::Boundary {
-                            replaces: true,
-                            copies: false,
+                // The first input whose result differs, or is not known. A choice
+                // the stub cannot use for another reason ends the search there.
+                let operator_only =
+                    choices.iter().all(Option::is_none) && !matches!(was.trim(), "true" | "false");
+                let mut chosen = Err(if operator_only {
+                    TestStubRefusal::SameBoundaryOutput
+                } else {
+                    TestStubRefusal::SameOldOutput
+                });
+                // Two inputs are tried at a few values only, so none of them
+                // passing the other operands proves nothing.
+                let mut pair_decided = false;
+                for choice in choices {
+                    let chosen_inputs = match choice {
+                        Some(separation) => separation.inputs.clone(),
+                        None => Some(boundary_inputs(seam, &signature))
+                            .filter(|inputs| !inputs.is_empty())
+                            .unwrap_or_else(|| {
+                                length_inputs::length_inputs(seam, &signature, source)
+                            }),
+                    };
+                    let stated;
+                    let inputs = match siblings(seam, &signature, source, &chosen_inputs) {
+                        Siblings::Decide => {
+                            pair_decided |= chosen_inputs.len() > 1;
+                            continue;
+                        }
+                        Siblings::Unread => {
+                            stated = separating::stated(seam, was);
+                            SeamInputs::Separate(&stated)
+                        }
+                        Siblings::Leave => match choice {
+                            Some(separation) => SeamInputs::Separate(separation),
+                            None => SeamInputs::Boundary {
+                                replaces: true,
+                                copies: false,
+                                literals: &boundary_literals,
+                            },
                         },
-                    },
-                };
-                let needs_was = matches!(inputs, SeamInputs::Separate(_));
-                match body_for(inputs) {
-                    Err(TestStubRefusal::SameBoundaryOutput) => {}
-                    outcome => {
-                        replaced_condition = needs_was.then(|| was.to_string());
-                        chosen = outcome;
-                        break;
+                    };
+                    let needs_was = matches!(inputs, SeamInputs::Separate(_));
+                    match body_for(inputs) {
+                        Err(TestStubRefusal::SameBoundaryOutput) => {}
+                        outcome => {
+                            replaced_condition = needs_was.then(|| was.to_string());
+                            chosen = outcome;
+                            break;
+                        }
                     }
                 }
+                if chosen.is_err() && pair_decided {
+                    let stated = separating::stated(seam, was);
+                    chosen = body_for(SeamInputs::Separate(&stated));
+                    replaced_condition = Some(was.to_string());
+                }
+                chosen?
             }
-            if chosen.is_err() && pair_decided {
-                let stated = separating::stated(seam, was);
-                chosen = body_for(SeamInputs::Separate(&stated));
-                replaced_condition = Some(was.to_string());
-            }
-            chosen?
         }
     };
+    if replaced_condition.is_none()
+        && let Some((was, separating::Comparison::Differ(_))) = compared.as_ref()
+        && matches!(was.trim(), "true" | "false")
+    {
+        replaced_condition = Some(was.to_string());
+    }
+    prefer_separating_derived_inputs(&mut body, compared.as_ref(), seam, source);
     // #8891: a second run for the same seam recomputes byte-identical text.
     // When the name collision is that earlier stub, the CLI reports "already
     // written" instead of suffixing a `_2` duplicate; a different test that
@@ -1064,7 +1088,13 @@ enum SeamInputs<'a> {
     /// The changed comparison's own boundary. `replaces` says that it tells
     /// the change from a known old condition, so the results are compared.
     /// `copies` lets the other inputs come from an existing test.
-    Boundary { replaces: bool, copies: bool },
+    /// `literals` override identifier boundaries with verified separating
+    /// values (#22282).
+    Boundary {
+        replaces: bool,
+        copies: bool,
+        literals: &'a [(String, String)],
+    },
     /// #21814: values off the boundary where the old condition differs.
     Separate(&'a Separation),
 }
@@ -1217,6 +1247,15 @@ fn stub_body(
     if boundary.is_empty() && separation.is_none() {
         boundary = length_inputs::length_inputs(seam, signature, source);
     }
+    if let SeamInputs::Boundary { literals, .. } = inputs {
+        for (binding, literal) in literals {
+            if let Some(entry) = boundary.iter_mut().find(|(name, _)| name == binding) {
+                entry.1 = literal.clone();
+            } else {
+                boundary.push((binding.clone(), literal.clone()));
+            }
+        }
+    }
 
     // #8361: a match-arm stub writes the value the changed arm's own pattern
     // names (`Event::Fail`, `2`) for each parameter it decides.
@@ -1270,7 +1309,8 @@ fn stub_body(
         inputs,
         SeamInputs::Boundary {
             replaces: false,
-            copies: true
+            copies: true,
+            ..
         }
     );
     let reused = (copies && seam.kind() == SeamKind::PredicateBoundary && !boundary.is_empty())
@@ -1883,6 +1923,94 @@ fn inputs_text(inputs: &[(String, String)]) -> String {
 /// Concrete boundary inputs from a single comparison over integer
 /// parameters. `x OP 10` sets `x = 10`; `a OP b` sets both to `100`; `x OP
 /// LIMIT` sets `x = LIMIT`. Anything else stays a `todo!()`.
+/// When `--was` established a separating input but the stub body took the new
+/// boundary (`v = LIMIT` instead of a literal that tells the versions apart),
+/// keep the separating hint in `derived_inputs` (#22282).
+fn separating_boundary_literals(
+    compared: Option<&(&str, separating::Comparison)>,
+    seam: &RepoSeam,
+    source: &str,
+) -> Vec<(String, String)> {
+    let Some((was, separating::Comparison::Differ(_))) = compared else {
+        return Vec::new();
+    };
+    let new = seam.expression().trim();
+    let new = new.strip_prefix("if ").unwrap_or(new).trim();
+    if let Some(literal) = comparison_with_file_const_limits(new, source)
+        && let Some((left, value)) = super::classify::threshold_move_separating_input(was, &literal)
+    {
+        if let Some(inputs) = separating::writable_inputs_for_compared_quantity(&left, value) {
+            return inputs;
+        }
+        if left
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+            && !left.contains('.')
+        {
+            return vec![(left, value.to_string())];
+        }
+    }
+    Vec::new()
+}
+
+fn prefer_separating_derived_inputs(
+    body: &mut StubBody,
+    compared: Option<&(&str, separating::Comparison)>,
+    seam: &RepoSeam,
+    source: &str,
+) {
+    let hints = separating_boundary_literals(compared, seam, source);
+    if hints.is_empty() {
+        return;
+    }
+    for (binding, value) in &hints {
+        let hint = format!("{binding} = {value}");
+        if body
+            .derived_inputs
+            .iter()
+            .any(|derived| derived.starts_with(&format!("{binding} = ")))
+        {
+            body.derived_inputs
+                .retain(|derived| !derived.starts_with(&format!("{binding} = ")));
+            body.derived_inputs.push(hint);
+        } else if !body.derived_inputs.contains(&hint) {
+            body.derived_inputs.push(hint);
+        }
+    }
+}
+
+fn predicate_comparison_text(expression: &str) -> &str {
+    let text = expression.trim();
+    let text = text.strip_prefix("if ").unwrap_or(text).trim();
+    text.split('{').next().unwrap_or(text).trim()
+}
+
+fn comparison_with_file_const_limits(expression: &str, source: &str) -> Option<String> {
+    let comparison = single_comparison(predicate_comparison_text(expression))?;
+    let name = [comparison.lhs.as_str(), comparison.rhs.as_str()]
+        .into_iter()
+        .find(|operand| {
+            let ident = operand.trim();
+            ident
+                .chars()
+                .next()
+                .is_some_and(|ch| ch.is_ascii_uppercase() || ch == '_')
+                && ident
+                    .chars()
+                    .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+        })?;
+    let limit = file_const_plain_integer(source, name.trim())?;
+    Some(super::repair_route::substitute_named_constant_limit(
+        expression,
+        name.trim(),
+        limit,
+    ))
+}
+
+fn file_const_plain_integer(source: &str, name: &str) -> Option<i128> {
+    super::repair_route::file_const_plain_integer(source, name)
+}
+
 fn boundary_inputs(seam: &RepoSeam, signature: &OwnerSignature) -> Vec<(String, String)> {
     if seam.kind() != SeamKind::PredicateBoundary {
         return Vec::new();
@@ -2129,7 +2257,10 @@ fn boundary_value(operand: &str, ty: &str) -> Option<String> {
         && digits
             .chars()
             .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_');
-    is_const.then(|| digits.to_string())
+    if is_const {
+        return None;
+    }
+    None
 }
 
 fn strip_integer_suffix(literal: &str) -> Option<String> {

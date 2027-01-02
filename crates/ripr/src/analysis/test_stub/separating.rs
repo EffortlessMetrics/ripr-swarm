@@ -761,23 +761,35 @@ impl Question<'_> {
             }
             seen.push(value);
             // The boundary the stub already writes, when it can spell it.
-            if value == limit && !pair.right_text.contains(['x', 'o', 'b']) {
+            if value == limit
+                && old_limit.is_none_or(|old| old == limit)
+                && !pair.right_text.contains(['x', 'o', 'b'])
+            {
                 points.push(None);
                 continue;
             }
             let spelled = match &pair.right {
                 Operand::Const { name, .. } if value.checked_sub(limit) == Some(1) => {
-                    format!("{name} + 1")
+                    if old_limit == Some(value) {
+                        value.to_string()
+                    } else {
+                        format!("{name} + 1")
+                    }
                 }
                 Operand::Const { name, .. } if limit.checked_sub(value) == Some(1) => {
-                    format!("{name} - 1")
+                    if old_limit == Some(value) {
+                        value.to_string()
+                    } else {
+                        format!("{name} - 1")
+                    }
                 }
                 _ => value.to_string(),
             };
             let inputs = match &pair.left {
                 Operand::Param { name, .. } => vec![(name.clone(), spelled.clone())],
                 Operand::Length { name, .. } => vec![(name.clone(), string_of(value, "x"))],
-                _ => Vec::new(),
+                _ => writable_inputs_for_compared_quantity(&pair.left_text, value)
+                    .unwrap_or_default(),
             };
             points.push(Some(self.separation(
                 inputs,
@@ -955,6 +967,53 @@ impl Question<'_> {
                 value: matches!(self.old, Truth::Always(false)),
             },
         }
+    }
+}
+
+/// Concrete owner-parameter inputs that make a compared quantity equal to
+/// `separating_value`, when the quantity is `param.len()` or a simple
+/// `param +/- <integer>`.
+pub(super) fn writable_inputs_for_compared_quantity(
+    compared: &str,
+    separating_value: i128,
+) -> Option<Vec<(String, String)>> {
+    let compared = squash(compared);
+    if let Some(receiver) = compared.strip_suffix(".len()") {
+        let receiver = receiver.trim();
+        return (!receiver.is_empty())
+            .then(|| vec![(receiver.to_string(), string_of(separating_value, "x"))]);
+    }
+    let expr = parse_condition(&compared)?;
+    match expr {
+        ast::Expr::PathExpr(path) => {
+            let name = path.syntax().text().to_string();
+            (name
+                .chars()
+                .next()
+                .is_some_and(|ch| ch.is_ascii_lowercase()))
+            .then(|| vec![(name, separating_value.to_string())])
+        }
+        ast::Expr::BinExpr(binary) => {
+            let op = binary.op_token()?;
+            let lhs = binary.lhs()?.syntax().text().to_string();
+            let rhs = binary.rhs()?.syntax().text().to_string();
+            let offset = rhs.trim().replace('_', "").parse::<i128>().ok()?;
+            let param = lhs.trim();
+            if !param
+                .chars()
+                .next()
+                .is_some_and(|ch| ch.is_ascii_lowercase())
+            {
+                return None;
+            }
+            let value = match op.text() {
+                "+" => separating_value.checked_sub(offset)?,
+                "-" => separating_value.checked_add(offset)?,
+                _ => return None,
+            };
+            Some(vec![(param.to_string(), value.to_string())])
+        }
+        _ => None,
     }
 }
 

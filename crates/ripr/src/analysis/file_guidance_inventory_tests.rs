@@ -91,7 +91,7 @@ fn projection(inventory: &ScopedClassifiedSeamInventory) -> serde_json::Value {
 
 fn guidance(inventory: &ScopedClassifiedSeamInventory) -> Option<&str> {
     inventory.classified.iter().find_map(|entry| {
-        super::super::repair_route::boundary_observed_weak_oracle_test(entry)
+        super::super::repair_route::boundary_weak_oracle_related_test(entry, false)
             .map(|test| test.test_name.as_str())
     })
 }

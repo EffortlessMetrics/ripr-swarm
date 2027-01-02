@@ -11,12 +11,20 @@
 //! actionability flip is fail-closed and every ineligible state carries a
 //! typed reason.
 
+use super::classify::{
+    named_const_integer_from_source, old_named_const_integer_from_removed_lines,
+    threshold_move_separating_input,
+};
 pub(crate) use super::new_test_target::NewTestTargetAdmission;
 use super::seam_classification::ClassifiedSeam;
 use super::seams::{ExpectedSink, RepoSeam, RequiredDiscriminator, SeamGripClass, SeamKind};
 use super::test_grip_evidence::{RelatedTestGrip, TestGripEvidence, TestTargetEvidence};
 use crate::analysis::canonical_gap::canonical_gap_identity;
+use crate::analysis::syntax::fn_signature::single_comparison;
+use crate::analysis::syntax::parse_clean_source_file;
+use crate::analysis_outcome::ChangedLineIndex;
 use crate::domain::{OracleKind, OracleStrength, RelationReason, StageState};
+use ra_ap_syntax::ast::{self, AstNode, HasName};
 use std::sync::Arc;
 
 pub(crate) use super::new_test_target::{
@@ -553,14 +561,24 @@ pub(crate) fn is_boundary_value_discriminator_evidence(item: &str) -> bool {
 /// Guidance only; repair eligibility is decided by `repair_packet_eligibility`
 /// and stays fail-closed (this seam has no discriminator fact, so it is never
 /// repair-ready).
-pub(crate) fn boundary_observed_weak_oracle_test(
+/// Predicate boundary whose only missing discriminator names the equality case
+/// of a named constant limit (`MAX (equality boundary)`). The stub route
+/// still resolves, but a related weak check is the honest next step (#22282).
+pub(crate) fn boundary_weak_oracle_related_test(
     entry: &ClassifiedSeam,
+    named_constant_equality_boundary_only: bool,
 ) -> Option<&RelatedTestGrip> {
     let evidence = &entry.evidence;
+    let missing_ok = if named_constant_equality_boundary_only {
+        only_named_constant_equality_boundary_gaps(&evidence.missing_discriminators)
+            && named_constant_limit_boundary_input_observed(entry)
+    } else {
+        evidence.missing_discriminators.is_empty()
+    };
     if entry.seam.kind() != SeamKind::PredicateBoundary
         || entry.class != SeamGripClass::WeaklyGripped
         || evidence.activate.state != StageState::Yes
-        || !evidence.missing_discriminators.is_empty()
+        || !missing_ok
         // Parity with the finding-side gate: the discriminate stage must
         // itself grade the oracle weak.
         || evidence.discriminate.state != StageState::Weak
@@ -590,6 +608,164 @@ pub(crate) fn boundary_observed_weak_oracle_test(
                 && test.oracle_strength == OracleStrength::Weak
         })
         .map(Arc::as_ref)
+}
+
+/// Shared weak-oracle pointer for stub routing and `agent stub` refusal (#10683,
+/// #22282): strict boundary-observed first, then a const-named limit only when
+/// a related test already supplies an input at that limit's boundary.
+pub(crate) fn boundary_weak_oracle_related_test_for_routing(
+    entry: &ClassifiedSeam,
+) -> Option<&RelatedTestGrip> {
+    boundary_weak_oracle_related_test(entry, false)
+        .or_else(|| boundary_weak_oracle_related_test(entry, true))
+}
+
+fn only_named_constant_equality_boundary_gaps(
+    missing: &[crate::domain::MissingDiscriminatorFact],
+) -> bool {
+    !missing.is_empty()
+        && missing.iter().all(|fact| {
+            fact.value.contains("(equality boundary)")
+                || fact.reason.contains("equality-boundary case")
+        })
+}
+
+/// Whether a related test already calls the owner with an input on the named
+/// limit's equality boundary (the new limit or one below it), not merely with
+/// some unrelated literal such as `f(100)` on `v >= MAX`.
+fn named_constant_limit_boundary_input_observed(entry: &ClassifiedSeam) -> bool {
+    let evidence = &entry.evidence;
+    let Some(new_limit) = evidence
+        .missing_discriminators
+        .iter()
+        .find_map(|fact| new_limit_from_missing_reason(&fact.reason))
+    else {
+        return false;
+    };
+    evidence
+        .observed_values
+        .iter()
+        .filter_map(|fact| fact.value.parse::<i128>().ok())
+        .any(|observed| observed == new_limit || observed == new_limit.saturating_sub(1))
+}
+
+fn new_limit_from_missing_reason(reason: &str) -> Option<i128> {
+    let close = reason.rfind(')')?;
+    let open = reason[..close].rfind('(')?;
+    let inner = &reason[open + 1..close];
+    let (_, value) = inner.rsplit_once(" = ")?;
+    value.trim().parse().ok()
+}
+
+fn named_constant_boundary_token(value: &str) -> Option<&str> {
+    let trimmed = value.strip_suffix(" (equality boundary)")?;
+    (!trimmed.is_empty()).then_some(trimmed)
+}
+
+pub(crate) fn substitute_named_constant_limit(expression: &str, name: &str, limit: i128) -> String {
+    let mut out = String::new();
+    let mut rest = expression;
+    while let Some(idx) = rest.find(name) {
+        let (before, after_name) = rest.split_at(idx);
+        let after = &after_name[name.len()..];
+        let valid_start = before
+            .chars()
+            .last()
+            .is_none_or(|ch| !(ch.is_ascii_alphanumeric() || ch == '_'));
+        let valid_end = after
+            .chars()
+            .next()
+            .is_none_or(|ch| !(ch.is_ascii_alphanumeric() || ch == '_'));
+        if valid_start && valid_end {
+            out.push_str(before);
+            out.push_str(&limit.to_string());
+            rest = after;
+        } else {
+            out.push_str(before);
+            out.push_str(name);
+            rest = after;
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// A separating owner input for a weak-oracle route on a changed const limit,
+/// when the only missing discriminator is that constant's equality boundary.
+pub(crate) fn named_constant_limit_weak_oracle_input(
+    entry: &ClassifiedSeam,
+    changed: Option<&ChangedLineIndex>,
+) -> Option<(String, i128)> {
+    boundary_weak_oracle_related_test(entry, true)?;
+    let fact = entry.evidence.missing_discriminators.first()?;
+    let name = named_constant_boundary_token(&fact.value)?;
+    let new = new_limit_from_missing_reason(&fact.reason)?;
+    let expression = entry.seam.expression().trim();
+    let file = crate::analysis::stable_path_text(entry.seam.file());
+    let old = changed
+        .and_then(|changed| old_named_const_integer_from_removed_lines(changed, &file, name))?;
+    let before = substitute_named_constant_limit(expression, name, old);
+    let after = substitute_named_constant_limit(expression, name, new);
+    threshold_move_separating_input(&before, &after)
+}
+
+fn comparison_limit_const_name(expression: &str) -> Option<String> {
+    let condition = expression.trim();
+    let condition = condition.strip_prefix("if ").unwrap_or(condition).trim();
+    let condition = condition.split('{').next().unwrap_or(condition).trim();
+    let comparison = single_comparison(condition)?;
+    for operand in [comparison.lhs.as_str(), comparison.rhs.as_str()] {
+        let ident = operand.trim();
+        if ident
+            .chars()
+            .next()
+            .is_some_and(|ch| ch.is_ascii_uppercase() || ch == '_')
+            && ident
+                .chars()
+                .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+        {
+            return Some(ident.to_string());
+        }
+    }
+    None
+}
+
+pub(crate) fn file_const_plain_integer(source: &str, name: &str) -> Option<i128> {
+    named_const_integer_from_source(source, name).or_else(|| {
+        let parse = parse_clean_source_file(source)?;
+        parse
+            .tree()
+            .syntax()
+            .descendants()
+            .filter_map(ast::Const::cast)
+            .find(|item| item.name().is_some_and(|id| id.text() == name))
+            .and_then(|item| {
+                let body = item.body()?.syntax().text().to_string();
+                body.trim().replace('_', "").parse().ok()
+            })
+    })
+}
+
+/// Separating owner input for weak-oracle routes on a changed file const
+/// comparison limit, including generic boundary-observed cases (#22282).
+pub(crate) fn const_comparison_limit_separating_input(
+    entry: &ClassifiedSeam,
+    changed: Option<&ChangedLineIndex>,
+    owner_source: Option<&str>,
+) -> Option<(String, i128)> {
+    if let Some(pair) = named_constant_limit_weak_oracle_input(entry, changed) {
+        return Some(pair);
+    }
+    boundary_weak_oracle_related_test(entry, false)?;
+    let (changed, source) = (changed?, owner_source?);
+    let name = comparison_limit_const_name(entry.seam.expression())?;
+    let file = crate::analysis::stable_path_text(entry.seam.file());
+    let old = old_named_const_integer_from_removed_lines(changed, &file, &name)?;
+    let new = file_const_plain_integer(source, &name)?;
+    let expression = entry.seam.expression().trim();
+    let before = substitute_named_constant_limit(expression, &name, old);
+    let after = substitute_named_constant_limit(expression, &name, new);
+    threshold_move_separating_input(&before, &after)
 }
 
 /// Whether the weak discriminate stage is the owner-value-masked reading

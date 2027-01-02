@@ -14,6 +14,7 @@
 //! constant leaves the old side [`OldSide::Unknown`], and the caller shows no
 //! input value.
 
+use super::super::classify::evaluated_const_declaration_line;
 use super::super::facts::cfg_predicates::attribute_is_plain_test_gate;
 use super::super::facts::rust_source_text;
 use super::super::seams::{RepoSeam, SeamKind};
@@ -638,17 +639,24 @@ fn with_old_constant(seam: &RepoSeam, name: &str, before: &str) -> Option<String
     if crate::domain::declared_const_name(before) != Some(name) {
         return None;
     }
-    let parse = parse_clean_source_file(before.trim())?;
-    let value = parse.tree().syntax().children().find_map(|item| {
-        ast::Const::cast(item.clone())
-            .and_then(|item| item.body())
-            .or_else(|| ast::Static::cast(item).and_then(|item| item.body()))
-    })?;
-    let simple = match &value {
-        ast::Expr::Literal(_) => true,
-        ast::Expr::PrefixExpr(prefix) => matches!(prefix.expr(), Some(ast::Expr::Literal(_))),
-        _ => false,
-    };
+    let replacement = evaluated_const_declaration_line(before)
+        .map(|value| value.to_string())
+        .or_else(|| {
+            let parse = parse_clean_source_file(before.trim())?;
+            let value = parse.tree().syntax().children().find_map(|item| {
+                ast::Const::cast(item.clone())
+                    .and_then(|item| item.body())
+                    .or_else(|| ast::Static::cast(item).and_then(|item| item.body()))
+            })?;
+            let simple = match &value {
+                ast::Expr::Literal(_) => true,
+                ast::Expr::PrefixExpr(prefix) => {
+                    matches!(prefix.expr(), Some(ast::Expr::Literal(_)))
+                }
+                _ => false,
+            };
+            simple.then(|| value.syntax().text().to_string())
+        })?;
     let condition = seam_condition(seam)?;
     let mut text = condition.syntax().text().to_string();
     let start = condition.syntax().text_range().start();
@@ -659,14 +667,11 @@ fn with_old_constant(seam: &RepoSeam, name: &str, before: &str) -> Option<String
         .filter(|path| path.syntax().text() == name)
         .map(|path| path.syntax().text_range() - start)
         .collect::<Vec<_>>();
-    if !simple || reads.is_empty() {
+    if reads.is_empty() {
         return None;
     }
     for range in reads.into_iter().rev() {
-        text.replace_range(
-            std::ops::Range::<usize>::from(range),
-            &value.syntax().text().to_string(),
-        );
+        text.replace_range(std::ops::Range::<usize>::from(range), &replacement);
     }
     was_text(&text)
 }

@@ -42,10 +42,10 @@
         "discriminate": {"state":"yes","confidence":"medium","summary":"Strong oracle found: exact value or pattern assertion"}
        },
       "evidence_stages": [
-        {"stage":"reach","state":"yes","confidence":"medium"},
+        {"stage":"reach","state":"yes","confidence":"medium","tests":[{"role":"establishing","related_test_index":0}]},
         {"stage":"infect","state":"weak","confidence":"medium"},
         {"stage":"propagate","state":"yes","confidence":"medium"},
-        {"stage":"observe","state":"yes","confidence":"medium"},
+        {"stage":"observe","state":"yes","confidence":"medium","tests":[{"role":"establishing","related_test_index":0}]},
         {"stage":"discriminate","state":"yes","confidence":"medium"}
       ],
       "evidence_path": ["reach yes: Related tests appear to reach over_limit: a_large_value_is_over", "infection weak: Related tests contain input values, but the equality-boundary check is missing", "propagation yes: Changed behavior appears to influence returned value: n >= LIMIT", "observation yes: A related test observes a value or effect near the changed behavior", "discriminator missing: `n == LIMIT`; related oracle: Strong oracle found: exact value or pattern assertion", "local flow reaches returned value: n >= LIMIT (line 4)", "related test src/lib.rs:12 a_large_value_is_over uses strong exact value oracle: assert_eq!(over_limit(5000), true);", "source assertion argument value true at line 13", "source function argument value n = 5000 at line 13", "missing discriminator n == LIMIT: No related test call uses n equal to LIMIT; observed n values: 5000; target LIMIT value: 1000"],
@@ -153,10 +153,10 @@
         "discriminate": {"state":"yes","confidence":"medium","summary":"Strong oracle found: exact value or pattern assertion"}
        },
       "evidence_stages": [
-        {"stage":"reach","state":"yes","confidence":"medium"},
+        {"stage":"reach","state":"yes","confidence":"medium","tests":[{"role":"establishing","related_test_index":0}]},
         {"stage":"infect","state":"weak","confidence":"medium"},
         {"stage":"propagate","state":"yes","confidence":"high"},
-        {"stage":"observe","state":"yes","confidence":"medium"},
+        {"stage":"observe","state":"yes","confidence":"medium","tests":[{"role":"establishing","related_test_index":0}]},
         {"stage":"discriminate","state":"yes","confidence":"medium"}
       ],
       "evidence_path": ["reach yes: Related tests appear to reach over_limit: a_large_value_is_over", "infection weak: Related tests contain input values, but the equality-boundary check is missing", "propagation yes: Complete propagation witness reaches returned value: n >= LIMIT", "observation yes: A related test observes a value or effect near the changed behavior", "discriminator missing: `n == LIMIT`; related oracle: Strong oracle found: exact value or pattern assertion", "local flow reaches returned value: n >= LIMIT (line 4)", "related test src/lib.rs:12 a_large_value_is_over uses strong exact value oracle: assert_eq!(over_limit(5000), true);", "source assertion argument value true at line 13", "source function argument value n = 5000 at line 13", "missing discriminator n == LIMIT: No related test call uses n equal to LIMIT; observed n values: 5000; target LIMIT value: 1000"],

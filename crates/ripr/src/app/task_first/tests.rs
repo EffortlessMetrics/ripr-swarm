@@ -3008,14 +3008,14 @@ fn boundary_only_not_ready_names_the_stub_route() -> Result<(), String> {
         crate::domain::Confidence::Low,
         "test stage",
     );
-    assert!(super::weak_oracle_guidance(&observed).is_some());
-    assert!(super::weak_oracle_guidance(&not_weak).is_none());
+    assert!(super::weak_oracle_guidance(&observed, None, None).is_some());
+    assert!(super::weak_oracle_guidance(&not_weak, None, None).is_none());
     // Several related tests: the boundary observer is ambiguous.
     let mut two = observed.clone();
     let mut other = targeted.clone();
     other.test_name = "other".to_string();
     two.evidence.related_tests.push(std::sync::Arc::new(other));
-    assert!(super::weak_oracle_guidance(&two).is_none());
+    assert!(super::weak_oracle_guidance(&two, None, None).is_none());
 
     let mut strong = targeted;
     strong.test_name = "pinned".to_string();
@@ -3024,7 +3024,7 @@ fn boundary_only_not_ready_names_the_stub_route() -> Result<(), String> {
         SeamGripClass::WeaklyGripped,
         vec![weak_related_test(), strong],
     );
-    assert!(super::weak_oracle_guidance(&mixed).is_none());
+    assert!(super::weak_oracle_guidance(&mixed, None, None).is_none());
     Ok(())
 }
 

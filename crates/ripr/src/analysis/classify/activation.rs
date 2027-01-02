@@ -16338,13 +16338,21 @@ mod receiver_boundary;
 mod past_the_limit;
 pub(in crate::analysis) use past_the_limit::clamp_boundary_probe;
 
+mod branch_agreement;
+mod mirrored_comparison;
 mod moved_threshold;
 pub(crate) use moved_threshold::{MovedLimitValues, moved_limit_values};
 
-mod branch_agreement;
-mod mirrored_comparison;
 mod repeated_method_call;
 pub(in crate::analysis) use repeated_method_call::further_method_call_rows;
+
+/// Names the left operand and a separating input for two literal-threshold
+/// comparisons of the same shape (#22282 weak-oracle guidance).
+pub(crate) fn threshold_move_separating_input(before: &str, after: &str) -> Option<(String, i128)> {
+    let moved = moved_threshold::ThresholdMove::read(before, after)?;
+    let input = moved.separating_input()?;
+    Some((moved.left, input))
+}
 
 #[cfg(test)]
 mod moved_threshold_tests;

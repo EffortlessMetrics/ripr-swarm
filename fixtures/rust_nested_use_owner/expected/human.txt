@@ -43,11 +43,11 @@ Next: drill into the top finding:
   no repair start offered: a related test already reaches the changed boundary input, but ripr grades its assertion as a weak check, so ripr cannot build a repair packet for this finding yet. Follow the Next step above, then rerun `ripr check`
 Write a test for it:
   Inputs from the changed code: x = 101
-  ripr agent stub --root <cwd>/fixtures/rust_nested_use_owner/input --at src/internal.rs:2 --kind predicate
+  ripr agent stub --root <cwd>/fixtures/rust_nested_use_owner/input --at src/internal.rs:2 --kind predicate --was 'x > 100'
 
 Hidden:
   1 lower-priority finding(s) omitted from default human output.
-    - ./src/internal.rs:2 (weak)
+    - ./src/internal.rs:2 (weak); id: probe:src_internal.rs:return_value:42dc8ea8
   For the reason behind a row: run the `explain` command above with FILE:LINE in place of the finding id
   Hidden classes:
     weak = linked to a test, with only weak evidence of a check
