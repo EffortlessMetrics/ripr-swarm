@@ -119,9 +119,9 @@ fn a_length_reads_as_the_bytes_or_elements_that_the_argument_spells() {
             ],
         ),
         Some((
-            "s > 3 && !(s == 0)".to_string(),
-            "s >= 3".to_string(),
-            vec![integer("s", "usize")],
+            "ripr_operand_s_len > 3 && !(ripr_operand_s_len == 0)".to_string(),
+            "ripr_operand_s_len >= 3".to_string(),
+            vec![integer("ripr_operand_s_len", "usize")],
             vec![numbers(&[
                 Some("3"),
                 Some("0"),
@@ -138,8 +138,9 @@ fn a_length_reads_as_the_bytes_or_elements_that_the_argument_spells() {
     );
     for conditions in [
         ("s.len() > 3", "s.chars().count() > 3"),
-        ("s.starts_with(\"a\")", "s.len() > 3"),
-        ("s == \"abc\"", "s.len() > 3"),
+        ("s.starts_with(prefix)", "s.len() > 3"),
+        ("s.trim() == \"abc\"", "s.len() > 3"),
+        ("s < \"abc\"", "s.len() > 3"),
     ] {
         assert_eq!(
             reading("s", "&str", conditions, &[]),
@@ -226,4 +227,89 @@ fn each_field_of_a_record_reads_as_an_integer_of_its_own() {
             "{conditions:?}"
         );
     }
+}
+
+#[test]
+fn a_float_reads_as_its_millionths() {
+    assert_eq!(
+        reading(
+            "x",
+            "f64",
+            ("x > 12.5 && y > x", "-0.000001 <= x && y > x"),
+            &[
+                "12.5",
+                "-3.0",
+                "4.",
+                "7f64",
+                "1_000.25_f64",
+                "&2.0",
+                "1e3",
+                "0.1234567",
+                "1234567890.0",
+                "x",
+                "f64::MAX",
+                "2.0 * 3.0",
+            ],
+        ),
+        Some((
+            "x > 12500000 && y > x".to_string(),
+            "-1 <= x && y > x".to_string(),
+            vec![integer("x", "i64")],
+            vec![numbers(&[
+                Some("12500000"),
+                Some("-3000000"),
+                Some("4000000"),
+                Some("7000000"),
+                Some("1000250000"),
+                Some("2000000"),
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+            ])],
+        ))
+    );
+    for conditions in [
+        ("x * 2.0 > 5.0", "x > 5.0"),
+        ("-x > 5.0", "x > 5.0"),
+        ("x.abs() > 5.0", "x > 5.0"),
+        ("x > 1e3", "x > 5.0"),
+        ("x > 5.0 + 1.0", "x > 5.0"),
+        ("x > limit()", "x > 5.0"),
+    ] {
+        assert_eq!(reading("x", "f64", conditions, &[]), None, "{conditions:?}");
+    }
+    // Two literals may be one `f32`.
+    assert_eq!(reading("x", "f32", ("x > 5.0", "x >= 5.0"), &[]), None);
+}
+
+#[test]
+fn a_question_about_a_string_reads_as_its_answer() {
+    assert_eq!(
+        reading(
+            "s",
+            "&str",
+            (
+                "s.starts_with(\"ab\") && !s.ends_with('/')",
+                "s.contains(\"b\") || s != \"ab\" || s.starts_with(\"ab\")"
+            ),
+            &["\"ab/\"", "\"b\".to_string()", "name"],
+        ),
+        Some((
+            "(ripr_operand_s_0 == 1) && !(ripr_operand_s_1 == 1)".to_string(),
+            "(ripr_operand_s_2 == 1) || (ripr_operand_s_3 == 0) || (ripr_operand_s_0 == 1)"
+                .to_string(),
+            (0..4)
+                .map(|at| integer(&format!("ripr_operand_s_{at}"), "u8"))
+                .collect(),
+            vec![
+                numbers(&[Some("1"), Some("0"), None]),
+                numbers(&[Some("1"), Some("0"), None]),
+                numbers(&[Some("1"), Some("1"), None]),
+                numbers(&[Some("0"), Some("0"), None]),
+            ],
+        ))
+    );
 }

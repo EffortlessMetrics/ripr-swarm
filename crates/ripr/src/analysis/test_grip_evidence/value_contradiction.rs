@@ -4384,7 +4384,7 @@ mod changed_condition;
 mod char_literal;
 pub(in crate::analysis) use changed_condition::{
     UnseenCondition, call_that_separates_the_edit, condition_agrees_at_every_call,
-    condition_edit_separates_at,
+    condition_edit_separates_at, list_result_of_condition,
 };
 mod composite_tail;
 mod const_argument;

@@ -38,7 +38,7 @@ Static exposure
   exposed (info, confidence 1.00)
 Evidence
   shared evidence: E1
-  - infection yes: Detected related test input at the changed boundary
+  - infection yes: `p.age > 18` and `p.age >= 18` give different answers at `adult(&P { age: 18, score: 7 })`, which a related test calls
   - propagation yes: Changed behavior appears to influence returned value: p.age >= 18
   shared evidence: E2, E3, E4, E5, E6, E7, E8
 Drill in:

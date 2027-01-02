@@ -38,7 +38,7 @@ Static exposure
   exposed (info, confidence 1.00)
 Evidence
   shared evidence: E1
-  - infection yes: Detected related test input at the changed boundary
+  - infection yes: `**x > 18` and `**x >= 18` give different answers at `n_big(&[18, 7])`, which a related test calls
   - propagation yes: Changed behavior appears to influence returned value: v.iter().filter(|x| **x >= 18).count()
   shared evidence: E2, E3, E4, E5, E6
   - source function argument value **x == 18 at line 5

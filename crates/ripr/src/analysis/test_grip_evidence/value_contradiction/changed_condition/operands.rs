@@ -1,6 +1,7 @@
 //! The operands of a changed condition that are not integers themselves but
 //! are read as one: a field of a record, the variant of a plain enum, a `bool`,
-//! the length of a string or a list, and whether an `Option` holds a value.
+//! the length of a string or a list, how a string compares, whether an `Option`
+//! holds a value, and an `f64`.
 //!
 //! `kind == Kind::Paid && total > 50` turns at one variant and one integer.
 //! With `kind` given the number of its variant, the condition is one over
@@ -8,7 +9,7 @@
 
 use crate::analysis::syntax::parse_clean_source_file_memoized;
 use ra_ap_syntax::{
-    AstNode, TextRange, ast,
+    AstNode, SyntaxNode, TextRange, ast,
     ast::{BinaryOp, CmpOp, HasArgList, HasGenericArgs, HasName},
 };
 
@@ -25,8 +26,42 @@ pub(super) enum Operand {
     Variant(Vec<String>),
     /// How many bytes or elements the argument holds.
     Length,
+    /// One when the string that the argument spells passes this test.
+    Text(TextTest),
     /// One for `Some(..)` and zero for `None`.
     Presence,
+    /// The argument's millionths. An `f64` that is only compared, with literals
+    /// and with others read this way, answers as they do.
+    Millionths,
+}
+
+/// A question about a string that a literal answers.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum TextTest {
+    Is(String),
+    StartsWith(String),
+    EndsWith(String),
+    Contains(String),
+}
+
+impl TextTest {
+    fn of_method(method: &str, literal: String) -> Option<Self> {
+        match method {
+            "starts_with" => Some(Self::StartsWith(literal)),
+            "ends_with" => Some(Self::EndsWith(literal)),
+            "contains" => Some(Self::Contains(literal)),
+            _ => None,
+        }
+    }
+
+    fn passes(&self, text: &str) -> bool {
+        match self {
+            Self::Is(other) => text == other,
+            Self::StartsWith(part) => text.starts_with(part),
+            Self::EndsWith(part) => text.ends_with(part),
+            Self::Contains(part) => text.contains(part),
+        }
+    }
 }
 
 /// Any variant that neither version names compares unequal to all that they do.
@@ -63,7 +98,13 @@ pub(super) fn read_operands(
     if plain == "bool" {
         return read("u8", Operand::Truth);
     }
-    if plain == "str" || plain == "String" || plain.starts_with('[') || plain.starts_with("Vec<") {
+    if plain == "f64" {
+        return read("i64", Operand::Millionths);
+    }
+    if plain == "str" || plain == "String" {
+        return read_text(name, (new, old));
+    }
+    if plain.starts_with('[') || plain.starts_with("Vec<") {
         return read("usize", Operand::Length);
     }
     if plain.starts_with("Option<") {
@@ -130,6 +171,121 @@ fn read_fields(name: &str, record: &str, (new, old): (&str, &str)) -> Option<Rea
     })
 }
 
+/// [`read_operands`] for a string: each question about it is an integer.
+fn read_text(name: &str, (new, old): (&str, &str)) -> Option<ReadOperands> {
+    let mut tests: Vec<TextTest> = Vec::new();
+    let mut reads_length = false;
+    let length = format!("{FIELD_PREFIX}{name}_len");
+    let mut conditions = Vec::new();
+    for condition in [new, old] {
+        let tail = expression(condition)?;
+        let mut edits = Vec::new();
+        for read in reads_of(&tail, name) {
+            let call = read.syntax().parent().and_then(ast::MethodCallExpr::cast);
+            let (range, test, unequal) = if let Some(call) = call {
+                let range = call.syntax().text_range();
+                let method = call.name_ref()?.text().to_string();
+                let mut arguments = call.arg_list()?.args();
+                match (method.as_str(), arguments.next(), arguments.next()) {
+                    ("len", None, None) => {
+                        reads_length = true;
+                        edits.push((range, length.clone()));
+                        continue;
+                    }
+                    ("is_empty", None, None) => {
+                        reads_length = true;
+                        edits.push((range, format!("({length} == 0)")));
+                        continue;
+                    }
+                    (_, Some(literal), None) => (
+                        range,
+                        TextTest::of_method(&method, text_literal(&literal)?)?,
+                        false,
+                    ),
+                    _ => return None,
+                }
+            } else {
+                let (own, other) = comparison_sides(&read)?;
+                let comparison = own.parent().and_then(ast::BinExpr::cast)?;
+                let BinaryOp::CmpOp(CmpOp::Eq { negated }) = comparison.op_kind()? else {
+                    return None;
+                };
+                let range = comparison.syntax().text_range();
+                (range, TextTest::Is(text_literal(&other)?), negated)
+            };
+            let at = tests.iter().position(|known| *known == test);
+            let at = at.unwrap_or_else(|| {
+                tests.push(test);
+                tests.len() - 1
+            });
+            let answer = usize::from(!unequal);
+            edits.push((range, format!("({FIELD_PREFIX}{name}_{at} == {answer})")));
+        }
+        conditions.push(with_edits(&tail, edits)?);
+    }
+    let old = conditions.pop()?;
+    let new = conditions.pop()?;
+    let mut operands = tests
+        .into_iter()
+        .enumerate()
+        .map(|(at, test)| {
+            (
+                format!("{FIELD_PREFIX}{name}_{at}"),
+                "u8",
+                Operand::Text(test),
+            )
+        })
+        .collect::<Vec<_>>();
+    if reads_length {
+        operands.push((length, "usize", Operand::Length));
+    }
+    Some(ReadOperands {
+        conditions: (new, old),
+        operands,
+    })
+}
+
+/// The text of a string literal, or of a `char` literal as a string.
+fn text_literal(value: &ast::Expr) -> Option<String> {
+    let ast::Expr::Literal(literal) = value else {
+        return None;
+    };
+    match literal.kind() {
+        ast::LiteralKind::String(text) => Some(text.value().ok()?.to_string()),
+        ast::LiteralKind::Char(text) => Some(text.value().ok()?.to_string()),
+        _ => None,
+    }
+}
+
+/// The text that `value` spells: a literal, or an owned copy of one.
+fn spelled_text(value: &ast::Expr) -> Option<String> {
+    match value {
+        ast::Expr::Literal(literal) => {
+            let ast::LiteralKind::String(text) = literal.kind() else {
+                return None;
+            };
+            Some(text.value().ok()?.to_string())
+        }
+        ast::Expr::MethodCallExpr(call) => {
+            let method = call.name_ref()?.text().to_string();
+            let owned = matches!(method.as_str(), "to_string" | "to_owned" | "into");
+            (owned && call.arg_list()?.args().next().is_none())
+                .then(|| spelled_text(&call.receiver()?))
+                .flatten()
+        }
+        ast::Expr::CallExpr(call) => {
+            let callee = call.expr()?.syntax().text().to_string();
+            let mut arguments = call.arg_list()?.args();
+            match (callee.as_str(), arguments.next(), arguments.next()) {
+                ("String::from", Some(argument), None) => spelled_text(&argument),
+                ("String::new", None, None) => Some(String::new()),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
 /// Whether `access` stands where only a `bool` can: as the whole condition, a
 /// side of `&&` or `||`, or under `!`.
 fn is_truth_value(access: &ast::FieldExpr) -> bool {
@@ -186,7 +342,9 @@ impl Operand {
                     .position(|named| *named == variant)
                     .unwrap_or(UNNAMED_VARIANT)
             }
+            Self::Millionths => return Some(millionths(&borrowed()?)?.to_string()),
             Self::Length => length(&borrowed()?)?,
+            Self::Text(test) => usize::from(test.passes(&spelled_text(&borrowed()?)?)),
             Self::Presence => match borrowed()? {
                 ast::Expr::PathExpr(path) if path.syntax().text() == "None" => 0,
                 ast::Expr::CallExpr(call)
@@ -218,7 +376,7 @@ fn rewrite(condition: &str, name: &str, operand: &Operand) -> Option<String> {
     for read in reads_of(&tail, name) {
         let parent = read.syntax().parent()?;
         match operand {
-            Operand::AsWritten | Operand::Field { .. } => return None,
+            Operand::AsWritten | Operand::Field { .. } | Operand::Text(_) => return None,
             Operand::Truth => {
                 edits.push((read.syntax().text_range(), format!("({name} == 1)")));
             }
@@ -232,6 +390,18 @@ fn rewrite(condition: &str, name: &str, operand: &Operand) -> Option<String> {
                     .chain(comparison.rhs())
                     .find(|side| side.syntax().text_range() != compared.syntax().text_range())?;
                 edits.push((own.syntax().text_range(), name.to_string()));
+            }
+            Operand::Millionths => {
+                let (own, other) = comparison_sides(&read)?;
+                // `*x` compares as `x` does.
+                edits.push((own.text_range(), name.to_string()));
+                match &other {
+                    ast::Expr::PathExpr(_) => {}
+                    literal => edits.push((
+                        literal.syntax().text_range(),
+                        millionths(literal)?.to_string(),
+                    )),
+                }
             }
             Operand::Length | Operand::Presence => {
                 let call = ast::MethodCallExpr::cast(parent)?;
@@ -283,9 +453,8 @@ fn compared_variants(condition: &str, name: &str) -> Option<Vec<String>> {
     (variants.is_empty() || variants.len() == count).then_some(variants)
 }
 
-/// The `==` or `!=` that `read` is a side of, its other side, and the variant
-/// which that side names. `*read` is a side too.
-fn variant_comparison(read: &ast::PathExpr) -> Option<(ast::BinExpr, ast::Expr, String)> {
+/// The side of a comparison that is `read` or `*read`, and the other side.
+fn comparison_sides(read: &ast::PathExpr) -> Option<(SyntaxNode, ast::Expr)> {
     let mut own = read.syntax().clone();
     if let Some(deref) = own.parent().and_then(ast::PrefixExpr::cast)
         && deref.op_kind() == Some(ast::UnaryOp::Deref)
@@ -293,11 +462,46 @@ fn variant_comparison(read: &ast::PathExpr) -> Option<(ast::BinExpr, ast::Expr, 
         own = deref.syntax().clone();
     }
     let comparison = own.parent().and_then(ast::BinExpr::cast)?;
-    if !matches!(comparison.op_kind()?, BinaryOp::CmpOp(CmpOp::Eq { .. })) {
+    if !matches!(comparison.op_kind()?, BinaryOp::CmpOp(_)) {
         return None;
     }
     let (left, right) = (comparison.lhs()?, comparison.rhs()?);
     let other = if *left.syntax() == own { right } else { left };
+    Some((own, other))
+}
+
+/// The millionths of a decimal literal such as `-12.5`. `None` for an exponent,
+/// for a digit below a millionth, and for ten digits or more before the point,
+/// so that two literals that differ here are two values of an `f64`.
+fn millionths(value: &ast::Expr) -> Option<i64> {
+    if let ast::Expr::PrefixExpr(negated) = value {
+        let positive = negated.expr()?;
+        return (negated.op_kind()? == ast::UnaryOp::Neg
+            && matches!(positive, ast::Expr::Literal(_)))
+        .then(|| millionths(&positive))?
+        .map(|number| -number);
+    }
+    let ast::Expr::Literal(literal) = value else {
+        return None;
+    };
+    let text = literal.syntax().text().to_string().replace('_', "");
+    let text = text.strip_suffix("f64").unwrap_or(&text);
+    let (whole, part) = text.split_once('.').unwrap_or((text, ""));
+    let digits = |text: &str| text.bytes().all(|byte| byte.is_ascii_digit());
+    if whole.is_empty() || whole.len() > 9 || part.len() > 6 || !digits(whole) || !digits(part) {
+        return None;
+    }
+    format!("{whole}{part:0<6}").parse().ok()
+}
+
+/// The `==` or `!=` that `read` is a side of, its other side, and the variant
+/// which that side names. `*read` is a side too.
+fn variant_comparison(read: &ast::PathExpr) -> Option<(ast::BinExpr, ast::Expr, String)> {
+    let (own, other) = comparison_sides(read)?;
+    let comparison = own.parent().and_then(ast::BinExpr::cast)?;
+    if !matches!(comparison.op_kind()?, BinaryOp::CmpOp(CmpOp::Eq { .. })) {
+        return None;
+    }
     let variant = variant_of(&other)?;
     Some((comparison, other, variant))
 }
@@ -323,12 +527,7 @@ fn variant_of(expression: &ast::Expr) -> Option<String> {
 /// How many bytes a string literal holds, or how many elements a list spells.
 fn length(value: &ast::Expr) -> Option<usize> {
     match value {
-        ast::Expr::Literal(literal) => {
-            let ast::LiteralKind::String(text) = literal.kind() else {
-                return None;
-            };
-            Some(text.value().ok()?.len())
-        }
+        ast::Expr::Literal(_) => Some(spelled_text(value)?.len()),
         ast::Expr::ArrayExpr(array) => match array.kind() {
             ast::ArrayExprKind::ElementList(elements) => Some(elements.count()),
             ast::ArrayExprKind::Repeat { .. } => None,

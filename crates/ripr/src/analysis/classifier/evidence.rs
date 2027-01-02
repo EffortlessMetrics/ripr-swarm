@@ -1547,6 +1547,28 @@ impl ClassifiedProbeEvidence {
             }
             None => (flow_sinks, propagation_witness),
         };
+        // #21472: a branch that changes the returned local reaches the
+        // result, but a test may read only a part of it that both versions
+        // share (`out.len() > 0`). Where a call takes the changed input, the
+        // path completes only if an assertion is known to tell them apart.
+        let (flow_sinks, propagation_witness) = if infect.state == StageState::Yes
+            && context.probe.family == ProbeFamily::Predicate
+            && let Some(owner) = context.owner_fn
+            && crate::analysis::classify::changes_the_returned_local(owner, context.probe)
+            && let Some(edit) = crate::analysis::classify::condition_edit(context.probe)
+            && crate::analysis::test_grip_evidence::call_that_separates_the_edit(
+                owner,
+                edit,
+                &test_summaries,
+                Some(context.index),
+                &|name| crate::analysis::classify::constant_of_owner(context.index, owner, name),
+            )
+            .is_none()
+        {
+            (Vec::new(), None)
+        } else {
+            (flow_sinks, propagation_witness)
+        };
         // #15104: the changed whole-body constant tail is the owner's return,
         // but a `cfg` gate may compile this owner out for a twin the tests
         // run instead (the shared owner's gate decision). No direct-return
@@ -1785,10 +1807,10 @@ impl ClassifiedProbeEvidence {
             // Where the condition is not read (`x > 0.5`), an `assert_eq!` may be
             // credited for a call that shows nothing, and this form is not. New
             // code has no old version to pass on.
-            if let Some(before) = context.probe.before.as_deref() {
+            if context.probe.before.is_some() {
                 crate::analysis::test_grip_evidence::call_that_separates_the_edit(
                     context.owner_fn?,
-                    (before.trim(), context.probe.expression.trim()),
+                    crate::analysis::classify::condition_edit(context.probe)?,
                     &[test],
                     Some(context.index),
                     &|name| {

@@ -5,7 +5,9 @@
 //! branch that one version takes is often a plain value though, and a test
 //! that expects that very value passes on that version.
 
-use super::{TestSummary, early_return, owner_calls, split_arguments, table_runs};
+use super::{
+    TestSummary, early_return, owner_calls, returned_condition, split_arguments, table_runs,
+};
 use crate::analysis::classify::{are_one_literal, are_two_literals, equality_condition_operands};
 use crate::analysis::syntax::parse_clean_source_file_memoized;
 use ra_ap_syntax::{AstNode, SyntaxNode, ast, ast::HasName};
@@ -26,6 +28,15 @@ pub(super) fn literal_branches(function: &str, start: usize) -> Option<Branches>
         .syntax()
         .descendants()
         .find_map(ast::Fn::cast)?;
+    // A returned condition is its own result.
+    if returned_condition(&owner)
+        .is_some_and(|tail| usize::from(tail.syntax().text_range().start()) == start)
+    {
+        return Some(Branches {
+            taken: Some("true".to_string()),
+            passed: Some("false".to_string()),
+        });
+    }
     let branch = owner
         .syntax()
         .descendants()
@@ -77,7 +88,7 @@ pub(super) fn literal_branches(function: &str, start: usize) -> Option<Branches>
 
 /// What `test` expects of the call of `owner` with `arguments` in each of its
 /// `runs`, from the checks of that bare call or of the local that holds it:
-/// `assert_eq!(call, v)`, `assert!(call == v)`, or `if call != v { return
+/// `assert_eq!(call, v)`, `assert!(call == v)`, `assert!(call)`, or `if call != v { return
 /// Err(..) }` in the test itself, each position of two tuples on its own. `None` when no check is on it, or when two
 /// expect different texts.
 pub(super) fn expected_of_runs(
@@ -129,7 +140,19 @@ fn asserted_values(body: &str, owner: &str, arguments: &[String]) -> Option<Vec<
                 Some("assert") => {
                     match equality_condition_operands(&format!("{};", call.syntax().text())) {
                         Some(operands) => operands,
-                        None => continue,
+                        None => {
+                            // `assert!(call)` and `assert!(!call)`.
+                            let tokens = call.token_tree()?.syntax().text().to_string();
+                            let inside = tokens.get(1..tokens.len().checked_sub(1)?)?;
+                            let Some(condition) = split_arguments(inside).into_iter().next() else {
+                                continue;
+                            };
+                            let condition = condition.trim();
+                            match condition.strip_prefix('!') {
+                                Some(refused) => [refused.to_string(), "false".to_string()],
+                                None => [condition.to_string(), "true".to_string()],
+                            }
+                        }
                     }
                 }
                 _ => continue,

@@ -59,6 +59,24 @@ fn predicate_class_beside(
     test_body: &str,
     beside: &[(&str, &str)],
 ) -> Result<String, String> {
+    predicate_of(classes_beside(owner, old, new, test_body, beside)?)
+}
+
+fn predicate_of(findings: Vec<(String, String)>) -> Result<String, String> {
+    let predicate = findings.iter().find(|(family, _)| family == "predicate");
+    predicate
+        .map(|(_, class)| class.clone())
+        .ok_or_else(|| format!("no predicate finding: {findings:?}"))
+}
+
+/// The family and the class of every finding of the change.
+fn classes_beside(
+    owner: &str,
+    old: &str,
+    new: &str,
+    test_body: &str,
+    beside: &[(&str, &str)],
+) -> Result<Vec<(String, String)>, String> {
     let before = owner.replace("COND", old);
     let after = owner.replace("COND", new);
     let changed = before
@@ -72,16 +90,16 @@ fn predicate_class_beside(
     let diff = format!(
         "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -{line},1 +{line},1 @@\n-{was}\n+{is}\n"
     );
-    predicate_class_of(&after, &diff, test_body, beside)
+    classes_of(&after, &diff, test_body, beside)
 }
 
-/// The predicate finding's class for the crate whose library is `after`.
-fn predicate_class_of(
+/// The findings for the crate whose library is `after`.
+fn classes_of(
     after: &str,
     diff: &str,
     test_body: &str,
     beside: &[(&str, &str)],
-) -> Result<String, String> {
+) -> Result<Vec<(String, String)>, String> {
     let scratch = Scratch::create()?;
     let manifest =
         "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\npublish = false\n";
@@ -111,14 +129,18 @@ fn predicate_class_of(
     })?;
     let json: Value = serde_json::from_str(&render_check(&report, &OutputFormat::Json)?)
         .map_err(|error| error.to_string())?;
-    json["findings"]
+    let text = |value: &Value| value.as_str().unwrap_or_default().to_string();
+    Ok(json["findings"]
         .as_array()
         .ok_or("missing findings")?
         .iter()
-        .find(|finding| finding["probe"]["family"] == "predicate")
-        .and_then(|finding| finding["classification"].as_str())
-        .map(str::to_string)
-        .ok_or_else(|| format!("no predicate finding: {json}"))
+        .map(|finding| {
+            (
+                text(&finding["probe"]["family"]),
+                text(&finding["classification"]),
+            )
+        })
+        .collect())
 }
 
 const IF_OWNER: &str = "pub fn cut(price: u32, flag: bool) -> u32 {\n    if COND {\n        1\n    } else {\n        2\n    }\n}\n";
@@ -503,7 +525,12 @@ fn a_changed_guard_beside_another_edit_keeps_its_verdict() -> Result<(), String>
     // only as the owner's sole change.
     let after = "pub fn cut(price: u32, flag: bool) -> u32 {\n    let _seen = 0;\n    if flag && price > 100 {\n        1\n    } else {\n        2\n    }\n}\n";
     let diff = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -2,2 +2,2 @@\n-    let flag = !flag;\n-    if !flag && price >= 100 {\n+    let _seen = 0;\n+    if flag && price > 100 {\n";
-    let class = predicate_class_of(after, diff, "assert_eq!(app::cut(100, true), 2);", &[])?;
+    let class = predicate_of(classes_of(
+        after,
+        diff,
+        "assert_eq!(app::cut(100, true), 2);",
+        &[],
+    )?)?;
     if class != "exposed" {
         return Err(format!("expected exposed, found {class}"));
     }
@@ -868,6 +895,7 @@ const FIELD_AND_LIMIT: &str = "pub struct Point {\n    pub on: bool,\n    pub n:
 const FLAG_AND_COUNT: &str = "pub fn f(on: bool, n: u32) -> u32 {\n    if COND {\n        1\n    } else {\n        2\n    }\n}\n";
 const TEXT_AND_COUNT: &str = "pub fn f(s: &str, n: u32) -> u32 {\n    if COND {\n        1\n    } else {\n        2\n    }\n}\n";
 const OPTION_AND_COUNT: &str = "pub fn f(o: Option<u8>, n: u32) -> u32 {\n    if COND {\n        1\n    } else {\n        2\n    }\n}\n";
+const TWO_FLOATS: &str = "pub fn f(a: f64, n: f64) -> u32 {\n    if COND {\n        1\n    } else {\n        2\n    }\n}\n";
 
 /// #21394: a part of the condition that reads a variant, a field, a `bool`, a
 /// length or an `Option` decides with the changed part which call separates
@@ -930,6 +958,12 @@ fn a_boundary_call_beside_a_part_that_is_no_integer_is_exposed() -> Result<(), S
                 "o.is_some() && n > 50",
                 "assert_eq!(app::f(Some(1), 50), 2);",
             ),
+            (
+                TWO_FLOATS,
+                "a > 0.0 && n >= 12.5",
+                "a > 0.0 && n > 12.5",
+                "assert_eq!(app::f(0.5, 12.5), 2);",
+            ),
         ],
         "exposed",
     )
@@ -981,6 +1015,12 @@ fn a_boundary_value_that_the_other_part_shuts_out_is_not_exposed() -> Result<(),
             "o.is_some() && n >= 50",
             "o.is_some() && n > 50",
             "assert_eq!(app::f(None, 50), 2);",
+        ),
+        (
+            TWO_FLOATS,
+            "a > 0.0 && n >= 12.5",
+            "a > 0.0 && n > 12.5",
+            "assert_eq!(app::f(0.0, 12.5), 2);",
         ),
     ] {
         let class = predicate_class(owner, old, new, body)?;
@@ -1154,6 +1194,557 @@ fn a_check_of_one_returned_part_is_read_by_that_part() -> Result<(), String> {
             format!("use app::f;\n    {body}")
         };
         let class = predicate_class(&owner, old, new, &body)?;
+        assert_eq!(class == "exposed", exposed, "{body}: {class}");
+    }
+    Ok(())
+}
+
+/// #21446: a condition over the elements of a list is judged at each element
+/// that the call spells.
+#[test]
+fn a_boundary_element_is_credited_and_another_is_not() -> Result<(), String> {
+    const ITEM: &str =
+        "#[derive(Clone, Debug, PartialEq)]\npub struct Item {\n    pub n: i32,\n}\n\n";
+    let count = "pub fn f(v: &[i32]) -> u32 {\n    let mut n = 0;\n    for x in v {\n        if COND {\n            n += 1;\n        }\n    }\n    n\n}\n";
+    let collect = "pub fn f(least: i32, v: Vec<i32>) -> Vec<i32> {\n    let mut out = Vec::new();\n    for &x in &v {\n        if COND {\n            out.push(x);\n        }\n    }\n    out\n}\n";
+    let search = "pub fn f(v: &[i32]) -> bool {\n    for x in v.iter() {\n        if COND {\n            return true;\n        }\n    }\n    false\n}\n";
+    let fields = format!(
+        "{ITEM}pub fn f(v: &[Item]) -> usize {{\n    v.iter().filter(|item| COND).count()\n}}\n"
+    );
+    for (owner, old, new, body, exposed) in [
+        (
+            count,
+            "*x >= 5",
+            "*x > 5",
+            "assert_eq!(app::f(&[5, 6]), 1);",
+            true,
+        ),
+        (
+            count,
+            "*x >= 5",
+            "*x > 5",
+            "assert_eq!(app::f(&[4, 6]), 1);",
+            false,
+        ),
+        (
+            count,
+            "*x >= 5",
+            "*x > 5",
+            "assert_eq!(app::f(&[]), 0);",
+            false,
+        ),
+        (
+            collect,
+            "x >= least",
+            "x > least",
+            "assert_eq!(app::f(5, vec![5, 6]), vec![6]);",
+            true,
+        ),
+        (
+            collect,
+            "x >= least",
+            "x > least",
+            "assert_eq!(app::f(4, vec![5, 6]), vec![5, 6]);",
+            false,
+        ),
+        (
+            search,
+            "*x >= 5",
+            "*x > 5",
+            "assert_eq!(app::f(&[5]), false);",
+            true,
+        ),
+        // Another element is found on both versions.
+        (
+            search,
+            "*x >= 5",
+            "*x > 5",
+            "assert_eq!(app::f(&[5, 6]), true);",
+            false,
+        ),
+        (
+            fields.as_str(),
+            "item.n >= 5",
+            "item.n > 5",
+            "assert_eq!(app::f(&[app::Item { n: 5 }, app::Item { n: 6 }]), 1);",
+            true,
+        ),
+        (
+            fields.as_str(),
+            "item.n >= 5",
+            "item.n > 5",
+            "assert_eq!(app::f(&[app::Item { n: 4 }, app::Item { n: 6 }]), 1);",
+            false,
+        ),
+    ] {
+        let class = predicate_class(owner, old, new, body)?;
+        assert_eq!(class == "exposed", exposed, "{new}, {body}: {class}");
+    }
+    Ok(())
+}
+
+/// #21446: `f(5, vec![6, 5])` is `[6]` with `>` and `[6, 5]` with `>=`. Only a
+/// test that compares the whole list or its length tells them apart.
+#[test]
+fn a_read_of_a_part_of_the_list_is_not_credited() -> Result<(), String> {
+    let collect = "pub fn f(least: i32, v: Vec<i32>) -> Vec<i32> {\n    let mut out = Vec::new();\n    for &x in &v {\n        if COND {\n            out.push(x);\n        }\n    }\n    out\n}\n";
+    for (owner, body, exposed) in [
+        (collect, "assert_eq!(app::f(5, vec![6, 5]), vec![6]);", true),
+        (collect, "assert_eq!(app::f(5, vec![6, 5]).len(), 1);", true),
+        (
+            collect,
+            "let r = app::f(5, vec![6, 5]);\n    assert_eq!(r, vec![6]);",
+            true,
+        ),
+        (
+            collect,
+            "let r = app::f(5, vec![6, 5]);\n    assert_eq!(r.len(), 1);",
+            true,
+        ),
+        (collect, "assert_eq!(app::f(5, vec![6, 5])[0], 6);", false),
+        (
+            collect,
+            "assert_eq!(app::f(5, vec![6, 5]).first(), Some(&6));",
+            false,
+        ),
+        (
+            collect,
+            "assert_eq!(app::f(5, vec![6, 5]).is_empty(), false);",
+            false,
+        ),
+        (
+            collect,
+            "assert_eq!(app::f(0, vec![0, 6]).iter().sum::<i32>(), 6);",
+            false,
+        ),
+        (
+            collect,
+            "let r = app::f(5, vec![6, 5]);\n    assert_eq!(r[0], 6);",
+            false,
+        ),
+        (
+            collect,
+            "let r = app::f(5, vec![6, 5]);\n    assert_eq!(r.len().min(1), 1);",
+            false,
+        ),
+        (
+            collect,
+            "let mut r = app::f(5, vec![6, 5]);\n    r.truncate(1);\n    assert_eq!(r, vec![6]);",
+            false,
+        ),
+        // Both sides are the result, or the check reads a part of it through
+        // another binding of the name.
+        (
+            collect,
+            "let r = app::f(5, vec![6, 5]);\n    let want = r.clone();\n    assert_eq!(r, want);",
+            false,
+        ),
+        (
+            collect,
+            "let r = app::f(5, vec![6, 5]);\n    let n = r.len();\n    assert_eq!(r.len(), n);",
+            false,
+        ),
+        (
+            collect,
+            "let r = app::f(5, vec![6, 5]);\n    let check = |r: &[i32]| assert_eq!(r, [6]);\n    check(&r[..1]);",
+            false,
+        ),
+        // The whole list of another call.
+        (
+            collect,
+            "assert_eq!(app::f(5, vec![6, 5])[0], 6);\n    assert_eq!(app::f(4, vec![6, 5]), vec![6, 5]);",
+            false,
+        ),
+    ] {
+        let class = predicate_class(owner, "x >= least", "x > least", body)?;
+        assert_eq!(class == "exposed", exposed, "{body}: {class}");
+    }
+    Ok(())
+}
+
+/// #21446: `position` differs in value, not in being found, so only a read of
+/// the whole `Option` tells the two versions apart.
+#[test]
+fn a_position_differs_only_where_the_whole_option_is_read() -> Result<(), String> {
+    let owner = "pub fn f(v: &[i32]) -> Option<usize> {\n    v.iter().position(|x| COND)\n}\n";
+    for (body, class) in [
+        ("assert_eq!(app::f(&[5, 6]), Some(1));", "exposed"),
+        ("assert_eq!(app::f(&[5, 6]).unwrap(), 1);", "exposed"),
+        (
+            "assert_eq!(app::f(&[5, 6]).is_some(), true);",
+            "infection_unknown",
+        ),
+    ] {
+        assert_eq!(
+            predicate_class(owner, "*x >= 5", "*x > 5", body)?,
+            class,
+            "{body}"
+        );
+    }
+    Ok(())
+}
+
+/// #21446: a comparison of a computed value is evaluated at the call too.
+#[test]
+fn a_comparison_of_a_computed_value_is_judged_at_the_call() -> Result<(), String> {
+    let owner = "pub fn f(a: i32, n: i32) -> i32 {\n    if COND {\n        1\n    } else {\n        2\n    }\n}\n";
+    for (old, new, body, exposed) in [
+        (
+            "n % 50 != a",
+            "n % 50 == a",
+            "assert_eq!(app::f(1, 51), 1);",
+            true,
+        ),
+        (
+            "n % 50 == a",
+            "n % 10 == a",
+            "assert_eq!(app::f(1, 11), 1);",
+            true,
+        ),
+        // Both versions give the same remainder.
+        (
+            "n % 50 == a",
+            "n % 10 == a",
+            "assert_eq!(app::f(1, 51), 1);",
+            false,
+        ),
+    ] {
+        let class = predicate_class(owner, old, new, body)?;
+        assert_eq!(class == "exposed", exposed, "{new}, {body}: {class}");
+    }
+    Ok(())
+}
+
+/// #21440: a question about a string is answered for the string that the call
+/// spells.
+#[test]
+fn a_string_that_separates_the_versions_is_credited() -> Result<(), String> {
+    let owner =
+        "pub fn f(s: &str) -> i32 {\n    if COND {\n        1\n    } else {\n        2\n    }\n}\n";
+    for (old, new, body, exposed) in [
+        (
+            "s.starts_with(\"test_\")",
+            "s.starts_with(\"test\")",
+            "assert_eq!(app::f(\"tests\"), 1);",
+            true,
+        ),
+        (
+            "s.starts_with(\"test_\")",
+            "s.starts_with(\"test\")",
+            "assert_eq!(app::f(\"test_x\"), 1);",
+            false,
+        ),
+        (
+            "s.ends_with('/') && s.is_empty()",
+            "s.ends_with('/') || s.is_empty()",
+            "assert_eq!(app::f(\"\"), 1);",
+            true,
+        ),
+        (
+            "s.ends_with('/') && s.is_empty()",
+            "s.ends_with('/') || s.is_empty()",
+            "assert_eq!(app::f(\"a\"), 2);",
+            false,
+        ),
+        (
+            "s.contains(\"a\") && s != \"ab\"",
+            "s.contains(\"a\") && s != \"abc\"",
+            "assert_eq!(app::f(\"ab\"), 1);",
+            true,
+        ),
+        (
+            "s.contains(\"a\") && s != \"ab\"",
+            "s.contains(\"a\") && s != \"abc\"",
+            "assert_eq!(app::f(\"ac\"), 1);",
+            false,
+        ),
+    ] {
+        let class = predicate_class(owner, old, new, body)?;
+        assert_eq!(class == "exposed", exposed, "{new}, {body}: {class}");
+    }
+    Ok(())
+}
+
+/// #21440: a condition that the function returns is judged as one in an `if`.
+#[test]
+fn a_returned_condition_is_judged_at_the_call() -> Result<(), String> {
+    for (owner, old, new, body, exposed) in [
+        (
+            "pub fn f(v: &[i32]) -> bool {\n    COND\n}\n",
+            "v.len() > 3",
+            "v.len() >= 3",
+            "assert!(app::f(&[1, 2, 3]));",
+            true,
+        ),
+        (
+            "pub fn f(v: &[i32]) -> bool {\n    COND\n}\n",
+            "v.len() > 3",
+            "v.len() >= 3",
+            "assert!(app::f(&[1, 2, 3, 4]));",
+            false,
+        ),
+        (
+            "pub fn f(v: &[i32]) -> bool {\n    COND\n}\n",
+            "v.len() > 3",
+            "v.len() < 3",
+            "assert!(!app::f(&[1, 2, 3, 4]));",
+            true,
+        ),
+        (
+            "pub fn f(v: &[i32]) -> bool {\n    COND\n}\n",
+            "v.len() > 3",
+            "v.len() >= 3",
+            "assert!(app::f(&[1, 2, 3]) || app::f(&[]) || true);",
+            false,
+        ),
+        (
+            "pub fn f(v: &[i32]) -> Vec<i32> {\n    v.iter().copied().filter(|&x| COND).collect()\n}\n",
+            "x >= 10",
+            "x > 10",
+            "assert_eq!(app::f(&[10, 20]), vec![20]);",
+            true,
+        ),
+        (
+            "pub fn f(v: &[i32]) -> Vec<i32> {\n    v.iter().copied().filter(|&x| COND).collect()\n}\n",
+            "x >= 10",
+            "x > 10",
+            "assert_eq!(app::f(&[5, 20]), vec![20]);",
+            false,
+        ),
+        // Two lists that differ may share the part that the test reads.
+        (
+            "pub fn f(v: &[i32]) -> Vec<i32> {\n    v.iter().filter(|x| COND).copied().collect()\n}\n",
+            "**x > 5",
+            "**x >= 5",
+            "assert_eq!(app::f(&[6, 5]), [6, 5]);",
+            true,
+        ),
+        (
+            "pub fn f(v: &[i32]) -> Vec<i32> {\n    v.iter().filter(|x| COND).copied().collect()\n}\n",
+            "**x > 5",
+            "**x >= 5",
+            "assert_eq!(app::f(&[6, 5]).len(), 2);",
+            true,
+        ),
+        (
+            "pub fn f(v: &[i32]) -> Vec<i32> {\n    v.iter().filter(|x| COND).copied().collect()\n}\n",
+            "**x > 5",
+            "**x >= 5",
+            "assert_eq!(app::f(&[6, 5])[0], 6);",
+            false,
+        ),
+        (
+            "pub fn f(v: &[i32]) -> Vec<i32> {\n    v.iter().filter(|x| COND).copied().collect()\n}\n",
+            "**x > 5",
+            "**x >= 5",
+            "assert_eq!(app::f(&[6, 5]).first(), Some(&6));",
+            false,
+        ),
+        (
+            "pub fn f(v: &[i32]) -> Vec<i32> {\n    v.iter().filter(|x| COND).copied().collect()\n}\n",
+            "**x > 5",
+            "**x >= 5",
+            "assert_eq!(app::f(&[6, 5]).is_empty(), false);",
+            false,
+        ),
+        (
+            "pub fn f(v: &[i32]) -> Vec<i32> {\n    v.iter().filter(|x| COND).copied().collect()\n}\n",
+            "**x > 5",
+            "**x >= 5",
+            "let r = app::f(&[6, 5]);\n    assert_eq!(r[0], 6);",
+            false,
+        ),
+    ] {
+        let classes = classes_beside(owner, old, new, body, &[])?;
+        assert_eq!(
+            classes.iter().any(|(_, class)| class == "exposed"),
+            exposed,
+            "{new}, {body}: {classes:?}"
+        );
+    }
+    Ok(())
+}
+
+/// #21440: an operand that the edit added or dropped is judged at the call.
+#[test]
+fn an_added_or_dropped_operand_is_judged_at_the_call() -> Result<(), String> {
+    let owner = "pub fn f(a: i32, n: i32) -> i32 {\n    if COND {\n        1\n    } else {\n        2\n    }\n}\n";
+    let one_line = "pub fn f(a: i32, n: i32) -> i32 {\n    if COND { 1 } else { 2 }\n}\n";
+    for (owner, old, new, body, exposed) in [
+        (
+            owner,
+            "a > 0",
+            "a > 0 && n > 5",
+            "assert_eq!(app::f(1, 5), 2);",
+            true,
+        ),
+        (
+            owner,
+            "a > 0",
+            "a > 0 && n > 5",
+            "assert_eq!(app::f(0, 5), 2);",
+            false,
+        ),
+        (
+            owner,
+            "a > 0",
+            "a > 0 && n > 5",
+            "assert_eq!(app::f(1, 6), 1);",
+            false,
+        ),
+        (
+            owner,
+            "a > 0 || n > 5",
+            "a > 0",
+            "assert_eq!(app::f(0, 6), 2);",
+            true,
+        ),
+        (
+            owner,
+            "a > 0 || n > 5",
+            "a > 0",
+            "assert_eq!(app::f(1, 6), 1);",
+            false,
+        ),
+        (
+            one_line,
+            "a > 0",
+            "a > 0 && n > 5",
+            "assert_eq!(app::f(1, 5), 2);",
+            true,
+        ),
+        (
+            one_line,
+            "a > 0",
+            "a > 0 && n > 5",
+            "assert_eq!(app::f(1, 6), 1);",
+            false,
+        ),
+    ] {
+        let class = predicate_class(owner, old, new, body)?;
+        assert_eq!(
+            class == "exposed",
+            exposed,
+            "{old} to {new}, {body}: {class}"
+        );
+    }
+    Ok(())
+}
+
+/// #21446: a count of 1 or 2 that a test squeezes, rounds or prints by length
+/// may give one value on both versions.
+#[test]
+fn a_masked_count_is_not_credited() -> Result<(), String> {
+    let count = "pub fn f(v: &[i32]) -> usize {\n    let mut n = 0;\n    for x in v {\n        if COND {\n            n += 1;\n        }\n    }\n    n\n}\n";
+    for (body, exposed) in [
+        ("assert_eq!(app::f(&[6, 5]), 1);", true),
+        ("assert_eq!(app::f(&[6, 5]) + 1, 2);", true),
+        ("assert_eq!(app::f(&[6, 5]).to_string(), \"1\");", true),
+        ("assert_eq!(app::f(&[6, 5]).clamp(0, 1), 1);", false),
+        ("assert_eq!(app::f(&[6, 5]).min(1), 1);", false),
+        ("assert_eq!(app::f(&[6, 5]).checked_sub(9), None);", false),
+        (
+            "assert_eq!([\"a\", \"b\", \"b\"][app::f(&[6, 5])], \"b\");",
+            false,
+        ),
+        (
+            "assert_eq!(format!(\"{}\", app::f(&[6, 5])).len(), 1);",
+            false,
+        ),
+        ("let r = app::f(&[6, 5]);\n    assert_eq!(r / 3, 0);", false),
+    ] {
+        let class = predicate_class(count, "*x >= 5", "*x > 5", body)?;
+        assert_eq!(class == "exposed", exposed, "{body}: {class}");
+    }
+    Ok(())
+}
+
+/// #21472: a changed `if` that sets a local which the function returns.
+fn returned_local_class(result: &str, body: &str, expected: &str) -> Result<String, String> {
+    predicate_class(
+        &format!("pub fn cut(n: i32) -> {result} {{\n{body}\n    out\n}}\n"),
+        "n >= 5",
+        "n > 5",
+        &format!("assert_eq!(app::cut(5), {expected});"),
+    )
+}
+
+#[test]
+fn an_if_that_sets_the_returned_local_is_cleared_by_a_boundary_test() -> Result<(), String> {
+    for (result, body, expected) in [
+        (
+            "&'static str",
+            "    let mut out = \"low\";\n    if COND {\n        out = \"high\";\n    }",
+            "\"low\"",
+        ),
+        (
+            "i32",
+            "    let mut out = n * 2;\n    if COND {\n        out += 5;\n    }",
+            "10",
+        ),
+        (
+            "Vec<i32>",
+            "    let mut out = vec![1];\n    if COND {\n        out.push(n);\n    }",
+            "vec![1]",
+        ),
+        ("i32", "    let out = if COND { 2 } else { 1 };", "1"),
+    ] {
+        let class = returned_local_class(result, body, expected)?;
+        assert_eq!(class, "exposed", "{body}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_clamped_local_is_not_cleared_at_the_limit() -> Result<(), String> {
+    let class = returned_local_class(
+        "i32",
+        "    let mut out = n;\n    if COND {\n        out = 5;\n    }",
+        "5",
+    )?;
+    assert_ne!(class, "exposed");
+    Ok(())
+}
+
+/// #21472: `vec![1]` and `vec![1, 5]` share a part, and so do 10 and 15. A test
+/// that reads only that part passes on both versions.
+#[test]
+fn a_part_of_the_returned_local_is_not_credited() -> Result<(), String> {
+    let push = "pub fn cut(n: i32) -> Vec<i32> {\n    let mut out = vec![1];\n    if COND {\n        out.push(n);\n    }\n    out\n}\n";
+    let text = "pub fn cut(n: i32) -> String {\n    let mut out = String::from(\"ab\");\n    if COND {\n        out.push_str(\"cd\");\n    }\n    out\n}\n";
+    let add = "pub fn cut(n: i32) -> i32 {\n    let mut out = n * 2;\n    if COND {\n        out += 5;\n    }\n    out\n}\n";
+    let sign =
+        "pub fn cut(n: i32) -> i32 {\n    let out = if COND { 3 } else { -3 };\n    out\n}\n";
+    for (owner, body, exposed) in [
+        (push, "assert_eq!(app::cut(5).len(), 1);", true),
+        (push, "assert_eq!(app::cut(5).last(), Some(&1));", true),
+        (push, "assert_eq!(app::cut(5)[0], 1);", false),
+        (push, "assert_eq!(app::cut(5).is_empty(), false);", false),
+        (
+            push,
+            "let r = app::cut(5);\n    let want = r.clone();\n    assert_eq!(r, want);",
+            false,
+        ),
+        (text, "assert_eq!(app::cut(5), \"ab\");", true),
+        (text, "assert_eq!(&app::cut(5)[..2], \"ab\");", false),
+        (
+            text,
+            "assert_eq!(app::cut(5).starts_with(\"a\"), true);",
+            false,
+        ),
+        (add, "assert_eq!(app::cut(5) + 1, 11);", true),
+        (add, "assert_eq!(app::cut(5) / 10, 1);", false),
+        (add, "assert_eq!(app::cut(5).min(10), 10);", false),
+        (sign, "assert_eq!(app::cut(5), -3);", true),
+        (sign, "assert_eq!(app::cut(5).abs(), 3);", false),
+        // What a closure of the test makes of the result is not read.
+        (
+            add,
+            "let half = |x: i32| x / 10;\n    assert_eq!(half(app::cut(5)), 1);",
+            false,
+        ),
+    ] {
+        let class = predicate_class(owner, "n >= 5", "n > 5", body)?;
         assert_eq!(class == "exposed", exposed, "{body}: {class}");
     }
     Ok(())

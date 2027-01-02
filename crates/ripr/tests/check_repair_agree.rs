@@ -638,10 +638,10 @@ fn untied_count_does_not_claim_gripped_sibling_is_repairable() -> Result<(), Str
     Ok(())
 }
 
+/// `check` follows a value through one plain local, not out of a tuple pattern.
 const GRIPPED_BOUNDARY_OLD: &str =
-    "pub fn f(x: i32) -> i32 {\n    let y = if x > 10 { 1 } else { 2 };\n    y\n}\n";
-const GRIPPED_BOUNDARY_NEW: &str =
-    "pub fn f(x: i32) -> i32 {\n    let y = if x >= 10 { 1 } else { 2 };\n    y\n}\n";
+    "pub fn f(x: i32) -> i32 {\n    let (y, _) = if x > 10 { (1, 0) } else { (2, 0) };\n    y\n}\n";
+const GRIPPED_BOUNDARY_NEW: &str = "pub fn f(x: i32) -> i32 {\n    let (y, _) = if x >= 10 { (1, 0) } else { (2, 0) };\n    y\n}\n";
 const GRIPPED_BOUNDARY_TEST: &str = "use ar::f;\n\n#[test]\nfn a() {\n    assert_eq!(f(20), 1);\n    assert_eq!(f(10), 1);\n    assert_eq!(f(9), 2);\n}\n";
 
 #[test]

@@ -14,17 +14,22 @@
 //! the length of a string or list and the presence of an `Option` are read as
 //! the integers they stand for; see [`operands`].
 //!
-//! Withholding only. Refused: a condition that reads anything else but unchanged
+//! A condition over the elements of a list argument is judged at each of them;
+//! see [`list_elements`].
+//!
+//! Refused: a condition that reads anything else but unchanged
 //! parameters, a name that the owner binds again, a test that names the owner
 //! other than in a call, and an argument that is not a literal, a local that
 //! holds one, or a column of a constant table.
 
 mod expected_value;
+mod list_elements;
 mod operands;
 
 use self::expected_value::{
     expected_of_runs, literal_branches, one_expected_value, other_value, same_value,
 };
+pub(in crate::analysis) use self::list_elements::list_result_of_condition;
 use self::operands::{FIELD_PREFIX, Operand, ReadOperands, read_operands};
 use super::module_const_inline::{replace_words, screaming_identifiers};
 use super::operand_change::{an_asserted_operand_shows_change, rebinds_a_read_name};
@@ -70,7 +75,9 @@ pub(in crate::analysis) fn condition_agrees_at_every_call(
     constant: &dyn Fn(&str) -> Option<String>,
 ) -> Option<UnseenCondition> {
     // A recursive owner reads the condition again, at arguments of its own.
-    if code_name_tokens(owner.body.as_str(), &owner.name) != 1 {
+    if code_name_tokens(owner.body.as_str(), &owner.name) != 1
+        || integer_name_is_rebound(owner, index)
+    {
         return None;
     }
     let change = ChangedCondition::read(owner.body.as_str(), baseline, index, constant)?;
@@ -134,7 +141,10 @@ pub(in crate::analysis) fn condition_edit_separates_at(
     constant: &dyn Fn(&str) -> Option<String>,
 ) -> Option<bool> {
     let current = owner.body.as_str();
-    if after.is_empty() || current.matches(after).count() != 1 {
+    if after.is_empty()
+        || current.matches(after).count() != 1
+        || integer_name_is_rebound(owner, index)
+    {
         return None;
     }
     if index.is_some_and(|index| another_type_defines(owner, index))
@@ -142,6 +152,7 @@ pub(in crate::analysis) fn condition_edit_separates_at(
     {
         return None;
     }
+    let before = old_condition(current, before, after)?;
     let baseline = current.replacen(after, before, 1);
     call_shows_the_edit(
         owner,
@@ -168,17 +179,24 @@ fn call_shows_the_edit(
     if by_branches.is_some() {
         return by_branches;
     }
-    let index = index?;
     let rebinds = |returned_values: bool| {
         [&test.file, &owner.file].into_iter().any(|file| {
-            index.files().get(file).is_none_or(|facts| {
-                rebinds_a_read_name(facts.data().source.as_ref(), returned_values)
-            })
+            index
+                .and_then(|index| index.files().get(file))
+                .is_none_or(|facts| {
+                    rebinds_a_read_name(facts.data().source.as_ref(), returned_values)
+                })
         })
     };
-    let by_path = paths_name_the_owner(owner, test, arguments, Some(index));
-    an_asserted_operand_shows_change(owner, versions.1, test, (arguments, by_path), &rebinds)
-        .then_some(true)
+    let call = (
+        arguments,
+        paths_name_the_owner(owner, test, arguments, index),
+    );
+    if an_asserted_operand_shows_change(owner, versions.1, test, call, &rebinds) {
+        return Some(true);
+    }
+    // A condition over the elements of a list has no parameter to read.
+    list_elements::separates_at(&owner.name, versions, test, call, &rebinds, index, constant)
 }
 
 /// What the results of the branches say of the call, where each is a literal
@@ -250,6 +268,37 @@ fn branches_show_the_edit(
     (!unread).then_some(false)
 }
 
+/// Whether the file of `owner` gives an integer type's name that the owner
+/// spells to another type: after `type u32 = u8;`, `n + 100` wraps or panics
+/// where the name says that it does not.
+fn integer_name_is_rebound(owner: &FunctionSummary, index: Option<&RustIndex>) -> bool {
+    let Some(facts) = index.and_then(|index| index.files().get(&owner.file)) else {
+        return false;
+    };
+    let source: &str = facts.data().source.as_ref();
+    // Most files hold none of these, and are not walked.
+    let may_rebind = INTEGER_SUFFIXES.iter().any(|name| {
+        code_name_tokens(owner.body.as_str(), name) > 0
+            && [
+                "type ", "struct ", "enum ", "union ", "::", "r#", "as ", "{", ", ",
+            ]
+            .iter()
+            .any(|before| {
+                source
+                    .match_indices(&format!("{before}{name}"))
+                    .any(|(at, _)| {
+                        source
+                            .get(at + before.len() + name.len()..)
+                            .is_some_and(|rest| {
+                                rest.trim_start()
+                                    .starts_with([';', ',', '}', '=', '{', '('])
+                            })
+                    })
+            })
+    });
+    may_rebind && rebinds_a_read_name(source, false)
+}
+
 /// Whether `owner` is a method and the workspace defines another function of
 /// its name: `Z.g(50)` in a test may then be the other one.
 fn another_type_defines(owner: &FunctionSummary, index: &RustIndex) -> bool {
@@ -258,6 +307,24 @@ fn another_type_defines(owner: &FunctionSummary, index: &RustIndex) -> bool {
             .functions()
             .iter()
             .any(|other| other.name == owner.name && other.item.has_body && other.id != owner.id)
+}
+
+/// The old condition that `before` holds. When an edit adds or drops an operand
+/// (`if a > 0 {` to `if a > 0 && n > 5 {`), `before` is the whole old line. It
+/// is read when nothing else on that line changed.
+fn old_condition<'a>(current: &str, before: &'a str, after: &str) -> Option<&'a str> {
+    let Some(at) = ["if ", "} else if ", "while "]
+        .iter()
+        .find(|head| before.starts_with(**head))
+        .map(|head| head.len())
+    else {
+        return Some(before);
+    };
+    let masked = mask_comments_and_strings(before);
+    let end = at + masked.get(at..)?.find('{')?;
+    let condition = before.get(at..end)?.trim();
+    let line = current.lines().find(|line| line.contains(after))?;
+    (line.trim().replacen(after, condition, 1) == before).then_some(condition)
 }
 
 /// What must hold for `function` to evaluate the `if` condition at `start`:
@@ -271,7 +338,7 @@ fn reaching_conditions(function: &str, start: usize) -> Option<Vec<String>> {
         .syntax()
         .descendants()
         .find_map(ast::Fn::cast)?;
-    let changed = owner
+    let branch = owner
         .syntax()
         .descendants()
         .filter_map(ast::IfExpr::cast)
@@ -279,9 +346,15 @@ fn reaching_conditions(function: &str, start: usize) -> Option<Vec<String>> {
             branch
                 .condition()
                 .is_some_and(|own| usize::from(own.syntax().text_range().start()) == start)
-        })?;
+        });
     let mut holds = Vec::new();
-    let mut inside = changed.syntax().clone();
+    let mut inside = match branch {
+        Some(branch) => branch.syntax().clone(),
+        None => returned_condition(&owner)
+            .filter(|tail| usize::from(tail.syntax().text_range().start()) == start)?
+            .syntax()
+            .clone(),
+    };
     while let Some(parent) = inside.parent() {
         if parent == *owner.syntax() {
             return Some(holds);
@@ -936,32 +1009,52 @@ impl ChangedCondition {
             .iter()
             .map(|(position, _)| arguments.get(*position).cloned())
             .collect::<Option<Vec<_>>>()?;
-        let arguments = let_bound_argument::with_let_bound_literals(test.body.as_str(), arguments);
-        let runs = table_runs(test, &arguments)?;
         let mut answers = Vec::new();
-        for run in runs {
-            let run = run
-                .into_iter()
-                .zip(&self.read)
-                .map(|(argument, (_, operand))| {
-                    let argument = char_literal::read_chars(&argument).unwrap_or(argument);
-                    operand.of(&argument)
-                })
-                .collect::<Option<Vec<_>>>()?;
-            let at = |fold: &OwnerFold| match fold.at(None, &fold.call_values(&run)?)? {
-                Folded::Scalar(Value::Bool(answer)) => Some(answer),
-                _ => None,
-            };
-            answers.push(Answer {
-                new: at(&self.current)?,
-                old: at(&self.baseline)?,
-            });
+        for run in runs_of(test, &arguments)? {
+            let (new, old) = self.answers_to(run)?;
+            answers.push(Answer { new, old });
         }
         Some(answers)
     }
+
+    /// The new and the old answer for `arguments`, one for each parameter, each
+    /// spelled in the call.
+    fn answers(&self, arguments: &[String]) -> Option<(bool, bool)> {
+        self.answers_to(
+            self.read
+                .iter()
+                .map(|(position, _)| arguments.get(*position).cloned())
+                .collect::<Option<Vec<_>>>()?,
+        )
+    }
+
+    /// [`Self::answers`] for the arguments of the parameters that are read.
+    fn answers_to(&self, read: Vec<String>) -> Option<(bool, bool)> {
+        let read = read
+            .into_iter()
+            .zip(&self.read)
+            .map(|(argument, (_, operand))| {
+                let argument = char_literal::read_chars(&argument).unwrap_or(argument);
+                operand.of(&argument)
+            })
+            .collect::<Option<Vec<_>>>()?;
+        let at = |fold: &OwnerFold| match fold.at(None, &fold.call_values(&read)?)? {
+            Folded::Scalar(Value::Bool(answer)) => Some(answer),
+            _ => None,
+        };
+        Some((at(&self.current)?, at(&self.baseline)?))
+    }
 }
 
-/// The one `if`, `while` or match-guard condition in which `current` differs
+/// The arguments of each call that `arguments` stands for in `test`: with the
+/// literals that locals hold, one for each row of a table.
+fn runs_of(test: &TestSummary, arguments: &[String]) -> Option<Vec<Vec<String>>> {
+    let arguments =
+        let_bound_argument::with_let_bound_literals(test.body.as_str(), arguments.to_vec());
+    table_runs(test, &arguments)
+}
+
+/// The one `if`, `while`, match-guard or returned condition in which `current` differs
 /// from `baseline`, as spelled in each. `None` when they differ elsewhere.
 fn sole_changed_condition<'a>(current: &'a str, baseline: &'a str) -> Option<(&'a str, &'a str)> {
     let (new, old) = sole_changed_ranges(current, baseline)?;
@@ -986,10 +1079,14 @@ fn sole_changed_ranges(current: &str, baseline: &str) -> Option<(Range<usize>, R
 
 fn conditions(function: &str) -> Option<Vec<TextRange>> {
     let parse = parse_clean_source_file_memoized(function)?;
+    let tree = parse.tree();
+    let returned = tree
+        .syntax()
+        .descendants()
+        .find_map(ast::Fn::cast)
+        .and_then(|owner| returned_condition(&owner));
     Some(
-        parse
-            .tree()
-            .syntax()
+        tree.syntax()
             .descendants()
             .filter_map(|node| {
                 ast::IfExpr::cast(node.clone())
@@ -997,9 +1094,27 @@ fn conditions(function: &str) -> Option<Vec<TextRange>> {
                     .or_else(|| ast::WhileExpr::cast(node.clone())?.condition())
                     .or_else(|| ast::MatchGuard::cast(node)?.condition())
             })
+            .chain(returned)
             .map(|condition| condition.syntax().text_range())
             .collect(),
     )
+}
+
+/// The last expression of a function that returns a `bool`, when it compares
+/// or asks: `v.len() > 3`, `!name.starts_with("_")`.
+fn returned_condition(owner: &ast::Fn) -> Option<ast::Expr> {
+    if owner.ret_type()?.ty()?.syntax().text() != "bool" {
+        return None;
+    }
+    owner.body()?.tail_expr().filter(|tail| {
+        matches!(
+            tail,
+            ast::Expr::BinExpr(_)
+                | ast::Expr::MethodCallExpr(_)
+                | ast::Expr::ParenExpr(_)
+                | ast::Expr::PrefixExpr(_)
+        )
+    })
 }
 
 /// `condition` with the value of each constant it names in place of the name.

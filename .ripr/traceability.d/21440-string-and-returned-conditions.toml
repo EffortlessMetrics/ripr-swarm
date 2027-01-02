@@ -1,0 +1,8 @@
+[[extend]]
+id = "RIPR-SPEC-0001"
+tests = [
+  "crates/ripr/tests/guarded_disjunction_boundary.rs::an_added_or_dropped_operand_is_judged_at_the_call",
+  "crates/ripr/tests/guarded_disjunction_boundary.rs::a_string_that_separates_the_versions_is_credited",
+  "crates/ripr/tests/guarded_disjunction_boundary.rs::a_returned_condition_is_judged_at_the_call",
+  "crates/ripr/src/analysis/test_grip_evidence/value_contradiction/changed_condition/operands/tests.rs::a_question_about_a_string_reads_as_its_answer",
+]

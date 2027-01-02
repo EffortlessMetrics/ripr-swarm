@@ -89,6 +89,11 @@ pub(in crate::analysis) use judged_uses::every_use_is_judged;
 pub(in crate::analysis) use sealed_assertion::compares_only_the_tests_own_values;
 pub(in crate::analysis) use unmoved_argument::CleanedArgument;
 
+// A changed condition that sets the returned local (#21472).
+mod returned_local;
+pub(in crate::analysis) use boundary_pairing::condition_edit;
+pub(in crate::analysis) use returned_local::changes_the_returned_local;
+
 mod infection;
 mod literal_assertion;
 pub(in crate::analysis) use literal_assertion::{

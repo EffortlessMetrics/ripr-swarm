@@ -329,6 +329,19 @@ in a function body does, not as the returned value. The lexical fallback
 that classifies such a line still reads its text the way it reads any
 function-body statement (a `?` reads `error_path`).
 
+A changed `if` that sets a local which the function returns reaches the return
+value when the branch always changes that local (#21472): it replaces a literal
+by a different one, adds or subtracts a nonzero integer literal, or appends to
+a list or string that the function builds, and nothing else can undo it before
+the tail. `let out = if c { 2 } else { 1 }; out` reads alike. A branch that may
+leave the value as it was, such as the clamp `if n > 50 { out = 50; }`, is not
+read this way.
+
+A test can still read a part that both versions share: `f(5).len() > 0`, or
+`f(5).min(10)`. So where a call takes the changed input, the propagation is
+credited only when an assertion compares a value that is known to differ
+between the versions. Otherwise the finding stays `propagation_unknown`.
+
 ### Base-owner cfg gates (#15003, #14952)
 
 A claim that compares a changed function's old and new body reads the
@@ -721,7 +734,9 @@ value, the finding is at most `weakly_exposed` and names
 Each part is read as an integer when its operand stands for one (#21394): a
 field of a record argument (`&Point { a: 1, n: 50 }`), the variant of an enum
 argument compared with `Kind::Paid`, a `bool`, the `len()` or `is_empty()` of a
-string or list, and the `is_some()` or `is_none()` of an `Option`. An argument
+string or list, a string compared with a literal or asked for a literal prefix,
+suffix or part (#21440), the `is_some()` or `is_none()` of an `Option`, and an
+`f64` that is only compared, by its millionths (#21321). An argument
 that does not spell the value, another method, arithmetic beside a field, and an
 enum whose `PartialEq` the workspace writes by hand are not read. When the whole
 owner is read too and returns the same value on both versions, the call does not
@@ -736,6 +751,23 @@ reading gives no answer, and the finding keeps the one it had, when the value of
 the old branch is not read (`fee(n)`), when no such check is on the result
 (`f(k, 50).min(1)`), or when the owner is a method and the workspace defines
 another function of its name.
+
+A condition over the elements of a list argument is judged at each element that
+the call spells (#21446), and the answers are combined as the function does. The
+function is one `iter()` chain that ends in `any`, `all`, `position` or
+`filter(..).count()`, one that filters and collects into a `Vec`, or one loop
+that adds one, pushes or returns a `bool` under that condition alone. Any other
+body is not read this way. The last expression of a function that returns a
+`bool` is judged as an `if` condition is (#21440).
+
+A list that differs between the versions may still share its first element, or
+be non-empty on both. So the function's result is worked out on both versions,
+and the asserted operand that holds the call is evaluated on each: `vec![6]` and
+`vec![6, 5]` differ for the whole list and for `.len()`, and agree for `[0]`,
+`.is_empty()` and `.len().min(1)`. The call counts only where exactly one
+operand holds it and that operand has a known value on each version, and not the
+same one. When the loop pushes something other than the element itself, only the
+length of the list is known. A sum, a further chain or a helper earns nothing.
 
 An unguarded whole wildcard pattern (`assert!(matches!(value, _))` or
 `assert_matches!(value, _)`) accepts every value. Its oracle is

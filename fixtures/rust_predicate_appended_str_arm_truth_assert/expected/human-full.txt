@@ -38,7 +38,7 @@ Static exposure
   exposed (info, confidence 1.00)
 Evidence
   shared evidence: E1
-  - infection yes: A related test passes "--verbose", which makes the added `||` arm true while every original string-equality arm is false, so the input reaches the change
+  - infection yes: `flag == "-v"` and `flag == "-v" || flag == "--verbose"` give different answers at `is_verbose("--verbose")`, which a related test calls
   - propagation yes: Changed behavior appears to influence returned value: flag ==      || flag ==
   shared evidence: E2, E3
   - local flow reaches returned value: flag ==      || flag == (line 2)
