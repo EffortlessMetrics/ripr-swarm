@@ -245,6 +245,9 @@ fn a_receiver_from_a_pass_through_factory_reads_like_a_plain_factory() -> Result
         &edited(GUARD, "  if (input instanceof Date) return input;\n")?,
         test,
     )?;
-    assert_eq!(other.class, ExposureClass::NoStaticPath);
+    // The other return is not the class, so nothing is credited; the test may
+    // still run the method.
+    assert!(other.related_tests.is_empty());
+    assert_eq!(other.class, ExposureClass::StaticUnknown);
     Ok(())
 }
