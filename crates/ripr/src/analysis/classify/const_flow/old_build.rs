@@ -67,8 +67,9 @@ struct Changed {
     turned: BTreeSet<String>,
     /// The name and the path of each import that goes through one of `turned`.
     imports_through: Vec<(String, Vec<String>)>,
-    /// The folders of the packages whose library starts at another file now.
-    moved_roots: Vec<PathBuf>,
+    /// The folder of each package whose library starts at another file now, with
+    /// the file it started at.
+    moved_roots: Vec<(PathBuf, PathBuf)>,
 }
 
 impl OldBuild {
@@ -226,9 +227,20 @@ impl OldBuild {
         // The new root may bring every name by another way.
         let by_crate_name =
             index.doctest_source(test).is_some() || integration_test_root(index, &test.file);
-        let own_root = |package: &PathBuf| by_crate_name && owner.file.starts_with(package);
-        if changed.moved_roots.iter().any(own_root) {
-            return prefixes.iter().any(reaches_now);
+        let mut own_roots = (changed.moved_roots.iter())
+            .filter(|(package, _)| by_crate_name && owner.file.starts_with(package))
+            .peekable();
+        if own_roots.peek().is_some() {
+            // The first root's own function of that name competes with the changed
+            // one, so the lookup answers no though the test ran it (#23661).
+            let ran_in_the_first_root = own_roots.any(|(_, before)| {
+                index
+                    .functions()
+                    .iter()
+                    .any(|other| other.file == *before && other.name == owner.name)
+            });
+            return !prefixes.is_empty() && ran_in_the_first_root
+                || prefixes.iter().any(reaches_now);
         }
         let mut names = names_to(owner);
         names.insert(ANY.to_string());
@@ -533,14 +545,15 @@ fn changed_names(files: &[ChangedFile], index: &RustIndex) -> Option<Changed> {
     Some(changed)
 }
 
-/// The folders of the packages whose library starts at another file than before.
+/// The packages whose library starts at another file than before: folder and
+/// first file.
 /// Not one the diff adds, and not one whose first file was only renamed.
 fn moved_library_roots(
     root: &Path,
     files: &[ChangedFile],
     deleted: &[PathBuf],
     index: &RustIndex,
-) -> Vec<PathBuf> {
+) -> Vec<(PathBuf, PathBuf)> {
     let mut moved = Vec::new();
     for file in files {
         if file
@@ -568,7 +581,7 @@ fn moved_library_roots(
         if before != package.join(after)
             && (index.files().get(&before).is_some() || deleted.contains(&before))
         {
-            moved.push(package.to_path_buf());
+            moved.push((package.to_path_buf(), before));
         }
     }
     moved
