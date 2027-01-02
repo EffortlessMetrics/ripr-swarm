@@ -3581,8 +3581,15 @@ fn namespace_member_call_locals(
                 clean = false;
                 break;
             }
-            if tail.starts_with('(') && !members.contains(&name) {
-                members.push(name);
+            // `<Menubar.Trigger ..>` in a JSX file runs the member (#22929).
+            let rendered = jsx
+                && before.ends_with('<')
+                && name.starts_with(|ch: char| ch.is_ascii_uppercase())
+                && tail.starts_with(|ch: char| ch.is_whitespace() || matches!(ch, '/' | '>'));
+            if rendered || tail.starts_with('(') {
+                if !members.contains(&name) {
+                    members.push(name);
+                }
             } else if !chain.is_empty() && after.starts_with('(') {
                 // A call through a member chain (`ns.a.b.fn(`, #18086) is
                 // recorded with its dotted path; consumers that read plain

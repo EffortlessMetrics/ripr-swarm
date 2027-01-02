@@ -2165,7 +2165,9 @@ impl ReExportIndex {
                 else {
                     continue;
                 };
-                if target_module != barrel && !mocked(&target_module) {
+                // `export { trigger as Trigger }` of the module itself has no
+                // hop, but a call of it does not spell the owner (#22929).
+                if (target_module != barrel || target_name != *last) && !mocked(&target_module) {
                     members.push(TypeScriptBarrelNamespaceMember {
                         local: local.clone(),
                         member: member.clone(),
@@ -2687,6 +2689,38 @@ pub(crate) fn barrel_namespace_chain_calls(
                 && lands_on_owner(&member.module, &member.name, &owner_module, owner)
         })
         .map(|member| (member.local.clone(), member.member.clone()))
+        .collect()
+}
+
+/// Each call or JSX element of the test that reaches `owner` through a member
+/// of an ES namespace import with another name, as it is written:
+/// `Menubar.Trigger` for `export { MenubarTrigger as Trigger }` (#22929).
+pub(crate) fn renamed_namespace_member_calls(
+    test: &TypeScriptTest,
+    owner: &TypeScriptOwner,
+) -> Vec<String> {
+    if test.barrel_namespace_members_in_file.is_empty() {
+        return Vec::new();
+    }
+    let owner_module = normalized_module_path(&owner.file);
+    test.barrel_namespace_members_in_file
+        .iter()
+        .filter(|member| {
+            member.member.rsplit('.').next() != Some(owner.name.as_str())
+                && lands_on_owner(&member.module, &member.name, &owner_module, owner)
+                && !local_identifier_declared_in_test_body(&test.body_text, &member.local)
+                && !enclosing_scope_shadows(test, &member.local)
+        })
+        .filter_map(|member| {
+            let written = format!("{}.{}", member.local, member.member);
+            (contains_namespace_chain_call(&test.body_text, &member.local, &member.member)
+                || super::jsx_render::contains_jsx_element_name(
+                    &test.file,
+                    &test.body_text,
+                    &written,
+                ))
+            .then_some(written)
+        })
         .collect()
 }
 
@@ -4360,6 +4394,9 @@ fn owner_call_relation_with_imports(
     }) {
         return Some(TypeScriptRelationKind::ReExportChainFollowed);
     }
+    if !renamed_namespace_member_calls(test, owner).is_empty() {
+        return Some(TypeScriptRelationKind::ReExportChainFollowed);
+    }
     // A call through `export * as ns` links, `z.core.util.owner(...)` (#18086).
     if barrel_namespace_chain_calls(test, owner)
         .iter()
@@ -5185,7 +5222,8 @@ fn binds_whole_value(import: &TypeScriptImport, owner: &TypeScriptOwner) -> bool
 ///
 /// Identity gates: the import specifier must resolve to the owner module, the
 /// imported name must be the owner (or the module default when the owner is
-/// the default export), the local must not be re-declared in the test body,
+/// the default export, or for a `constructor_callback` the name its module
+/// exports it by), the local must not be re-declared in the test body,
 /// the owner module must not be mocked, and the reference must sit outside
 /// comments and string literals and not be a member property or object key.
 fn module_value_use_relation(
@@ -5202,6 +5240,11 @@ fn module_value_use_relation(
     // `//` and multi-line forms) so only code references count.
     let masked = super::classifier::ts_mask_literals_and_comments(&test.body_text);
     let body = masked.as_str();
+    // What `memo(..)` or `forwardRef(..)` builds is used under the name its
+    // module exports it by (#22929).
+    if owner.constructor_callback && !renamed_namespace_member_calls(test, owner).is_empty() {
+        return true;
+    }
     test.imports_in_file.iter().any(|import| {
         let direct =
             import_source_matches_owner(import, &test.file, owner, alias_map, workspace_root);
@@ -5239,6 +5282,15 @@ fn module_value_use_relation(
                 || (imported == "default"
                     && owner.exported_as_default
                     && !owner.commonjs_whole_function)
+                || (owner.constructor_callback
+                    && reexport_index.resolve_to_owner(
+                        test,
+                        &import.source,
+                        imported,
+                        owner,
+                        alias_map,
+                        workspace_root,
+                    ))
         }) && !local_identifier_declared_in_test_body(body, &import.local)
             && contains_identifier_reference(body, &import.local)
     })

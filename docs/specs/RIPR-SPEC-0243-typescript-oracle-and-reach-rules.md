@@ -6972,6 +6972,17 @@ keys); do not take the next number.
   `no_static_path`. A link that collides with an `export *` name stays
   `weakly_exposed`, and a link carrying `!` stays unrelated.
 
+- #22929 (namespace member under another exported name): `lib.discount(..)` for
+  `export { applyDiscount as discount }`, in a barrel or in the declaring
+  module, and `<Menubar.Trigger />` for `export { MenubarTrigger as Trigger }`
+  relate like a named import of that export (`re_export_chain_followed`). The
+  rules for a namespace of a barrel (#15923) apply unchanged: a mock, a spy, a
+  shadowing local or any other use of the namespace withholds it.
+  A component that `memo(..)` or `forwardRef(..)` builds relates by a named,
+  default or namespace import of the name its module exports it by, as it does
+  under its own name (`module_value_use`, never `exposed`).
+  `tests/barrel_import_forward_tests.rs` holds the cases.
+
 - #15939 (replaced owner function):
   `crates/ripr/tests/typescript_replaced_owner_function.rs` runs the binary over
   each replacement call in the test body, in a hook and at the top level, the
