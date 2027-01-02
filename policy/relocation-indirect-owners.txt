@@ -18,6 +18,7 @@ crates/ripr/src/analysis/classify/agreeing_sides_tests.rs
 crates/ripr/src/analysis/classify/helper_transfer/receiver_value/old_side_tests.rs
 crates/ripr/src/analysis/classify/owner_pin/settled_crates/tests.rs
 crates/ripr/src/analysis/classify/owner_prelude_tests.rs
+crates/ripr/src/analysis/committed_source/one_run_reads/tests.rs
 crates/ripr/src/analysis/facts/build/streamed_source_bytes_tests.rs
 crates/ripr/src/analysis/facts/build/uninserted_facts_tests.rs
 crates/ripr/src/analysis/facts/index_build_probe_tests.rs

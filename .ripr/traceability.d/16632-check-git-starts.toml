@@ -1,0 +1,13 @@
+# One check asks Git each repeated question once (#16632).
+[[extend]]
+id = "RIPR-SPEC-0206"
+tests = [
+  "crates/ripr/tests/cli_smoke/check_git_starts.rs::one_check_asks_git_each_repeated_question_once",
+  "crates/ripr/tests/cli_smoke/check_git_starts.rs::a_repeated_question_or_a_new_start_per_check_is_over_the_limit",
+  "crates/ripr/src/analysis/committed_source/one_run_reads/tests.rs::one_run_starts_git_once_for_the_ignored_status_and_once_for_the_prefix",
+  "crates/ripr/src/analysis/committed_source/one_run_reads/tests.rs::without_a_run_every_ask_starts_git",
+  "crates/ripr/src/analysis/committed_source/one_run_reads/tests.rs::two_roots_in_one_run_each_get_their_own_answer",
+  "crates/ripr/src/analysis/committed_source/one_run_reads/tests.rs::a_failed_read_is_not_kept",
+  "crates/ripr/src/analysis/committed_source/one_run_reads/tests.rs::a_worker_thread_shares_the_answers_of_the_run_that_started_it",
+]
+code = ["crates/ripr/src/analysis/committed_source/one_run_reads.rs"]

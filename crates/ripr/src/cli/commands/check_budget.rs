@@ -127,6 +127,10 @@ where
     // #14700: the worker shares the caller's disclosure run, so a limitation
     // family it prints is not printed again by the caller, or vice versa.
     let disclosure_run = crate::analysis::IndexDisclosureRun::current();
+    // #16632: and the caller's answers about the cache directory, so the
+    // worker does not ask Git again for a directory the caller asked about.
+    let cache_base_answers = crate::analysis::seam_cache::current_cache_base_answer_scope();
+    let one_run_reads = crate::analysis::committed_source::current_one_run_read_scope();
     let (tx, rx) = mpsc::channel();
     #[cfg(test)]
     let rx = ObservedReceiver(rx);
@@ -150,6 +154,17 @@ where
                     })
                 }
                 None => with_token(&worker_token, work),
+            };
+            let run_work = move || {
+                crate::analysis::seam_cache::with_cache_base_answer_scope(
+                    &cache_base_answers,
+                    || {
+                        crate::analysis::committed_source::with_one_run_read_scope(
+                            &one_run_reads,
+                            run_work,
+                        )
+                    },
+                )
             };
             let result = match disclosure_run {
                 Some(run) => run.scope(run_work),
