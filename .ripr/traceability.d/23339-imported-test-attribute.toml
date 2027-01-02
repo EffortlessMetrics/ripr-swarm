@@ -1,0 +1,10 @@
+# A bare `#[test]` of an imported test attribute (#23339), RIPR-SPEC-0197.
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/tests/rust_test_attribute_contracts/test_log_test_attribute.rs::an_imported_test_attribute_reads_like_its_path",
+]
+code = [
+  "crates/ripr/src/analysis/syntax/owner_pin/imported_test.rs",
+  "crates/ripr/src/analysis/syntax/owner_pin.rs",
+]

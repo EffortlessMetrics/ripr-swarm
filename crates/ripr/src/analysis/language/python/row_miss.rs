@@ -6,8 +6,11 @@
 //! `RelatedTest::miss`. It never changes the class, stages, confidence,
 //! ordering, repair placement or identity.
 //!
-//! Emitted (only on a `weakly_exposed` finding, and only from facts the row
-//! owns; a finding-wide fact never lends a row its reason):
+//! Emitted on a `weakly_exposed` finding without a static limit, only from
+//! facts the row owns (a finding-wide fact never lends a row its reason). The
+//! one other case is a `static_unknown` finding with a `helper_owner_call`
+//! test, whose caller-reach rows that show an ungraded assertion carry
+//! `observation_unconfirmed` (#21313):
 //!
 //! - `weak_assertion`: the family-selected assertion (#5572) is weak or smoke.
 //! - `missing_input`: a strong family-selected assertion on a predicate change
@@ -27,9 +30,10 @@
 //!   assertion-like, custom or dynamic is unresolved admission and keeps the
 //!   row at `miss: None`.
 //! - `observation_unconfirmed`: a strong family-selected assertion that this
-//!   row alone does not credit as observing the changed sink. Python's
-//!   alignment is a credit-only model, so no credit is an unresolved
-//!   observation edge, never an affirmative mismatch. A local stand-in row
+//!   row alone neither credits as observing the changed sink nor judges to be
+//!   affirmatively on another sink (that case carries no reason; see
+//!   `assertion_not_observing` below). No credit never becomes a claimed
+//!   mismatch. A local stand-in row
 //!   (`fee = Mock(...)` shadowing the imported owner) lands here too:
 //!   stand-in detection is textual and errs toward withholding credit.
 //!
@@ -41,9 +45,13 @@
 //!   fixtures or conftest declarations can still reach it (callbacks and
 //!   aliases, parametrize and fixture `params`, `usefixtures`, module
 //!   `pytestmark`, plugins), so the claim is withheld rather than guessed.
-//! - `assertion_not_observing`: withheld until row sink alignment can name an
-//!   affirmative sibling sink (`AffirmativelyOtherSink`, #5574); those rows
-//!   stay `miss: None` here until #5491 assigns the miss.
+//! - `assertion_not_observing`: not emitted. Known limit: a strong row that
+//!   row sink alignment judges `AffirmativelyOtherSink` (#5574) carries no
+//!   reason (`miss: None`) unless the `missing_input` proof applies first.
+//!   That judgement rests partly on the assertion text not naming the changed
+//!   owner, and an assertion can read the owner's output without naming it, so
+//!   the miss waits until it rests only on positive evidence that the
+//!   assertion reads a different owner, value or sink.
 //! - `assertion_not_credited`: no typed established refusal exists (#5446);
 //!   skip / xfail rows stay `activation_limited` with no oracle credit.
 //! - `missing_exact_assertion`: the row observes the changed sink with a strong
@@ -72,6 +80,7 @@
 use super::admission::PythonAssertionAdmission;
 use super::assertion_selection::{PythonAssertionFocus, select_relevant_assertion};
 use super::boundary::python_row_boundary_omission;
+use super::method_result_local::is_condition_line;
 use super::related_tests::{PythonRelatedCandidate, PythonRelationKind};
 use super::row_discriminator_coverage::evaluate_row_discriminator_coverage;
 use super::row_reach::row_cannot_reach_owner;
@@ -189,18 +198,30 @@ pub(super) fn annotate_row_misses(
 }
 
 /// The first row whose own strong assertion ripr could not confirm or rule out.
+/// When the changed line is a branch condition and no row says so itself, the
+/// first strong row without a reason counts too: the branch may change anything
+/// the test reads later, and ripr has not shown that this assertion misses it.
 /// An assertion recovered from a helper the test calls is left out: its row
 /// shows the helper call, and the finding keeps its plain request (#22151).
 pub(super) fn unconfirmed_strong_row<'a>(
     rows: &'a [RelatedTest],
     candidates: &[PythonRelatedCandidate<'_>],
+    line_text: &str,
 ) -> Option<&'a RelatedTest> {
-    rows.iter().zip(candidates).find_map(|(row, candidate)| {
-        (row.oracle_strength == OracleStrength::Strong
-            && row.miss == Some(RelatedTestMiss::ObservationUnconfirmed)
-            && selected_assertion(row, candidate)
-                .is_some_and(|assertion| !assertion.helper_origin.is_helper()))
-        .then_some(row)
+    let strong_row = |miss: Option<RelatedTestMiss>| {
+        rows.iter().zip(candidates).find_map(|(row, candidate)| {
+            (row.oracle_strength == OracleStrength::Strong
+                && row.miss == miss
+                && candidate.relation.uses_oracle()
+                && selected_assertion(row, candidate)
+                    .is_some_and(|assertion| !assertion.helper_origin.is_helper()))
+            .then_some(row)
+        })
+    };
+    strong_row(Some(RelatedTestMiss::ObservationUnconfirmed)).or_else(|| {
+        is_condition_line(line_text)
+            .then(|| strong_row(None))
+            .flatten()
     })
 }
 

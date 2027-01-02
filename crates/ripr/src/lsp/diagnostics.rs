@@ -5,6 +5,7 @@ use super::gap_artifacts::{
     bound_command_spec, bound_editor_command, validate_gap_artifact,
     validate_workspace_gap_artifact_report, workspace_path_is_safe,
 };
+use super::progress_stages::OutputStageHold;
 use super::state::{
     AnalysisFailureKind, AnalysisSnapshot, CommittedDiagnostics, DocumentStalenessReason,
     HarnessFactsOnSnapshot, RefreshMetadata,
@@ -2008,6 +2009,11 @@ pub(super) fn workspace_diagnostics_with_config_and_open_rust_paths_and_progress
     progress_sink: Option<&dyn crate::app::AnalysisProgressSink>,
 ) -> Result<WorkspaceDiagnostics, WorkspaceAnalysisFailure> {
     let input = config.check_input(root);
+    // #5143: when the spot inventory walk follows the check, `building output`
+    // is reported after the walk, not before it.
+    let output_stage_hold = progress_sink
+        .filter(|_| !defer_seam_inventory && seam_inventory_enabled(config))
+        .map(OutputStageHold::new);
     // Saved-workspace authority (#3183): editor refreshes analyze the live
     // tracked working tree, including staged and unstaged bytes that the
     // client has persisted, through the same canonical path as
@@ -2018,7 +2024,10 @@ pub(super) fn workspace_diagnostics_with_config_and_open_rust_paths_and_progress
             input,
             config.repo_config(),
             open_rust_index_paths,
-            progress_sink,
+            match &output_stage_hold {
+                Some(hold) => Some(hold),
+                None => progress_sink,
+            },
         ) {
             Ok(pair) => pair,
             Err(err) => {
@@ -2240,6 +2249,9 @@ pub(super) fn workspace_diagnostics_with_config_and_open_rust_paths_and_progress
         }
     };
     component_outcomes.push(seam_outcome);
+    if let Some(hold) = &output_stage_hold {
+        hold.release();
+    }
 
     // The shared run status is derived once from the findings, gap-artifact
     // state, scope, deferral, and the typed component outcomes (#1939,
@@ -4154,6 +4166,107 @@ fn cancelled_refresh_is_named_by_the_token_not_the_error_text() -> Result<(), St
     }
     if error.message.starts_with("analysis cancelled:") {
         return Err("the fixture no longer discriminates prefix matching".to_string());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn full_refresh_reports_building_output_after_the_spot_inventory() -> Result<(), String> {
+    // #5143: the spot inventory walk runs after the shared check returns, so
+    // the check's `building_output` must not reach the sink before the walk.
+    // The inventory's own unit listener marks where the walk runs.
+    use std::sync::{Arc, Mutex};
+
+    struct Trace(Arc<Mutex<Vec<&'static str>>>);
+    impl crate::app::AnalysisProgressSink for Trace {
+        fn emit(&self, event: crate::app::AnalysisProgressEvent) {
+            if let Ok(mut trace) = self.0.lock() {
+                trace.push(event.stage.as_str());
+            }
+        }
+    }
+
+    let run = |defer_seam_inventory: bool| -> Result<Vec<&'static str>, String> {
+        let root = crate::lsp::tests::unique_lsp_test_root("inventory-stage-order")?;
+        let git = |args: &[&str]| crate::lsp::tests::run_lsp_scope_git(root.path(), args);
+        git(&["init"])?;
+        git(&["config", "user.email", "ripr@example.invalid"])?;
+        git(&["config", "user.name", "RIPR Test"])?;
+        std::fs::create_dir(root.path().join("src"))
+            .map_err(|error| format!("create src: {error}"))?;
+        std::fs::write(
+            root.path().join("Cargo.toml"),
+            "[package]\nname = \"fixture\"\nversion = \"0.0.0\"\nedition = \"2024\"\n",
+        )
+        .map_err(|error| format!("write manifest: {error}"))?;
+        std::fs::write(
+            root.path().join("src/lib.rs"),
+            "pub fn gate(value: u32) -> bool {\n    value > 10\n}\n",
+        )
+        .map_err(|error| format!("write fixture: {error}"))?;
+        git(&["add", "."])?;
+        git(&["commit", "-m", "base"])?;
+        let config = LspAnalysisConfig {
+            base_ref: Some("HEAD".to_string()),
+            diagnostic_profile: LspDiagnosticProfile::Full,
+            enable_seam_diagnostics: true,
+            ..LspAnalysisConfig::default()
+        };
+
+        let trace = Arc::new(Mutex::new(Vec::new()));
+        let walk = Arc::clone(&trace);
+        let sink = Trace(Arc::clone(&trace));
+        crate::analysis::inventory_progress::with_listener(
+            Some(Arc::new(move |_, _| {
+                if let Ok(mut trace) = walk.lock()
+                    && trace.last() != Some(&"spot_inventory")
+                {
+                    trace.push("spot_inventory");
+                }
+            })),
+            || {
+                workspace_diagnostics_with_config_and_open_rust_paths_and_progress(
+                    root.path(),
+                    &config,
+                    defer_seam_inventory,
+                    &Default::default(),
+                    Some(&sink),
+                )
+            },
+        )
+        .map_err(String::from)?;
+        trace
+            .lock()
+            .map(|trace| trace.clone())
+            .map_err(|err| format!("trace lock poisoned: {err}"))
+    };
+
+    let full = run(false)?;
+    let expected = [
+        "loading_input",
+        "preparing_workspace",
+        "analyzing",
+        "spot_inventory",
+        "building_output",
+        "completed",
+    ];
+    if full != expected {
+        return Err(format!("full refresh: expected {expected:?}, got {full:?}"));
+    }
+    // Control: a deferred refresh walks nothing and keeps the producer order.
+    let deferred = run(true)?;
+    let expected = [
+        "loading_input",
+        "preparing_workspace",
+        "analyzing",
+        "building_output",
+        "completed",
+    ];
+    if deferred != expected {
+        return Err(format!(
+            "deferred refresh: expected {expected:?}, got {deferred:?}"
+        ));
     }
     Ok(())
 }

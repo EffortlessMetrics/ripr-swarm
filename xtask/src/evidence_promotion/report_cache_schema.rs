@@ -79,7 +79,7 @@ fn is_doc_attribute(attr: &ast::Attr) -> bool {
 
 /// Dotted numeric comparison (`1.74` < `1.146`). A version that does not parse
 /// is not older, so a malformed pin fails instead of passing by accident.
-fn is_older(version: &str, current: &str) -> bool {
+pub(super) fn is_older(version: &str, current: &str) -> bool {
     let parts = |text: &str| {
         text.split('.')
             .map(|part| part.parse::<u64>().ok())
@@ -107,7 +107,7 @@ pub(super) fn recorded_version(report: &Value) -> Option<&str> {
         .and_then(Value::as_str)
 }
 
-fn producer_commit(report: &Value) -> Option<(&str, bool)> {
+pub(super) fn producer_commit(report: &Value) -> Option<(&str, bool)> {
     let stamp = report
         .pointer("/analysis_inputs/analyzer_version")?
         .as_str()?;
@@ -284,20 +284,11 @@ pub(super) fn check_reports(
     }
 }
 
-pub(super) fn check_report_cache_schemas(
-    violations: &mut Vec<String>,
-    verify_producers: bool,
-) -> Result<(), String> {
-    let corpus_path = Path::new(EVIDENCE_PROMOTION_HONESTY_CORPUS);
-    let corpus = read_evidence_promotion_corpus(corpus_path)?;
-    let Some(parent) = corpus_path.parent() else {
-        return Ok(());
-    };
-    let reports_dir = parent.join("reports");
+pub(super) fn report_paths(reports_dir: &Path) -> Result<Vec<std::path::PathBuf>, String> {
     let mut paths = Vec::new();
     // A corpus without a `reports` directory has no captures to date. Only an
     // absent directory is optional: any other failure is an error.
-    match std::fs::read_dir(&reports_dir) {
+    match std::fs::read_dir(reports_dir) {
         Ok(entries) => {
             for entry in entries {
                 let path = entry
@@ -314,6 +305,20 @@ pub(super) fn check_report_cache_schemas(
         }
     }
     paths.sort();
+    Ok(paths)
+}
+
+pub(super) fn check_report_cache_schemas(
+    violations: &mut Vec<String>,
+    verify_producers: bool,
+) -> Result<(), String> {
+    let corpus_path = Path::new(EVIDENCE_PROMOTION_HONESTY_CORPUS);
+    let corpus = read_evidence_promotion_corpus(corpus_path)?;
+    let Some(parent) = corpus_path.parent() else {
+        return Ok(());
+    };
+    let reports_dir = parent.join("reports");
+    let paths = report_paths(&reports_dir)?;
     let mut reports = Vec::new();
     for path in paths {
         let display = super::normalize_path(&path);

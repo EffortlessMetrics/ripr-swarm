@@ -352,7 +352,8 @@ terse document rewrites repeated content. Exactly what differs:
 | `finding_routes` | present when the CLI has navigation, the subject is not a candidate tree (#11976) and at least one finding is emitted (each finding's `explain_command`, `stub_command` and `repair` route) | not emitted; the profile keeps per-finding commands out of the token budget. Run `ripr explain <id>` or read the routes from `json` when an agent needs them. This is the one top-level member terse does not carry, and it is not listed in `dropped_aliases` because it is not an alias of another field. `canonical_next_action.stop.repair_route` is likewise absent from terse |
 | Next-action alias | both keys emitted | `suggested_next_action` is omitted only when its value equals `recommended_next_step` and is at least 24 UTF-8 bytes; the alias is listed once in `dropped_aliases` |
 | Activation aliases (#13673) | finding-level `observed_values` and `missing_discriminators` repeat `activation` | each is omitted only when it is non-empty and equal to the same-named array in that finding's `activation`; each dropped alias is listed once in `dropped_aliases` |
-| Gap id and stage-row aliases (#13673) | `canonical_gap_id` repeats `canonical_gap.id`; `evidence_stages` rows repeat the `ripr` stage states | `canonical_gap_id` is omitted when equal to `canonical_gap.id`. `evidence_stages` is omitted only when it is exactly the five `{stage, state, confidence}` rows (no `basis`) that `ripr` yields in order `reach, infect, propagate, observe, discriminate`; restore each row from `ripr.<stage>.state` and `.confidence`. Each dropped alias is listed once in `dropped_aliases` |
+| Gap id and stage-row aliases (#13673) | `canonical_gap_id` repeats `canonical_gap.id`; `evidence_stages` rows repeat the `ripr` stage states | `canonical_gap_id` is omitted when equal to `canonical_gap.id`. `evidence_stages` is omitted only when it is exactly the five `{stage, state, confidence}` rows (no `basis`, `tests` disregarded) that `ripr` yields in order `reach, infect, propagate, observe, discriminate`; restore each row from `ripr.<stage>.state` and `.confidence`. Each dropped alias is listed once in `dropped_aliases` |
+| `evidence_stages[].tests` (#13453) | a stage row may name the related tests that established the stage | not emitted, to keep the profile inside its byte budget, and not listed in `dropped_aliases` because it is not an alias. Its absence from terse says nothing about the tests; read it from `json` or `json-compact` |
 
 Guarantees and limits, stated precisely:
 
@@ -3266,15 +3267,21 @@ The evidence-first fields are additive in schema `0.2`:
   #5344) why this test would not notice the changed behavior being wrong.
   `miss` is a controlled `related_test_miss` value; `why` is one short
   sentence for people. Both are omitted when the analyzer recorded no
-  reason, for example for an `exposed` finding's catching test. A populated
+  reason, for example for a test whose assertion catches an `exposed` change. A populated
   `observation_unconfirmed` is an unknown, not an established miss. The
   per-test values (`no_call_path` on a name-only row, `no_assertion`,
   `assertion_not_observing`, `assertion_not_credited`, `assertion_inert`,
   `assertion_admission_unproven`) can appear under any
-  class (RIPR-SPEC-0224); the class-level values (`weak_assertion`,
-  `missing_input`, `missing_exact_assertion`, `observation_unconfirmed`)
-  appear only under `weakly_exposed` and `reachable_unrevealed`, and
-  `no_call_path` is also the fallback for rows that no per-test value already marks under `no_static_path`. `no_call_path`: linked by name or file location only, no
+  class (RIPR-SPEC-0224). The class-level values (`weak_assertion`,
+  `missing_input`, `missing_exact_assertion`, `observation_unconfirmed`) are
+  assigned for `weakly_exposed` and `reachable_unrevealed`, and can remain on
+  a finding later withheld as `static_unknown`. The first three never appear
+  on `exposed`. `observation_unconfirmed` is also recorded for single rows: a
+  Rust row while matching its own assertion, or a reach-only row with no
+  matched assertion (any class, `exposed` included), and a Python
+  caller-reach row on a `static_unknown` finding. `no_call_path` is also the
+  fallback for rows that no per-test value already marks under
+  `no_static_path`. `no_call_path`: linked by name or file location only, no
   call to the changed code. `no_assertion`: the test has no assertion ripr
   recognizes. `assertion_not_observing`: the test asserts, but none of its
   assertions observe the changed value; `oracle` then carries the first
@@ -5076,16 +5083,22 @@ rows in Evidence-block order (`reach`, `infect`, `propagate`, `observe`,
   `syntax_first_no_type_resolution`, `oracle_below_strong`,
   `boundary_input_not_matched`, `boundary_input_not_established`) claim no row. Rust findings carry no
   `confidence_basis`, so no row carries `basis`.
-- No row carries test or assertion references. No producer records which
-  assertion established a stage, and the general `related_tests` role is
-  the legacy decision set, not stage provenance (a row of that set can
-  carry a `no_call_path` miss while the stage reads `yes`), so projecting
-  it onto a row would be a wrong actionable signal. Producer-backed,
-  row-distinct attribution is #13453; consumers read `related_tests` and
-  `assertion_texts` for the test-side facts.
+- `tests` — present only when the classifier recorded producer-backed,
+  row-distinct attribution for that stage (#13453). Each entry names
+  `role` (`establishing` or `contextual`) and either `related_test_index`
+  into the finding's `related_tests` array or identity fields plus
+  `outside_window: true` when the row fell outside the bounded window.
+  On `discriminate` an entry is written only for an assertion that was
+  evaluated on both versions and passes on the new one alone. Otherwise
+  `tests` is left out: a strong assertion can pass on both versions, even when
+  it is the only one.
+  Omitted means unavailable, not a proven empty set; the general
+  `related_tests` decision set is not stage provenance on its own.
 
-`json-terse` codes nothing in this field. It omits the whole array when the
-rows are exactly the five basis-free rows the finding's `ripr` stages yield,
+`json-terse` codes nothing in this field. It leaves `tests` out of every row,
+so read the attribution from `json` or `json-compact`. It omits the whole array when the
+rows are exactly the five basis-free `{stage, state, confidence}` rows the
+finding's `ripr` stages yield (any `basis` entry keeps the array inline),
 and lists `evidence_stages` in `dropped_aliases`; a consumer restores the rows
 from `ripr` (see the json-terse alias table above), not from the legend. The
 `stages=` agent line (see the agent grammars above) is the compact projection
@@ -5587,6 +5600,10 @@ Field contract:
   the root holds no source ripr analyzes, and `limited_unparsed_rust` when at
   least one Rust file did not parse. Rust source that parses and holds no
   seam keeps `0 actionable`.
+  A measured `repo-badge-plus-json` / `repo-badge-plus-shields` badge (one
+  with a `test-efficiency.json` report) shares the walk and therefore these
+  `limited` states and this list (#23536); the neutral `needs test-efficiency`
+  badge carries no projection and an empty list.
 - `analysis_complete` — (v0.8) nullable Boolean derived from the typed
   diff-scoped `analysis_outcome`; `false` means the badge is not a clean
   result even when its finding count is zero, while `null` means the badge is
@@ -7318,6 +7335,14 @@ Field contract:
   is represented as direct argv. These descriptions are not execution
   permission, and arbitrary preview test commands remain legacy advisory text
   until their producer supplies an executable boundary.
+- `seams[].evidence_record.recommendation.nearest_test_to_imitate` - a related
+  test offered as a model assertion, or `null`. It never carries
+  `oracle_strength: "none"` (#12824). `canonical_item.related_test` is the place
+  to work, not a model: a strong test matching the seam kind when there is one,
+  else the first related test that does not pin a different arm (with no such
+  test, the proposed target, `reason: "recommended_test_target"`). It can
+  therefore differ from `nearest_test_to_imitate` and may name a test with no
+  credited oracle, whose strength is listed in `related_tests[]`.
 - `seams[].evidence_record.canonical_item.primary_anchor` - preferred
   placement hint for downstream surfaces when the canonical item has a safe
   source location. It is `null` only when RIPR cannot safely name a placement.
@@ -12294,7 +12319,8 @@ Field contract:
   `stale`; regenerate the guidance with the current ripr build. `run_receipt.reusable_cache_identity` is a string only when the
   tracked files the run read are the `head_sha` commit; otherwise it is `null`
   and the receipt carries a `worktree_differs_from_head` (uncommitted tracked
-  edit, or a checkout of another commit) or `worktree_head_unverified`
+  edit, a checkout of another commit, or an untracked or gitignored Rust source
+  file beside a matching tree, #20354) or `worktree_head_unverified`
   limitation and a non-claim, and a `warnings` entry says the guidance is not
   bound to that commit (#19023). When the name given as `--base` or `--head` is
   both a tag and a branch at different commits, a `warnings` entry starting with
@@ -19128,10 +19154,12 @@ side stays `/* expected */` while the concrete input side still emits. The
 typed parts ride the missing-discriminator record as an additive optional
 `drafted_boundary` member (`arguments[]`, `expected` when derived). The draft
 is a static model of the current behavior, not a run result: ripr has not run
-or verified anything, and the developer confirms the expected value before
-relying on the test — the repair-start output prints that note verbatim under
-the drafted assertion. Both members are additive, so `schema_version` stays
-`0.5`.
+or verified anything. `assertion_shape.note` says so beside the literal, and
+what to do when the change is not meant to give that value: stop and report it.
+It is present only for a `drafted_static_fold` example without a placeholder,
+and the agent brief and `review-comments` carry the same member (#20774). The repair-start output,
+`commands.md` and the editor hover print the note under the drafted assertion.
+The members are additive, so `schema_version` stays `0.5`.
 
 `ripr agent packet --root . --seam-id <id> --json` emits the same
 `agent-seam-packets-json` envelope filtered to one visible seam. It does not

@@ -62,6 +62,7 @@ fixtures/**/package-lock.json|fixture_input|analysis-fixtures|TypeScript adapter
 fixtures/**/package.json|fixture_input|analysis-fixtures|TypeScript adapter package-discovery fixtures: package.json is intentional discovery input.
 fixtures/**/pnpm-lock.yaml|fixture_input|analysis-fixtures|TypeScript adapter runner-detection fixtures: pnpm lockfile is intentional discovery input.
 fixtures/go-judged-corpus/input/*/go.mod|fixture_input|analysis-fixtures|Go judged-corpus case module markers (#6545) are analyzed inputs; never built, no go.sum, and their require lines exist only as test-framework detection input.
+fixtures/go_workspace_*/input/**/go.mod|fixture_input|analysis-fixtures|Go workspace admission fixture member and nested module markers (#6370) are analyzed inputs; never built, no go.sum.
 fixtures/go-judged-corpus/upstream/masterminds-semver-less-equal/input/go.mod|fixture_input|analysis-fixtures|Verbatim upstream Masterminds/semver module file (#6547) retained as a content-pinned input; never built by repository checks.
 fixtures/blind_journey_installed_python/**/pyproject.toml|fixture_input|analysis-fixtures|Installed-Python blind journey fixture needs a project marker as analyzed input (#4518).
 fixtures/first_successful_pr/python-preview-gap/pyproject.toml|fixture_input|analysis-fixtures|First successful PR Python preview fixture needs a project marker as analyzed input.
@@ -138,3 +139,5 @@ evals/**/Cargo.toml|rust_package_manifest|evals|Tier 2 excluded evals workspace 
 fixtures/python_builtin_call_not_module_function/input/pyproject.toml|fixture_input|analysis-fixtures|Python fixture needs a dependency-free project marker as analyzed input (#18143).
 fixtures/python_builtin_named_function_imported_control/input/pyproject.toml|fixture_input|analysis-fixtures|Python fixture needs a dependency-free project marker as analyzed input (#18143).
 fixtures/python_nested_in_method_not_module_function_test/input/pyproject.toml|fixture_input|analysis-fixtures|Python nested-def-in-method honesty fixture needs a dependency-free project marker as analyzed input (#19074).
+benchmarks/agent_ab/**/Cargo.toml|fixture_input|agentic-benchmarks|First-party task crate manifests for the agent A/B eval (#12912).
+benchmarks/agent_ab/**/Cargo.lock|fixture_input|agentic-benchmarks|Dependency-free lockfiles for the first-party agent A/B task crates so --locked runs reproduce (#12912).

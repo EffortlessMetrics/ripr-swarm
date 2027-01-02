@@ -1,0 +1,1 @@
+crates/ripr/tests/rust_test_attribute_contracts/test_log_test_attribute.rs|actix|1|23339-imported-test-attribute|A fixture imports the test attribute of the actix_web crate as text; nothing is built or connected.

@@ -391,6 +391,17 @@ const MISS_CLOSURE_ALLOWLIST: &[(&str, &str)] = &[
         "analysis/classifier.rs",
         ".filter(|miss| *miss != RelatedTestMiss::NoCallPath)",
     ),
+    // #13453 producer: reach establishing rows skip typed no-call-path rows.
+    (
+        "analysis/classifier/evidence.rs",
+        "row.miss != Some(RelatedTestMiss::NoCallPath)",
+    ),
+    // #13453 producer: final reconcile drops establishing rows that matched
+    // a no-call-path related-test row before JSON projection.
+    (
+        "analysis/classifier/evidence.rs",
+        "row.miss == Some(RelatedTestMiss::NoCallPath)",
+    ),
 ];
 
 /// Names of modules a parent declares as `#[cfg(test)] mod name;`.

@@ -1,6 +1,6 @@
 use super::super::AnalysisMode;
 use super::classify::package_root;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 
 /// Depth bound for the module-context closure. Real parent chains nest a
@@ -152,26 +152,47 @@ pub(crate) fn with_module_context_files(
     if selected.len() >= all_files.len() {
         return selected;
     }
-    let known: BTreeSet<&PathBuf> = all_files.iter().collect();
-    let mut result: BTreeSet<PathBuf> = selected.into_iter().collect();
-    let mut frontier: Vec<PathBuf> = result.iter().cloned().collect();
-    for _ in 0..MAX_MODULE_CONTEXT_DEPTH {
-        if frontier.is_empty() {
-            break;
+    // Equal paths count once, and the last spelling given stays.
+    let mut result = selected;
+    result.sort();
+    result.dedup_by(|later, kept| {
+        let same = later == kept;
+        if same {
+            std::mem::swap(later, kept);
         }
+        same
+    });
+    let known: HashSet<&Path> = all_files.iter().map(PathBuf::as_path).collect();
+    let selected: HashSet<&Path> = result.iter().map(PathBuf::as_path).collect();
+    let mut added: HashSet<PathBuf> = HashSet::new();
+    // The candidates of a file depend on its declaring directory alone, so the
+    // files of one directory ask once.
+    let mut asked: HashSet<PathBuf> = HashSet::new();
+    let mut frontier: Vec<PathBuf> = Vec::new();
+    for file in &result {
+        note_directory(file, &mut asked, &mut frontier);
+    }
+    for _ in 0..MAX_MODULE_CONTEXT_DEPTH {
         let mut next = Vec::new();
-        for file in &frontier {
-            for candidate in module_parent_candidates(file) {
-                if result.contains(&candidate) || !known.contains(&candidate) {
-                    continue;
-                }
-                result.insert(candidate.clone());
-                next.push(candidate);
+        for candidate in frontier.iter().flat_map(|dir| declaring_candidates(dir)) {
+            if known.contains(candidate.as_path())
+                && !selected.contains(candidate.as_path())
+                && !added.contains(&candidate)
+            {
+                note_directory(&candidate, &mut asked, &mut next);
+                added.insert(candidate);
             }
+        }
+        if next.is_empty() {
+            break;
         }
         frontier = next;
     }
-    result.into_iter().collect()
+    if !added.is_empty() {
+        result.extend(added);
+        result.sort();
+    }
+    result
 }
 
 /// The default-layout files that can declare `mod <name>;` resolving to
@@ -183,36 +204,42 @@ pub(crate) fn with_module_context_files(
 /// `src/foo/main.rs`, or `src/foo.rs`; a `mod.rs` child
 /// (`src/foo/tests/mod.rs`) is declared from the parent directory instead.
 pub(crate) fn module_parent_candidates(file: &Path) -> Vec<PathBuf> {
-    let file_name = file
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or_default();
-    let Some(directory) = file
-        .parent()
-        .filter(|directory| !directory.as_os_str().is_empty())
-    else {
-        return Vec::new();
-    };
+    declaring_directory(file).map_or_else(Vec::new, declaring_candidates)
+}
+
+/// Adds the declaring directory of `file` to `new` the first time it is met.
+fn note_directory(file: &Path, asked: &mut HashSet<PathBuf>, new: &mut Vec<PathBuf>) {
+    if let Some(directory) = declaring_directory(file)
+        && !asked.contains(directory)
+    {
+        asked.insert(directory.to_path_buf());
+        new.push(directory.to_path_buf());
+    }
+}
+
+/// The directory whose module files can declare `file`.
+fn declaring_directory(file: &Path) -> Option<&Path> {
+    let named = |directory: &&Path| !directory.as_os_str().is_empty();
+    let directory = file.parent().filter(named)?;
+    if file.file_name().is_some_and(|name| name == "mod.rs") {
+        directory.parent().filter(named)
+    } else {
+        Some(directory)
+    }
+}
+
+fn declaring_candidates(declaring_directory: &Path) -> Vec<PathBuf> {
+    #[cfg(test)]
+    DIRECTORIES_ASKED.with(|asked| asked.set(asked.get() + 1));
     // Candidates are built by string join, not `Path::join`, so the
     // constructed identities keep the workspace list's forward-slash form
     // and compare equal to its members on every platform.
     let join =
         |directory: &Path, name: &str| PathBuf::from(format!("{}/{}", directory.display(), name));
-    let declaring_directory = if file_name == "mod.rs" {
-        match directory
-            .parent()
-            .filter(|parent| !parent.as_os_str().is_empty())
-        {
-            Some(parent) => parent.to_path_buf(),
-            None => return Vec::new(),
-        }
-    } else {
-        directory.to_path_buf()
-    };
     let mut candidates = vec![
-        join(&declaring_directory, "mod.rs"),
-        join(&declaring_directory, "lib.rs"),
-        join(&declaring_directory, "main.rs"),
+        join(declaring_directory, "mod.rs"),
+        join(declaring_directory, "lib.rs"),
+        join(declaring_directory, "main.rs"),
     ];
     if let Some(stem) = declaring_directory.file_stem()
         && let Some(parent) = declaring_directory
@@ -222,6 +249,12 @@ pub(crate) fn module_parent_candidates(file: &Path) -> Vec<PathBuf> {
         candidates.push(join(parent, &format!("{}.rs", stem.to_string_lossy())));
     }
     candidates
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Directories whose module files were looked up on this thread.
+    static DIRECTORIES_ASKED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 fn changed_existing_files(all_files: &[PathBuf], changed_rust_files: &[PathBuf]) -> Vec<PathBuf> {

@@ -380,12 +380,22 @@ owner call in setup keeps the credit. A constant return value satisfies such a r
 expected value, a different function on the expected side, or a member read
 of the result (`normalize(x).length`) keeps the credit.
 
-The expected side may also be a local bound once by a single-line
-`const once = normalize(t);` and named nowhere else in the test except inside
-the observed call (`expect(normalize(once)).toEqual(once)`): the bound call
-counts as the expected-side owner call. A `let`, a reassignment, a second
-declaration, a type annotation, a multi-line initializer, an initializer that
-is not a whole owner call, or any other mention of the local keeps the credit.
+Either side may also be a local that holds such a result (#23051), bound once
+by a single-line `const once = normalize(t);` or `let`, and named nowhere else
+in the test than in these assertions (`const a = f(1); const b = f(1);
+expect(a).toBe(b)`, `expect(normalize(once)).toEqual(once)`): the bound call
+counts as the owner call of that side. A second write or declaration, a type
+annotation, a multi-line initializer, an initializer that is not a whole owner
+call, or any other mention of the local keeps the credit.
+
+A matcher that compares objects by identity (`toBe`) keeps the credit when the
+owner may hand out a result it kept: its text names a cache or a memo, calls
+`.get(` or `.has(`, uses `??=` or `||=`, or writes a name it does not declare
+(`client = new Client()`). It keeps it too when one version of the changed line
+returns a name of the file, or a member of one, that the function neither
+declares nor takes as a parameter (`s.items ?? EMPTY`), and the other version
+makes an object there (`s.items ?? new Array()`). The assertion then checks
+that the second call returns the first one's object.
 
 Both rules only move `exposed` to `weakly_exposed`; neither adds credit.
 
@@ -398,7 +408,7 @@ Known limits of rules 2 and 3:
 - A bare mention of the owner that the call counter cannot read
   (`.map(owner)`, `owner<T>(..)`, an alias binding, `other.owner(..)`) in a
   related test keeps the credit under both rules.
-- Rule 3 reads the one-hop local only as a single-line `const`; a chain of
+- Rule 3 reads a held result only from a single-line `const` or `let`; a chain of
   locals (`const a = f(t); const b = f(a); ...`) or a destructured binding
   keeps the credit.
 
@@ -634,7 +644,7 @@ or a key the reader cannot show to be a module `Symbol`. The rule only moves
 - `crates/ripr/src/analysis/language/typescript/value_hiding_guard.rs`:
   `ts_neutral_operand_change`.
 - `crates/ripr/src/analysis/language/typescript/classifier.rs`:
-  `ts_neutral_operand_hides`, `ts_assertions_only_relate_owner_calls`.
+  `ts_neutral_operand_hides`, `owner_relation::assertions_only_relate_owner_calls`.
 - `crates/ripr/src/analysis/language/typescript/oracle.rs`:
   `dynamic_argument_text` fills `TypeScriptAssertion::dynamic_expected_text`.
 - `crates/ripr/src/analysis/language/typescript/rounding_mode_guard.rs`:

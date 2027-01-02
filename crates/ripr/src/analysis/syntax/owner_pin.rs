@@ -8,6 +8,7 @@
 
 mod always_failing;
 mod fallible_check;
+mod imported_test;
 mod literal_json;
 mod literal_range;
 mod panic_guard;
@@ -34,6 +35,9 @@ pub(crate) use slice_table::{
 use table_rows::row_array;
 mod process_readings;
 pub(crate) use process_readings::enable_process_assertion_readings;
+mod row_path;
+pub(crate) use row_path::is_row_access;
+use row_path::{early_stop, field_text, row_part, split_access};
 
 use super::parse_clean_source_file;
 use super::ra::{
@@ -5222,6 +5226,19 @@ pub(crate) fn local_empty_macro_names(source: &str) -> BTreeSet<String> {
     if !source.contains("macro_rules") {
         return BTreeSet::new();
     }
+    // #13754: pure in the text; a long-lived server keeps the answer.
+    static KEPT: std::sync::LazyLock<
+        crate::analysis::process_text_memo::ProcessTextMemo<(), BTreeSet<String>>,
+    > = std::sync::LazyLock::new(Default::default);
+    crate::analysis::process_text_memo::kept_by_text(
+        &KEPT,
+        source,
+        |names| 1 + names.iter().map(|name| name.len() + 32).sum::<usize>(),
+        || local_empty_macro_names_uncached(source),
+    )
+}
+
+fn local_empty_macro_names_uncached(source: &str) -> BTreeSet<String> {
     parse_clean_source_file(source)
         .map(|parse| {
             local_empty_macros(parse.tree().syntax())
@@ -5665,21 +5682,26 @@ fn owner_pin_assertions_with_matches(
                 && !(is_test_function(&function)
                     && always_failing::always_failing_statement(&body, COMPARISON_NESTED_MACROS)
                         .is_some());
-        // #20164: a `return` or `?` inside a closure that does not hold the
-        // assertion cannot skip it, so that one refusal is read past here,
-        // with every later gate applied again.
-        let branch_held = (is_test_function(&function)
-            && !is_test_case_function(&function)
-            && match &refusal {
-                None => true,
-                Some(AssertionContextRefusal::ClosureExit) => {
-                    ladder_reading(trusted, true).is_none()
-                        && always_failing::always_failing_statement(&body, &[]).is_none()
-                }
-                Some(_) => false,
-            })
-        .then(|| branch_held_facts(&function, &process_names, source, &lines))
-        .flatten();
+        // #20164, #23518: a `return` or `?` inside a closure that does not
+        // hold the assertion cannot skip it, so that one refusal is read past
+        // here, with every later gate applied again. [`eager_path`] refuses
+        // the assertions such a closure holds. A process exit in the closure
+        // leaves the test too, so a test that calls one keeps the refusal.
+        let refusal = refusal.filter(|refusal| {
+            !(matches!(refusal, AssertionContextRefusal::ClosureExit)
+                && is_test_function(&function)
+                && !is_test_case_function(&function)
+                && ladder_reading(trusted, true).is_none()
+                && always_failing::always_failing_statement(&body, &[]).is_none()
+                && !process_names.calls_an_exit(
+                    &function,
+                    &exiting_helpers_of(process_names.exiting_functions(), function.syntax()),
+                ))
+        });
+        let branch_held =
+            (is_test_function(&function) && !is_test_case_function(&function) && refusal.is_none())
+                .then(|| branch_held_facts(&function, &process_names, source, &lines))
+                .flatten();
         if let (Some(refusal), false) = (&refusal, comparison_clean) {
             // Only test functions are queried (`#[test]`, `#[tokio::test]`);
             // a refused helper still counts toward duplicate detection. A
@@ -6176,7 +6198,8 @@ fn branch_held_before_any_exit(
             })
 }
 
-/// The earliest return from this function or root statement that diverges.
+/// The earliest return from this function (not from a closure in it) or root
+/// statement that diverges.
 fn first_execution_exit(
     body: &ast::BlockExpr,
     function: &ast::Fn,
@@ -6191,6 +6214,7 @@ fn first_execution_exit(
                 .ancestors()
                 .find(|node| {
                     ast::Fn::can_cast(node.kind())
+                        || ast::ClosureExpr::can_cast(node.kind())
                         || ast::BlockExpr::cast(node.clone())
                             .is_some_and(|block| block.async_token().is_some())
                 })
@@ -6990,30 +7014,40 @@ fn may_leave(root: &SyntaxNode, upto: Option<&SyntaxNode>) -> bool {
 /// Whether a macro argument inside `root` spells a `?` or `return` that runs
 /// before `upto` (see [`may_leave`]).
 fn macro_argument_may_leave(root: &SyntaxNode, upto: Option<&SyntaxNode>) -> bool {
-    root.descendants()
-        .filter_map(ast::TokenTree::cast)
+    // The outermost macro argument read last, and whether it is closure-like:
+    // an assertion can hold thousands of groups (#23486).
+    let mut read: Option<(SyntaxNode, bool)> = None;
+    root.descendants_with_tokens()
+        .filter_map(|element| element.into_token())
+        .filter(|token| {
+            matches!(token.text(), "?" | "return")
+                && upto.is_none_or(|call| token.text_range().start() < call.text_range().end())
+        })
+        // The innermost group decides whether the call stands in the same one.
+        .filter_map(|token| token.parent().and_then(ast::TokenTree::cast))
         .filter(|tree| {
-            !tree
-                .syntax()
-                .ancestors()
-                .any(|node| matches!(node.kind(), SyntaxKind::MACRO_RULES | SyntaxKind::MACRO_DEF))
+            upto.is_none_or(|call| !tree.syntax().text_range().contains_range(call.text_range()))
         })
         .any(|tree| {
-            let tokens: Vec<_> = tree
-                .syntax()
-                .descendants_with_tokens()
-                .filter_map(|element| element.into_token())
-                .collect();
             // A closure body's `{ .. }` is a nested token tree with no `||`
             // of its own, so look at the outermost enclosing macro argument:
             // a closure-like token anywhere in it makes every nested tree
             // unreadable (conservative: do not treat it as leaving).
-            let outermost = tree
-                .syntax()
-                .ancestors()
-                .filter(|node| ast::TokenTree::can_cast(node.kind()))
-                .last()
-                .unwrap_or_else(|| tree.syntax().clone());
+            let mut outermost = tree.syntax().clone();
+            for node in tree.syntax().ancestors() {
+                match node.kind() {
+                    SyntaxKind::MACRO_RULES | SyntaxKind::MACRO_DEF => return false,
+                    SyntaxKind::TOKEN_TREE => outermost = node,
+                    _ => {}
+                }
+            }
+            if let Some((known, closure_like)) = &read
+                && *known == outermost
+            {
+                return !closure_like;
+            }
+            #[cfg(test)]
+            MACRO_ARGUMENT_SCANS.with(|count| count.set(count.get() + 1));
             let closure_like = outermost
                 .descendants_with_tokens()
                 .filter_map(|element| element.into_token())
@@ -7023,15 +7057,8 @@ fn macro_argument_may_leave(root: &SyntaxNode, upto: Option<&SyntaxNode>) -> boo
                         "|" | "||" | "async" | "fn" | "move" | "static"
                     )
                 });
+            read = Some((outermost, closure_like));
             !closure_like
-                && upto.is_none_or(|call| {
-                    !tree.syntax().text_range().contains_range(call.text_range())
-                })
-                && tokens.iter().any(|token| {
-                    matches!(token.text(), "?" | "return")
-                        && upto
-                            .is_none_or(|call| token.text_range().start() < call.text_range().end())
-                })
         })
 }
 
@@ -8665,6 +8692,9 @@ fn admitted_assertions(
                         if construct == MODEL_CHECK_CLOSURE {
                             return AssertionContextRefusal::ModelCheckClosure;
                         }
+                        if construct == EXITING_CLOSURE {
+                            return AssertionContextRefusal::ClosureExit;
+                        }
                         match (construct == EARLIER_RETURN)
                             .then(|| sole_return_guard(function))
                             .flatten()
@@ -9012,6 +9042,7 @@ pub(crate) fn err_return_guard_key(condition: &str) -> String {
 }
 
 const EARLIER_RETURN: &str = "a block that an earlier `return` can skip";
+const EXITING_CLOSURE: &str = "a closure that can return early";
 const MODEL_CHECK_CLOSURE: &str = "a closure a model-checking runner calls";
 
 /// The condition of `if <condition> { return; }` when that `return` is the
@@ -9535,9 +9566,14 @@ mod module_gate_memo_tests;
 /// the test (`is_inert_attribute_path`) are admitted.
 fn runs_body_unchanged(attr: &ast::Attr, test: &SyntaxNode) -> bool {
     if attr.simple_name().as_deref() == Some("test") {
-        return test
-            .parent()
-            .is_some_and(|module| builtin_test_attribute_holds(&module));
+        let Some(module) = test.parent() else {
+            return false;
+        };
+        return builtin_test_attribute_holds(&module)
+            || imported_test::imported_test_path(&module).is_some()
+                && (tokio_test_runs_body(attr, test)
+                    || argument_free_async_test_runs_body(attr, test)
+                    || test_log_test_runs_body(attr, test));
     }
     if attr.excl_token().is_some() {
         return false;
@@ -9748,15 +9784,12 @@ fn tokio_test_runs_body(attr: &ast::Attr, test: &SyntaxNode) -> bool {
     if ast::Fn::cast(test.clone()).is_none_or(|function| function.async_token().is_none()) {
         return false;
     }
-    let Some(path) = attr.path() else {
-        return false;
-    };
-    if !is_tokio_test_path(&path.syntax().text().to_string().replace(' ', "")) {
-        return false;
-    }
     let Some(module) = test.parent() else {
         return false;
     };
+    if !imported_test::attribute_path(attr, &module).is_some_and(|path| is_tokio_test_path(&path)) {
+        return false;
+    }
     extern_crate_path_holds(&module, "tokio") && tokio_test_arguments_pick_runtime(attr)
 }
 
@@ -9835,15 +9868,12 @@ fn argument_free_async_test_runs_body(attr: &ast::Attr, test: &SyntaxNode) -> bo
     if ast::Fn::cast(test.clone()).is_none_or(|function| function.async_token().is_none()) {
         return false;
     }
-    let Some(path) = attr.path() else {
-        return false;
-    };
-    let Some(krate) =
-        argument_free_async_test_crate(&path.syntax().text().to_string().replace(' ', ""))
-    else {
-        return false;
-    };
     let Some(module) = test.parent() else {
+        return false;
+    };
+    let Some(krate) = imported_test::attribute_path(attr, &module)
+        .and_then(|path| argument_free_async_test_crate(&path))
+    else {
         return false;
     };
     extern_crate_path_holds(&module, krate) && async_test_has_no_arguments(attr)
@@ -9923,15 +9953,14 @@ fn test_log_test_runs_body(attr: &ast::Attr, test: &SyntaxNode) -> bool {
     let Some(function) = ast::Fn::cast(test.clone()) else {
         return false;
     };
-    let Some(path) = attr.path() else {
-        return false;
-    };
-    if !is_test_log_test_path(&path.syntax().text().to_string().replace(' ', "")) {
-        return false;
-    }
     let Some(module) = test.parent() else {
         return false;
     };
+    if !imported_test::attribute_path(attr, &module)
+        .is_some_and(|path| is_test_log_test_path(&path))
+    {
+        return false;
+    }
     if !extern_crate_path_holds(&module, "test_log") {
         return false;
     }
@@ -10586,10 +10615,9 @@ fn crate_attribute_appears(module: &SyntaxNode, krate: &str) -> bool {
         .filter_map(ast::Item::cast)
         .flat_map(|item| item.attrs().collect::<Vec<_>>())
         .any(|attr| {
-            let Some(path) = attr.path() else {
+            let Some(path) = imported_test::attribute_path(&attr, module) else {
                 return false;
             };
-            let path = path.syntax().text().to_string().replace(' ', "");
             let unrooted = path.strip_prefix("::").unwrap_or(&path);
             unrooted.starts_with(&format!("{krate}::"))
                 || (krate == "serial_test"
@@ -10660,8 +10688,12 @@ fn extern_crate_holds_trusting(module: &SyntaxNode, krate: &str, trusted: &[&str
                     return false;
                 }
                 // `derive`, the std derives and `test` are prelude macros an
-                // import can rebind, which voids the allowlist below.
-                if PRELUDE_MACROS.contains(&unraw(binding)) {
+                // import can rebind, which voids the allowlist below. A
+                // `test` ripr reads emits the function alone, like the
+                // built-in one (#23339).
+                let read_test =
+                    unraw(binding) == "test" && imported_test::imported_test_path(module).is_some();
+                if PRELUDE_MACROS.contains(&unraw(binding)) && !read_test {
                     return false;
                 }
             }
@@ -10714,11 +10746,10 @@ fn attribute_emits_no_items(attr: &ast::Attr, module: &SyntaxNode, trusted: &[&s
         "macro_use",
         "macro_export",
     ];
-    let Some(path) = attr.path() else {
+    let Some(path) = imported_test::attribute_path(attr, module) else {
         // `cfg(..)` parses as its own meta kind with no path.
         return attr.simple_name().as_deref() == Some("cfg");
     };
-    let path = path.syntax().text().to_string().replace(' ', "");
     let unrooted = path.strip_prefix("::").unwrap_or(&path);
     // A crate's own attribute is trusted only while that crate is under
     // check too; in any other module check it could emit the item.
@@ -11504,19 +11535,33 @@ fn names_candidate_assertion(path: &str) -> bool {
 
 /// `std::assert_eq!` or `::core::assert_eq!` under a root nothing in the
 /// file can rebind runs as the standard macro, so it is no escape (#7857).
-/// Only the six admitted assertion macros qualify (#8983): the classify side
-/// adds the workspace root proof for the credited one.
+/// The six admitted assertion macros qualify (#8983), for which the classify
+/// side adds the workspace root proof of the credited one, and so do the other
+/// macros of the standard prelude (`std::panic!`, `std::println!`, #23513).
 fn is_standard_qualified_macro(path: &str, call: &ast::MacroCall, trusted: &[&str]) -> bool {
     // The parser keeps the spacing of `std :: assert_eq`.
     let path: String = path.split_whitespace().collect();
     let Some(leaf) = path.rsplit("::").next() else {
         return false;
     };
-    if !(STANDARD_ASSERTIONS.contains(&leaf) && trusted.contains(&leaf)) {
+    if !trusted.contains(&leaf) {
         return false;
     }
     let unrooted = path.strip_prefix("::").unwrap_or(path.as_str());
-    matches!(unrooted.split_once("::"), Some(("std" | "core", inner)) if !inner.contains("::"))
+    let exported = is_core_prelude_macro(leaf)
+        || unrooted.starts_with("std::")
+            && matches!(
+                leaf,
+                "vec" | "format" | "print" | "println" | "eprint" | "eprintln" | "dbg"
+            );
+    // Another reader still takes `std::println!()` for a call it cannot pair,
+    // so without arguments such a macro stays the unknown it was.
+    let empty = call
+        .token_tree()
+        .is_none_or(|tree| tree.syntax().children_with_tokens().count() <= 2);
+    exported
+        && (STANDARD_ASSERTIONS.contains(&leaf) || !empty)
+        && matches!(unrooted.split_once("::"), Some(("std" | "core", inner)) if !inner.contains("::"))
         && std_macro_explicit_root_unrebound(&path, call.syntax())
 }
 
@@ -11617,6 +11662,13 @@ pub(crate) fn qualified_drop_in_root(path: &str) -> Option<&str> {
     DROP_IN_ASSERTION_CRATES.contains(&root).then_some(root)
 }
 
+/// Whether `node` holds a `return` or `?`, its own or a nested closure's.
+fn holds_an_exit(node: &SyntaxNode) -> bool {
+    node.descendants().any(|inner| {
+        ast::ReturnExpr::can_cast(inner.kind()) || ast::TryExpr::can_cast(inner.kind())
+    })
+}
+
 /// `Ok` when the invocation runs on every execution of the test body;
 /// otherwise the construct that may skip it, phrased for a reader.
 fn eager_path(
@@ -11649,6 +11701,10 @@ fn eager_path(
             return Ok(());
         }
         if let Some(closure) = ast::ClosureExpr::cast(parent.clone()) {
+            // #23518: an exit of the closure may skip what the closure holds.
+            if holds_an_exit(closure.syntax()) {
+                return Err(EXITING_CLOSURE);
+            }
             // `thread::scope` calls its closure once on this thread and
             // re-raises its panic, so it adds no closure of its own to count.
             // So does a function of this file that only runs its closure (#9080).
@@ -12849,12 +12905,17 @@ fn table_column_with(
 ) -> Option<TableColumn> {
     // Most tests hold no `for` at all; skip the parse for them.
     // A closure bound with `let` and called with literal rows holds a `|`.
-    if !(fn_text.contains("for") || fn_text.contains('|')) || !fn_text.contains(name) {
+    let (bound_name, _) = split_access(name)?;
+    if !(fn_text.contains("for") || fn_text.contains('|')) || !fn_text.contains(bound_name) {
         return None;
     }
     // Asked for every argument name of a test: settle an unbound or rebound
-    // name from the shared reading before walking the test again.
-    if super::fn_name_binding_count(fn_text, name) != Some(1) {
+    // name from the shared reading before walking the test again. A second
+    // binding may repeat the column (`let a = *a;`).
+    if !matches!(
+        super::fn_name_binding_count(fn_text, bound_name),
+        Some(1 | 2)
+    ) {
         return None;
     }
     let parse = parse_clean_source_file(fn_text)?;
@@ -12863,57 +12924,16 @@ fn table_column_with(
         .syntax()
         .descendants()
         .find_map(ast::Fn::cast)?;
-    let mut bindings = function
-        .syntax()
-        .descendants()
-        .filter(|node| node != function.syntax())
-        .filter_map(|node| ast::AnyHasName::cast(node).and_then(|named| named.name()))
-        .filter(|bound| bound.text() == name);
-    let bound = bindings.next()?;
-    if bindings.next().is_some() {
-        return None;
-    }
-    let pattern = ast::IdentPat::cast(bound.syntax().parent()?)?;
-    if pattern.mut_token().is_some()
-        || pattern.ref_token().is_some()
-        || pattern.at_token().is_some()
-    {
-        return None;
-    }
-    let parent = pattern.syntax().parent()?;
-    let mut row_keys: Vec<(String, Option<usize>)> = Vec::new();
-    let (table, position) = if let Some(table) = RowTable::of(&parent) {
-        row_keys.push((name.to_string(), None));
-        (table, None)
-    } else {
-        let tuple = ast::TuplePat::cast(parent)?;
-        let fields: Vec<_> = tuple.fields().collect();
-        for (index, field) in fields.iter().enumerate() {
-            if let ast::Pat::IdentPat(ident) = field
-                && let Some(bound) = ident.name()
-            {
-                row_keys.push((bound.text().to_string(), Some(index)));
-            }
-        }
-        if fields
-            .iter()
-            .any(|field| !matches!(field, ast::Pat::IdentPat(_) | ast::Pat::WildcardPat(_)))
-        {
-            return None;
-        }
-        let position = fields
-            .iter()
-            .position(|field| field.syntax() == pattern.syntax())?;
-        let table = RowTable::of(&tuple.syntax().parent()?)?;
-        (table, Some((position, fields.len())))
-    };
-    if !table.binds(pattern.syntax()) || table.labeled() {
+    let part = row_part(&function, name)?;
+    let table = &part.table;
+    if !table.binds(&part.pattern) || table.labeled() {
         return None;
     }
     // A called closure's parameters are columns only as plain identifiers.
-    if matches!(table, RowTable::Called(_)) && position.is_some() {
+    if matches!(table, RowTable::Called(_)) && !part.is_whole() {
         return None;
     }
+    let row_keys = table.row_keys();
     // Every row reaches the call only when nothing in the body leaves an
     // iteration early or runs code for some rows alone:
     // `{ assert_eq!(gate(cents), 99); break; }` runs the first row alone,
@@ -12927,6 +12947,9 @@ fn table_column_with(
         _ => None,
     };
     let guard_range = guard.as_ref().map(|found| found.range);
+    // A last statement that leaves the loop ends the rows there.
+    let stop = early_stop(&function, table);
+    let stop_range = stop.as_ref().map(|found| found.range);
     let repeat_headers = if repeats {
         repeat_loop_headers(&body)
     } else {
@@ -12936,7 +12959,12 @@ fn table_column_with(
         .syntax()
         .descendants_with_tokens()
         .filter_map(|element| element.into_token())
-        .filter(|token| !guard_range.is_some_and(|range| range.contains_range(token.text_range())))
+        .filter(|token| {
+            ![guard_range, stop_range]
+                .iter()
+                .flatten()
+                .any(|range| range.contains_range(token.text_range()))
+        })
         .filter(|token| {
             !repeat_headers
                 .iter()
@@ -12977,23 +13005,24 @@ fn table_column_with(
                 .filter_map(|element| element.into_token())
                 .map(|token| token.text().to_string())
                 .collect();
-            tokens
-                .iter()
-                .any(|token| token.trim_start_matches("r#") == name)
-                && tokens
+            tokens.iter().any(|token| {
+                part.names
                     .iter()
-                    .any(|token| matches!(token.as_str(), "|" | "let" | "for" | "fn" | "=>"))
+                    .any(|name| token.trim_start_matches("r#") == name)
+            }) && tokens
+                .iter()
+                .any(|token| matches!(token.as_str(), "|" | "let" | "for" | "fn" | "=>"))
         })
     {
         return None;
     }
     let range = body.syntax().text_range();
-    if reads_only_block_imports(&function, name, pattern.syntax(), range) {
+    if reads_only_block_imports(&function, bound_name, &part.pattern, range) {
         return None;
     }
     let body_range = usize::from(range.start())..usize::from(range.end());
-    if let RowTable::Called(closure) = &table {
-        let column = column_of_call_rows(closure, &function, pattern.syntax())?;
+    if let RowTable::Called(closure) = table {
+        let column = column_of_call_rows(closure, &function, &part.pattern)?;
         return Some(TableColumn {
             cells: column.into_iter().map(Some).collect(),
             body: body_range,
@@ -13001,32 +13030,19 @@ fn table_column_with(
         });
     }
     let rows = table.rows(&function, rows_hold)?;
-    let arity = table.arity()?;
-    let cell = |row: &ast::Expr, at: Option<usize>| -> Option<String> {
-        match at {
-            None => Some(row.syntax().text().to_string()),
-            Some(index) => {
-                let ast::Expr::TupleExpr(tuple) = row else {
-                    return None;
-                };
-                let cells: Vec<_> = tuple.fields().collect();
-                if cells.len() != arity {
-                    return None;
-                }
-                cells
-                    .get(index)
-                    .map(|cell| cell.syntax().text().to_string())
-            }
-        }
+    let rows: Vec<ast::Expr> = rows.exprs().collect();
+    let run = match &stop {
+        Some(stop) => stop.rows_run(&rows)?,
+        None => rows.len(),
     };
     let mut column = Vec::new();
-    for row in rows.exprs() {
+    for row in rows.iter().take(run) {
         let skipped = match &guard {
-            Some(found) => found.skips(&cell(&row, found.position)?)?,
+            Some(found) => found.skips(&field_text(row, found.position)?)?,
             None => false,
         };
         if !skipped {
-            column.push(cell(&row, position.map(|(index, _)| index)));
+            column.push(part.cell(row));
         }
     }
     Some(TableColumn {
@@ -13194,12 +13210,21 @@ impl RowTable {
         }
     }
 
-    /// The arity of the tuple pattern the table binds, 0 for a plain
-    /// identifier.
-    fn arity(&self) -> Option<usize> {
-        match self.pat()? {
-            ast::Pat::TuplePat(tuple) => Some(tuple.fields().count()),
-            _ => Some(0),
+    /// The names of a flat row pattern and the field each one binds, `None`
+    /// for a name of the whole row.
+    fn row_keys(&self) -> Vec<(String, Option<usize>)> {
+        let key = |field: &ast::Pat, at| match field {
+            ast::Pat::IdentPat(bound) => bound.name().map(|name| (name.text().to_string(), at)),
+            _ => None,
+        };
+        match self.pat() {
+            Some(ast::Pat::TuplePat(tuple)) => tuple
+                .fields()
+                .enumerate()
+                .filter_map(|(at, field)| key(&field, Some(at)))
+                .collect(),
+            Some(whole) => key(&whole, None).into_iter().collect(),
+            None => Vec::new(),
         }
     }
 }
@@ -14373,10 +14398,14 @@ mod closure_call_rows_tests;
 #[cfg(test)]
 thread_local! {
     static BODY_END_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static MACRO_ARGUMENT_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 #[cfg(test)]
 mod long_test_tests;
+
+#[cfg(test)]
+mod macro_groups_tests;
 
 #[cfg(test)]
 mod for_each_table_tests;

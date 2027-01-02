@@ -1227,7 +1227,7 @@ impl<'a> CompactGripContext<'a> {
 
     /// Whether the type-mention table was built in this pass.
     #[cfg(test)]
-    pub(in crate::analysis::test_grip_evidence) fn type_mentions_built(&self) -> bool {
+    pub(in crate::analysis) fn type_mentions_built(&self) -> bool {
         self.type_mentions.get().is_some()
     }
 

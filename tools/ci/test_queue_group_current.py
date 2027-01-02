@@ -16,7 +16,7 @@ ACTION = ROOT / ".github/actions/queue-group-current/action.yml"
 REPOSITORY = "EffortlessMetrics/ripr-swarm"
 API = "https://api.github.com/repos/" + REPOSITORY
 SUITE = Path(tempfile.mkdtemp(prefix="ripr-queue-current-controls-"))
-# (workflow, job) to the phases a guard immediately precedes. Two jobs of
+# (workflow, job) to the phases a guard immediately precedes. Jobs of
 # rust-gates.yml share setup step names, so its phases are read per job (#20606).
 BOUNDARIES = {
     (".github/workflows/routed-rust.yml", None): (
@@ -31,6 +31,10 @@ BOUNDARIES = {
     (".github/workflows/rust-gates.yml", "pr-evidence"): (
         "Verify admitted integration before proof",
         "PR evidence",
+    ),
+    (".github/workflows/rust-gates.yml", "perl-lib-tests"): (
+        "Verify admitted integration before proof",
+        "Perl adapter library tests (lang-perl)",
     ),
     (".github/workflows/rust-test-shards.yml", None): (
         "Build the test binaries one memory-heavy crate at a time",
@@ -1447,6 +1451,7 @@ class QueuePredecessorResult(unittest.TestCase):
                 "Check native queue group before goldens",
                 "Check native queue group before Clippy",
                 "Check native queue group before PR evidence",
+                "Check native queue group before Perl library tests",
             ),
             SHARDS: (
                 "Check native queue group before test build",

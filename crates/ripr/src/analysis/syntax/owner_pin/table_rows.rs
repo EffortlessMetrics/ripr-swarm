@@ -46,8 +46,9 @@ pub(super) fn row_array(
 /// Whether the loop hands every row, as it is written, to its checks: it
 /// sits in no other loop, its pattern names the row or its fields, its body
 /// can neither leave early nor branch, and a row name is only ever passed
-/// whole (`f(a)`, `f(*a)`), never projected (`row.0`) or converted
-/// (`f(g(a))`), so the readers of the rows see what the checks see.
+/// whole (`f(a)`, `f(*a)`), by field (`f(row.0)`) or taken apart by a `let`,
+/// never converted (`f(g(a))`), so the readers of the rows see what the
+/// checks see.
 fn checks_every_row_plainly(table: &ast::ForExpr) -> Option<bool> {
     let nested = table.syntax().ancestors().skip(1).any(|node| {
         ast::ForExpr::can_cast(node.kind())
@@ -87,10 +88,19 @@ fn checks_every_row_plainly(table: &ast::ForExpr) -> Option<bool> {
             ")" => depth = depth.checked_sub(1)?,
             "break" | "continue" | "return" | "if" | "match" | "while" | "loop" | "for" | "|"
             | "||" | "&&" | "?" => return Some(false),
-            // The check's own parentheses and those of one call.
+            // The check's own parentheses and those of one call hold a name, or
+            // a field of the row it names; a `let` takes the row apart.
             text if names.iter().any(|name| name == text) => {
-                let next = tokens.get(at + 1).map(|token| token.text());
-                if !matches!(depth, 1 | 2) || !matches!(next, Some("," | ")")) {
+                let next = |ahead: usize| tokens.get(at + ahead).map(|token| token.text());
+                let is_read = match next(1) {
+                    Some("," | ")") => matches!(depth, 1 | 2),
+                    Some(".") => next(2).is_some_and(|field| {
+                        field.starts_with(|first: char| first.is_ascii_digit())
+                    }),
+                    Some(";") => depth == 0,
+                    _ => false,
+                };
+                if !is_read {
                     return Some(false);
                 }
             }

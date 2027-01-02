@@ -27,6 +27,7 @@
         "basis": "drafted_static_fold",
         "example": "assert_eq!(discounted_total(100, 100), 90)",
         "kind": "exact_return_value",
+        "note": "drafted from the current behavior; ripr has not run or verified anything; if the change is not meant to give this value, stop and report it",
         "observer_kind": null,
         "reason": null,
         "recovery": null,

@@ -1,0 +1,24 @@
+{
+  "id": "ts_second_exported_name_off_boundary",
+  "language": "typescript",
+  "tier": "pure",
+  "source_fixture": "fixtures/typescript_second_exported_name_off_boundary",
+  "vector": "a_second_exported_name_never_tested_at_the_boundary",
+  "control": "must_stay_weakly_exposed",
+  "assertions": [
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "expected_class",
+      "class": "weakly_exposed"
+    }
+  ]
+}

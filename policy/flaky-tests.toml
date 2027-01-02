@@ -316,7 +316,7 @@ guard = "peer_reset_keeps_a_cached_disk_digest"
 
 [[flake]]
 id = "python-runtime-deadline-live-descendant-at-return"
-test = "installed_python_typescript_journeys::python_runtime_deadline_reaps_primary_and_stops_descendant"
+test = "ripr::suite_g_i installed_python_typescript_journeys::python_runtime_deadline_reaps_primary_and_stops_descendant"
 lane = "merge-queue test shard 4 (Linux)"
 class = "process-tree"
 status = "fixed"
@@ -431,7 +431,7 @@ root_cause = "Not established; needs a quiet-machine rerun. The other three test
 
 [[flake]]
 id = "python-repair-attempt-rebuilt-binary"
-test = "ripr::python_repair_attempt distinct_prepared_attempts_bind_their_exact_packet_inputs"
+test = "ripr::suite_python python_repair_attempt::distinct_prepared_attempts_bind_their_exact_packet_inputs"
 lane = "cloud container (cargo test beside cargo xtask goldens check)"
 class = "shared-state"
 status = "fixed"

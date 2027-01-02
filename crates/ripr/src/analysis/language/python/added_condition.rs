@@ -121,7 +121,7 @@ pub(super) fn added_if_arm_is_all_new(
 }
 
 /// How often `name` stands in `text` as a whole identifier.
-fn mentions(text: &str, name: &str) -> usize {
+pub(super) fn mentions(text: &str, name: &str) -> usize {
     let is_ident = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_';
     text.match_indices(name)
         .filter(|(start, _)| {
@@ -349,11 +349,18 @@ fn added_body_changes_the_rest(owner: &PythonOwner, source: &str, header_index: 
 /// Whether every mention of the owner in a test is one of the calls `rows`
 /// read. A test without a strong row, an alias, `partial`, `getattr` or a
 /// second call on the line may run the owner with an input no row holds.
-fn every_test_mention_is_a_row(
+pub(super) fn every_test_mention_is_a_row(
     owner: &PythonOwner,
     tests: &[PythonTest],
     rows: &[super::boundary::CallRow],
 ) -> bool {
+    // The rows are counted once per line, so a suite of thousands of tests
+    // stays linear.
+    let mut written: std::collections::HashMap<(&std::path::Path, usize), usize> =
+        std::collections::HashMap::new();
+    for row in rows {
+        *written.entry((row.file.as_path(), row.line)).or_default() += 1;
+    }
     tests.iter().all(|test| {
         let mut spellings = vec![owner.name.as_str()];
         spellings.extend(
@@ -364,6 +371,9 @@ fn every_test_mention_is_a_row(
         );
         spellings.sort_unstable();
         spellings.dedup();
+        if !spellings.iter().any(|name| test.body_text.contains(name)) {
+            return true;
+        }
         test.body_text.lines().enumerate().all(|(offset, line)| {
             let trimmed = line.trim_start();
             if (trimmed.starts_with("from ") || trimmed.starts_with("import "))
@@ -374,10 +384,10 @@ fn every_test_mention_is_a_row(
             let named: usize = spellings.iter().map(|name| mentions(line, name)).sum();
             named == 0
                 || named
-                    <= rows
-                        .iter()
-                        .filter(|row| row.file == test.file && row.line == test.line + offset)
-                        .count()
+                    <= written
+                        .get(&(test.file.as_path(), test.line + offset))
+                        .copied()
+                        .unwrap_or(0)
         })
     })
 }

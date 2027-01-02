@@ -16,6 +16,13 @@ pub(crate) fn pr_summary(args: &[String]) -> Result<(), String> {
 }
 
 pub(crate) fn parse_options(args: &[String]) -> Result<SummaryOptions, String> {
+    // #23746: a repeat of one of these with a different value is refused.
+    crate::cli::parse::refuse_conflicting_repeats(
+        args,
+        "pr-summary",
+        &["--baseline"],
+        &["--root"],
+    )?;
     let mut root = PathBuf::from(".");
     let mut root_explicit = false;
     let mut check = false;

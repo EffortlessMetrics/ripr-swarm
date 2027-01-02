@@ -638,6 +638,11 @@ pub(in crate::analysis) struct RevealOutcome {
     /// an owner call selecting the changed arm, so the new variant's missing
     /// exact assertion no longer stands for this probe.
     pub(in crate::analysis) removed_variant_pin_credited: bool,
+    /// Producer-backed rows for the final observe reading (#13453).
+    pub(in crate::analysis) observe_attribution: Vec<StageAttributedTestRef>,
+    /// Confirmed rows at the strength discriminate reports. Any of them may
+    /// pass on both versions, so none is attributed until one is read on both.
+    pub(in crate::analysis) discriminate_candidates: Vec<RelatedTestRowIdentity>,
 }
 
 /// Summaries of the `no` observe/discriminate stages when no related test
@@ -688,6 +693,8 @@ pub(in crate::analysis) fn reveal_outcome(
             owner_pin_credited: false,
             fixture_receiver_credited: false,
             removed_variant_pin_credited: false,
+            observe_attribution: Vec::new(),
+            discriminate_candidates: Vec::new(),
         };
     }
 
@@ -725,6 +732,14 @@ pub(in crate::analysis) fn reveal_outcome(
     } else {
         build_observe_evidence(analysis.matched_any, analysis.refused_context)
     };
+    let observe_attribution = analysis
+        .observe_establishing
+        .iter()
+        .map(|identity| StageAttributedTestRef {
+            identity: identity.clone(),
+            role: StageTestAttributionRole::Establishing,
+        })
+        .collect::<Vec<_>>();
     let discriminate = if analysis.refused_context && !analysis.matched_any {
         StageEvidence::new(
             StageState::No,
@@ -795,6 +810,8 @@ pub(in crate::analysis) fn reveal_outcome(
         owner_pin_credited: analysis.owner_pin_credited,
         fixture_receiver_credited: analysis.fixture_receiver_credited,
         removed_variant_pin_credited: analysis.removed_variant_pin_credited,
+        observe_attribution,
+        discriminate_candidates: analysis.discriminate_candidates,
     }
 }
 
@@ -841,6 +858,11 @@ struct RevealAssertionAnalysis {
     related: Vec<RelatedTest>,
     strongest: OracleStrength,
     strongest_kind: OracleKind,
+    /// Confirmed rows at the winning strength (`discriminate_row`), not yet
+    /// read on both versions.
+    discriminate_candidates: Vec<RelatedTestRowIdentity>,
+    /// Assertion rows that confirmed observation for this probe.
+    observe_establishing: Vec<RelatedTestRowIdentity>,
     /// The assertion supplying `strongest_kind` sits in a test related only by
     /// file or module proximity (#9122), so its kind is not a claim about the
     /// assertion that observes the changed behavior.
@@ -5132,6 +5154,21 @@ fn analyze_related_assertions(
         })
         .cloned()
         .collect();
+    // #23146: fields the changed line only reads (`self.size + self.cap`). A
+    // call made for its effect (`self.sink.set(1)`) may change the field.
+    let read_field_tokens: Vec<String> = probe_tokens
+        .iter()
+        .filter(|token| {
+            !matches!(
+                probe.family,
+                ProbeFamily::CallDeletion | ProbeFamily::SideEffect
+            ) && field_name::only_reads_field(
+                std::iter::once(probe.expression.as_str()).chain(probe.before.as_deref()),
+                token,
+            )
+        })
+        .cloned()
+        .collect();
     let match_context = RevealMatchContext {
         probe_tokens: &probe_tokens,
         changed_floats: &changed_floats,
@@ -5159,6 +5196,9 @@ fn analyze_related_assertions(
             }),
         call_head_tokens: &call_head_tokens,
         owner_result_locals: &[],
+        read_field_tokens: &read_field_tokens,
+        read_in_closure: field_name::has_closure(&probe.expression),
+        field_namesake_locals: &[],
         arm_selector: arm_selector.filter(|_| matches!(probe.family, ProbeFamily::MatchArm)),
         error_path_arm_selector: arm_selector
             .filter(|_| matches!(probe.family, ProbeFamily::ErrorPath)),
@@ -5289,6 +5329,8 @@ fn analyze_related_assertions(
     let mut related = Vec::new();
     let mut strongest = OracleStrength::None;
     let mut strongest_kind = OracleKind::Unknown;
+    let mut discriminate_row = discriminate_row::DiscriminateRow::default();
+    let mut observe_establishing = Vec::new();
     let mut strongest_proximity_only = false;
     let mut strongest_observation_confirmed = false;
     let mut strongest_reach_only = false;
@@ -5610,6 +5652,14 @@ fn analyze_related_assertions(
             })
             .cloned()
             .collect();
+        let field_namesake_locals: Vec<String> = match_context
+            .read_field_tokens
+            .iter()
+            .filter(|token| {
+                field_name::is_another_local(&test.body, token, match_context.owner_callee)
+            })
+            .cloned()
+            .collect();
         let match_context = RevealMatchContext {
             probe_tokens: if loop_names.is_empty() {
                 match_context.probe_tokens
@@ -5626,6 +5676,7 @@ fn analyze_related_assertions(
                 .is_some_and(|owner| super::arm_selection::test_shadows_owner(test, owner)),
             proximity_token_withheld,
             owner_result_locals: &owner_result_locals,
+            field_namesake_locals: &field_namesake_locals,
             ..match_context
         };
         // Refusing credit must not manufacture the singleton-test fallback
@@ -6732,6 +6783,32 @@ fn analyze_related_assertions(
                     strongest_owner_value_masked = owner_value_masked;
                     strongest_reach_only = reach_only;
                 }
+                if !constant_receipt {
+                    discriminate_row.read(
+                        relative_strength.rank(),
+                        sign_test_separates || observation_confirmed,
+                        || RelatedTestRowIdentity {
+                            name: test.name.clone(),
+                            file: test.file.clone(),
+                            line: test.start_line,
+                            oracle: Some(assertion.text.clone()),
+                        },
+                    );
+                }
+                if observation_confirmed && credits_oracle {
+                    let identity = RelatedTestRowIdentity {
+                        name: test.name.clone(),
+                        file: test.file.clone(),
+                        line: test.start_line,
+                        oracle: Some(assertion.text.clone()),
+                    };
+                    if !observe_establishing
+                        .iter()
+                        .any(|existing| existing == &identity)
+                    {
+                        observe_establishing.push(identity);
+                    }
+                }
                 matched_any = true;
                 related.push(RelatedTest {
                     name: test.name.clone(),
@@ -6798,10 +6875,13 @@ fn analyze_related_assertions(
         }
     }
 
+    let discriminate_candidates = discriminate_row.at(strongest.rank());
     RevealAssertionAnalysis {
         related,
         strongest,
         strongest_kind,
+        discriminate_candidates,
+        observe_establishing,
         strongest_proximity_only,
         strongest_observation_confirmed,
         matched_any,
@@ -7451,6 +7531,14 @@ struct RevealMatchContext<'a> {
     /// a call of the owner (`let size = P { size: 2 }.grow()`). Such a local
     /// holds the owner's result, so it confirms like any other name for it.
     owner_result_locals: &'a [String],
+    /// #23146: the names among `probe_tokens` that the changed line only reads
+    /// as a field.
+    read_field_tokens: &'a [String],
+    /// Whether the changed line holds a closure.
+    read_in_closure: bool,
+    /// #23146: the `read_field_tokens` the current test gives to a local that
+    /// holds something else.
+    field_namesake_locals: &'a [String],
     /// RIPR-SPEC-0229: the changed arm's pattern and the owner-call input
     /// position its `match` reads, when established. An assertion whose
     /// compared operand is a direct owner call passing an input that
@@ -7731,6 +7819,8 @@ pub(in crate::analysis) use owner_call_inputs::{LineReach, callee_for_function, 
 #[cfg(any(test, kani))]
 mod cap_contract;
 
+mod discriminate_row;
+
 mod bound_wrapped_operand;
 mod collection_view;
 mod helper_literal_argument;
@@ -7749,6 +7839,7 @@ pub(in crate::analysis) use self::moved_expectation::OwnerGuardChange;
 mod computed_behind_local;
 mod owner_selected_expected;
 
+mod field_name;
 mod owner_call_name;
 
 #[cfg(kani)]
@@ -8828,6 +8919,9 @@ fn assertion_matches_probe_detail_with_literals(
         owner_recurses,
         call_head_tokens,
         owner_result_locals,
+        read_field_tokens,
+        read_in_closure,
+        field_namesake_locals,
         arm_selector,
         error_path_arm_selector,
         error_path_pattern_only_shares_fallback,
@@ -8898,6 +8992,14 @@ fn assertion_matches_probe_detail_with_literals(
             && (!call_head_tokens.iter().any(|head| head == token)
                 || owner_result_locals.iter().any(|local| local == token)
                 || owner_call_name::calls_name(text, token))
+            && (!read_field_tokens.iter().any(|field| field == token)
+                || field_name::names_field(
+                    text,
+                    token,
+                    owner_callee,
+                    field_namesake_locals.iter().any(|local| local == token),
+                    read_in_closure,
+                ))
     };
     let token_match = probe_tokens
         .iter()
@@ -9253,6 +9355,9 @@ fn assertion_matches_probe_detail(
             owner_recurses: false,
             call_head_tokens: &[],
             owner_result_locals: &[],
+            read_field_tokens: &[],
+            read_in_closure: false,
+            field_namesake_locals: &[],
             arm_selector: None,
             error_path_arm_selector: None,
             error_path_pattern_only_shares_fallback: false,

@@ -99,6 +99,79 @@ pub(crate) fn reconcile_value(
     }
 }
 
+/// Refuse a command line that gives one of `once` twice with different values.
+///
+/// Parsers that store each value as they meet it keep the last one, so a
+/// second `--out` or `--gate-decision` silently replaces the first and the
+/// command reads or writes a file the caller did not expect. Such a parser
+/// calls this before its own loop: every flag in `once` is reconciled with
+/// [`reconcile_value`], so an identical repeat is absorbed and a different
+/// value is a usage error naming both.
+///
+/// `other_values` lists the parser's remaining value-taking flags (tuning
+/// flags that keep last-wins, flags that accumulate, and flags the parser
+/// already reconciles itself). Their values are skipped, so a value that
+/// happens to spell a flag is never read as one. A flag with nothing after
+/// it is left for the parser's own missing-value refusal, and a `--help` or
+/// `-h` anywhere leaves the whole line to the parser. A blank value counts as
+/// a value: several parsers accept one, so `--base HEAD~1 --base ""` (an
+/// unset shell variable) must not quietly drop the first.
+pub(crate) fn refuse_conflicting_repeats(
+    args: &[String],
+    command: &str,
+    once: &[&str],
+    other_values: &[&str],
+) -> Result<(), String> {
+    refuse_conflicting_repeats_aliased(args, command, once, &[], other_values)
+}
+
+/// [`refuse_conflicting_repeats`] for a parser with alternate spellings.
+///
+/// Each `aliases` pair is `(alternate, canonical)`; the canonical spelling is
+/// listed in `once`, and the two spellings count as one flag, so
+/// `--output-dir a --out-dir b` is refused like `--output-dir a --output-dir b`.
+pub(crate) fn refuse_conflicting_repeats_aliased(
+    args: &[String],
+    command: &str,
+    once: &[&str],
+    aliases: &[(&str, &str)],
+    other_values: &[&str],
+) -> Result<(), String> {
+    let mut seen: Vec<(&str, &str)> = Vec::new();
+    let mut conflict = None;
+    let mut index = 0usize;
+    while let Some(arg) = args.get(index) {
+        let arg = arg.as_str();
+        if arg == "--help" || arg == "-h" {
+            // A help request wins in the parsers that answer it themselves.
+            return Ok(());
+        }
+        let flag = aliases
+            .iter()
+            .find(|(alternate, _)| *alternate == arg)
+            .map_or(arg, |(_, canonical)| *canonical);
+        if let Some(flag) = once.iter().copied().find(|known| *known == flag) {
+            let Some(value) = args.get(index + 1) else {
+                break;
+            };
+            if conflict.is_none() {
+                match seen.iter().find(|(earlier, _)| *earlier == flag) {
+                    Some((_, previous)) => {
+                        conflict = reconcile_value(Some(previous), flag, value, command).err();
+                    }
+                    None => seen.push((flag, value.as_str())),
+                }
+            }
+            index += 2;
+        } else if other_values.contains(&flag) {
+            index += 2;
+        } else {
+            index += 1;
+        }
+    }
+    conflict.map_or(Ok(()), Err)
+}
+
 /// Place an implicit default output under the selected root (#15378).
 ///
 /// Report readers (`reports ci-summary --root`, the gate report's hints and

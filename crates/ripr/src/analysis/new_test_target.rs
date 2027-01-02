@@ -671,14 +671,25 @@ fn path_is_generated_or_vendor(path: &Path) -> bool {
     if is_generated_rust_file_with_patterns(path, &[]) {
         return true;
     }
-    path.components().any(|component| {
-        let Component::Normal(value) = component else {
-            return false;
-        };
-        matches!(
-            value.to_string_lossy().as_ref(),
-            "vendor" | "vendored" | "node_modules" | "target" | ".git" | "fixtures"
-        )
+    let names = path
+        .components()
+        .map(|component| match component {
+            Component::Normal(value) => value.to_str().unwrap_or(""),
+            _ => "",
+        })
+        .collect::<Vec<_>>();
+    names.iter().enumerate().any(|(index, name)| {
+        let before = &names[..index];
+        match *name {
+            // Below a `src`, `vendor` is a module directory (#23446).
+            "vendor" | "vendored" => !before.contains(&"src"),
+            "target" => !crate::analysis::workspace::is_source_target_dir(
+                before,
+                names.get(index + 1).copied(),
+            ),
+            "node_modules" | ".git" | "fixtures" => true,
+            _ => false,
+        }
     })
 }
 

@@ -165,6 +165,20 @@ fn render_receipt_check_json(
 pub(in crate::cli) fn parse_receipt_write_options(
     args: &[String],
 ) -> Result<ReceiptWriteOptions, String> {
+    // #23746: a repeat of one of these with a different value is refused.
+    crate::cli::parse::refuse_conflicting_repeats(
+        args,
+        "receipt write",
+        &[
+            "--gap",
+            "--packet",
+            "--verify-command",
+            "--status",
+            "--current-head",
+            "--out",
+        ],
+        &["--root"],
+    )?;
     let mut canonical_gap_id: Option<String> = None;
     let mut packet_id: Option<String> = None;
     let mut verify_command: Option<String> = None;
@@ -279,6 +293,13 @@ pub(in crate::cli) fn parse_receipt_write_options(
 pub(in crate::cli) fn parse_receipt_check_options(
     args: &[String],
 ) -> Result<ReceiptCheckOptions, String> {
+    // #23746: a repeat of one of these with a different value is refused.
+    crate::cli::parse::refuse_conflicting_repeats(
+        args,
+        "receipt check",
+        &["--gap", "--path", "--ledger"],
+        &["--root"],
+    )?;
     let mut gap: Option<String> = None;
     let mut path: Option<PathBuf> = None;
     let mut ledger: Option<PathBuf> = None;

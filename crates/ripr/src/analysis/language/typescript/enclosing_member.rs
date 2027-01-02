@@ -457,11 +457,139 @@ fn test_calls(test: &TypeScriptTest, name: &str) -> bool {
         return false;
     }
     let code = mask_comments_and_strings_text(body);
-    code.match_indices(name).any(|(at, _)| {
-        let rest = &code[at + name.len()..];
-        let rest = rest.strip_prefix("?.").unwrap_or(rest).trim_start();
-        !code[..at].ends_with(is_javascript_identifier_char) && rest.starts_with('(')
-    })
+    code.match_indices(name)
+        .any(|(at, _)| is_named_function_call(body, &code, at, name))
+}
+
+/// A call of the enclosing function `name`: bare `name(`, optional `name?.(`,
+/// or `recv.name(`. Builtin collection receivers (`new Set()`, `new Map()`,
+/// array literals, …) are not credited (#21464).
+pub(super) fn is_named_function_call(body: &str, code: &str, at: usize, name: &str) -> bool {
+    let rest = &code[at + name.len()..];
+    let rest = rest.strip_prefix("?.").unwrap_or(rest).trim_start();
+    if code[..at].ends_with(is_javascript_identifier_char) || !rest.starts_with('(') {
+        return false;
+    }
+    let Some(dot_at) = at
+        .checked_sub(1)
+        .filter(|&index| code.as_bytes().get(index) == Some(&b'.'))
+    else {
+        return true;
+    };
+    if code
+        .as_bytes()
+        .get(dot_at.wrapping_sub(1))
+        .is_some_and(|byte| *byte == b']' || *byte == b')')
+    {
+        return true;
+    }
+    let Some(ident) = receiver_identifier_before_dot(code, dot_at) else {
+        return true;
+    };
+    let before = code[..dot_at].trim_end();
+    let ident_start = before.trim_end_matches(is_javascript_identifier_char).len();
+    if ident_start > 0 && before.as_bytes().get(ident_start - 1) == Some(&b'.') {
+        return true;
+    }
+    !obvious_local_collection_receiver(body, ident, dot_at)
+}
+
+/// The identifier immediately before `.` in `code[..dot_at]`.
+fn receiver_identifier_before_dot(code: &str, dot_at: usize) -> Option<&str> {
+    let before = code[..dot_at].trim_end();
+    if before.is_empty() {
+        return None;
+    }
+    let start = before.trim_end_matches(is_javascript_identifier_char).len();
+    let ident = &before[start..];
+    (!ident.is_empty() && ident.chars().all(is_javascript_identifier_char)).then_some(ident)
+}
+
+/// `true` when `ident` is bound in `body` to a fresh builtin collection the
+/// test alone owns (`const z = new Set()`), not a product under test.
+fn obvious_local_collection_receiver(body: &str, ident: &str, use_site: usize) -> bool {
+    let masked = mask_comments_and_strings_text(body);
+    let use_end = use_site.min(masked.len());
+    let mut last_fresh: Option<bool> = None;
+    for keyword in ["const", "let"] {
+        let mut search = 0usize;
+        let marker = format!("{keyword} {ident}");
+        while let Some(at) = masked[search..use_end].find(&marker) {
+            let at = search + at;
+            let tail = masked[at + marker.len()..].trim_start();
+            if !tail.starts_with('=') {
+                search = at + marker.len();
+                continue;
+            }
+            let init = cut_binding_initializer(tail.trim_start_matches('=').trim_start());
+            let fresh = initializes_obvious_fresh_collection(init);
+            if let Some(previous) = last_fresh
+                && previous != fresh
+            {
+                return false;
+            }
+            last_fresh = Some(fresh);
+            search = at + marker.len();
+        }
+    }
+    last_fresh == Some(true)
+}
+
+fn cut_binding_initializer(init: &str) -> &str {
+    let mut depth_paren = 0i32;
+    let mut depth_bracket = 0i32;
+    let mut depth_angle = 0i32;
+    for (index, ch) in init.char_indices() {
+        match ch {
+            '(' => depth_paren += 1,
+            ')' => depth_paren -= 1,
+            '[' => depth_bracket += 1,
+            ']' => depth_bracket -= 1,
+            '<' if depth_paren == 0 && depth_bracket == 0 => depth_angle += 1,
+            '>' if depth_angle > 0 => depth_angle -= 1,
+            ';' | '\n' if depth_paren == 0 && depth_bracket == 0 && depth_angle == 0 => {
+                return init[..index].trim_end();
+            }
+            _ => {}
+        }
+    }
+    init.trim_end()
+}
+
+fn rest_after_balanced_delimiter(init: &str, open: u8, close: u8) -> Option<&str> {
+    let mut depth = 0i32;
+    for (index, byte) in init.bytes().enumerate() {
+        if byte == open {
+            depth += 1;
+        } else if byte == close {
+            depth -= 1;
+            if depth == 0 {
+                return init.get(index + 1..);
+            }
+        }
+    }
+    None
+}
+
+fn initializes_obvious_fresh_collection(init: &str) -> bool {
+    let init = init.trim_start();
+    if init.starts_with('[') {
+        return rest_after_balanced_delimiter(init, b'[', b']')
+            .is_some_and(|rest| rest.trim_start().is_empty());
+    }
+    const HEADS: &[&str] = &["new WeakMap", "new WeakSet", "new Map", "new Set"];
+    let Some(rest) = HEADS.iter().find_map(|head| init.strip_prefix(head)) else {
+        return false;
+    };
+    match rest.chars().next() {
+        Some('(') | Some('<') => {}
+        _ => return false,
+    }
+    let Some(paren_at) = init.find('(') else {
+        return false;
+    };
+    rest_after_balanced_delimiter(&init[paren_at..], b'(', b')')
+        .is_some_and(|rest| rest.trim_start().is_empty())
 }
 
 /// Names of the functions inside `owner` whose text holds `line`, innermost

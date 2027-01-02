@@ -868,7 +868,9 @@ the function, token for token:
   new, and `true` when the added condition guards code that ran before. Two
   guards added together leave it unknown, because the other one still answers;
 - for a changed constant, the consumer's comparison with the old literal,
-  when the consuming function did not change.
+  when the consuming function did not change. `ripr check` then prints the
+  `--kind predicate` stub, also where the comparison decides a returned value
+  (#22282).
 
 Every other constant the function reads must be unchanged as well, through the
 constants and `const fn`s it is made of, its imports and the diff's other files.
@@ -1021,10 +1023,19 @@ In order:
    (#21745): it carries only `test`, `allow`, `expect`, `warn`, `deny` or
    `doc` attributes (not `ignore`, which is collected but not run, and not a
    path attribute such as `#[tokio::test]`), the call sits under no `if`,
-   `match`, loop, `let .. else` block or `&&`/`||`, and before it in the
-   test comes no `return`, `?` or `break` (an earlier macro's tokens
-   included) and no macro other than a standard one, which may expand to a
-   `return` (an earlier `panic!()` or `process::exit` is not read); the
+   `match`, loop, `let .. else` block or `&&`/`||` and in no labeled block
+   with a `break` before it, and before it in the test comes no `return`
+   or `?` (an earlier macro's tokens included) and no macro that may
+   expand to one (#23318): every macro before the call, and every macro
+   called in its tokens, is an unqualified one from the input copy's
+   standard list (so `include_str!`, a qualified `std::println!` and
+   `assert!(skip_if_offline!(..))` refuse, while `assert_eq!(v, vec![1])`
+   does not), the file defines no macro named like one of those macros, no
+   `use` path or rename in it ends in the name of one of those macros or
+   of an attribute the test carries (so `use tokio::test;` refuses every
+   donor of the file), and it has no `#[macro_use]` when a macro comes
+   before the call. A glob import, another file's macros and a diverging
+   call before it (`panic!()`, `todo!()`, `process::exit`) are not read; the
    test function is an item of the test
    module itself (not of a module nested in it, and not declared inside
    another function, a `const` block or an impl), and
@@ -1095,7 +1106,9 @@ the expected value stays a `todo!()`. The values are copied only when:
   literal argument per parameter, and it is authored at the top level of the
   test's own body, as a statement or `let` initializer or as an asserted
   operand (not a message argument) of a statement `assert!`, `assert_eq!` or
-  `assert_ne!`;
+  `assert_ne!`; when both operands of one assertion are such calls, the
+  second is read if the first does not meet the conditions in this list
+  (#17454);
 - it sits in a `#[test]` function that is not `should_panic`, `ignore` or a
   ripr stub and carries only plain attributes (`test`, lint levels, `doc`),
   outside closures, `async` blocks and `cfg`, with no `return` or `?` before
@@ -1278,7 +1291,17 @@ path for the written inputs is decided by:
 
 and the returned expression on that path is a constant: a literal, a unit
 variant of a file-local enum (inline test module only), `None`, a tuple of
-constants, `Some`/`Ok`/`Err` of one constant, or a written parameter. A file
+constants, `Some`/`Ok`/`Err` of one constant, a written parameter, or integer
+arithmetic on written parameters and literals (#17454): `+`, `-`, `*`, `/`,
+`%`, unary `-` inside them, parentheses and `as` to an integer type, read by
+the same evaluator that compares two results below. The label then names
+the computed value (`n * 2` for `n = 10` reads `20`). No value is named
+when a step leaves the range of the type an operand shows, since the code
+panics or wraps there (`MIN % -1` included), when a division has a zero
+divisor, when no operand shows a type (two literals alone), or when a
+parameter in the expression is written with a type that is not an integer
+primitive (an alias hides its range), or when the file declares or imports
+a name spelled like an integer primitive. A file
 that redeclares, imports or renames `Some`, `Ok`, `Err` or `None` by name
 refuses.
 

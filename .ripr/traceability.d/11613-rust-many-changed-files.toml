@@ -1,0 +1,14 @@
+# A check over many changed Rust files: module files asked per directory, trait
+# declarations masked only where one may be, changed files read on every core (#11613).
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/src/analysis/workspace/select/tests.rs::the_files_of_one_directory_ask_for_its_module_files_once",
+  "crates/ripr/src/analysis/classify/implicit_call/tests.rs::a_file_that_may_declare_a_trait_is_never_ruled_out",
+  "crates/ripr/src/analysis/diff/moved_declarations/tests.rs::many_changed_files_are_read_off_the_calling_thread",
+]
+code = [
+  "crates/ripr/src/analysis/workspace/select.rs",
+  "crates/ripr/src/analysis/classify/implicit_call.rs",
+  "crates/ripr/src/analysis/diff/moved_declarations.rs",
+]

@@ -2332,6 +2332,12 @@ fn enclosed_root_line(root: &Path) -> Option<String> {
             human_path(&found.analysis_root.join(CONFIG_FILE_NAME))
         ));
     }
+    // The checks above (base, config, cache) describe the selected root, not
+    // the one the command runs at.
+    line.push_str(&format!(
+        ". The checks in this report describe the selected root; `ripr doctor --root {}` checks the root that command runs at",
+        crate::agent::loop_commands::shell_arg(&human_path(&found.analysis_root))
+    ));
     Some(line)
 }
 
