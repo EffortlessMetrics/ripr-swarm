@@ -253,7 +253,7 @@ fn python_parameterization_and_uncertain_admission_are_not_assertions() -> Resul
 #[test]
 fn python_boundary_fact_stays_with_the_row_that_missed_it() -> Result {
     let dir = tempfile::tempdir()?;
-    let source = "def can_reserve(qty, on_hand):\n    if qty >= on_hand:\n        return True\n    return False\n";
+    let source = "def can_reserve(qty, on_hand):\n    if qty >= on_hand:\n        return True\n    return 0\n";
     // The weak sibling stays off the boundary: a truthiness call on it
     // (`can_reserve(4, 4)`) may already catch the edit, so the boundary fact
     // is withheld instead (#17344).

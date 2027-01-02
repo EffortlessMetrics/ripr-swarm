@@ -742,6 +742,30 @@ pub(super) fn classify_change_for_owner_with_value_origins<'a>(
             );
         }
     }
+    // A bare assertion of a `bool` does not see `return None` become
+    // `return False` (#21717).
+    if ordinary.class == ExposureClass::Exposed
+        && let Some(blind) = super::bool_oracle::tests_blind_to_it(
+            old_line_text,
+            line_text,
+            site.owner,
+            owner_source,
+            all_tests,
+        )
+    {
+        return classify_with_mock_siblings(
+            site,
+            line_text,
+            old_line_text,
+            owners,
+            &blind,
+            no_behavior,
+            owner_source,
+            value_origins,
+            None,
+            &[],
+        );
+    }
     // An existing negative can identify exactly which boundary is missing.
     // Only a promotion needs a second reading without the provably failing tests.
     let failed: Vec<_> = if ordinary.class == ExposureClass::Exposed

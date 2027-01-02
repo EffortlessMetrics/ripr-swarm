@@ -118,7 +118,7 @@ fn given_an_owner_that_may_not_return_a_bool_then_the_assertion_stays_smoke() {
     for owner_source in [
         "def is_adult(age):\n    return age * 2\n",
         "def is_adult(age):\n    return age and 18\n",
-        "def is_adult(age):\n    if age >= 18:\n        return True\n    return False\n",
+        "def is_adult(age):\n    if age >= 18:\n        return True\n",
         "def is_adult(age):\n    return lookup(age)\n",
     ] {
         let strengths = credited_strengths(owner_source, ADULT_TEST);
