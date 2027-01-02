@@ -9702,6 +9702,17 @@ const MAX_GENERIC_TYPE_ARGUMENTS_LEN: usize = 512;
 /// neither is one with a line break before its `(`. The argument list may
 /// wrap (#23023): every reader of a call takes its arguments whole.
 pub(crate) fn contains_generic_call_name(body_text: &str, name: &str) -> bool {
+    contains_generic_call(body_text, name, false)
+}
+
+/// The calls [`contains_generic_call_name`] refuses for their line breaks
+/// (`create<\n  State\n>(initial)`). One relates no test, but it does show
+/// that the file calls `name` (#22899).
+pub(super) fn contains_wrapped_generic_call(file: &Path, source: &str, name: &str) -> bool {
+    is_typescript_syntax_file(file) && contains_generic_call(source, name, true)
+}
+
+fn contains_generic_call(body_text: &str, name: &str, wrapped: bool) -> bool {
     if name.is_empty() {
         return false;
     }
@@ -9721,13 +9732,12 @@ pub(crate) fn contains_generic_call_name(body_text: &str, name: &str) -> bool {
             return false;
         };
         let end = idx + name.len() + open + close;
-        // The callee and its type arguments must sit on one line; the
-        // argument list may wrap (see the doc comment above).
-        let rest = &body_text[end..];
-        let gap = rest.len() - rest.trim_start_matches([' ', '\t']).len();
-        if body_text[idx..end].contains(['\r', '\n', '\u{2028}', '\u{2029}'])
-            || !rest[gap..].starts_with('(')
-        {
+        // Whether the callee and its type arguments sit on one line with the
+        // `(`; the argument list may wrap (see `contains_generic_call_name`).
+        let arguments = body_text[end..].trim_start();
+        let start = body_text.len() - arguments.len();
+        let on_one_line = !body_text[idx..start].contains(['\r', '\n', '\u{2028}', '\u{2029}']);
+        if !arguments.starts_with('(') || on_one_line == wrapped {
             return false;
         }
         let candidate = format!("{}()", &body_text[idx..end]);
