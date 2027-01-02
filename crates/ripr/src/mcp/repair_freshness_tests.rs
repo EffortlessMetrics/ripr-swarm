@@ -371,6 +371,7 @@ fn issue_terminal_receipt_with_grip(
         &after,
         retained_before.display().to_string(),
         after_path.to_string(),
+        None,
     )?;
     let before_identity =
         crate::agent::artifact::validate_repo_exposure_artifact(root, &before, "fixture before")?;

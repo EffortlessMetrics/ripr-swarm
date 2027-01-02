@@ -71,7 +71,7 @@ fn issued_history_accepts_recorded_producer_without_live_git() -> Result<(), Str
         for producer in [env!("CARGO_PKG_VERSION"), "0.0.0-recorded-history"] {
             let raw = seal_history(&history_document(&root, producer))?;
             let issued =
-                validate_issued_check_findings_commitment(&root, &raw, "history", producer)?;
+                validate_issued_check_findings_commitment(&root, &raw, "history", producer, None)?;
             assert_eq!(
                 issued.repository_head,
                 "0123456789abcdef0123456789abcdef01234567"
@@ -86,7 +86,8 @@ fn issued_history_accepts_recorded_producer_without_live_git() -> Result<(), Str
                     &root,
                     &raw,
                     "history",
-                    "different-producer"
+                    "different-producer",
+                    None,
                 )
                 .is_err()
             );
@@ -116,10 +117,10 @@ fn issued_history_and_live_findings_refuse_pre_run_owned_v4_identity() -> Result
         // identity algorithm, not a stale snapshot or raw-content digest.
         let raw = seal_history(&legacy)?;
         let history_error =
-            validate_issued_check_findings_commitment(&root, &raw, "history", producer)
+            validate_issued_check_findings_commitment(&root, &raw, "history", producer, None)
                 .err()
                 .ok_or("issued history accepted pre-run-owned v4 findings")?;
-        let live_error = validate_check_findings_artifact(&root, &raw, "live")
+        let live_error = validate_check_findings_artifact(&root, &raw, "live", None)
             .err()
             .ok_or("live evidence accepted pre-run-owned v4 findings")?;
         for error in [history_error, live_error] {
@@ -167,7 +168,7 @@ fn issued_history_preserves_structure_completeness_root_and_commitment_refusals(
                 .ok_or_else(|| format!("missing {pointer}"))? = value;
             let raw = seal_history(&invalid)?;
             assert!(
-                validate_issued_check_findings_commitment(&root, &raw, "history", producer)
+                validate_issued_check_findings_commitment(&root, &raw, "history", producer, None)
                     .is_err(),
                 "accepted {pointer}"
             );
@@ -187,7 +188,8 @@ fn issued_history_preserves_structure_completeness_root_and_commitment_refusals(
                     &root,
                     &seal_history(&invalid)?,
                     "history",
-                    producer
+                    producer,
+                    None,
                 )
                 .is_err(),
                 "accepted {key}"
@@ -195,7 +197,7 @@ fn issued_history_preserves_structure_completeness_root_and_commitment_refusals(
         }
         let damaged = seal_history(&valid)?.replace("recorded-finding", "changed-finding");
         assert!(
-            validate_issued_check_findings_commitment(&root, &damaged, "history", producer)
+            validate_issued_check_findings_commitment(&root, &damaged, "history", producer, None)
                 .is_err()
         );
         Ok(())

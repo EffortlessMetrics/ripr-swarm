@@ -326,15 +326,29 @@ const NO_PATH_GAP_LABEL: &str = "a possible test gap (no test path found)";
 const NO_PATH_SAFE_ACTION: &str =
     "  Safe next action: look at the reason below and the existing tests before adding a test\n";
 
-/// The finding `Start here` names, chosen from findings the caller has already
-/// cleared of suppressions and owner opt-outs. Shared with the editor (#21212)
-/// so the terminal and the editor point at the same change first.
+/// The finding `Start here` names, chosen from `findings` the caller has
+/// already cleared of suppressions and owner opt-outs. Shared with the editor
+/// (#21212) so the terminal and the editor point at the same change first.
+///
+/// `ranking_context` supplies decisive verdicts for shadowing (#9346, #21967):
+/// when `findings` holds only withheld findings, pass the full current finding
+/// list for the file or workspace so an `exposed` row that is never hidden can
+/// still demote a shadowed unknown among them.
 ///
 /// Candidate-actionable eligibility (#3281): the lead names a current
 /// candidate-side obligation. Base-side evidence and unresolved subjects stay
 /// counted findings but never lead. On equal ranks the earliest finding wins.
 pub(crate) fn lead_finding<'a>(
     findings: &[&'a Finding],
+    root: &std::path::Path,
+    config: &RiprConfig,
+) -> Option<&'a Finding> {
+    lead_finding_with_ranking_context(findings, findings, root, config)
+}
+
+pub(crate) fn lead_finding_with_ranking_context<'a>(
+    findings: &[&'a Finding],
+    ranking_context: &[&'a Finding],
     root: &std::path::Path,
     config: &RiprConfig,
 ) -> Option<&'a Finding> {
@@ -345,7 +359,7 @@ pub(crate) fn lead_finding<'a>(
     // changed behavior of its own (see `decisive_shadows_unknown`);
     // a lone production unknown, or one describing a distinct edit on a
     // different owner or changed line, is not.
-    let decisive_findings: Vec<&Finding> = findings
+    let decisive_findings: Vec<&Finding> = ranking_context
         .iter()
         .copied()
         .filter(|finding| finding.is_candidate_actionable())

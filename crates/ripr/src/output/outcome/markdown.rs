@@ -1,7 +1,7 @@
 use super::{
     SEAM_GRIP_CLASS_ORDER, TargetedTestOutcomeMovement, TargetedTestOutcomeReport,
-    TargetedTestOutcomeSeam, outcome_owner_opt_outs_line, review,
-    targeted_test_outcome_gap_summary,
+    TargetedTestOutcomeSeam, outcome_duplicate_seams_excluded_line, outcome_owner_opt_outs_line,
+    review, targeted_test_outcome_gap_summary,
 };
 use crate::output::markdown::{code_span, inline_prose};
 use std::collections::BTreeMap;
@@ -27,6 +27,11 @@ pub(crate) fn render_targeted_test_outcome_md(report: &TargetedTestOutcomeReport
     out.push_str(&format!("| new | {} |\n", report.new.len()));
     out.push_str(&format!("| removed | {} |\n", report.removed.len()));
     if let Some(line) = outcome_owner_opt_outs_line(report) {
+        out.push('\n');
+        out.push_str(&line);
+        out.push('\n');
+    }
+    if let Some(line) = outcome_duplicate_seams_excluded_line(report) {
         out.push('\n');
         out.push_str(&line);
         out.push('\n');

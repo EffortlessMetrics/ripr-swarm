@@ -283,6 +283,7 @@ pub(super) fn outcome(args: &[String]) -> Result<(), String> {
         &after_json,
         output::outcome::display_path(&options.before),
         output::outcome::display_path(&options.after),
+        None,
     )?;
     eprintln!("{}", report.head_provenance_disclosure());
     let rendered = match options.format {

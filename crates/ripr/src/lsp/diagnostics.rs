@@ -2591,9 +2591,17 @@ fn append_withheld_preview_diagnostics(
                 &b.id,
             ))
         });
-        let Some(lead) = crate::output::human::lead_finding(&members, root, config.repo_config())
-            .or_else(|| members.first().copied())
-        else {
+        let file_ranking_context = findings
+            .iter()
+            .filter(|finding| finding.probe.location.file == file)
+            .collect::<Vec<_>>();
+        let Some(lead) = crate::output::human::lead_finding_with_ranking_context(
+            &members,
+            &file_ranking_context,
+            root,
+            config.repo_config(),
+        )
+        .or_else(|| members.first().copied()) else {
             continue;
         };
         let Ok(uri) = file_uri_for_path(&absolute_finding_path(root, lead)) else {

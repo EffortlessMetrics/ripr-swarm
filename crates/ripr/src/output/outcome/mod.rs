@@ -10,6 +10,7 @@ use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::analysis::test_grip_evidence::CONTRADICTION_DISCLOSURE;
+use crate::output::markdown::code_span;
 
 mod heads;
 use heads::{OutcomeHeadIdentity, ReportedHead};
@@ -186,6 +187,15 @@ pub(crate) struct TargetedTestOutcomeReport {
     owner_opt_out_seam_ids: Vec<String>,
     /// The withheld owners either snapshot names, sorted.
     owner_opt_out_owners: Vec<String>,
+    /// #22429: ids withheld from movement comparison because the id repeats
+    /// on either snapshot of a bound comparison: a dropped twin must not pair
+    /// with a different finding. Sorted. Disclosed like the owner opt-outs
+    /// (each document names them and the side that repeated each id), and
+    /// such a seam is compared nowhere, so it never reads as removed
+    /// (resolved) or new either.
+    duplicate_excluded_seam_ids: Vec<String>,
+    /// The side (`before`, `after`) that repeated each excluded id, sorted.
+    duplicate_excluded_sides: BTreeMap<String, Vec<&'static str>>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -279,6 +289,7 @@ pub(crate) fn targeted_test_outcome_report_from_json(
     after_json: &str,
     before_path: String,
     after_path: String,
+    focus_seam_id: Option<&str>,
 ) -> Result<TargetedTestOutcomeReport, String> {
     let before = parse_snapshot_json(before_json, "before", &before_path)?;
     let before_snapshot = parse_static_snapshot(&before)?;
@@ -294,6 +305,7 @@ pub(crate) fn targeted_test_outcome_report_from_json(
         before_path,
         after_path,
         heads,
+        focus_seam_id,
     )?;
     report.release_change = release_change::release_change(&before, &after);
     Ok(report)
@@ -308,6 +320,7 @@ pub(crate) fn targeted_test_outcome_report_from_json_with_heads(
     after_path: String,
     before_head: Option<String>,
     after_head: Option<String>,
+    focus_seam_id: Option<&str>,
 ) -> Result<TargetedTestOutcomeReport, String> {
     let heads = OutcomeHeadIdentity {
         before: before_head.map_or(ReportedHead::Absent, ReportedHead::Commit),
@@ -315,7 +328,14 @@ pub(crate) fn targeted_test_outcome_report_from_json_with_heads(
     };
     let before = parse_repo_exposure_static_snapshot(before_json, "before", &before_path)?;
     let after = parse_repo_exposure_static_snapshot(after_json, "after", &after_path)?;
-    build_targeted_test_outcome_report_from_snapshots(before, after, before_path, after_path, heads)
+    build_targeted_test_outcome_report_from_snapshots(
+        before,
+        after,
+        before_path,
+        after_path,
+        heads,
+        focus_seam_id,
+    )
 }
 
 /// Compare explicit static before evidence with current targeted-rerun facts.
@@ -350,8 +370,9 @@ pub(crate) fn targeted_rerun_movement_from_json(
             related_tests_total: 0,
         })
         .collect::<Vec<_>>();
-    let before_by_id = targeted_outcome_seams_by_id(&before, "before")?;
-    let current_by_id = targeted_outcome_seams_by_id(&current, "current")?;
+    let empty_excluded = BTreeSet::new();
+    let before_by_id = targeted_outcome_seams_by_id(&before, "before", &empty_excluded)?;
+    let current_by_id = targeted_outcome_seams_by_id(&current, "current", &empty_excluded)?;
     if current_by_id.is_empty() {
         return Err("targeted rerun selected no current seams".to_string());
     }
@@ -800,6 +821,7 @@ fn build_targeted_test_outcome_report(
     before_path: String,
     after_path: String,
     heads: OutcomeHeadIdentity,
+    focus_seam_id: Option<&str>,
 ) -> Result<TargetedTestOutcomeReport, String> {
     build_targeted_test_outcome_report_from_snapshots(
         StaticSnapshot {
@@ -813,6 +835,7 @@ fn build_targeted_test_outcome_report(
         before_path,
         after_path,
         heads,
+        focus_seam_id,
     )
 }
 
@@ -822,6 +845,7 @@ fn build_targeted_test_outcome_report_from_snapshots(
     before_path: String,
     after_path: String,
     heads: OutcomeHeadIdentity,
+    focus_seam_id: Option<&str>,
 ) -> Result<TargetedTestOutcomeReport, String> {
     // #14139: a seam withheld on either side is excluded from both, so the
     // opted-out owner's seams are neither removed nor new nor counted. Match
@@ -875,8 +899,13 @@ fn build_targeted_test_outcome_report_from_snapshots(
     let before = keep(before);
     let after = keep(after);
     let (before, after) = (before.as_slice(), after.as_slice());
-    let before_by_id = targeted_outcome_seams_by_id(before, "before")?;
-    let after_by_id = targeted_outcome_seams_by_id(after, "after")?;
+    let duplicate_excluded_sides =
+        targeted_outcome_duplicate_seams_excluded_from_movement(before, after, focus_seam_id)?;
+    let excluded_duplicate_seam_ids: BTreeSet<String> =
+        duplicate_excluded_sides.keys().cloned().collect();
+    let before_by_id =
+        targeted_outcome_seams_by_id(before, "before", &excluded_duplicate_seam_ids)?;
+    let after_by_id = targeted_outcome_seams_by_id(after, "after", &excluded_duplicate_seam_ids)?;
     let mut moved = Vec::new();
     let mut unchanged = Vec::new();
     let mut regressed = Vec::new();
@@ -921,6 +950,8 @@ fn build_targeted_test_outcome_report_from_snapshots(
         removed,
         owner_opt_out_seam_ids: withheld.into_iter().collect(),
         owner_opt_out_owners: withheld_owners.into_iter().collect(),
+        duplicate_excluded_seam_ids: excluded_duplicate_seam_ids.into_iter().collect(),
+        duplicate_excluded_sides,
     })
 }
 
@@ -961,12 +992,111 @@ fn outcome_owner_opt_outs_line(report: &TargetedTestOutcomeReport) -> Option<Str
     })
 }
 
+/// The duplicate-exclusion disclosure an outcome or verify document adds when
+/// a bound comparison withheld duplicated non-focus seam ids (#22429); `None`
+/// otherwise, so every other document is unchanged. Names each excluded id
+/// and the side that repeated it, and states that those seams are not
+/// compared, so the `before`/`after` counts reconcile with the movement
+/// buckets.
+fn outcome_duplicate_seams_excluded_json(report: &TargetedTestOutcomeReport) -> Option<Value> {
+    (!report.duplicate_excluded_seam_ids.is_empty()).then(|| {
+        serde_json::json!({
+            "excluded": report.duplicate_excluded_seam_ids.len(),
+            "seam_ids": report.duplicate_excluded_seam_ids,
+            "repeated_on": report.duplicate_excluded_sides,
+            "excluded_from": "movement_comparison",
+        })
+    })
+}
+
+/// The prose disclosure for the same exclusion: names each id, the side that
+/// repeated it, and that the seam was not compared.
+fn outcome_duplicate_seams_excluded_line(report: &TargetedTestOutcomeReport) -> Option<String> {
+    let count = report.duplicate_excluded_seam_ids.len();
+    (count != 0).then(|| {
+        let named = report
+            .duplicate_excluded_seam_ids
+            .iter()
+            .map(|seam_id| {
+                let sides = report
+                    .duplicate_excluded_sides
+                    .get(seam_id)
+                    .map(|sides| sides.join(" and "))
+                    .unwrap_or_else(|| "no snapshot".to_string());
+                format!("{} (repeated on {sides})", code_span(seam_id))
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        format!(
+            "Duplicate seam ids ({count} {}) excluded from movement comparison and not compared; not counted as removed, resolved or new: {named}.",
+            if count == 1 { "seam" } else { "seams" },
+        )
+    })
+}
+
+fn targeted_outcome_seam_ids_listed_more_than_once(seams: &[StaticSeamRecord]) -> BTreeSet<String> {
+    let mut counts = BTreeMap::new();
+    for seam in seams {
+        *counts.entry(seam.seam_id.as_str()).or_insert(0usize) += 1;
+    }
+    counts
+        .into_iter()
+        .filter(|(_, count)| *count > 1)
+        .map(|(seam_id, _)| seam_id.to_string())
+        .collect()
+}
+
+/// Non-focus seam ids repeated on either snapshot are withheld from movement
+/// comparison so a dropped twin cannot be paired with a different finding.
+/// Each entry's value names the snapshot side(s) that repeated the id, so the
+/// disclosure can say where the twins were.
+fn targeted_outcome_duplicate_seams_excluded_from_movement(
+    before: &[StaticSeamRecord],
+    after: &[StaticSeamRecord],
+    focus_seam_id: Option<&str>,
+) -> Result<BTreeMap<String, Vec<&'static str>>, String> {
+    let Some(focus) = focus_seam_id else {
+        return Ok(BTreeMap::new());
+    };
+    let before_dups = targeted_outcome_seam_ids_listed_more_than_once(before);
+    let after_dups = targeted_outcome_seam_ids_listed_more_than_once(after);
+    if before_dups.contains(focus) {
+        return Err(format!(
+            "before static snapshot JSON contains duplicate seam_id `{focus}`"
+        ));
+    }
+    if after_dups.contains(focus) {
+        return Err(format!(
+            "after static snapshot JSON contains duplicate seam_id `{focus}`"
+        ));
+    }
+    let mut sides: BTreeMap<String, Vec<&'static str>> = BTreeMap::new();
+    for seam_id in before_dups.union(&after_dups) {
+        if seam_id == focus {
+            continue;
+        }
+        let mut repeated_on = Vec::new();
+        if before_dups.contains(seam_id.as_str()) {
+            repeated_on.push("before");
+        }
+        if after_dups.contains(seam_id.as_str()) {
+            repeated_on.push("after");
+        }
+        sides.insert(seam_id.clone(), repeated_on);
+    }
+    Ok(sides)
+}
+
 fn targeted_outcome_seams_by_id(
     seams: &[StaticSeamRecord],
     label: &str,
+    excluded: &BTreeSet<String>,
 ) -> Result<BTreeMap<String, StaticSeamRecord>, String> {
     let mut out = BTreeMap::new();
     for seam in seams {
+        if excluded.contains(&seam.seam_id) {
+            continue;
+        }
         if out.insert(seam.seam_id.clone(), seam.clone()).is_some() {
             return Err(format!(
                 "{label} static snapshot JSON contains duplicate seam_id `{}`",
