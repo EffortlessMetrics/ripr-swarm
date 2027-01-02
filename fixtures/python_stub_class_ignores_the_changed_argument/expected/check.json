@@ -1,0 +1,165 @@
+{
+  "schema_version": "0.2",
+  "tool": "ripr",
+  "mode": "fast",
+  "root": "fixtures/python_stub_class_ignores_the_changed_argument/input",
+  "config_path": "<cwd>/fixtures/python_stub_class_ignores_the_changed_argument/input/ripr.toml",
+  "summary": {"changed_rust_files":0,"probes":1,"findings":1,"exposed":0,"weakly_exposed":1,"reachable_unrevealed":0,"no_static_path":0,"infection_unknown":0,"propagation_unknown":0,"static_unknown":0,"changed_files_by_language":[{"language":"python","files":1}]},
+  "analysis_outcome": {
+    "analysis_complete": true,
+    "outcome": {"schema_version":"0.1","kind":"complete_with_findings","identity":{"repository_identity":null,"root_identity":null,"config_identity":"fnv1a64:22d926b58d6300e8","base_revision":null,"input_identity":"sha256:240fa597f0760790a93740253ea6ba1cc06f9fee0622476d8b03043a1e85b54a","snapshot_identity":null,"git_candidate_subject":null},"counts":{"changed_file_count":1,"changed_line_count":2,"candidate_line_count":1,"probe_count":1,"finding_count":1},"limitations":[],"claim_boundary":"Static analysis outcome only; no correctness, test-adequacy, runtime-execution, or merge-readiness claim."}
+  },
+  "findings": [
+    {
+      "id": "probe:app_svc.py:python_preview:f98d7534",
+      "canonical_gap_id": "gap:python:app/svc.py:price:call_or_output_effect:side_effect:row=api.find_item_currency=usd",
+      "canonical_gap_group_size": 1,
+      "canonical_gap": {
+        "id": "gap:python:app/svc.py:price:call_or_output_effect:side_effect:row=api.find_item_currency=usd",
+        "language": "python",
+        "file": "app/svc.py",
+        "owner": "price",
+        "behavior_kind": "call_or_output_effect",
+        "probe_kind": "side_effect",
+        "normalized_discriminator": "row=api.find_item_currency=usd"
+
+      },
+      "classification": "weakly_exposed",
+      "severity": "warning",
+      "confidence": 0.40,
+      "confidence_basis": [
+        {"code": "preview_stages_not_modeled", "summary": "preview adapter: infection/propagation not modeled (Python)"},
+        {"code": "syntax_first_no_type_resolution", "summary": "syntax-first, no type or import resolution"},
+        {"code": "observation_not_confirmed", "summary": "the assertion is not confirmed to observe the changed value"}
+      ],
+      "confidence_why_capped": "Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; the assertion is not confirmed to observe the changed value. Preview score, not on the same scale as Rust confidence.",
+      "probe": {
+        "id": "probe:app_svc.py:python_preview:f98d7534",
+        "family": "side_effect",
+        "delta": "effect",
+        "file": "app/svc.py",
+        "line": 2,
+        "expression": "    row = api.find(item, currency=\"usd\")",
+        "owner": "python:app/svc.py::price"
+       },
+      "ripr": {
+        "reach": {"state":"yes","confidence":"low","summary":"1 related Python test(s) found for owner `price`"},
+        "infect": {"state":"yes","confidence":"low","summary":"Changed Python call or output effect can alter observable side effects: `row = api.find(item, currency=\"usd\")`"},
+        "propagate": {"state":"weak","confidence":"low","summary":"Changed Python call/output behavior can propagate through side effects; runtime target resolution is not inferred."},
+        "observe": {"state":"weak","confidence":"low","summary":"Strongest extracted Python oracle kind: `exact_value` (rank 5)"},
+        "discriminate": {"state":"weak","confidence":"low","summary":"Related Python test uses an `exact_value` oracle, but static evidence does not establish discrimination of the changed behavior."}
+       },
+      "evidence_stages": [
+        {"stage":"reach","state":"yes","confidence":"low"},
+        {"stage":"infect","state":"yes","confidence":"low"},
+        {"stage":"propagate","state":"weak","confidence":"low"},
+        {"stage":"observe","state":"weak","confidence":"low","basis":[{"code":"observation_not_confirmed","summary":"the assertion is not confirmed to observe the changed value"}]},
+        {"stage":"discriminate","state":"weak","confidence":"low"}
+      ],
+      "evidence_path": ["reach yes: 1 related Python test(s) found for owner `price`", "infection yes: Changed Python call or output effect can alter observable side effects: `row = api.find(item, currency=\"usd\")`", "propagation weak: Changed Python call/output behavior can propagate through side effects; runtime target resolution is not inferred.", "observation weak: Strongest extracted Python oracle kind: `exact_value` (rank 5)", "discriminator weak: Related Python test uses an `exact_value` oracle, but static evidence does not establish discrimination of the changed behavior.", "local flow reaches call effect: row = api.find(item, currency=\"usd\") (line 2)", "related test tests/test_svc.py:12 test_price uses strong exact value oracle: assert price(api, \"tea\") == 10", "missing discriminator call includes \"usd\": changed Python output/log/call effect at line 2 lacks a concrete repair discriminator"],
+      "flow_sinks": [
+        {"kind":"call_effect","text":"row = api.find(item, currency=\"usd\")","line":2}
+      ],
+      "evidence": ["owner: price", "owner_kind: function", "missing_discriminator: call includes \"usd\"", "suggested_repair_action: strengthen_existing_test", "suggested_test_file: tests/test_svc.py", "suggested_test_name: test_price", "suggested_test_node_id: tests/test_svc.py::test_price", "suggested_verify_command: python -m pytest tests/test_svc.py::test_price", "suggested_verify_command_confidence: high", "suggested_test_location_reason: strengthen existing weak pytest relation", "test_framework: pytest (test_price)", "test_verify_command: python -m pytest tests/test_svc.py::test_price (test_price)", "related_test_relation: syntactic_call (test_price)", "test_oracle: exact_value strong (test_price)"],
+      "missing": ["A strong Python oracle reaches `price`, but its test passes a stand-in for `api.find` that gives the same answer whatever it is called with, so no assertion on the result of `price` can tell the two versions apart. Add an assertion on the argument `api.find` receives (with a mock, `assert_called_once_with(...)`)."],
+      "assertion_texts": {
+      },
+      "activation": {
+        "observed_values": [
+        ],
+        "missing_discriminators": [
+          {
+            "value": "call includes \"usd\"",
+            "reason": "changed Python output/log/call effect at line 2 lacks a concrete repair discriminator",
+            "flow_sink": {"kind":"call_effect","text":"row = api.find(item, currency=\"usd\")","line":2}
+          }
+        ]
+      },
+      "observed_values": [
+      ],
+      "missing_discriminators": [
+        {
+          "value": "call includes \"usd\"",
+          "reason": "changed Python output/log/call effect at line 2 lacks a concrete repair discriminator",
+          "flow_sink": {"kind":"call_effect","text":"row = api.find(item, currency=\"usd\")","line":2}
+        }
+      ],
+      "related_tests_total": 1,
+      "related_tests": [
+        {
+          "name": "test_price",
+          "file": "tests/test_svc.py",
+          "line": 12,
+          "oracle_strength": "strong",
+          "oracle_kind": "exact_value",
+          "oracle": "assert price(api, \"tea\") == 10",
+          "miss": "observation_unconfirmed",
+          "why": "ripr could not confirm that this assertion observes the changed behavior"
+        }
+      ],
+      "repair_placement": {
+        "suggested_test_file": "tests/test_svc.py",
+        "suggested_test_name": "test_price",
+        "suggested_test_node_id": "tests/test_svc.py::test_price",
+        "verify_command": "python -m pytest tests/test_svc.py::test_price",
+        "verify_command_confidence": "high"
+       },
+      "python_repair_card": {
+        "card_version": "python_repair_card.v1",
+        "source": "check_python_preview",
+        "canonical_gap_id": "gap:python:app/svc.py:price:call_or_output_effect:side_effect:row=api.find_item_currency=usd",
+        "language": "python",
+        "language_status": "preview",
+        "authority_boundary": "preview_advisory_only",
+        "repair_action": "strengthen_existing_test",
+        "changed_owner": "price",
+        "changed_behavior": "call_or_output_effect changed at app/svc.py:2: `row = api.find(item, currency=\"usd\")`",
+        "current_test_evidence": "tests/test_svc.py:12 test_price currently has oracle_strength=strong, oracle_kind=exact_value: assert price(api, \"tea\") == 10",
+        "missing_discriminator": "call includes \"usd\"",
+        "recommended_test_shape": "Strengthen the existing pytest output/log/call-effect assertion for `call includes \"usd\"`.",
+        "suggested_assertion": "Assert the changed output, log text, or call effect for `call includes \"usd\"`.",
+        "suggested_location": {
+          "test_file": "tests/test_svc.py",
+          "test_name": "test_price",
+          "pytest_node_id": "tests/test_svc.py::test_price"
+         },
+        "verify": {
+          "command": "python -m pytest tests/test_svc.py::test_price",
+          "confidence": "high"
+         },
+        "receipt": {
+          "command": null,
+          "status": "unavailable_until_python_gap_ledger",
+          "guidance": "Save this `ripr check --format json` report, then run `ripr first-pr --check-output <check.json>` or `ripr reports gap-ledger --check-output <check.json>` to materialize a gap ledger with a concrete receipt command."
+         },
+        "stop_conditions": ["Stop if imports, fixtures, or test setup cannot call the changed owner.", "Stop if the expected value for the missing discriminator is ambiguous.", "Stop if adding the test appears to require a production-code edit."],
+        "limits": ["Syntax-first Python preview evidence only.", "No source edits, generated tests, mutation execution, provider calls, or gate authority.", "Verify success alone is not a gap-closure receipt."]
+       },
+      "stop_reasons": [],
+      "oracle_kind": "exact_value",
+      "oracle_strength": "strong",
+      "recommended_next_step": "Python preview: strengthen the existing related test with an output/log/call-effect assertion for the missing check `call includes \"usd\"`.",
+      "suggested_next_action": "Python preview: strengthen the existing related test with an output/log/call-effect assertion for the missing check `call includes \"usd\"`.",
+      "language": "python",
+      "language_status": "preview",
+      "owner_kind": "function",
+      "changed_sink": "row, api, find, item, currency, usd",
+      "observed_sink": "assert price(api, \"tea\") == 10",
+      "oracle_alignment": "orthogonal",
+      "alignment_reason": "strong_oracle_observes_different_sink",
+      "source_currentness": "candidate_current"
+    }
+  ],
+  "preview_languages": [
+    {
+      "language": "python",
+      "file_count": 1,
+      "sample_paths": ["app/svc.py"],
+      "enabled": true,
+      "analyzed": true,
+      "category": "preview_language_advisory",
+      "why": "preview adapter; advisory; may be incomplete; empty result is not Rust-grade clean"
+    }
+  ],
+  "source_subject": {"digest_algorithm":"sha256","files":[{"path":"app/svc.py","digest":"sha256:504ec4d14159ccd60b96d460e7a1a7f89cbe55582da937c3f8042e0e6cb60c6d"},{"path":"tests/test_svc.py","digest":"sha256:243cfcdedcf2ba0adf49684f03a05c1f87d94956535cf5a7cd84eaf1c0c6be46"}]}
+}

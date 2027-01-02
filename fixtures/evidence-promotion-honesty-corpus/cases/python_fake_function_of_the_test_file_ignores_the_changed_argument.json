@@ -1,0 +1,23 @@
+{
+  "id": "python_fake_function_of_the_test_file_ignores_the_changed_argument",
+  "language": "python",
+  "tier": "pure",
+  "source_fixture": "fixtures/python_fake_function_of_the_test_file_ignores_the_changed_argument",
+  "vector": "a_fake_function_of_the_test_file_answers_alike_whatever_it_is_given",
+  "assertions": [
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "expected_class",
+      "class": "weakly_exposed"
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "must_not_report_clean"
+    }
+  ]
+}

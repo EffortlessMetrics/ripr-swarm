@@ -1902,6 +1902,42 @@ judged like a call (#8247, #19180): `other.render == "string"` on a receiver
 not bound to the owner class is another object's attribute, not the owner. An exception assertion's body-scoped
 read (#14267) is unchanged.
 
+A test whose stand-in ignores the changed argument earns no credit either
+(`result_unread_store/deaf_stand_in.rs`, #23305): after `c.get.return_value =
+5`, `load(c, 1) == 5` holds whatever `load` passes to `c.get`. The change is
+in the arguments of one call, or in a local that only such calls take. The call
+is made on a parameter of the owner (`c.get(..)`, `get(..)`) or on a field that
+`__init__` fills from one (`self.c.get(..)`), and it does not matter whether the
+owner returns its answer (#23232). A default for a missing object at the top of
+the owner (`c = c or DEFAULT`, `if c is None: c = DEFAULT`) leaves what the test
+passes in place (#23350). Both versions raise on the same inputs:
+`n["a"]` made `n["b"]` keeps the credit, and `n + 1` or `-n` needs a number from every
+call of the test. In every related test, each call of the owner must get,
+written out in that test or, where it says so, in its file:
+
+- a `Mock`, `MagicMock` or `AsyncMock` of `unittest.mock` whose called function
+  has no `side_effect` but a list of answers, a built-in exception or one of the
+  functions below;
+- a `lambda` or a function without a decorator that names none of its
+  parameters, when both versions pass as many arguments under the same names. It
+  stands in the test or at the top of its file, where nothing may bind its name
+  again (#23368);
+- an object of a class that the test or its file defines, under the same
+  condition, when the called method names no parameter but `self`; or
+- a `SimpleNamespace` that holds one of these, written out or by its name.
+
+A second name for the object or its function (`inner = c.get`) is followed like
+the first. The class has no base but `object`, no hook such as
+`__getattribute__` and no `__len__` or `__bool__`, and
+nothing in the file may put another function in the method's place
+(`stub.get = ..`, `monkeypatch.setattr(Stub, "get", ..)`, a decorator). The
+test hands the object to the owner only.
+
+Of a mock the test may read `called`, `call_count`, `assert_called()`,
+`assert_called_once()`, `assert_not_called()` and `return_value`. One whose
+arguments it may read (`assert_called_with`, `call_args`, `mock_calls`, a helper
+that takes it) keeps the credit, as does any other object and a fixture.
+
 A name, alias or changed-sink credit also requires that the asserted value can
 depend on the owner's result (#6585). When every call of the owner in the
 assertion sits inside a call that is not a known value-preserving wrapper

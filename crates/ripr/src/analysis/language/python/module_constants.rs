@@ -32,6 +32,7 @@
 //! so boundary credit stays fail-closed (#11424).
 
 use super::boundary::literal_value;
+use super::result_unread_store::deaf_stand_in::stand_in::deaf_module_functions;
 use super::source_facts::parse_module_result;
 use super::source_utils::{SourceText, line_for_range_start, text_for_range};
 use super::{PythonImport, PythonTest, expr_full_name};
@@ -1068,6 +1069,11 @@ pub(super) struct PythonTestRebinding {
     /// (#22161). Shared by every test of the module (#19072).
     #[serde(default)]
     pub(super) rewritten_names: Arc<Vec<String>>,
+    /// Functions and lambdas at the top of the test's file that name none of
+    /// their parameters and that nothing in the file replaces (#23368). Shared
+    /// by every test of the module.
+    #[serde(default)]
+    pub(super) deaf_functions: Arc<Vec<String>>,
     /// The module binds names the walk cannot enumerate (a star import or a
     /// module-scope `match`), so any imported name may have been replaced.
     #[serde(default)]
@@ -1214,6 +1220,7 @@ pub(super) fn python_test_rebinding(
         helper_names: Arc::default(),
         helpers_wired: false,
         rewritten_names: Arc::default(),
+        deaf_functions: Arc::default(),
         unenumerable_bindings: false,
         module_route_clients: Arc::default(),
         class_constants: Arc::default(),
@@ -1324,6 +1331,18 @@ pub(super) fn with_module_rebinding(
     }
     rewritten_names.sort();
     rewritten_names.dedup();
+    let deaf_functions = Arc::new(if module.opaque || dynamic {
+        Vec::new()
+    } else {
+        deaf_module_functions(statements, |name| {
+            counts.get(name) != Some(&1)
+                || [&globals, &rewritten_names].iter().any(|names| {
+                    names
+                        .iter()
+                        .any(|other| other == name || other == "__code__")
+                })
+        })
+    });
     let rewritten_names = Arc::new(rewritten_names);
     for test in tests {
         let rebinding = &mut test.constant_rebinding;
@@ -1342,6 +1361,7 @@ pub(super) fn with_module_rebinding(
         rebinding.module_opaque = module.opaque || dynamic;
         rebinding.unenumerable_bindings = module.opaque;
         rebinding.rewritten_names = Arc::clone(&rewritten_names);
+        rebinding.deaf_functions = Arc::clone(&deaf_functions);
         rebinding.plain_test_module = plain_test_module;
         rebinding.module_bound = Arc::clone(&module_bound);
         rebinding.attributes = Arc::clone(&attributes);
@@ -1920,7 +1940,12 @@ pub(super) fn visit_statement_exprs(stmt: &Stmt, visit: &mut impl FnMut(&Expr)) 
                 walk_expr(target, visit);
             }
         }
-        Stmt::Match(stmt) => walk_expr(&stmt.subject, visit),
+        Stmt::Match(stmt) => {
+            walk_expr(&stmt.subject, visit);
+            for guard in stmt.cases.iter().filter_map(|case| case.guard.as_deref()) {
+                walk_expr(guard, visit);
+            }
+        }
         _ => {}
     }
 }
@@ -1964,7 +1989,10 @@ pub(super) fn walk_expr(expr: &Expr, visit: &mut impl FnMut(&Expr)) {
             walk_expr(&bin_op.right, visit);
         }
         Expr::UnaryOp(unary) => walk_expr(&unary.operand, visit),
-        Expr::Lambda(lambda) => walk_expr(&lambda.body, visit),
+        Expr::Lambda(lambda) => {
+            walk_arguments(&lambda.args, visit);
+            walk_expr(&lambda.body, visit);
+        }
         Expr::IfExp(if_exp) => {
             walk_expr(&if_exp.test, visit);
             walk_expr(&if_exp.body, visit);
