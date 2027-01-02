@@ -120,6 +120,8 @@ mod returned_comparison_boundary;
 mod returned_comparison_start;
 #[path = "returned_element_field_pin.rs"]
 mod returned_element_field_pin;
+#[path = "returned_form_same_value_20956.rs"]
+mod returned_form_same_value_20956;
 #[path = "returned_render_buffer.rs"]
 mod returned_render_buffer;
 #[path = "review_moved_threshold_20561.rs"]

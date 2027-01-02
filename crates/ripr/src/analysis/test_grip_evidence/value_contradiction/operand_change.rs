@@ -35,11 +35,16 @@ use ra_ap_syntax::{
 };
 use std::cell::RefCell;
 use std::collections::BTreeMap;
+use std::rc::Rc;
 
+mod agreement;
 mod body_owner;
+mod float;
 mod part_read;
 
+pub(in crate::analysis) use agreement::tests_agree_on_the_change;
 use body_owner::BodyOwner;
+use float::Float;
 
 /// Local bindings and wrapper calls nested deeper than this are not read.
 const MAX_DEPTH: usize = 8;
@@ -55,6 +60,14 @@ pub(in crate::analysis) struct OperandFiles<'a> {
     /// this one is). Asked only when the operand would otherwise hide the
     /// change.
     pub(in crate::analysis) rebind_a_read_name: &'a dyn Fn(bool) -> bool,
+    /// Whether [`tests_agree_on_the_change`] holds, so an assertion whose every
+    /// operand is one value on both versions observes none of the change
+    /// (#20831).
+    pub(in crate::analysis) returned_value_change: bool,
+    /// The owner's whole text before the diff. A changed text the body spells
+    /// more than once (`return "0sec"` beside a tail `"0sec"`) does not say
+    /// which one the diff wrote.
+    pub(in crate::analysis) old_owner: Option<&'a str>,
 }
 
 /// Whether the one compared operand of `oracle_text` that calls `owner` or one
@@ -68,7 +81,8 @@ pub(in crate::analysis) struct OperandFiles<'a> {
 /// expression. `false` when the operand keeps the versions apart, when it is
 /// not read, when several operands or several calls are involved, and when the
 /// call itself has one integer or `bool` value on both versions (its input
-/// reaches no difference, which is another reading's to say). No other reading
+/// reaches no difference, which is another reading's to say) unless the change
+/// is to a returned value and every compared operand is read. No other reading
 /// evaluates a returned string, list, `Option` or `Result`, so one such value
 /// is `true` here where the changed condition answers differently at the
 /// call's arguments (#22524). Where it answers the same, the input is far from
@@ -81,37 +95,14 @@ pub(in crate::analysis) fn asserted_operand_hides_change(
     oracle_text: &str,
     files: OperandFiles<'_>,
 ) -> bool {
-    let names: Vec<&str> = std::iter::once(owner)
-        .chain(forwarders.iter().copied())
-        .map(|function| function.name.as_str())
-        .collect();
-    if !names.iter().any(|name| test.body.contains(name))
-        || names.iter().any(|name| {
-            test.let_bindings
-                .iter()
-                .any(|binding| binding.name == *name)
-                || super::body_declares_same_name_fn(test, name)
-                || super::body_imports_same_name(test, name)
-        })
-    {
+    let Some(mut reading) = Reading::of(owner, forwarders, test, oracle_text, files) else {
         return false;
-    }
-    let mut reading = Reading {
-        names,
-        wrappers: forwarders
-            .iter()
-            .map(|wrapper| Wrapper::read(wrapper))
-            .collect(),
-        owner: None,
-        body_owner: None,
-        test_body: test.body.as_str(),
-        assertion: oracle_text.trim(),
-        initializers: RefCell::default(),
-        helper_ignores_argument: files.helper_ignores_argument,
     };
     // A bare local stays a name here, so its binding is read by the rule
     // every other local follows.
     let operands = invisibility_operands(oracle_text, reading.test_body);
+    let current = owner.body.as_str();
+    let baseline = baseline_text(current, change, files.old_owner);
     let mut holding = operands
         .iter()
         .map(|operand| operand.binding.as_deref().unwrap_or(&operand.text))
@@ -119,18 +110,48 @@ pub(in crate::analysis) fn asserted_operand_hides_change(
     let (Some(operand), None) = (holding.next(), holding.next()) else {
         return false;
     };
-    let current = owner.body.as_str();
-    let baseline = change
-        .filter(|(before, after)| before != after && current.matches(after).count() == 1)
-        .map(|(before, after)| current.replacen(after, before, 1));
-    if let Some((baseline, (before, after))) = baseline.zip(change) {
-        reading.owner = OwnerVersions::read(current, &baseline);
+    if let Some(baseline) = &baseline {
+        reading.owner = OwnerVersions::read(current, baseline);
         if reading.owner.is_none() {
-            reading.body_owner = BodyOwner::read(current, &baseline, Some((before, after)));
+            reading.body_owner = versions(current, baseline);
         }
     }
-    parse_operand(operand).and_then(|operand| reading.collapses(&operand, 0)) == Some(true)
-        && !(files.rebind_a_read_name)(reading.body_owner.is_some())
+    // The changed expression on each version, when both parse alone.
+    reading.edit =
+        change.and_then(|(before, after)| parse_operand(before).zip(parse_operand(after)));
+    let collapses =
+        || parse_operand(operand).and_then(|operand| reading.collapses(&operand, 0)) == Some(true);
+    let mut hides = collapses();
+    if !hides && files.returned_value_change {
+        // #20831: `assert_eq!(f(3), "0sec")` beside a changed `return "0sec"`
+        // that only `f(0)` takes: the call and the expected text are the same
+        // on both versions, so the shared text is no evidence of the changed
+        // exit. #20956: the integer fold reads no `match` and no float, so an
+        // owner it holds is run as a body too.
+        reading.owner = None;
+        reading.body_owner = baseline.and_then(|baseline| versions(current, &baseline));
+        hides = reading.body_owner.is_some() && reading.agree(&operands) == Some(true);
+    }
+    hides && !(files.rebind_a_read_name)(reading.body_owner.is_some())
+}
+
+/// The owner's two texts as bodies to run.
+fn versions(current: &str, baseline: &str) -> Option<Rc<BodyOwner>> {
+    BodyOwner::read(current, baseline).map(Rc::new)
+}
+
+/// The owner's text before the change: `current` with the one place that
+/// spells the changed text put back, or `old_owner` when there are several.
+fn baseline_text(
+    current: &str,
+    change: Option<(&str, &str)>,
+    old_owner: Option<&str>,
+) -> Option<String> {
+    let (before, after) = change.filter(|(before, after)| before != after)?;
+    match current.matches(after).count() {
+        1 => Some(current.replacen(after, before, 1)),
+        _ => old_owner.map(str::to_string),
+    }
 }
 
 /// Whether `test` compares a value that holds the call of `owner` with these
@@ -150,7 +171,7 @@ pub(super) fn an_asserted_operand_shows_change(
     let versions = OwnerVersions::read(current, baseline);
     let body_owner = match versions {
         Some(_) => None,
-        None => BodyOwner::read(current, baseline, None),
+        None => BodyOwner::read(current, baseline).map(Rc::new),
     };
     if versions.is_none() && body_owner.is_none() || rebind_a_read_name(body_owner.is_some()) {
         return false;
@@ -160,6 +181,7 @@ pub(super) fn an_asserted_operand_shows_change(
         wrappers: Vec::new(),
         owner: versions,
         body_owner,
+        edit: None,
         test_body: test.body.as_str(),
         assertion: "",
         initializers: RefCell::default(),
@@ -217,7 +239,11 @@ pub(in crate::analysis) fn rebinds_a_read_name(source: &str, returned_values: bo
         matches!(name, "bool" | "Some" | "std" | "core") || INTEGER_TYPES.contains(&name)
     };
     let read_in_value = |name: &str| {
-        returned_values && matches!(name, "None" | "Ok" | "Err" | "String" | "Vec" | "vec")
+        returned_values
+            && matches!(
+                name,
+                "None" | "Ok" | "Err" | "String" | "Vec" | "vec" | "format" | "f32" | "f64"
+            )
     };
     parse.tree().syntax().descendants().any(|node| {
         if let Some(leaf) = ast::UseTree::cast(node.clone()) {
@@ -396,6 +422,7 @@ enum Operand {
         ty: Option<&'static str>,
     },
     Bool(bool),
+    Float(Float),
     Text(String),
     Maybe(Option<Box<Operand>>),
     /// `None`, with the default of the payload type its function declares.
@@ -405,6 +432,9 @@ enum Operand {
     List(Vec<Operand>),
     /// A vector, or an iterator over one.
     Vector(Vec<Operand>),
+    /// A struct literal or a tuple struct: the path that names it and each
+    /// field it spells, a tuple struct's by position.
+    Record(String, BTreeMap<String, Operand>),
     /// A constant or a unit variant, by the path that names it.
     Path(String),
     /// The result of a helper that never reads its argument.
@@ -423,7 +453,21 @@ impl Operand {
             Self::List(values) | Self::Vector(values) => values.iter().all(Self::is_evaluated),
             // Two constants may hold one value.
             Self::Path(_) | Self::Constant(_) | Self::Unread(_) => false,
+            // A type of the crate may compare by hand, and floats round.
+            Self::Record(..) | Self::Float(_) => false,
         }
+    }
+
+    /// Whether the two name different unit variants of one enum. A constant
+    /// in capitals may hold any value.
+    fn is_another_variant(&self, other: &Self) -> bool {
+        let (Self::Path(left), Self::Path(right)) = (self, other) else {
+            return false;
+        };
+        let variant = |name: &str| name.contains(|ch: char| ch.is_ascii_lowercase());
+        (left.rsplit_once("::").zip(right.rsplit_once("::"))).is_some_and(|(left, right)| {
+            left.0 == right.0 && left.1 != right.1 && variant(left.1) && variant(right.1)
+        })
     }
 
     /// Whether two results of one expression are the same value. An
@@ -442,12 +486,23 @@ impl Operand {
                     ty: other,
                 },
             ) => value == right && shared_type(*ty, *other).is_some(),
+            (Self::Float(left), Self::Float(right)) => left.same(*right),
             (Self::Maybe(Some(left)), Self::Maybe(Some(right)))
             | (Self::Outcome(Ok(left)), Self::Outcome(Ok(right)))
             | (Self::Outcome(Err(left)), Self::Outcome(Err(right))) => left.same(right),
             (Self::Empty(_) | Self::Maybe(None), Self::Empty(_) | Self::Maybe(None)) => true,
             (Self::List(left), Self::List(right)) | (Self::Vector(left), Self::Vector(right)) => {
                 pairwise(left, right)
+            }
+            (Self::Record(left_name, left), Self::Record(right_name, right)) => {
+                left_name == right_name
+                    && left.len() == right.len()
+                    && left
+                        .iter()
+                        .zip(right)
+                        .all(|((left_field, left), (right_field, right))| {
+                            left_field == right_field && left.same(right)
+                        })
             }
             _ => self == other,
         }
@@ -494,7 +549,9 @@ struct Reading<'a> {
     wrappers: Vec<Option<Wrapper>>,
     owner: Option<OwnerVersions>,
     /// The owner's body, when `owner` does not hold what it returns.
-    body_owner: Option<BodyOwner>,
+    body_owner: Option<Rc<BodyOwner>>,
+    /// The changed expression, baseline first.
+    edit: Option<(ast::Expr, ast::Expr)>,
     test_body: &'a str,
     /// The assertion's text, read where it occurs once in the body.
     assertion: &'a str,
@@ -503,7 +560,70 @@ struct Reading<'a> {
     helper_ignores_argument: &'a dyn Fn(&str) -> bool,
 }
 
+impl<'a> Reading<'a> {
+    /// The reading of `oracle_text` in `test`, with neither version of the
+    /// owner in it yet. `None` when the test does not name one of the
+    /// functions, or may give the name another meaning.
+    fn of(
+        owner: &'a FunctionSummary,
+        forwarders: &[&'a FunctionSummary],
+        test: &'a TestSummary,
+        oracle_text: &'a str,
+        files: OperandFiles<'a>,
+    ) -> Option<Self> {
+        let names: Vec<&str> = std::iter::once(owner)
+            .chain(forwarders.iter().copied())
+            .map(|function| function.name.as_str())
+            .collect();
+        if !names.iter().any(|name| test.body.contains(name))
+            || names.iter().any(|name| {
+                test.let_bindings
+                    .iter()
+                    .any(|binding| binding.name == *name)
+                    || super::body_declares_same_name_fn(test, name)
+                    || super::body_imports_same_name(test, name)
+            })
+        {
+            return None;
+        }
+        Some(Self {
+            names,
+            wrappers: forwarders
+                .iter()
+                .map(|wrapper| Wrapper::read(wrapper))
+                .collect(),
+            owner: None,
+            body_owner: None,
+            edit: None,
+            test_body: test.body.as_str(),
+            assertion: oracle_text.trim(),
+            initializers: RefCell::default(),
+            helper_ignores_argument: files.helper_ignores_argument,
+        })
+    }
+}
+
 impl Reading<'_> {
+    /// Whether each of `operands` has one value on both versions. `None` when
+    /// one of them is not read.
+    fn agree(&self, operands: &[super::ResolvedOperand]) -> Option<bool> {
+        let mut current = Vec::new();
+        let mut alike = true;
+        for operand in operands {
+            let operand = parse_operand(operand.binding.as_deref().unwrap_or(&operand.text))?;
+            let (changed, unchanged) = self.on_both(&operand)?;
+            alike &= changed.same(&unchanged);
+            current.push(changed);
+        }
+        // `assert_eq!(tier(10), Tier::Bronze)` where the run gives
+        // `Tier::Silver`: the test does not pass, so its value is not read.
+        let fails = matches!(&current[..], [left, right] if left.is_another_variant(right))
+            && !["_ne!", "!="]
+                .iter()
+                .any(|not| self.assertion.contains(not));
+        (!fails).then_some(alike)
+    }
+
     fn call_tokens(&self, text: &str) -> usize {
         let masked = mask_comments_and_strings(text);
         self.names
@@ -534,7 +654,7 @@ impl Reading<'_> {
         }
         let read = || {
             let at = single_occurrence(self.test_body, self.assertion)?;
-            (!self.test_body.contains("#[cfg")
+            (!names_a_cfg(self.test_body)
                 && test_has_one_immutable_let_before(self.test_body, name, at))
             .then(|| let_initializer_at(self.test_body, name, Some(at)))?
         };
@@ -694,7 +814,10 @@ impl Reading<'_> {
                                 })
                                 .collect::<Option<Vec<_>>>()
                         })
-                        .is_some_and(|arguments| owner.condition_differs(self, arguments))
+                        .zip(self.edit.as_ref())
+                        .is_some_and(|(arguments, edit)| {
+                            owner.condition_differs(self, edit, arguments)
+                        })
                 })
             }
             // A local: the one call that its initializer holds.
@@ -727,7 +850,8 @@ impl Reading<'_> {
         scope: Scope<'_>,
         depth: usize,
     ) -> Option<Operand> {
-        if depth > MAX_DEPTH * 4 {
+        // `#[cfg(any())] 7` may not be there at all.
+        if depth > MAX_DEPTH * 4 || is_attributed(expr.syntax()) {
             return None;
         }
         let eval = |expr: Option<ast::Expr>| self.eval(&expr?, version, scope, depth + 1);
@@ -748,8 +872,9 @@ impl Reading<'_> {
             }
             ast::Expr::PrefixExpr(prefix) => negate(prefix.op_kind()?, eval(prefix.expr())?),
             ast::Expr::CastExpr(cast) => {
-                let to = Scalar::named(&cast.ty()?.syntax().text().to_string())?;
-                cast_value(eval(cast.expr())?, to)
+                let to = cast.ty()?.syntax().text().to_string();
+                let value = eval(cast.expr())?;
+                Float::cast(&value, &to).or_else(|| cast_value(value, Scalar::named(&to)?))
             }
             ast::Expr::BinExpr(binary) => {
                 let op = binary.op_kind()?;
@@ -759,7 +884,16 @@ impl Reading<'_> {
                 {
                     return Some(Operand::Bool(*left));
                 }
-                binary_value(op, left, eval(binary.rhs())?)
+                let value = binary_value(op, left, eval(binary.rhs())?)?;
+                // `(255 + 1) * 0` stops in a field of type `u8`, which the
+                // literals do not say, so the result has to fit every type.
+                let fits = match (scope, op, &value) {
+                    (Scope::Owner(_), BinaryOp::ArithOp(_), Operand::Int { value, ty: None }) => {
+                        i8::try_from(*value).is_ok_and(|value| value >= 0)
+                    }
+                    _ => true,
+                };
+                fits.then_some(value)
             }
             ast::Expr::IfExpr(branch) => {
                 let Operand::Bool(taken) = eval(branch.condition())? else {
@@ -809,8 +943,11 @@ impl Reading<'_> {
                 ast::ArrayExprKind::Repeat { .. } => None,
             },
             ast::Expr::FieldExpr(field) => {
-                let position = field.name_ref()?.text().parse().ok()?;
-                element(eval(field.expr())?, position)
+                let name = field.name_ref()?;
+                match eval(field.expr())? {
+                    Operand::Record(_, mut fields) => fields.remove::<str>(name.text()),
+                    of => element(of, name.text().parse().ok()?),
+                }
             }
             ast::Expr::IndexExpr(index) => {
                 if let Some(ast::Expr::RangeExpr(range)) = index.index() {
@@ -834,10 +971,41 @@ impl Reading<'_> {
                 element(eval(index.base())?, usize::try_from(value).ok()?)
             }
             ast::Expr::MethodCallExpr(call) => {
-                if call.generic_arg_list().is_some() {
+                let name = call.name_ref()?;
+                let total = match call.generic_arg_list() {
+                    None => None,
+                    // The value is held as the vector it came from, whatever
+                    // it is collected into.
+                    Some(_) if name.text() == "collect" => None,
+                    // `.sum::<u64>()`: any other method's type argument may
+                    // choose what it does.
+                    Some(list) if matches!(name.text(), "sum" | "product") => {
+                        let mut arguments = list.generic_args();
+                        let (Some(ast::GenericArg::TypeArg(of)), None) =
+                            (arguments.next(), arguments.next())
+                        else {
+                            return None;
+                        };
+                        Some(Scalar::named(&of.ty()?.syntax().text().to_string())?)
+                    }
+                    Some(_) => return None,
+                };
+                let receiver = eval(call.receiver())?;
+                // A slice has no such method, so a crate trait answers there.
+                if matches!(receiver, Operand::Vector(_) | Operand::List(_))
+                    && body_owner::only_iterators_have(name.text())
+                    && !body_owner::is_iterator_call(&call.receiver()?)
+                {
                     return None;
                 }
-                let receiver = eval(call.receiver())?;
+                if let Scope::Owner(names) = scope
+                    && let Some(ast::Expr::ClosureExpr(closure)) = call.arg_list()?.args().next()
+                    && let Some(run) = body_owner::OneArgument::read(&closure, names)
+                {
+                    return run.each(name.text(), &receiver, &|body, names| {
+                        self.eval(body, version, Scope::Owner(names), depth + 1)
+                    });
+                }
                 let arguments = call
                     .arg_list()?
                     .args()
@@ -845,10 +1013,16 @@ impl Reading<'_> {
                         eval(body_owner::constant_closure(&argument).or(Some(argument)))
                     })
                     .collect::<Option<Vec<_>>>()?;
-                let name = call.name_ref()?;
-                body_owner::container_method(name.text(), &receiver, &arguments)
+                let value = body_owner::container_method(name.text(), &receiver, &arguments)
                     .or_else(|| part_read::part_method(call, name.text(), &receiver, &arguments))
-                    .or_else(|| method_value(name.text(), receiver, &arguments))
+                    .or_else(|| method_value(name.text(), receiver, &arguments))?;
+                match (total, value) {
+                    (None, value) => Some(value),
+                    (Some(Scalar::Int(of)), Operand::Int { value, ty }) => {
+                        integer(value, shared_type(ty, Some(of))?)
+                    }
+                    (Some(_), _) => None,
+                }
             }
             ast::Expr::CallExpr(call) => {
                 let arguments = || {
@@ -887,7 +1061,11 @@ impl Reading<'_> {
                     }
                     Scope::Owner(_) => {}
                 }
-                standard_call(call, &arguments()?)
+                let arguments = arguments()?;
+                standard_call(call, &arguments).or_else(|| {
+                    self.body_owner.as_ref()?;
+                    body_owner::tuple_struct(call, arguments)
+                })
             }
             _ => None,
         }
@@ -966,6 +1144,12 @@ fn parse_operand(text: &str) -> Option<ast::Expr> {
     strip_parens(ast::Expr::cast(parse.syntax_node())?)
 }
 
+/// Whether an attribute stands on `node`, so that it may be removed or changed.
+fn is_attributed(node: &ra_ap_syntax::SyntaxNode) -> bool {
+    node.children()
+        .any(|child| ast::Attr::can_cast(child.kind()))
+}
+
 /// The bare names `expr` reads.
 fn local_reads(expr: &ast::Expr) -> impl Iterator<Item = String> {
     expr.syntax()
@@ -1034,6 +1218,10 @@ fn literal_value(literal: &ast::Literal) -> Option<Operand> {
             };
             integer(i128::try_from(number.value().ok()?).ok()?, ty)
         }
+        ast::LiteralKind::FloatNumber(number) => Some(Operand::Float(Float::literal(
+            number.value_string().parse().ok()?,
+            number.suffix(),
+        )?)),
         ast::LiteralKind::String(text) => Some(Operand::Text(text.value().ok()?.into_owned())),
         _ => None,
     }
@@ -1059,6 +1247,9 @@ fn negate(op: ast::UnaryOp, value: Operand) -> Option<Operand> {
         {
             integer(value.checked_neg()?, ty)
         }
+        // A reference is held as the value behind it.
+        (ast::UnaryOp::Deref, value @ (Operand::Int { .. } | Operand::Bool(_))) => Some(value),
+        (ast::UnaryOp::Neg, Operand::Float(value)) => Some(Operand::Float(value.negated())),
         _ => None,
     }
 }
@@ -1100,6 +1291,12 @@ fn binary_value(op: BinaryOp, left: Operand, right: Operand) -> Option<Operand> 
             integer(right, ty)?;
             Some(Operand::Bool(compare(op, &left, &right)))
         }
+        (BinaryOp::ArithOp(op), Operand::Bool(left), Operand::Bool(right)) => match op {
+            ArithOp::BitAnd => Some(Operand::Bool(left & right)),
+            ArithOp::BitOr => Some(Operand::Bool(left | right)),
+            ArithOp::BitXor => Some(Operand::Bool(left ^ right)),
+            _ => None,
+        },
         (
             BinaryOp::ArithOp(op),
             Operand::Int { value: left, ty },
@@ -1127,6 +1324,7 @@ fn binary_value(op: BinaryOp, left: Operand, right: Operand) -> Option<Operand> 
             };
             integer(value, ty)
         }
+        (op, Operand::Float(left), Operand::Float(right)) => Float::binary(op, left, right),
         _ => None,
     }
 }
@@ -1208,9 +1406,14 @@ fn standard_call(call: &ast::CallExpr, arguments: &[Operand]) -> Option<Operand>
 /// trait's, and a second `min`, `max`, `clamp` or `to_string` in scope would
 /// not compile, so the name settles the method.
 fn method_value(name: &str, receiver: Operand, arguments: &[Operand]) -> Option<Operand> {
+    if let Operand::Float(value) = receiver {
+        return value.method(name, arguments);
+    }
     if arguments.is_empty() {
         return match (name, &receiver) {
             ("clone", _) => Some(receiver),
+            // Standard conversions of an integer keep its value.
+            ("into", Operand::Int { value, .. }) => integer(*value, None),
             ("to_string", Operand::Int { value, .. }) => Some(Operand::Text(value.to_string())),
             ("to_string", Operand::Bool(value)) => Some(Operand::Text(value.to_string())),
             ("len", Operand::Text(text)) => {
@@ -1292,6 +1495,13 @@ fn method_value(name: &str, receiver: Operand, arguments: &[Operand]) -> Option<
         }
         _ => None,
     }
+}
+
+/// Whether an attribute in `body` may compile a statement out. `#[r#cfg(..)]`
+/// and `# [cfg(..)]` are the same attribute.
+fn names_a_cfg(body: &str) -> bool {
+    let body: String = body.split_whitespace().collect();
+    body.contains("#[cfg") || body.contains("#[r#cfg")
 }
 
 #[cfg(test)]

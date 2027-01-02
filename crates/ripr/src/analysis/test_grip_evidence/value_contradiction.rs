@@ -1968,7 +1968,7 @@ pub(in crate::analysis) fn asserted_operand_collapses_change(
     after: &str,
     test: &TestSummary,
     oracle_text: &str,
-    rebind_a_read_name: &dyn Fn(bool) -> bool,
+    files: OperandFiles<'_>,
 ) -> bool {
     // #20202: the text fold reads one integer-typed operand that spells the
     // call; the evaluated reading also reads a `let` the operand names, a cast
@@ -1980,10 +1980,7 @@ pub(in crate::analysis) fn asserted_operand_collapses_change(
             Some((before, after)),
             test,
             oracle_text,
-            OperandFiles {
-                helper_ignores_argument: &|_| false,
-                rebind_a_read_name,
-            },
+            files,
         )
 }
 
@@ -3393,7 +3390,7 @@ fn code_name_tokens(text: &str, name: &str) -> usize {
 }
 
 /// How many whole-identifier occurrences of `name` the `text` holds.
-fn count_name_tokens(text: &str, name: &str) -> usize {
+pub(super) fn count_name_tokens(text: &str, name: &str) -> usize {
     text.split(|character: char| !crate::analysis::is_name_letter(character) && character != '_')
         .filter(|token| *token == name)
         .count()
@@ -4424,7 +4421,7 @@ pub(in crate::analysis) use branch_line::skipped_branch_change;
 use composite_tail::{CompositeTail, Step, split_projection};
 pub(in crate::analysis) use neutral_operand::NeutralStateOperand;
 pub(in crate::analysis) use operand_change::{
-    OperandFiles, asserted_operand_hides_change, rebinds_a_read_name,
+    OperandFiles, asserted_operand_hides_change, rebinds_a_read_name, tests_agree_on_the_change,
 };
 use owner_fold::{Folded, OwnerFold, receiver_call};
 pub(in crate::analysis) use tuple_guard::tuple_branch_reached;

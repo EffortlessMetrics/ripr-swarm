@@ -78,6 +78,8 @@ mod starter_examples;
 mod std_call_change_20337;
 #[path = "string_continuation_text_probe_family.rs"]
 mod string_continuation_text_probe_family;
+#[path = "string_exit_other_input_20831.rs"]
+mod string_exit_other_input_20831;
 #[path = "subdirectory_root_repair_route.rs"]
 mod subdirectory_root_repair_route;
 #[path = "summary_comment_ledger_row.rs"]
