@@ -1,0 +1,8 @@
+# Preserve ordered Python test-file reach without scanning all direct callers for each test.
+[[extend]]
+id = "RIPR-SPEC-0201"
+tests = [
+  "crates/ripr/src/analysis/language/python/other_uses/test_files/tests.rs::direct_callers_do_not_scan_each_other_for_helpers_or_hooks",
+  "crates/ripr/src/analysis/language/python/other_uses/test_files/tests.rs::the_first_definition_by_key_wins_before_framework_hooks",
+  "crates/ripr/src/analysis/language/python/other_uses/test_files/tests.rs::hooks_keep_file_priority_and_only_apply_down_the_class_hierarchy",
+]
