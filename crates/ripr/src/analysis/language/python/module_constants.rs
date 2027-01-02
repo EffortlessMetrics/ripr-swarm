@@ -2141,6 +2141,13 @@ fn function_scope_names(args: &ast::Arguments, body: &[Stmt]) -> Option<Vec<Stri
     Some(locals.names)
 }
 
+/// [`writes_namespace_dynamically`] for the fixture reading, which asks it
+/// of one function body and of a test module with its self-undoing writers
+/// blanked (#23798).
+pub(super) fn text_writes_namespace_dynamically(text: &str) -> bool {
+    writes_namespace_dynamically(text)
+}
+
 /// Whether `name` is bound exactly once in this function's own scope
 /// (parameters included), or false when the scope binds names the walk
 /// cannot enumerate (#17967).

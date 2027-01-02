@@ -578,3 +578,218 @@ fn a_fixture_that_builds_no_owner_instance_does_not_parse_the_test() -> Result<(
     assert_eq!(parses(&other, false)?, 0);
     Ok(())
 }
+
+const PRIMED: &str =
+    "\n\n@pytest.fixture\ndef primed(account):\n    account.deposit(1)\n    return account\n";
+
+/// #23798: an on-request fixture that spells the literal fixture changes the
+/// instance only for a test that asks for it.
+#[test]
+fn a_fixture_the_test_does_not_request_leaves_the_literal_fixture_read() -> Result<(), String> {
+    let conftest = format!("{CONFTEST}{PRIMED}");
+    let finding = with_conftest(&conftest)?;
+    assert_eq!(finding.class, ExposureClass::Exposed);
+    let cases = [
+        (
+            "requested beside it",
+            conftest.clone(),
+            TEST.replace("(account):", "(account, primed):"),
+        ),
+        (
+            "usefixtures mark",
+            conftest.clone(),
+            format!("import pytest\n\n\n@pytest.mark.usefixtures(\"primed\")\n{TEST}"),
+        ),
+        (
+            "module pytestmark",
+            conftest.clone(),
+            format!(
+                "import pytest\n\npytestmark = pytest.mark.usefixtures(\"primed\")\n\n\n{TEST}"
+            ),
+        ),
+        (
+            "getfixturevalue",
+            conftest.clone(),
+            TEST.replace("(account):", "(account, request):").replace(
+                "    account.deposit(50)",
+                "    request.getfixturevalue(\"primed\")\n    account.deposit(50)",
+            ),
+        ),
+        (
+            "a third fixture asks for it",
+            format!("{conftest}\n\n@pytest.fixture\ndef third(primed):\n    return 1\n"),
+            TEST.to_string(),
+        ),
+        (
+            "renamed fixture",
+            format!(
+                "{CONFTEST}\n\n@pytest.fixture(name=\"primed\")\ndef _primed(account):\n    account.deposit(1)\n"
+            ),
+            TEST.to_string(),
+        ),
+        (
+            "speller named like a pytest fixture",
+            format!(
+                "{CONFTEST}\n\n@pytest.fixture\ndef tmp_path_factory(account, tmp_path_factory):\n    account.deposit(1)\n    return tmp_path_factory\n"
+            ),
+            TEST.to_string(),
+        ),
+        (
+            "a plain helper asks by a computed name",
+            format!(
+                "{conftest}\n\ndef load(request):\n    request.getfixturevalue(\"pri\" + \"med\")\n\n\n@pytest.fixture(autouse=True)\ndef _setup(request):\n    load(request)\n"
+            ),
+            TEST.to_string(),
+        ),
+        (
+            "hook that names it",
+            format!(
+                "{conftest}\n\ndef pytest_collection_modifyitems(items):\n    for item in items:\n        item.fixturenames.insert(0, \"primed\")\n"
+            ),
+            TEST.to_string(),
+        ),
+    ];
+    assert_all_limited(&cases)
+}
+
+/// #23798: a writer in a test body that undoes itself runs after the module's
+/// fixtures were collected and leaves nothing for a later test.
+#[test]
+fn writers_that_run_in_a_test_body_and_undo_themselves_leave_the_fixture_read() -> Result<(), String>
+{
+    let late = format!(
+        "import shop\n\n\ndef test_patched(monkeypatch):\n    monkeypatch.setattr(shop, \"RATE\", 2)\n    assert \"RATE\" in shop.__dict__\n\n\n{TEST}"
+    );
+    assert_eq!(with_files(CONFTEST, &late)?.class, ExposureClass::Exposed);
+    let cases = [
+        (
+            "helper called while the module loads",
+            format!(
+                "import shop\n\n\ndef prime():\n    setattr(shop, \"RATE\", 2)\n\n\nprime()\n\n\n{TEST}"
+            ),
+        ),
+        (
+            "plain setattr in a test",
+            format!(
+                "import shop\n\n\ndef test_patched():\n    setattr(shop, \"RATE\", 2)\n\n\n{TEST}"
+            ),
+        ),
+        (
+            "dict update in a test",
+            format!(
+                "import shop\n\n\ndef test_patched():\n    shop.__dict__.update(RATE=2)\n\n\n{TEST}"
+            ),
+        ),
+        (
+            "monkeypatch that is no parameter",
+            format!(
+                "import shop\nfrom helpers import monkeypatch\n\n\ndef test_patched():\n    monkeypatch.setattr(shop, \"RATE\", 2)\n\n\n{TEST}"
+            ),
+        ),
+        (
+            "monkeypatch rebound",
+            format!(
+                "import shop\n\n\ndef test_patched(monkeypatch):\n    monkeypatch = shop\n    monkeypatch.setattr(shop, \"RATE\", 2)\n\n\n{TEST}"
+            ),
+        ),
+        (
+            "class body writer",
+            format!("import shop\n\n\nclass Setup:\n    setattr(shop, \"RATE\", 2)\n\n\n{TEST}"),
+        ),
+    ];
+    for (case, test) in cases {
+        assert_fixture_limited(&with_files(CONFTEST, &test)?, case);
+    }
+    Ok(())
+}
+
+/// #23798: message text behind the wider fixture reading is held at
+/// `weakly_exposed`; a value edit on the same statement keeps its reading.
+#[test]
+fn message_text_behind_the_wider_fixture_reading_stays_weakly_exposed() -> Result<(), String> {
+    let shop = "class Account:\n    def __init__(self, balance):\n        self.balance = balance\n\n    def deposit(self, amount):\n        assert isinstance(amount, int), \"amount must be a number\"\n        self.balance += amount\n        return self.balance\n";
+    let test =
+        "def test_deposit_through_fixture(account):\n    assert account.deposit(50) == 150\n";
+    let classify = |conftest: &str, old: &str| {
+        let (owners, tests) = workspace(&[
+            ("shop/__init__.py", shop),
+            ("tests/conftest.py", conftest),
+            ("tests/test_shop.py", test),
+        ]);
+        classify_change_with_source(
+            Path::new("shop/__init__.py"),
+            6,
+            "        assert isinstance(amount, int), \"amount must be a number\"",
+            Some(old),
+            &owners,
+            &tests,
+            Some(shop),
+        )
+        .ok_or_else(|| "the changed assert line must classify".to_string())
+    };
+    let wider = format!("{CONFTEST}{PRIMED}");
+    let text = "        assert isinstance(amount, int), \"amount must be a numbe\"";
+    let finding = classify(&wider, text)?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed);
+    assert!(
+        finding
+            .missing
+            .iter()
+            .any(|missing| missing.contains("only changes the text of this `assert` message")),
+        "{:?}",
+        finding.missing
+    );
+    // The fixture main already read is not held for the same edit.
+    assert!(
+        !classify(CONFTEST, text)?
+            .missing
+            .iter()
+            .any(|missing| missing.contains("only changes the text"))
+    );
+    // An edit of the condition is no message text.
+    let condition = "        assert isinstance(amount, float), \"amount must be a number\"";
+    assert!(
+        !classify(&wider, condition)?
+            .missing
+            .iter()
+            .any(|missing| missing.contains("only changes the text"))
+    );
+    Ok(())
+}
+
+/// #23798: the message hold leaves the credit a test earns without the wider
+/// fixture reading. The finding is read once more with the wider-reading
+/// tests set aside; `exposed` there stands the hold down.
+#[test]
+fn the_message_hold_keeps_credit_earned_without_the_wider_reading() -> Result<(), String> {
+    let shop = "class Account:\n    def __init__(self, balance):\n        self.balance = balance\n\n    def deposit(self, amount):\n        if amount < 0:\n            raise ValueError(\"amount is below zero\")\n        self.balance += amount\n        return self.balance\n";
+    let through_fixture =
+        "def test_deposit_through_fixture(account):\n    assert account.deposit(50) == 150\n";
+    let own = format!(
+        "import pytest\n\nfrom shop import Account\n\nMESSAGE = \"is negative\"\n\n\ndef test_negative_amount():\n    with pytest.raises(ValueError, match=MESSAGE):\n        Account(1).deposit(-1)\n\n\n{through_fixture}"
+    );
+    let conftest = format!("{CONFTEST}{PRIMED}");
+    let classify = |test: &str| {
+        let (owners, tests) = workspace(&[
+            ("shop/__init__.py", shop),
+            ("tests/conftest.py", &conftest),
+            ("tests/test_shop.py", test),
+        ]);
+        classify_change_with_source(
+            Path::new("shop/__init__.py"),
+            7,
+            "            raise ValueError(\"amount is below zero\")",
+            Some("            raise ValueError(\"amount is negative\")"),
+            &owners,
+            &tests,
+            Some(shop),
+        )
+        .ok_or_else(|| "the changed raise line must classify".to_string())
+    };
+    assert_eq!(
+        classify(through_fixture)?.class,
+        ExposureClass::WeaklyExposed
+    );
+    assert_eq!(classify(&own)?.class, ExposureClass::Exposed);
+    Ok(())
+}

@@ -1292,6 +1292,16 @@ struct PythonFixtureDef {
     /// `fixture_owner_call` relation.
     #[serde(default)]
     client_fixture_chain: Vec<PythonFixtureDef>,
+    /// Set when attached from another file (a `conftest.py`): every dynamic
+    /// namespace writer of the test's own module sits in the body of a
+    /// top-level `def` nothing else in the file names, so none runs while
+    /// pytest collects the module and registers its fixtures (#23798).
+    #[serde(default)]
+    test_module_writes_late: bool,
+    /// The def reads as isolated only because the test requests none of the
+    /// on-request fixtures that spell it (#23798).
+    #[serde(default)]
+    isolated_on_request: bool,
     /// The def carries a decorator besides its fixture decorator. Such a
     /// decorator can replace the value pytest registers, so the recorded body
     /// no longer says what the test receives (#19385).
@@ -2380,6 +2390,9 @@ impl PythonAdapter {
             unreadable_conftest,
             |file| workspace_read.sources.get(file).map(String::as_str),
         );
+        fixtures::withhold_on_request_under_usefixtures(&mut all_tests, |dir| {
+            collection_config::config_names_usefixtures(&options.root, dir)
+        });
         param_fixtures::apply_literal_param_fixtures(&mut all_tests);
         fixtures::taint_admission_by_conftest(
             &mut all_tests,

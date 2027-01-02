@@ -102,6 +102,9 @@ pub(super) mod other_raise;
 mod owner_run;
 mod several_arguments;
 
+// Held apart from the list above, which other open changes extend.
+pub(super) mod fixture_text;
+
 /// Why a message-only change to a `raise` is not discriminated.
 pub(super) struct MessagePinGap {
     /// The changed message a distinguishing `match=` pattern must reject

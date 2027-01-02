@@ -1434,6 +1434,58 @@ This order is the existing behavior and is normative:
   `pytest_*` hook, has a fixture that walks the request (`getfixturevalue`,
   `fixturenames`, `funcargs`, `node`) or rebinds a name with `global`.
   The fixture parameter then counts as a receiver bound to the owner class.
+  Two of these refusals are narrowed (#23798). Another fixture that spells
+  the fixture name does not keep the limit when it runs only on request: it
+  is not `autouse`, carries no other decorator, no `name=` and no
+  `**options`, does not
+  bear the name of a fixture pytest provides (`tmp_path_factory`,
+  `monkeypatch`, ...), is not spelled in the fixture's own body, in another
+  fixture's body in any file of the workspace or in the module-level text
+  of a scope file, and the test (module-level, undecorated) does not spell
+  it. Every other scope rule still holds, and a pytest inifile at or above
+  the test that spells `usefixtures` or a `-p module` option keeps the
+  limit, and so does a file read for fixtures that spells
+  `getfixturevalue`, `fixturenames`, `funcargs`, `_fixturemanager`,
+  `_get_active_fixturedef`, `_arg2fixturedefs`, `_fixtureinfo` or
+  `getattr(request` anywhere: a plain helper can ask for a fixture by a name no fixture body
+  shows. This applies to each
+  fixture shape this limit resolves. A test module that names a dynamic
+  namespace writer does not keep the limit for a literal owner fixture of
+  another file when the file, with the following two forms blanked, names
+  no writer at all, and each blanked form sits in the body of a top-level
+  `def` the file spells once: a `monkeypatch.setattr`, `delattr`,
+  `setitem` or `delitem` call on the function's own `monkeypatch` parameter,
+  which has no default and no second binding (a nested `def`, a `lambda`,
+  a `for` target or an assignment in the body that names `monkeypatch`
+  keeps the limit),
+  where no workspace fixture or scope binding is named `monkeypatch`
+  (pytest undoes it at teardown), and the statement
+  `assert "name" in dotted.name.__dict__` (or `not in`). A patched object
+  whose own setter writes elsewhere, and a nested function that escapes
+  the test, are not read. Under either narrowed
+  reading, an edit where the old and the new line differ only in the
+  content of string literals (an f-string counts whole) reads at most
+  `weakly_exposed` when the line belongs to the arguments of a `raise`, to
+  the message of an `assert`, or to an assignment whose name the owner
+  reads only in those places (the name is spelled nowhere else in the
+  owner but as the target of a plain assignment). The hold stands down when the
+  finding reads `exposed` over its related tests with each fixture read as
+  it was without the two narrowed readings, so credit a test earns another
+  way stays (a test whose narrowed fixture has literal `params=` rows is left out of
+  that reading). It also stands down when a related test whose body
+  spells `raises`, `except`, `caplog`, `capsys`, `capfd` or `warns` spells,
+  on a line that reads caught or captured text (`match`, `str(`, `repr(`,
+  `.args`, `.message`, `.value`, `.out`, `.err` or a capture fixture) and
+  neither calls the owner by name nor
+  opens a `for` loop, a literal that one version of the text
+  contains and the other does not or a literal that holds one version (of
+  four characters or more) and not the other, or spells a `match=` pattern
+  that reads the two versions differently, or a triple-quoted line that
+  holds the old text. A message name spelled in the text of a string literal
+  (outside an f-string's replacement fields) is no read of it, and `name += ...` continues the message. Tests rarely check message
+  text (#23803), and the readings that decide whether one does are not yet
+  sound for receivers that arrive through a fixture. A triple-quoted or
+  backslash-continued literal on the changed line is not held.
   A fixture is also resolved when its literal `params=` rows reach the
   test through `request.param` (#9619, `py-fixtures-fee-boundary`): its
   only decorator is the fixture decorator with keyword `params=` (a list
