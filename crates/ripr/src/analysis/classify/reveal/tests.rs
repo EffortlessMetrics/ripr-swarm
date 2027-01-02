@@ -2550,6 +2550,112 @@ fn a_payload_change_needs_the_whole_value_owner_pin() -> Result<(), String> {
     if residual.state == StageState::Yes {
         return Err(format!("`ok_or(..)?` payload confirmed: {residual:?}"));
     }
+    // #21893: variant-only oracles must not confirm a payload-only `ok_or`
+    // change, including when the probe names only the variant argument or
+    // uses `ok_or_else` / tail `ok_or` forms.
+    let parse_syntax_ok_or = |line: &str, before: &str, owner: &str| Probe {
+        before: Some(before.to_string()),
+        after: Some(line.to_string()),
+        ..owned_probe(ProbeFamily::ErrorPath, line, owner)
+    };
+    let variant_oracles = |body: &str| {
+        test_with_assertions(
+            "syntax_variant_only",
+            vec![oracle(
+                body,
+                OracleKind::ExactErrorVariant,
+                OracleStrength::Strong,
+            )],
+        )
+    };
+    let ok_or_before = "let v = i.checked_sub(5).ok_or(ParseError::Syntax(i + 1))?;";
+    for (line, before, oracle) in [
+        (
+            "let v = i.checked_sub(5).ok_or(ParseError::Syntax(i))?;",
+            ok_or_before,
+            "assert!(matches!(parse(1), Err(ParseError::Syntax(_))));",
+        ),
+        (
+            "let v = i.checked_sub(5).ok_or(ParseError::Syntax(i))?;",
+            ok_or_before,
+            "assert!(matches!(parse(1), Err(ParseError::Syntax(..))));",
+        ),
+        (
+            "i.checked_sub(5).ok_or(ParseError::Syntax(i))?",
+            "i.checked_sub(5).ok_or(ParseError::Syntax(i + 1))?",
+            "assert!(matches!(parse(1), Err(ParseError::Syntax(_))));",
+        ),
+        (
+            "i.checked_sub(5).ok_or(ParseError::Syntax(i))",
+            "i.checked_sub(5).ok_or(ParseError::Syntax(i + 1))",
+            "assert!(matches!(parse(1), Err(ParseError::Syntax(_))));",
+        ),
+        (
+            "let v = i.checked_sub(5).ok_or(ParseError::Syntax { pos: i })?;",
+            "let v = i.checked_sub(5).ok_or(ParseError::Syntax { pos: i + 1 })?;",
+            "assert!(matches!(parse(1), Err(ParseError::Syntax { .. })));",
+        ),
+        (
+            "let v = i.checked_sub(5).ok_or(ParseError::Syntax { pos: i })?;",
+            "let v = i.checked_sub(5).ok_or(ParseError::Syntax { pos: i + 1 })?;",
+            "assert!(matches!(parse(1), Err(ParseError::Syntax { pos: _, })));",
+        ),
+        (
+            "let v = i.checked_sub(5).ok_or_else(|| ParseError::Syntax(i))?;",
+            "let v = i.checked_sub(5).ok_or_else(|| ParseError::Syntax(i + 1))?;",
+            "assert!(matches!(parse(1), Err(ParseError::Syntax(_))));",
+        ),
+        (
+            "ParseError::Syntax(i)",
+            "ParseError::Syntax(i + 1)",
+            "let e = parse(1).unwrap_err(); assert!(matches!(e, ParseError::Syntax(_)));",
+        ),
+    ] {
+        let loose = reveal(
+            &parse_syntax_ok_or(line, before, "parse"),
+            &variant_oracles(oracle),
+            true,
+        );
+        if loose.state == StageState::Yes {
+            return Err(format!(
+                "#21893: variant-only oracle confirmed `{line}`: {loose:?}"
+            ));
+        }
+    }
+    let exact = variant_oracles("assert_eq!(parse(1), Err(ParseError::Syntax(1)));");
+    let pinned = reveal(
+        &parse_syntax_ok_or(
+            "let v = i.checked_sub(5).ok_or(ParseError::Syntax(i))?",
+            "let v = i.checked_sub(5).ok_or(ParseError::Syntax(i + 1))?",
+            "parse",
+        ),
+        &exact,
+        true,
+    );
+    if pinned.state != StageState::Yes {
+        return Err(format!(
+            "#21893: exact payload pin must confirm the change: {pinned:?}"
+        ));
+    }
+    let variant_swap = Probe {
+        before: Some("return Err(ParseError::Other);".to_string()),
+        after: Some("let v = i.checked_sub(5).ok_or(ParseError::Syntax(i))?;".to_string()),
+        ..owned_probe(
+            ProbeFamily::ErrorPath,
+            "let v = i.checked_sub(5).ok_or(ParseError::Syntax(i))?",
+            "parse",
+        )
+    };
+    let seen = reveal(
+        &variant_swap,
+        &variant_oracles("assert!(matches!(parse(1), Err(ParseError::Syntax(_))));"),
+        true,
+    );
+    if seen.state != StageState::Yes {
+        return Err(format!(
+            "#21893: changed variant must stay observable: {seen:?}"
+        ));
+    }
     // Named residual: a literal-field pattern pins one field by
     // `matches!`, not the whole value, so it does not confirm either.
     let field_pattern = test_with_assertions(
@@ -2722,6 +2828,8 @@ fn a_clone_field_owner_pin_is_credited_only_through_reveals_gates() -> Result<()
         reveal_outcome(
             &probe,
             &probe.expression,
+            None,
+            None,
             related,
             &[],
             import,

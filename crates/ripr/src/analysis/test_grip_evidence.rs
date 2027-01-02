@@ -8236,7 +8236,23 @@ fn tuple_variant_payload_oracle_matches_seam(seam: &RepoSeam, oracle_text: &str)
 }
 
 fn error_variant_payload_matches(construction: &str, oracle_text: &str) -> bool {
-    use super::classify::error_constructor_payloads;
+    use super::classify::{
+        assertion_ignores_error_variant_payload, changed_error_variant, error_constructor_payloads,
+        standalone_error_variant_construction, text_in_ok_or_statement_context,
+        variant_carries_payload,
+    };
+
+    let variant_path = changed_error_variant(construction).or_else(|| {
+        text_in_ok_or_statement_context(construction)
+            .then(|| standalone_error_variant_construction(construction))
+            .flatten()
+    });
+    if let Some(variant_path) = variant_path
+        && variant_carries_payload(construction, &variant_path)
+        && assertion_ignores_error_variant_payload(oracle_text, &variant_path)
+    {
+        return false;
+    }
 
     let seam_payloads = error_constructor_payloads(construction);
     if !seam_payloads

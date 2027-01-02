@@ -11,10 +11,11 @@ use crate::analysis::classify::{
     assertion_observes_scope_end, assertion_out_parameter, assertion_pins_pushed_collection_count,
     body_contains_owner_call, bool_field_assertion, call_parameter_names,
     call_text_may_call_free_function, callee_is_unique, chain_entry_pin_admits,
-    chain_forwards_to_observed_hops, chain_passes_effect_target_to_observed_hops, classify,
-    confidence_score, constructor_starts_empty, contains_as_whole_word,
-    current_path_witness_with_operators, diff_flow_sinks, direct_collection_mutation_receiver,
-    error_path_selector_probe, expected_operand_value, fallible_check_receipt,
+    chain_forwards_to_observed_hops, chain_passes_effect_target_to_observed_hops,
+    changed_error_variant, classify, confidence_score, constructor_starts_empty,
+    contains_as_whole_word, current_path_witness_with_operators, diff_flow_sinks,
+    direct_collection_mutation_receiver, enclosing_err_construction, error_path_selector_probe,
+    expected_operand_value, fallible_check_receipt,
     fallible_literal_witness, function_returns_value, getter_plainly_reads,
     getter_plainly_reads_key, has_same_test_boundary_oracle_pairing, helper_only_reach,
     helper_pins_owner_call, infection_evidence_for_owner, is_drop_destructor, method_cannot_store,
@@ -3013,6 +3014,30 @@ impl ClassifiedProbeEvidence {
         // Only from here on: the chain entry's own pin above still counts for an
         // owned text return, as it does for a literal one.
         let map_callback_pin_required = map_callback_pin_required || owned_text_pin_required;
+        let owner_statement_line = context.owner_fn.and_then(|owner| {
+            let offset = context.probe.location.line.checked_sub(owner.start_line)?;
+            owner.body.lines().nth(offset)
+        });
+        let enclosing_err_text = context.owner_fn.and_then(|owner| {
+            matches!(
+                context.probe.family,
+                ProbeFamily::ErrorPath | ProbeFamily::ReturnValue
+            )
+            .then(|| {
+                changed_error_variant(&context.probe.expression)
+                    .is_none()
+                    .then(|| {
+                        enclosing_err_construction(
+                            &owner.body,
+                            owner.start_line,
+                            context.probe.location.line,
+                            &context.probe.expression,
+                        )
+                    })
+                    .flatten()
+            })
+            .flatten()
+        });
         let chain_entry_calless: Vec<_> = context
             .helper_chain
             .as_ref()
@@ -3033,6 +3058,8 @@ impl ClassifiedProbeEvidence {
         let reveal = reveal_outcome(
             context.probe,
             reveal_expression,
+            owner_statement_line,
+            enclosing_err_text.as_deref(),
             &context.related_tests,
             &owner_locals,
             &import_defeats,

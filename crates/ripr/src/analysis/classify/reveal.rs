@@ -593,6 +593,8 @@ fn reveal_evidence_with_expression(
     let outcome = reveal_outcome(
         probe,
         analysis_expression,
+        None,
+        None,
         related_tests,
         owner_local_bindings,
         same_name_import_defeats,
@@ -658,6 +660,8 @@ pub(in crate::analysis) const NO_REACHABLE_TEST_DISCRIMINATE_SUMMARY: &str =
 pub(in crate::analysis) fn reveal_outcome(
     probe: &Probe,
     analysis_expression: &str,
+    owner_statement_line: Option<&str>,
+    enclosing_err_construction: Option<&str>,
     related_tests: &[(&TestSummary, RelationReason)],
     owner_local_bindings: &[String],
     same_name_import_defeats: &dyn Fn(&TestSummary, &str) -> bool,
@@ -697,6 +701,8 @@ pub(in crate::analysis) fn reveal_outcome(
     let analysis = analyze_related_assertions(
         probe,
         analysis_expression,
+        owner_statement_line,
+        enclosing_err_construction,
         related_tests,
         owner_local_bindings,
         same_name_import_defeats,
@@ -4852,6 +4858,8 @@ fn match_arm_variant_tokens(expression: &str) -> Vec<String> {
 fn analyze_related_assertions(
     probe: &Probe,
     analysis_expression: &str,
+    owner_statement_line: Option<&str>,
+    enclosing_err_construction: Option<&str>,
     related_tests: &[(&TestSummary, RelationReason)],
     owner_local_bindings: &[String],
     same_name_import_defeats: &dyn Fn(&TestSummary, &str) -> bool,
@@ -4954,6 +4962,16 @@ fn analyze_related_assertions(
     ) {
         error_path_variant_path(&probe.expression)
             .or_else(|| error_path_variant_path(analysis_expression))
+            .or_else(|| {
+                let in_ok_or = super::text::text_in_ok_or_statement_context(analysis_expression)
+                    || super::text::text_in_ok_or_statement_context(&probe.expression)
+                    || owner_statement_line
+                        .is_some_and(super::text::text_in_ok_or_statement_context);
+                in_ok_or
+                    .then(|| error_path_variant_path_allowing_ok_or_fragment(analysis_expression))
+                    .flatten()
+            })
+            .or_else(|| enclosing_err_construction.and_then(error_path_variant_path))
     } else {
         None
     };
@@ -6902,7 +6920,22 @@ fn variant_key(path: &str) -> (&str, &str) {
 /// sibling-variant over-credit. The identity comes from the shared
 /// `changed_error_variant` owner that repo mode reads too.
 fn error_path_variant_path(expression: &str) -> Option<String> {
-    let variant_path = super::text::changed_error_variant(expression)?;
+    error_path_variant_path_with_options(expression, false)
+}
+
+fn error_path_variant_path_allowing_ok_or_fragment(expression: &str) -> Option<String> {
+    error_path_variant_path_with_options(expression, true)
+}
+
+fn error_path_variant_path_with_options(
+    expression: &str,
+    allow_ok_or_fragment: bool,
+) -> Option<String> {
+    let variant_path = if allow_ok_or_fragment {
+        super::text::changed_error_variant_ok_or_fragment(expression)
+    } else {
+        super::text::changed_error_variant(expression)
+    }?;
     // The final component after the last `::` must read as a variant.
     let last = variant_path.rsplit("::").next()?;
     last.chars()
