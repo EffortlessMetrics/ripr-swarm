@@ -1181,6 +1181,7 @@ fn classify_with_owner(
                 None,
                 context.owner_file_changed_lines.as_deref(),
                 super::classify::OldOwner::default(),
+                None,
             )?;
             Some(returned)
         })

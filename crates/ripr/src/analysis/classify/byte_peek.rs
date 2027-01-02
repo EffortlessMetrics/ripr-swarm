@@ -148,6 +148,7 @@ impl BytePeekChange {
                 test,
                 assertion,
                 context.index,
+                context.paired_field_line_before(),
             ))
         .then_some(distinguishes)
     }

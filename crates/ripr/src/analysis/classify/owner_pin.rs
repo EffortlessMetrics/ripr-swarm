@@ -95,6 +95,7 @@ mod unseen_glob_twin;
 mod unseen_member;
 mod unseen_rebinding;
 mod value_collapse;
+mod whole_value_direct_field;
 
 pub(super) mod constant_body;
 mod owner_change;
@@ -1435,12 +1436,34 @@ impl OwnerPinSyntax {
         test: &TestSummary,
         assertion: &OracleFact,
         index: &RustIndex,
+        paired_field_before: Option<&str>,
     ) -> bool {
         self.admits_assertion_family(probe.family.clone(), owner, test, assertion, index)
             && self
                 .matches_expected_panic_refusal(probe, test, assertion, index)
                 .is_none()
             && self.never_run_refusal(test, assertion, index).is_none()
+            && !(matches!(probe.family, ProbeFamily::FieldConstruction)
+                && owner.is_some_and(|owner| {
+                    OwnerReturnPin::field_construction_direct_literal_refused(
+                        probe,
+                        owner,
+                        test,
+                        assertion,
+                        index,
+                        self,
+                        &|file, name| {
+                            index.files().get(file).is_some_and(|facts| {
+                                super::reveal::file_imports_foreign_callee_name(
+                                    &facts.source,
+                                    name,
+                                    &index.package_names,
+                                )
+                            })
+                        },
+                        paired_field_before,
+                    )
+                }))
     }
 
     /// #21248: the refusal of an assertion whose test a default `cargo test`
@@ -1963,7 +1986,7 @@ impl OwnerPinSyntax {
         assertion: &OracleFact,
         index: &RustIndex,
     ) -> Option<AssertionRefusal> {
-        if self.admits_equality_assertion(probe, owner, test, assertion, index) {
+        if self.admits_equality_assertion(probe, owner, test, assertion, index, None) {
             return None;
         }
         let matches_context = matches_return_assertion(&probe.family, assertion);
@@ -7093,6 +7116,118 @@ struct ClosedFieldInput {
 }
 
 impl ClosedFieldInput {
+    /// Build closed-field inputs for a `field_construction` probe when a
+    /// return pin is not established (#22063 / `check_workspace`).
+    fn for_field_probe(
+        probe: &Probe,
+        owner: &FunctionSummary,
+        index: &RustIndex,
+        paired_field_before: Option<&str>,
+    ) -> Option<(Self, Box<super::owner_value::ClosedChange>)> {
+        if !owner.item.has_body {
+            return None;
+        }
+        let changed_line = probe.location.line.checked_sub(owner.start_line)?;
+        let field = initialized_field_name(&probe.expression)?;
+        let relaxed_field_text = probe.before.is_some()
+            || probe.after.is_some()
+            || paired_field_before.is_some();
+        let tail = whole_value_tail(
+            &owner.body,
+            changed_line,
+            field,
+            &probe.expression,
+            relaxed_field_text,
+        )?;
+        let type_name = if tail.type_name == "Self" {
+            match &owner.item.container {
+                FunctionContainer::Inherent { self_ty }
+                | FunctionContainer::TraitImpl { self_ty, .. }
+                    if !self_ty.contains('<') =>
+                {
+                    path_base_name(self_ty)?.to_string()
+                }
+                _ => return None,
+            }
+        } else {
+            tail.type_name
+        };
+        let declared = declared_return_type(&owner.body)?;
+        let names_type = |ty: &str| ty == type_name || ty == "Self";
+        let declared_matches = match tail.wrapper {
+            None => names_type(&declared),
+            Some(wrapper) => {
+                let (path, arguments) = declared.split_once('<')?;
+                let arguments = arguments.strip_suffix('>')?;
+                let first = top_level_arguments(arguments).into_iter().next()?;
+                let container = if wrapper == "Ok" { "Result" } else { "Option" };
+                path_base_name(path) == Some(container)
+                    && !type_declared_in_workspace(container, index)
+                    && names_type(first.trim())
+            }
+        };
+        if !declared_matches
+            || !field_compares_with_derived_equality_closed(&type_name, field, index)
+        {
+            return None;
+        }
+        let field_ty = derived_equality_for_closed_field(&type_name, index).and_then(|(facts, _)| {
+            facts
+                .fields
+                .iter()
+                .find(|candidate| candidate.name.as_deref() == Some(field))
+                .map(|candidate| candidate.ty.clone())
+        })?;
+        let diff_before = probe.before.as_deref().or(paired_field_before);
+        let before = diff_before
+            .or(probe.after.as_deref())
+            .or(Some(probe.expression.as_str()))?;
+        let input = Self {
+            definition: owner.body.to_string(),
+            name: owner.name.clone(),
+            changed_line,
+            before: before.to_string(),
+            field: field.to_string(),
+            field_ty,
+        };
+        let diff_after = probe
+            .after
+            .as_deref()
+            .or(Some(probe.expression.as_str()));
+        let closed = input.read_for_diff(diff_before, diff_after)?;
+        Some((input, closed))
+    }
+
+    /// Build mixed or exact old/new field readings for a diff probe.
+    fn read_for_diff(
+        &self,
+        diff_before: Option<&str>,
+        diff_after: Option<&str>,
+    ) -> Option<Box<super::owner_value::ClosedChange>> {
+        let before = diff_before.map(str::trim).filter(|line| !line.is_empty());
+        let after = diff_after.map(str::trim).filter(|line| !line.is_empty());
+        if let (Some(before), Some(after)) = (before, after) {
+            if before != after {
+                if let Some(old_owner) =
+                    substitute_owner_field_line(&self.definition, self.changed_line, before)
+                {
+                    if let Some(closed) = self.read_old_owner(&old_owner) {
+                        return Some(closed);
+                    }
+                }
+            }
+        }
+        if let Some(closed) = self.read() {
+            return Some(closed);
+        }
+        let before = diff_before?.trim();
+        if before.is_empty() || after.is_some_and(|line| line == before) {
+            return None;
+        }
+        let old_owner = substitute_owner_field_line(&self.definition, self.changed_line, before)?;
+        self.read_old_owner(&old_owner)
+    }
+
     /// The field's two versions, main's mixed reading: the old field line
     /// reads its earlier statements from the new owner.
     fn read(&self) -> Option<Box<super::owner_value::ClosedChange>> {
@@ -8275,7 +8410,7 @@ impl OwnerReturnPin {
         owner: &FunctionSummary,
         index: &RustIndex,
     ) -> Option<Self> {
-        Self::establish_for_diff(probe, owner, index, None, None, OldOwner::default())
+        Self::establish_for_diff(probe, owner, index, None, None, OldOwner::default(), None)
     }
 
     /// #19602: a tuple-rule-6 token withhold pin when the full return pin
@@ -8370,6 +8505,7 @@ impl OwnerReturnPin {
         paired_old_function: Option<&str>,
         owner_file_changed_lines: Option<&[usize]>,
         old_owner: OldOwner<'_>,
+        paired_field_before: Option<&str>,
     ) -> Option<Self> {
         let owner_old_body = old_owner.up_to_the_change;
         // #6900: a crate's own binding of a trusted macro name the owner
@@ -8383,9 +8519,27 @@ impl OwnerReturnPin {
             return if owner.name == "clone" {
                 Self::establish_clone_field(probe, owner, index)
             } else {
-                Self::establish_whole_value_field(probe, owner, index).or_else(|| {
-                    Self::establish_err_variant_field(probe, owner, index, owner_file_changed_lines)
-                })
+                // #22063: a sole-line field diff can carry the new initializer
+                // on the probe while the indexed owner body still holds the
+                // candidate line. The closed reader refuses wrong literals
+                // without establishing reveal's owner pin; credit for matching
+                // literals keeps the ordinary token path (inline `#[cfg(test)]`
+                // modules included).
+                let diff_relaxed = probe.before.is_some()
+                    || probe.after.is_some()
+                    || paired_field_before.is_some();
+                if diff_relaxed {
+                    return None;
+                }
+                Self::establish_whole_value_field(probe, owner, index, paired_field_before)
+                    .or_else(|| {
+                        Self::establish_err_variant_field(
+                            probe,
+                            owner,
+                            index,
+                            owner_file_changed_lines,
+                        )
+                    })
             };
         }
         if !owner.item.has_body {
@@ -8974,18 +9128,26 @@ impl OwnerReturnPin {
         probe: &Probe,
         owner: &FunctionSummary,
         index: &RustIndex,
+        paired_field_before: Option<&str>,
     ) -> Option<Self> {
-        if !owner.item.has_body
-            || index
-                .files()
-                .get(&owner.file)
-                .is_none_or(|facts| facts.used_lexical_fallback)
-        {
+        // #22063: a lexical-fallback file still carries the owner's source text;
+        // the whole-value tail and closed reader are read from that text, so
+        // they remain available when the full return path is not established.
+        if !owner.item.has_body {
             return None;
         }
         let changed_line = probe.location.line.checked_sub(owner.start_line)?;
         let field = initialized_field_name(&probe.expression)?;
-        let tail = whole_value_tail(&owner.body, changed_line, field, &probe.expression)?;
+        let relaxed_field_text = probe.before.is_some()
+            || probe.after.is_some()
+            || paired_field_before.is_some();
+        let tail = whole_value_tail(
+            &owner.body,
+            changed_line,
+            field,
+            &probe.expression,
+            relaxed_field_text,
+        )?;
         let type_name = if tail.type_name == "Self" {
             match &owner.item.container {
                 FunctionContainer::Inherent { self_ty }
@@ -9013,7 +9175,9 @@ impl OwnerReturnPin {
                     && names_type(first.trim())
             }
         };
-        if !declared_matches || !field_compares_with_derived_equality(&type_name, field, index) {
+        if !declared_matches
+            || !field_compares_with_derived_equality_closed(&type_name, field, index)
+        {
             return None;
         }
         // The owner's file must name the workspace declaration: a `use
@@ -9028,23 +9192,24 @@ impl OwnerReturnPin {
         {
             return None;
         }
-        let field_is_string = derived_equality(&type_name, index).is_some_and(|(facts, _)| {
+        let field_is_string =
+            derived_equality_for_closed_field(&type_name, index).is_some_and(|(facts, _)| {
             facts.fields.iter().any(|candidate| {
                 candidate.name.as_deref() == Some(field) && candidate.ty == "String"
             })
         });
-        let field_ty = derived_equality(&type_name, index).and_then(|(facts, _)| {
+        let field_ty = derived_equality_for_closed_field(&type_name, index).and_then(|(facts, _)| {
             facts
                 .fields
                 .iter()
                 .find(|candidate| candidate.name.as_deref() == Some(field))
                 .map(|candidate| candidate.ty.clone())
         });
-        let closed_input = probe
-            .before
-            .as_deref()
+        let diff_before = probe.before.as_deref().or(paired_field_before);
+        let closed_input = diff_before
+            .or(probe.after.as_deref())
+            .or(Some(probe.expression.as_str()))
             .zip(field_ty.as_deref())
-            .filter(|_| owner_file_keeps_integer_names(owner, index))
             .map(|(before, field_ty)| ClosedFieldInput {
                 definition: owner.body.to_string(),
                 name: owner.name.clone(),
@@ -9053,7 +9218,13 @@ impl OwnerReturnPin {
                 field: field.to_string(),
                 field_ty: field_ty.to_string(),
             });
-        let closed = closed_input.as_ref().and_then(ClosedFieldInput::read);
+        let diff_after = probe
+            .after
+            .as_deref()
+            .or(Some(probe.expression.as_str()));
+        let closed = closed_input
+            .as_ref()
+            .and_then(|input| input.read_for_diff(diff_before, diff_after));
         // #18826: the wrapper-free value's `Display` prints the field; both
         // versions' closed readings of every printed field render it.
         let display = if tail.wrapper.is_none() {
@@ -10017,6 +10188,9 @@ impl OwnerReturnPin {
         let mut probe = HelperCallProbe::new(spelling);
         loop {
             if self.admits_candidate(test, assertion, index, imports_foreign, syntax, &probe) {
+                if self.scalar_field_literal_withheld(test, assertion, index, syntax) {
+                    return false;
+                }
                 return true;
             }
             if !probe.selected.get() {
@@ -10025,6 +10199,43 @@ impl OwnerReturnPin {
             probe.skip += 1;
             probe.selected.set(false);
         }
+    }
+
+    /// #22063: a direct `owner(..).field` literal the closed reader refuses,
+    /// re-read after a candidate admit when `path.admits` bypass hid it.
+    fn scalar_field_literal_withheld(
+        &self,
+        test: &TestSummary,
+        assertion: &OracleFact,
+        index: &RustIndex,
+        syntax: &OwnerPinSyntax,
+    ) -> bool {
+        if !self.credits_whole_value_field() {
+            return false;
+        }
+        let ReturnPathGate::WholeValueField(gate) = &self.path else {
+            return false;
+        };
+        let Some(operands) = assertion_comparison_operands(&assertion.text) else {
+            return false;
+        };
+        let operands = [operands[0].trim(), operands[1].trim()];
+        let Some((literal, call_text)) = whole_value_direct_field::paired_direct_field_literal(
+            operands, gate, &self.name, test, assertion, index,
+        ) else {
+            return false;
+        };
+        let poll_context = (test.start_line..=test.end_line)
+            .contains(&assertion.line)
+            .then_some((test, index, syntax));
+        if self
+            .awaited_call_shape(poll_context, &call_text, &self.name)
+            .is_none()
+        {
+            return false;
+        }
+        let polled = self.polled_call_text(&call_text);
+        gate.direct_field_literal_refused(&self.name, polled, &literal, &literal)
     }
 
     /// #7894: whether `assertion` compares this owner's own result with a
@@ -10040,9 +10251,77 @@ impl OwnerReturnPin {
         imports_foreign: ForeignImport<'_>,
         syntax: &OwnerPinSyntax,
     ) -> bool {
+        if self.scalar_field_literal_withheld(test, assertion, index, syntax) {
+            return true;
+        }
         let probe = HelperCallProbe::new("assert_eq");
         !self.admits_candidate(test, assertion, index, imports_foreign, syntax, &probe)
             && probe.uncomputed_field.get()
+    }
+
+    /// #22063: whether `assertion` is a direct `owner(..).field` literal
+    /// comparison the closed field reader refuses on the current probe.
+    pub(in crate::analysis) fn refuses_direct_field_literal(
+        &self,
+        test: &TestSummary,
+        assertion: &OracleFact,
+        index: &RustIndex,
+        imports_foreign: ForeignImport<'_>,
+        syntax: &OwnerPinSyntax,
+    ) -> bool {
+        self.pins_uncomputed_field(test, assertion, index, imports_foreign, syntax)
+    }
+
+    /// #22063: whether this assertion's direct `owner(..).field` literal is
+    /// refused by an established pin or the closed field reader alone.
+    pub(in crate::analysis) fn field_construction_direct_literal_refused(
+        probe: &Probe,
+        owner: &FunctionSummary,
+        test: &TestSummary,
+        assertion: &OracleFact,
+        index: &RustIndex,
+        syntax: &OwnerPinSyntax,
+        imports_foreign: ForeignImport<'_>,
+        paired_field_before: Option<&str>,
+    ) -> bool {
+        if let Some(pin) = Self::establish_for_diff(
+            probe,
+            owner,
+            index,
+            None,
+            None,
+            OldOwner::default(),
+            paired_field_before,
+        ) {
+            if pin.refuses_direct_field_literal(test, assertion, index, imports_foreign, syntax) {
+                return true;
+            }
+            if pin.scalar_field_literal_withheld(test, assertion, index, syntax) {
+                return true;
+            }
+        }
+        let Some((input, closed)) =
+            ClosedFieldInput::for_field_probe(probe, owner, index, paired_field_before)
+        else {
+            return false;
+        };
+        let Some(operands) = assertion_comparison_operands(&assertion.text) else {
+            return false;
+        };
+        let operands = [operands[0].trim(), operands[1].trim()];
+        let Some((literal, call_text)) =
+            whole_value_direct_field::paired_direct_field_literal_for_field(
+                operands,
+                &input.field,
+                &owner.name,
+                test,
+                assertion,
+                index,
+            )
+        else {
+            return false;
+        };
+        closed.provably_unpinned(&owner.name, call_text.trim(), &literal)
     }
 
     fn admits_candidate(
@@ -10221,6 +10500,8 @@ impl OwnerReturnPin {
         let helper_expected: String;
         let tuple_expected: String;
         let tuple_call: String;
+        let direct_field_expected: String;
+        let direct_field_call_text: String;
         // #14194 review: a rendered, indexed or unwrapped twin supplies the
         // call text the guard-operand check reads, while `call_text` stays
         // `None` so the adaptor gates keep refusing those forms.
@@ -10563,6 +10844,16 @@ impl OwnerReturnPin {
                     };
                     Some((expected, call))
                 });
+            let direct_field_pin = (reads_assert_eq && spelling == "assert_eq")
+                .then(|| match &self.path {
+                    ReturnPathGate::WholeValueField(gate) => {
+                        whole_value_direct_field::paired_direct_field_literal(
+                            operands, gate, &self.name, test, assertion, index,
+                        )
+                    }
+                    _ => None,
+                })
+                .flatten();
             let unwrapped_direct = unwrap_wrapper.and_then(|_| {
                 // #20377: beside a one-exit owner the unwrapped pin is its
                 // wrapped twin, so the call text is kept and every per-call
@@ -10613,6 +10904,24 @@ impl OwnerReturnPin {
                     };
                     helper_expected = owner_expected;
                     (call, helper_expected.as_str(), Some(inner))
+                }
+                (None, None, None) if direct_field_pin.is_some() => {
+                    let Some((expected_owned, inner)) = direct_field_pin else {
+                        return false;
+                    };
+                    probe.direct_field_literal.set(true);
+                    direct_field_expected = expected_owned;
+                    direct_field_call_text = inner;
+                    let Some(call) =
+                        self.awaited_call_shape(poll_context, &direct_field_call_text, &self.name)
+                    else {
+                        return false;
+                    };
+                    (
+                        call,
+                        direct_field_expected.as_str(),
+                        Some(direct_field_call_text.as_str()),
+                    )
                 }
                 (None, None, None) if tuple_pin.is_some() => {
                     let Some((expected_owned, inner)) = tuple_pin else {
@@ -11303,37 +11612,27 @@ impl OwnerReturnPin {
         if helper.is_none()
             && substituted.is_none()
             && let ReturnPathGate::WholeValueField(gate) = &self.path
-            && let Some(closed) = &gate.closed
+            && (gate.closed_change().is_some() || gate.closed_mixed.is_some())
             && let Some(call) = call_text
-                .map(str::to_string)
-                .or(unwrapped_call_read)
+                .map(|text| text.to_string())
+                .or_else(|| unwrapped_call_read.clone())
                 .or_else(|| owner_call_in(&assertion.text, &self.name, unwrapped))
-            && let Some(pinned) = gate.pinned_field_text(expected)
+            && let Some(pinned) = gate.pinned_field_text(expected).or_else(|| {
+                probe
+                    .direct_field_literal
+                    .get()
+                    .then(|| gate.pinned_direct_field_literal(expected, index))
+                    .flatten()
+            })
             // An awaited call evaluates like its bare call, as in the
             // #12716 check above, and so does a verified polling helper's
             // `helper(owner(..))` (#7894 review).
-            && (closed.provably_unpinned(&self.name, self.polled_call_text(&call), &pinned)
-                || gate
-                    .closed_exact_old
-                    .as_deref()
-                    .zip(gate.closed_input.as_ref())
-                    .is_some_and(|(old_owner, input)| {
-                        closed.exact_old_cannot_pass(
-                            old_owner,
-                            &self.name,
-                            input.changed_line,
-                            &input.field_ty,
-                            self.polled_call_text(&call),
-                            &pinned,
-                        )
-                    })
-                || gate.overturns_main_unverified(
-                    closed,
-                    &self.name,
-                    self.polled_call_text(&call),
-                    &pinned,
-                    expected,
-                ))
+            && gate.direct_field_literal_refused(
+                &self.name,
+                &self.polled_call_text(&call),
+                &pinned,
+                expected,
+            )
         {
             probe.uncomputed_field.set(true);
             return false;
@@ -11436,6 +11735,30 @@ impl OwnerReturnPin {
                             expected,
                         )
                     {
+                        return false;
+                    }
+                } else if probe.direct_field_literal.get()
+                    && whole_value_direct_field::is_direct_field_literal_comparison(
+                        path, expected, index,
+                    )
+                {
+                    let ReturnPathGate::WholeValueField(gate) = path else {
+                        return false;
+                    };
+                    if let Some(call) = call_text
+                        .map(|text| text.to_string())
+                        .or(unwrapped_call_read.clone())
+                        .or_else(|| owner_call_in(&assertion.text, &self.name, unwrapped))
+                        && let Some(pinned) = gate.pinned_direct_field_literal(expected, index)
+                        && (gate.closed_change().is_some() || gate.closed_mixed.is_some())
+                        && gate.direct_field_literal_refused(
+                            &self.name,
+                            &self.polled_call_text(&call),
+                            &pinned,
+                            expected,
+                        )
+                    {
+                        probe.uncomputed_field.set(true);
                         return false;
                     }
                 } else if !path.admits(expected) {
@@ -16103,11 +16426,27 @@ struct WholeValueTail {
 /// constructor. The changed line must be the field's whole initializer, at
 /// the literal's top level, with a value evaluated on every input and no
 /// functional-update base in the literal. Fails closed on anything else.
+/// Rebuild the owner's old body by swapping the changed field line back to
+/// `before_line` (#22063 supplied-diff reading).
+fn substitute_owner_field_line(
+    definition: &str,
+    changed_line: usize,
+    before_line: &str,
+) -> Option<String> {
+    let mut lines: Vec<String> = definition.lines().map(str::to_string).collect();
+    let line = lines.get_mut(changed_line)?;
+    *line = before_line.trim_end().to_string();
+    Some(lines.join("\n"))
+}
+
 fn whole_value_tail(
     body: &str,
     changed_line: usize,
     field: &str,
     expression: &str,
+    // #22063: diff probes carry the new field line while the indexed owner
+    // body may still hold the candidate line at that offset.
+    relaxed_field_text: bool,
 ) -> Option<WholeValueTail> {
     let masked = mask_comments_and_strings(body);
     if has_unbounded_macro(&masked) {
@@ -16200,9 +16539,11 @@ fn whole_value_tail(
     );
     let value = initializer.expr()?;
     let field_text = |text: &str| collapse_whitespace(text.trim().trim_end_matches(',').trim());
+    let text_matches =
+        field_text(&initializer.syntax().text().to_string()) == field_text(expression);
     (first == changed_line
         && last == changed_line
-        && field_text(&initializer.syntax().text().to_string()) == field_text(expression)
+        && (relaxed_field_text || text_matches)
         && !evaluates_conditionally(&mask_comments_and_strings(
             &value.syntax().text().to_string(),
         )))
@@ -16228,6 +16569,71 @@ fn returns_other_variant(exit: &ast::ReturnExpr, wrapper: &str) -> bool {
 }
 
 impl WholeValueField {
+    /// The field's closed before/after readings, including a lazy read from
+    /// [`Self::closed_input`] when nothing was stored at pin establishment.
+    fn closed_change(&self) -> Option<std::borrow::Cow<'_, super::owner_value::ClosedChange>> {
+        use std::borrow::Cow;
+        if let Some(closed) = self.closed.as_deref() {
+            return Some(Cow::Borrowed(closed));
+        }
+        self.closed_input
+            .as_ref()
+            .and_then(|input| input.read().map(|closed| Cow::Owned(*closed)))
+    }
+
+    /// #22063 / #19190: whether every closed reading that applies refuses a
+    /// direct field literal pin. After [`OwnerReturnPin::reading_old_owner`],
+    /// main's mixed both-version reading lives in [`Self::closed_mixed`]; a
+    /// pin refused only there must not credit through the exact-old reading.
+    fn direct_field_literal_refused(
+        &self,
+        owner_name: &str,
+        polled_call: &str,
+        pinned: &str,
+        expected: &str,
+    ) -> bool {
+        let refuses = |closed: &super::owner_value::ClosedChange| {
+            self.refuses_pinned_field_literal(owner_name, polled_call, pinned, expected, closed)
+        };
+        if self
+            .closed_mixed
+            .as_deref()
+            .is_some_and(refuses)
+        {
+            return true;
+        }
+        self.closed_change()
+            .as_deref()
+            .is_some_and(refuses)
+    }
+
+    /// Whether the closed reader refuses a pinned field literal for this call.
+    fn refuses_pinned_field_literal(
+        &self,
+        owner_name: &str,
+        polled_call: &str,
+        pinned: &str,
+        expected: &str,
+        closed: &super::owner_value::ClosedChange,
+    ) -> bool {
+        closed.provably_unpinned(owner_name, polled_call, pinned)
+            || self
+                .closed_exact_old
+                .as_deref()
+                .zip(self.closed_input.as_ref())
+                .is_some_and(|(old_owner, input)| {
+                    closed.exact_old_cannot_pass(
+                        old_owner,
+                        owner_name,
+                        input.changed_line,
+                        &input.field_ty,
+                        polled_call,
+                        pinned,
+                    )
+                })
+            || self.overturns_main_unverified(closed, owner_name, polled_call, pinned, expected)
+    }
+
     /// #19572: whether the exact old reading lets through a pin that main's
     /// mixed reading refused, without proof that the whole old version passes
     /// the test. Such a credit needs every other old field to be a shorthand
@@ -16925,18 +17331,36 @@ const BUILTIN_INTEGERS: &[&str] = &[
 /// attribute and its type must compare by value. Anything ripr cannot read
 /// fails closed.
 fn field_compares_with_derived_equality(type_name: &str, field: &str, index: &RustIndex) -> bool {
-    derived_equality(type_name, index).is_some_and(|(facts, declaring)| {
-        let mut named = facts
-            .fields
-            .iter()
-            .filter(|candidate| candidate.name.as_deref() == Some(field));
-        match (named.next(), named.next()) {
-            (Some(found), None) => {
-                !found.has_attributes && type_compares_by_value(&found.ty, declaring, index, 0)
-            }
-            _ => false,
-        }
+    derived_equality(type_name, index)
+        .is_some_and(|(facts, declaring)| field_compares_equality_field(facts, field, declaring, index))
+}
+
+fn field_compares_with_derived_equality_closed(
+    type_name: &str,
+    field: &str,
+    index: &RustIndex,
+) -> bool {
+    derived_equality_for_closed_field(type_name, index).is_some_and(|(facts, declaring)| {
+        field_compares_equality_field(facts, field, declaring, index)
     })
+}
+
+fn field_compares_equality_field(
+    facts: LocalTypeEquality,
+    field: &str,
+    declaring: &str,
+    index: &RustIndex,
+) -> bool {
+    let mut named = facts
+        .fields
+        .iter()
+        .filter(|candidate| candidate.name.as_deref() == Some(field));
+    match (named.next(), named.next()) {
+        (Some(found), None) => {
+            !found.has_attributes && type_compares_by_value(&found.ty, declaring, index, 0)
+        }
+        _ => false,
+    }
 }
 
 /// The equality facts of `type_name` when its `==` is the derived one: it
@@ -16950,12 +17374,31 @@ fn derived_equality<'a>(
     type_name: &str,
     index: &'a RustIndex,
 ) -> Option<(LocalTypeEquality, &'a str)> {
+    derived_equality_inner(type_name, index, false)
+}
+
+/// #22063: closed field refusal reads declaring source text; lexical fallback
+/// on the index must not block it when equality facts are still readable.
+fn derived_equality_for_closed_field<'a>(
+    type_name: &str,
+    index: &'a RustIndex,
+) -> Option<(LocalTypeEquality, &'a str)> {
+    derived_equality_inner(type_name, index, true)
+}
+
+fn derived_equality_inner<'a>(
+    type_name: &str,
+    index: &'a RustIndex,
+    allow_lexical_fallback: bool,
+) -> Option<(LocalTypeEquality, &'a str)> {
     let mut declaring = index.files().values().filter(|facts| {
         facts.source.contains(type_name)
             && declares_type(&mask_comments_and_strings(&facts.source), type_name)
     });
     let declaring_file = declaring.next()?;
-    if declaring.next().is_some() || declaring_file.used_lexical_fallback {
+    if declaring.next().is_some()
+        || (!allow_lexical_fallback && declaring_file.used_lexical_fallback)
+    {
         return None;
     }
     let facts = local_type_equality(&declaring_file.source, type_name)?;
@@ -27153,6 +27596,8 @@ struct HelperCallProbe {
     /// Set when the attempt was refused because the owner provably does not
     /// compute the pinned field value (#7894).
     uncomputed_field: Cell<bool>,
+    /// Set when the comparison is `assert_eq!(owner(..).field, literal)` (#22063).
+    direct_field_literal: Cell<bool>,
 }
 
 impl HelperCallProbe {
@@ -27162,6 +27607,7 @@ impl HelperCallProbe {
             skip: 0,
             selected: Cell::new(false),
             uncomputed_field: Cell::new(false),
+            direct_field_literal: Cell::new(false),
         }
     }
 }

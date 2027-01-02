@@ -6932,6 +6932,7 @@ fn boundary_oracle_paired(
             index,
             false,
             None,
+            probe.before.as_deref(),
         );
         let admitted = |test: &TestSummary, oracle: &OracleFact| {
             oracle_discriminates_seam_in_test(seam, oracle, test, Some(owner), index, syntax, None)

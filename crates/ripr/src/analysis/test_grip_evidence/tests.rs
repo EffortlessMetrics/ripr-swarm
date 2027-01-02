@@ -17,6 +17,7 @@ mod small_stage;
 mod unread_owner_result_field;
 mod unselected_arm;
 mod warm_entrypoint;
+mod whole_value_direct_field;
 mod whole_value_field_pin;
 
 use super::related_tests::context::*;

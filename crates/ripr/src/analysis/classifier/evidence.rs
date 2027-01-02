@@ -880,6 +880,7 @@ impl ClassifiedProbeEvidence {
             context.index,
             context.workspace_complete,
             context.test_value_facts,
+            context.paired_field_line_before(),
         );
         crate::analysis::classify::drop_receivers_built_by_changed_code(
             context.boundary_probe(),
@@ -1850,6 +1851,7 @@ impl ClassifiedProbeEvidence {
                         up_to_the_change: context.owner_old_body.as_deref(),
                         whole: context.whole_old_owner(),
                     },
+                    context.paired_field_line_before(),
                 )?;
                 let pin = if rests_on_both_versions {
                     pin.running_both_versions(owner, context.probe, context.index)?
@@ -2053,6 +2055,7 @@ impl ClassifiedProbeEvidence {
                 test,
                 assertion,
                 context.index,
+                context.paired_field_line_before(),
             ) && (!field_oracle_needs_admission
                 || pin_syntax.admits(test, assertion, context.index))
         };
@@ -2440,11 +2443,35 @@ impl ClassifiedProbeEvidence {
                 .as_ref()
                 .is_some_and(|skipped| skipped.skipped_by(assertion))
         };
+        let direct_field_literal_refused = |test: &TestSummary, assertion: &OracleFact| {
+            matches!(context.probe.family, ProbeFamily::FieldConstruction)
+                && context.owner_fn.is_some_and(|owner| {
+                    OwnerReturnPin::field_construction_direct_literal_refused(
+                        context.probe,
+                        owner,
+                        test,
+                        assertion,
+                        context.index,
+                        pin_syntax,
+                        &|file, name| {
+                            context.index.files().get(file).is_some_and(|facts| {
+                                context.test_file_imports_foreign_callee_name(
+                                    file,
+                                    &facts.source,
+                                    name,
+                                )
+                            })
+                        },
+                        context.paired_field_line_before(),
+                    )
+                })
+        };
         let direct_owner_pin_admits = |test: &TestSummary, assertion: &OracleFact| {
             if skips_changed_error(assertion) {
                 return false;
             }
-            if !range_input_may_pin(test, assertion) {
+            if !range_input_may_pin(test, assertion) || direct_field_literal_refused(test, assertion)
+            {
                 return false;
             }
             owner_return_pin.as_ref().is_some_and(|pin| {
@@ -3095,6 +3122,7 @@ impl ClassifiedProbeEvidence {
                                             context.index,
                                             context.workspace_complete,
                                             context.test_value_facts,
+                                            context.paired_field_line_before(),
                                         )
                                         .activation
                                     });
@@ -3367,6 +3395,26 @@ impl ClassifiedProbeEvidence {
                                     &|text| reads_the_same(test, text),
                                 )
                             })
+                        || context.owner_fn.is_some_and(|owner| {
+                            OwnerReturnPin::field_construction_direct_literal_refused(
+                                context.probe,
+                                owner,
+                                test,
+                                assertion,
+                                context.index,
+                                pin_syntax,
+                                &|file, name| {
+                                    context.index.files().get(file).is_some_and(|facts| {
+                                        context.test_file_imports_foreign_callee_name(
+                                            file,
+                                            &facts.source,
+                                            name,
+                                        )
+                                    })
+                                },
+                                context.paired_field_line_before(),
+                            )
+                        })
                 },
                 expected_operand_value: &|test, operand| {
                     context.owner_fn.and_then(|owner| {
@@ -3848,6 +3896,7 @@ impl ClassifiedProbeEvidence {
                 context.index,
                 context.workspace_complete,
                 context.test_value_facts,
+                context.paired_field_line_before(),
             )
             .activation
         };

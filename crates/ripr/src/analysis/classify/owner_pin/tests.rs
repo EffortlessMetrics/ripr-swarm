@@ -17223,3 +17223,6 @@ fn an_unaliased_type_name_is_settled_without_reading_every_file_for_it() -> Resu
     }
     Ok(())
 }
+
+#[path = "whole_value_direct_field_tests.rs"]
+mod whole_value_direct_field_tests;
