@@ -464,6 +464,16 @@ pub(crate) fn ts_candidate_changed_sink_observation(
                     workspace_root,
                 ));
             }
+            // #22714: a constant that is the whole export has the name the
+            // test gave its import.
+            if candidate.relation == TypeScriptRelationKind::ModuleValueReference {
+                owner_names.extend(super::related_tests::whole_value_locals(
+                    candidate.test,
+                    owner,
+                    alias_map,
+                    workspace_root,
+                ));
+            }
             // Rule 6: whole-identifier occurrences only. Owner names are
             // identifiers, so a string literal or comment that spells one
             // (`expect('p').toBe('p')`) is not a reference.
