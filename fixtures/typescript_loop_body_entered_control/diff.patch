@@ -1,0 +1,13 @@
+diff --git a/src/m.ts b/src/m.ts
+index 0000000..1111111 100644
+--- a/src/m.ts
++++ b/src/m.ts
+@@ -2,7 +2,7 @@
+   let rounds = 0;
+   while (n > 10) {
+     n -= 10;
+-    rounds += 1;
++    rounds += 2;
+   }
+   return rounds;
+ }

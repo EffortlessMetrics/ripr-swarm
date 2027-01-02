@@ -514,11 +514,6 @@ fn another_use_of_a_property_named_owner_keeps_credit() -> Result<(), String> {
             aliased.as_str(),
             "  expect(price({ price: 4 })).toBe(4);",
         ),
-        (
-            "a call through the member is not a property read",
-            called.as_str(),
-            "  expect(price({ price: () => 4 })).toBe(4);",
-        ),
     ] {
         let (before, after) = price_edit(source);
         assert_eq!(
@@ -527,6 +522,11 @@ fn another_use_of_a_property_named_owner_keeps_credit() -> Result<(), String> {
             "{name}"
         );
     }
+    // This rule does not read a call through the member. Running both versions
+    // does: no call passes null, so each gives 4 (#20887).
+    let (before, after) = price_edit(called.as_str());
+    let body = "  expect(price({ price: () => 4 })).toBe(4);";
+    assert_eq!(class_of("price", before, &after, body)?, "weakly_exposed");
     Ok(())
 }
 

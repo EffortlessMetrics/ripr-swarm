@@ -3,9 +3,16 @@
 //! `None` for the rest.
 
 use super::budget;
+use super::collections::Collection;
 use super::interpreter::Run;
-use super::values::{TEXT_LIMIT, Value, text, whole};
+use super::values::{
+    BARE, Role, SOME_TIME, SYMBOL_KEY, TEXT_LIMIT, Value, builtin, class_of, listed, parent_class,
+    prototype_of, text, whole,
+};
 use std::rc::Rc;
+
+/// `Number.MAX_SAFE_INTEGER`.
+const SAFE_INTEGER: f64 = 9_007_199_254_740_991.0;
 
 /// The longest array the reader builds.
 const ITEM_LIMIT: usize = 2_000;
@@ -74,9 +81,18 @@ pub(super) fn string_method<'a>(
         "trimStart" => text(value.trim_start_matches(is_space)),
         "trimEnd" => text(value.trim_end_matches(is_space)),
         "toString" | "valueOf" if args.is_empty() => text(value),
-        "includes" if one => Some(Value::Bool(value.contains(&*needle(0)?))),
-        "startsWith" if one => Some(Value::Bool(value.starts_with(&*needle(0)?))),
-        "endsWith" if one => Some(Value::Bool(value.ends_with(&*needle(0)?))),
+        "includes" => {
+            let from = clamped(args, 1, length, 0)?;
+            Some(Value::Bool(value.get(from..)?.contains(&*needle(0)?)))
+        }
+        "startsWith" => {
+            let from = clamped(args, 1, length, 0)?;
+            Some(Value::Bool(value.get(from..)?.starts_with(&*needle(0)?)))
+        }
+        "endsWith" => {
+            let to = clamped(args, 1, length, length)?;
+            Some(Value::Bool(value.get(..to)?.ends_with(&*needle(0)?)))
+        }
         "indexOf" if one => Some(found(value.find(&*needle(0)?))),
         "lastIndexOf" if one => Some(found(value.rfind(&*needle(0)?))),
         "slice" => {
@@ -146,10 +162,17 @@ pub(super) fn string_method<'a>(
             })
         }
         "split" => {
-            if args.len() > 1 {
-                return None;
-            }
-            let parts: Vec<String> = match args.first() {
+            let limit = match args.get(1) {
+                None | Some(Value::Undefined) => ITEM_LIMIT + 1,
+                Some(_) => {
+                    let limit = number_at(args, 1)?;
+                    if !(0.0..=1e6).contains(&limit) {
+                        return None;
+                    }
+                    whole(limit)
+                }
+            };
+            let mut parts: Vec<String> = match args.first() {
                 None | Some(Value::Undefined) => vec![value.to_string()],
                 Some(Value::Str(separator)) if separator.is_empty() => {
                     value.chars().map(String::from).collect()
@@ -160,7 +183,7 @@ pub(super) fn string_method<'a>(
                 Some(Value::Regex(pattern)) => {
                     // A captured group is put into the result; an empty
                     // match follows its own rules.
-                    if pattern.captures || value.is_empty() {
+                    if pattern.captures > 0 || value.is_empty() {
                         return None;
                     }
                     let mut parts = Vec::new();
@@ -177,10 +200,40 @@ pub(super) fn string_method<'a>(
                 }
                 Some(_) => return None,
             };
+            parts.truncate(limit);
             if parts.len() > ITEM_LIMIT {
                 return None;
             }
             let parts: Option<Vec<Value<'a>>> = parts.into_iter().map(text).collect();
+            Value::array(parts?)
+        }
+        // A match with `g` is a list of texts; without it, the whole match
+        // and then its groups. `index`, `input` and `groups` are not modelled.
+        "match" if args.len() == 1 => {
+            let Value::Regex(pattern) = args.first()? else {
+                return None;
+            };
+            let parts: Option<Vec<Value<'a>>> = if pattern.global {
+                let found = pattern.matches(value, true)?;
+                if found.is_empty() || found.len() > ITEM_LIMIT {
+                    return found.is_empty().then_some(Value::Null);
+                }
+                found
+                    .into_iter()
+                    .map(|(start, end)| text(value.get(start..end)?))
+                    .collect()
+            } else {
+                let Some((whole, groups)) = pattern.capture(value, 0)? else {
+                    return Some(Value::Null);
+                };
+                std::iter::once(Some(whole))
+                    .chain(groups)
+                    .map(|part| match part {
+                        Some((start, end)) => text(value.get(start..end)?),
+                        None => Some(Value::Undefined),
+                    })
+                    .collect()
+            };
             Value::array(parts?)
         }
         "replace" | "replaceAll" if args.len() == 2 => {
@@ -199,7 +252,7 @@ pub(super) fn string_method<'a>(
                     if name == "replaceAll" && !pattern.global {
                         return None;
                     }
-                    if pattern.captures && !matches!(args.get(1), Some(Value::Str(_))) {
+                    if pattern.captures > 0 && !matches!(args.get(1), Some(Value::Str(_))) {
                         return None;
                     }
                     pattern.matches(value, pattern.global)?
@@ -272,6 +325,12 @@ pub(super) fn array_method<'a>(
 ) -> Option<Value<'a>> {
     budget::spend(items.len())?;
     let one = args.len() == 1;
+    // Most methods pass over a place nothing was written to.
+    if !matches!(name, "slice" | "concat" | "fill")
+        && items.iter().any(|item| matches!(item, Value::Hole))
+    {
+        return None;
+    }
     let mut test = |item: &Value<'a>, at: usize| {
         let given = vec![
             item.clone(),
@@ -318,7 +377,7 @@ pub(super) fn array_method<'a>(
             let mut mapped = Vec::new();
             for (at, item) in items.iter().enumerate() {
                 match test(item, at)? {
-                    Value::Arr(inner) if name == "flatMap" => mapped.extend(inner.iter().cloned()),
+                    Value::Arr(inner) if name == "flatMap" => flatten(&inner, 0.0, &mut mapped)?,
                     value => mapped.push(value),
                 }
                 if mapped.len() > ITEM_LIMIT {
@@ -363,7 +422,7 @@ pub(super) fn array_method<'a>(
                 found(at)
             })
         }
-        "join" => {
+        "join" | "toString" => {
             let separator = match args.first() {
                 None | Some(Value::Undefined) => Rc::from(","),
                 Some(Value::Str(separator)) => separator.clone(),
@@ -384,6 +443,11 @@ pub(super) fn array_method<'a>(
             let from = relative(args, 0, items.len(), 0)?;
             let to = relative(args, 1, items.len(), items.len())?;
             Value::array(items.get(from..to.max(from))?.to_vec())
+        }
+        // What a new array gives up; nothing reads what stays in it.
+        "splice" if one => {
+            let from = relative(args, 0, items.len(), 0)?;
+            Value::array(items.get(from..)?.to_vec())
         }
         "at" if one => {
             let at = number_at(args, 0)?.trunc();
@@ -411,10 +475,34 @@ pub(super) fn array_method<'a>(
             }
             Value::array(joined)
         }
+        "flat" => {
+            let depth = if args.is_empty() {
+                1.0
+            } else {
+                number_at(args, 0)?
+            };
+            let mut out = Vec::new();
+            flatten(items, depth, &mut out)?;
+            Value::array(out)
+        }
+        // Only on an array just made; the caller checks that.
+        "fill" if one => Value::array(vec![argument(args, 0); items.len()]),
         "toReversed" => Value::array(items.iter().rev().cloned().collect()),
         "toSorted" => sorted(run, items, args),
         _ => None,
     }
+}
+
+fn flatten<'a>(items: &[Value<'a>], depth: f64, out: &mut Vec<Value<'a>>) -> Option<()> {
+    budget::spend(items.len())?;
+    for item in items {
+        match item {
+            Value::Arr(inner) if depth >= 1.0 => flatten(inner, depth - 1.0, out)?,
+            Value::Hole => {}
+            other => out.push(other.clone()),
+        }
+    }
+    (out.len() <= ITEM_LIMIT).then_some(())
 }
 
 fn compared<'a>(
@@ -494,15 +582,368 @@ pub(super) fn number_method<'a>(number: f64, name: &str, args: &[Value<'a>]) -> 
 }
 
 pub(super) fn builtin_member<'a>(object: &str, name: &str) -> Option<Value<'a>> {
-    let path = super::values::builtin(&format!("{object}.{name}"))?;
-    Some(if path == "Number.MAX_SAFE_INTEGER" {
-        Value::Num(9_007_199_254_740_991.0)
-    } else {
-        Value::Builtin(path)
+    if let (Some(class), "constructor") = (class_of(object), name) {
+        return Some(Value::Builtin(class));
+    }
+    if name == "name" && prototype_of(object).is_some() {
+        return text(object);
+    }
+    let path = builtin(&format!("{object}.{name}"))?;
+    Some(match path {
+        "Number.MAX_SAFE_INTEGER" => Value::Num(SAFE_INTEGER),
+        "Number.MIN_SAFE_INTEGER" => Value::Num(-SAFE_INTEGER),
+        "Number.MAX_VALUE" => Value::Num(f64::MAX),
+        "Number.EPSILON" => Value::Num(f64::EPSILON),
+        "Number.POSITIVE_INFINITY" => Value::Num(f64::INFINITY),
+        "Number.NEGATIVE_INFINITY" => Value::Num(f64::NEG_INFINITY),
+        "Number.NaN" => Value::Num(f64::NAN),
+        "Symbol.iterator" | "Symbol.asyncIterator" | "Symbol.toStringTag" => {
+            Value::Symbol(Rc::from(well_known(path)))
+        }
+        _ => Value::Builtin(path),
     })
 }
 
-pub(super) fn call_builtin<'a>(path: &str, args: &[Value<'a>]) -> Option<Value<'a>> {
+/// The name a symbol every program shares is held under, which no
+/// `Symbol.for` gives.
+fn well_known(path: &str) -> String {
+    format!("\u{0}{path}")
+}
+
+/// An object that says it is of the class `tag`.
+pub(super) fn tagged<'a>(tag: &str) -> Option<Value<'a>> {
+    let key = format!("{SYMBOL_KEY}{}", well_known("Symbol.toStringTag"));
+    Some(Value::Obj(Rc::new(vec![(key, text(tag)?)])))
+}
+
+/// Whether `name` asks for the iterator every array or text brings along.
+pub(super) fn is_iterator_key(name: &str) -> bool {
+    name.strip_prefix(SYMBOL_KEY) == Some(well_known("Symbol.iterator").as_str())
+}
+
+/// Whether the object was made without a prototype.
+pub(super) fn is_bare(members: &[(String, Value<'_>)]) -> bool {
+    members.iter().any(|(name, _)| name == BARE)
+}
+
+/// The built-in class whose prototype `value` has.
+pub(super) fn own_class(value: &Value<'_>) -> Option<&'static str> {
+    Some(match value {
+        Value::Arr(_) => "Array",
+        Value::Obj(_) | Value::Args(_) => "Object",
+        Value::Regex(_) => "RegExp",
+        Value::Func(function) if !function.is_async && !function.generator => "Function",
+        Value::Promise(_) => "Promise",
+        Value::Keyed(collection) => collection.class(),
+        Value::Date(_) => "Date",
+        Value::Num(_) => "Number",
+        Value::Str(_) => "String",
+        Value::Bool(_) => "Boolean",
+        Value::Host(own) if prototype_of(own).is_some() => own,
+        _ => return None,
+    })
+}
+
+/// `new Date(..)`: a known time, or one the clock gave.
+fn date<'a>(args: &[Value<'a>]) -> Option<Value<'a>> {
+    Some(match args {
+        [] => Value::Host("Date"),
+        [Value::Undefined] => Value::Date(f64::NAN),
+        [Value::Num(time)] if time.abs() <= 8.64e15 => Value::Date(time.trunc()),
+        [Value::Num(_)] => Value::Date(f64::NAN),
+        // Most texts follow the rules of the engine.
+        [Value::Str(shown)] => Value::Date(written_time(shown)?),
+        _ => return None,
+    })
+}
+
+/// The time `new Date(text)` reads: `2020-01-02`, the same with a `Z` time,
+/// and NaN for a text without a digit or the name of a month.
+fn written_time(shown: &str) -> Option<f64> {
+    const MONTHS: [&str; 12] = [
+        "jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec",
+    ];
+    if !shown.bytes().any(|byte| byte.is_ascii_digit()) {
+        let lower = shown.to_ascii_lowercase();
+        return (!MONTHS.iter().any(|month| lower.contains(month))).then_some(f64::NAN);
+    }
+    let number = |range: std::ops::Range<usize>| {
+        let digits = shown.get(range)?;
+        let plain = digits.bytes().all(|byte| byte.is_ascii_digit());
+        plain.then(|| digits.parse::<i64>().ok()).flatten()
+    };
+    let separated = |at: usize, by: &str| shown.get(at..at + 1) == Some(by);
+    let (year, month, day) = (number(0..4)?, number(5..7)?, number(8..10)?);
+    // Every month has 28 days; the rest is left to the engine.
+    if !separated(4, "-") || !separated(7, "-") || year < 1970 {
+        return None;
+    }
+    if !(1..=12).contains(&month) || !(1..=28).contains(&day) {
+        return None;
+    }
+    let time = match shown.len() {
+        10 => 0,
+        20 | 24 if separated(10, "T") && shown.ends_with('Z') => {
+            let (hour, minute, second) = (number(11..13)?, number(14..16)?, number(17..19)?);
+            let milli = match shown.len() {
+                24 if separated(19, ".") => number(20..23)?,
+                20 => 0,
+                _ => return None,
+            };
+            let valid = hour < 24 && minute < 60 && second < 60;
+            if !valid || !separated(13, ":") || !separated(16, ":") {
+                return None;
+            }
+            ((hour * 60 + minute) * 60 + second) * 1_000 + milli
+        }
+        _ => return None,
+    };
+    // Days since 1970, counted in years that start in March.
+    let (year, month) = if month > 2 {
+        (year, month - 3)
+    } else {
+        (year - 1, month + 9)
+    };
+    let days = 365 * year + year / 4 - year / 100 + year / 400 + (153 * month + 2) / 5 + day;
+    Some(((days - 719_469) * 86_400_000 + time) as f64)
+}
+
+/// A method of a `Date` whose time is `time`, `None` when the clock gave it.
+pub(super) fn date_method<'a>(
+    time: Option<f64>,
+    name: &str,
+    args: &[Value<'a>],
+) -> Option<Value<'a>> {
+    if !matches!(name, "valueOf" | "getTime") || !args.is_empty() {
+        return None;
+    }
+    Some(time.map_or(Value::Host(SOME_TIME), Value::Num))
+}
+
+/// `new Name(..)` of a built-in class that runs no code of the project.
+pub(super) fn constructed<'a>(
+    run: &mut Run<'a>,
+    name: &str,
+    args: &[Value<'a>],
+) -> Option<(&'static str, Value<'a>)> {
+    let literal = |value: &Value<'a>| !value.has_identity();
+    Some(match name {
+        "Object" if args.is_empty() => ("Object", Value::Obj(Rc::new(Vec::new()))),
+        "Array" => ("Array", array_of_length(args)?),
+        "Date" => ("Date", date(args)?),
+        "Error" | "TypeError" | "RangeError" | "SyntaxError" if args.iter().all(literal) => {
+            let class = builtin(name)?;
+            (class, Value::Host(class))
+        }
+        "Blob" | "File" => {
+            let class = builtin(name)?;
+            (class, Value::Host(class))
+        }
+        "Map" | "Set" => {
+            let made = Collection::made(name == "Map", args.first(), run)?;
+            (made.class(), Value::Keyed(Rc::new(made)))
+        }
+        // Runs its function at once. One that settles the promise is not
+        // followed, so what stands here never settles.
+        "Promise" => {
+            let settle = || Value::Builtin("a promise settles");
+            if run.call(args.first()?, vec![settle(), settle()]).is_none() {
+                // A throw in there rejects the promise and goes no further.
+                run.thrown = None;
+                return None;
+            }
+            ("Promise", Value::Host("Promise"))
+        }
+        "WeakMap" if args.is_empty() => ("WeakMap", Value::Host("WeakMap")),
+        "WeakSet" if args.is_empty() => ("WeakSet", Value::Host("WeakSet")),
+        _ => return None,
+    })
+}
+
+/// `Array(..)`: the values given, or that many places without a value.
+fn array_of_length<'a>(args: &[Value<'a>]) -> Option<Value<'a>> {
+    let [Value::Num(length)] = args else {
+        return Value::array(args.to_vec());
+    };
+    let valid = length.fract() == 0.0 && (0.0..=ITEM_LIMIT as f64).contains(length);
+    if !valid {
+        return None;
+    }
+    Value::array(vec![Value::Hole; whole(*length)])
+}
+
+/// `Array.from(from, by)` for an array, a text, or `{ length: 3 }`.
+fn array_from<'a>(run: &mut Run<'a>, args: &[Value<'a>]) -> Option<Value<'a>> {
+    // By reference: a clone would look like a second name for an iterator.
+    let items = match args.first()? {
+        Value::Obj(members) => {
+            let held = |name: &str| members.iter().find(|(known, _)| known == name);
+            let Some((_, Value::Num(length))) = held("length") else {
+                return None;
+            };
+            let valid = length.fract() == 0.0 && (0.0..=ITEM_LIMIT as f64).contains(length);
+            // One with an iterator of its own is not read by its length.
+            if !valid || members.iter().any(|(name, _)| name.starts_with(SYMBOL_KEY)) {
+                return None;
+            }
+            (0..whole(*length))
+                .map(|at| held(&at.to_string()).map_or(Value::Undefined, |held| held.1.clone()))
+                .collect()
+        }
+        // `args` and the caller's copy of its first value hold it, no name.
+        Value::Iterated(items, _) if Rc::strong_count(items) <= 2 => items.to_vec(),
+        from => from.iterated()?,
+    };
+    let by = match args.get(1) {
+        None | Some(Value::Undefined) => return Value::array(items),
+        Some(by) => by.clone(),
+    };
+    let mut mapped = Vec::new();
+    for (at, item) in items.into_iter().enumerate() {
+        mapped.push(run.call(&by, vec![item, Value::Num(at as f64)])?);
+    }
+    Value::array(mapped)
+}
+
+/// `JSON.stringify` of plain data.
+fn json(value: &Value<'_>, out: &mut String) -> Option<()> {
+    budget::spend(1)?;
+    if out.len() > ITEM_LIMIT {
+        return None;
+    }
+    match value {
+        Value::Str(letters) => {
+            out.push('"');
+            for letter in letters.chars() {
+                match letter {
+                    '"' | '\\' => out.extend(['\\', letter]),
+                    '\n' => out.push_str("\\n"),
+                    '\r' => out.push_str("\\r"),
+                    '\t' => out.push_str("\\t"),
+                    letter if letter.is_ascii_control() && letter != '\u{7f}' => return None,
+                    letter => out.push(letter),
+                }
+            }
+            out.push('"');
+        }
+        Value::Num(number) if !number.is_finite() => out.push_str("null"),
+        Value::Null | Value::Bool(_) | Value::Num(_) => out.push_str(&value.to_text()?),
+        Value::Arr(items) => {
+            out.push('[');
+            for (at, item) in items.iter().enumerate() {
+                if at > 0 {
+                    out.push(',');
+                }
+                match item {
+                    Value::Undefined | Value::Hole => out.push_str("null"),
+                    item => json(item, out)?,
+                }
+            }
+            out.push(']');
+        }
+        Value::Obj(members) => {
+            out.push('{');
+            let mut first = true;
+            for (name, value) in listed(members) {
+                if name == "toJSON" {
+                    return None;
+                }
+                if matches!(value, Value::Undefined) {
+                    continue;
+                }
+                if !std::mem::take(&mut first) {
+                    out.push(',');
+                }
+                json(&text(name)?, out)?;
+                out.push(':');
+                json(value, out)?;
+            }
+            out.push('}');
+        }
+        _ => return None,
+    }
+    Some(())
+}
+
+/// `value instanceof Class` for a built-in class.
+pub(super) fn instance_of(value: &Value<'_>, class: &Value<'_>) -> Option<bool> {
+    let Value::Builtin(class) = class else {
+        return None;
+    };
+    // A class, not a method or a namespace.
+    if class.contains('.') || !class.starts_with(|first: char| first.is_ascii_uppercase()) {
+        return None;
+    }
+    if !value.has_identity() || matches!(value, Value::Obj(members) if is_bare(members)) {
+        return Some(false);
+    }
+    let mut own = Some(own_class(value)?);
+    while let Some(known) = own {
+        if known == *class {
+            return Some(true);
+        }
+        own = parent_class(known);
+    }
+    Some(false)
+}
+
+/// A whole number to a whole power, which both languages compute exactly.
+pub(super) fn power(base: f64, exponent: f64) -> Option<f64> {
+    if base.fract() != 0.0 || exponent.fract() != 0.0 || !(0.0..=53.0).contains(&exponent) {
+        return None;
+    }
+    let mut power = 1.0;
+    for _ in 0..whole(exponent) {
+        power *= base;
+    }
+    (power.abs() <= SAFE_INTEGER).then_some(power)
+}
+
+/// The class `Object.prototype.toString` names.
+fn class_name(value: &Value<'_>) -> Option<String> {
+    let class = match value {
+        Value::Undefined => "Undefined",
+        Value::Null => "Null",
+        Value::Bool(_) => "Boolean",
+        Value::Num(_) => "Number",
+        Value::Str(_) => "String",
+        Value::Arr(_) => "Array",
+        Value::Obj(members) => {
+            let key = format!("{SYMBOL_KEY}{}", well_known("Symbol.toStringTag"));
+            match members.iter().find(|(name, _)| *name == key) {
+                Some((_, Value::Str(tag))) => return Some(tag.to_string()),
+                Some(_) => return None,
+                None => "Object",
+            }
+        }
+        Value::Regex(_) => "RegExp",
+        Value::Func(function) if !function.is_async && !function.generator => "Function",
+        Value::Keyed(collection) => collection.class(),
+        Value::Args(_) => "Arguments",
+        Value::Date(_) => "Date",
+        Value::Big(_) => "BigInt",
+        Value::Symbol(_) => "Symbol",
+        Value::Promise(_) => "Promise",
+        Value::Host(SOME_TIME) => "Number",
+        Value::Host(class) if parent_class(class) == Some("Error") => "Error",
+        Value::Host(class) => class,
+        // Of these prototypes only some carry a tag of their class.
+        Value::Builtin(path) if class_of(path).is_some() => match class_of(path)? {
+            "Date" | "RegExp" => "Object",
+            class if class == "Error" || parent_class(class) == Some("Error") => "Object",
+            class => class,
+        },
+        Value::Builtin(_) if value.kind() == "function" => "Function",
+        _ => return None,
+    };
+    Some(class.to_string())
+}
+
+pub(super) fn call_builtin<'a>(
+    run: &mut Run<'a>,
+    path: &str,
+    args: &[Value<'a>],
+) -> Option<Value<'a>> {
     let first = argument(args, 0);
     let number = |by: fn(f64) -> f64| Some(Value::Num(by(first.to_number()?)));
     match path {
@@ -512,7 +953,15 @@ pub(super) fn call_builtin<'a>(path: &str, args: &[Value<'a>]) -> Option<Value<'
                 let Value::Num(next) = argument else {
                     return None;
                 };
-                if next.is_nan() || *next == 0.0 && best == Some(0.0) {
+                if next.is_nan() {
+                    return Some(Value::Num(f64::NAN));
+                }
+                // `-0` is below `0`, which no comparison shows.
+                if *next == 0.0
+                    && best.is_some_and(|best| {
+                        best == 0.0 && best.is_sign_negative() != next.is_sign_negative()
+                    })
+                {
                     return None;
                 }
                 best = Some(match best {
@@ -546,13 +995,27 @@ pub(super) fn call_builtin<'a>(path: &str, args: &[Value<'a>]) -> Option<Value<'
                 floor
             }
         }),
+        "Math.pow" => {
+            let exponent = argument(args, 1).to_number()?;
+            power(first.to_number()?, exponent).map(Value::Num)
+        }
+        "Math.sqrt" => number(f64::sqrt),
         "Number" => Some(Value::Num(if args.is_empty() {
             0.0
         } else {
-            first.to_number()?
+            first.converted_number()?
         })),
+        // A clock gives a whole number.
+        "Number.isInteger" | "Number.isSafeInteger" | "Number.isFinite" | "isFinite"
+            if matches!(first, Value::Host(SOME_TIME)) =>
+        {
+            Some(Value::Bool(true))
+        }
         "Number.isInteger" => Some(Value::Bool(
             matches!(first, Value::Num(value) if value.is_finite() && value.fract() == 0.0),
+        )),
+        "Number.isSafeInteger" => Some(Value::Bool(
+            matches!(first, Value::Num(value) if value.fract() == 0.0 && value.abs() <= SAFE_INTEGER),
         )),
         "Number.isFinite" => Some(Value::Bool(
             matches!(first, Value::Num(value) if value.is_finite()),
@@ -560,12 +1023,15 @@ pub(super) fn call_builtin<'a>(path: &str, args: &[Value<'a>]) -> Option<Value<'
         "Number.isNaN" => Some(Value::Bool(
             matches!(first, Value::Num(value) if value.is_nan()),
         )),
+        "isNaN" if matches!(first, Value::Host(SOME_TIME)) => Some(Value::Bool(false)),
         "isNaN" => Some(Value::Bool(first.to_number()?.is_nan())),
         "isFinite" => Some(Value::Bool(first.to_number()?.is_finite())),
         "parseInt" | "Number.parseInt" => {
             let radix = match args.get(1) {
                 None | Some(Value::Undefined) => None,
-                Some(Value::Num(radix)) if radix.to_bits() == 10f64.to_bits() => Some(10),
+                Some(Value::Num(radix)) if (2.0..=36.0).contains(radix) && radix.fract() == 0.0 => {
+                    Some(u32::try_from(whole(*radix)).ok()?)
+                }
                 Some(_) => return None,
             };
             let shown = first.to_text()?;
@@ -574,17 +1040,60 @@ pub(super) fn call_builtin<'a>(path: &str, args: &[Value<'a>]) -> Option<Value<'
                 Some(rest) => (-1.0, rest),
                 None => (1.0, shown.strip_prefix('+').unwrap_or(shown)),
             };
-            if radix.is_none() && (digits.starts_with("0x") || digits.starts_with("0X")) {
+            if radix.is_none_or(|radix| radix == 16)
+                && (digits.starts_with("0x") || digits.starts_with("0X"))
+            {
                 return None;
             }
+            let radix = radix.unwrap_or(10);
             let end = digits
-                .bytes()
-                .position(|byte| !byte.is_ascii_digit())
+                .chars()
+                .position(|digit| !digit.is_digit(radix))
                 .unwrap_or(digits.len());
-            if end == 0 {
-                return Some(Value::Num(f64::NAN));
+            let digits = digits.get(..end)?;
+            Some(Value::Num(if digits.is_empty() {
+                f64::NAN
+            } else if radix == 10 {
+                sign * digits.parse::<f64>().ok()?
+            } else {
+                // Exact below 2^53 only.
+                let whole = u64::from_str_radix(digits, radix).ok()?;
+                if whole > 1 << 53 {
+                    return None;
+                }
+                sign * whole as f64
+            }))
+        }
+        "encodeURI" | "encodeURIComponent" => {
+            let plain = if path == "encodeURI" {
+                "-_.!~*'();/?:@&=+$,#"
+            } else {
+                "-_.!~*'()"
+            };
+            let mut out = String::new();
+            for letter in first.to_text()?.chars() {
+                if letter.is_ascii_alphanumeric() || plain.contains(letter) {
+                    out.push(letter);
+                } else {
+                    out.push_str(&format!("%{:02X}", u32::from(letter)));
+                }
             }
-            Some(Value::Num(sign * digits.get(..end)?.parse::<f64>().ok()?))
+            text(out)
+        }
+        // Only escapes of ASCII; another one may be malformed and throw.
+        "decodeURIComponent" => {
+            let shown = first.to_text()?;
+            let mut parts = shown.split('%');
+            let mut out = parts.next()?.to_string();
+            for part in parts {
+                let code = u8::from_str_radix(part.get(..2)?, 16).ok()?;
+                if part.starts_with('+') || !code.is_ascii() {
+                    return None;
+                }
+                out.push(char::from(code));
+                out.push_str(part.get(2..)?);
+            }
+            text(out)
         }
         "String" => {
             if args.is_empty() {
@@ -596,27 +1105,133 @@ pub(super) fn call_builtin<'a>(path: &str, args: &[Value<'a>]) -> Option<Value<'
         "Boolean" => Some(Value::Bool(first.truthy())),
         "Array.isArray" => Some(Value::Bool(matches!(first, Value::Arr(_)))),
         "Object.keys" | "Object.values" | "Object.entries" => {
-            let Value::Obj(members) = &first else {
-                return None;
+            let places: Vec<(String, Value<'a>)>;
+            let members = match &first {
+                Value::Obj(members) => listed(members),
+                Value::Arr(items) | Value::Args(items) => {
+                    if items.iter().any(|item| matches!(item, Value::Hole)) {
+                        return None;
+                    }
+                    let named = |(at, item): (usize, &Value<'a>)| (at.to_string(), item.clone());
+                    places = items.iter().enumerate().map(named).collect();
+                    places.iter().collect()
+                }
+                Value::Bool(_) | Value::Num(_) => Vec::new(),
+                _ => return None,
             };
-            // JavaScript moves whole-number names to the front.
-            if members
-                .iter()
-                .any(|(name, _)| name.bytes().all(|byte| byte.is_ascii_digit()))
-            {
-                return None;
-            }
-            let mut listed = Vec::new();
-            for (name, value) in members.iter() {
-                listed.push(match path {
+            let mut parts = Vec::new();
+            for (name, value) in members {
+                parts.push(match path {
                     "Object.keys" => text(name)?,
                     "Object.values" => value.clone(),
                     _ => Value::array(vec![text(name)?, value.clone()])?,
                 });
             }
-            Value::array(listed)
+            Value::array(parts)
+        }
+        "Symbol" => run.new_symbol(&first),
+        "Symbol.for" => match &first {
+            Value::Str(name) => Some(Value::Symbol(name.clone())),
+            _ => None,
+        },
+        "JSON.stringify" if args.len() == 1 && !matches!(first, Value::Undefined) => {
+            let mut out = String::new();
+            json(&first, &mut out)?;
+            text(out)
         }
         "Object.freeze" => Some(first),
+        "Object.create" if args.len() == 1 && matches!(first, Value::Null) => {
+            let bare = (BARE.to_string(), Value::Null);
+            Some(Value::Obj(Rc::new(vec![bare])))
+        }
+        "Buffer.isBuffer" | "globalThis.Buffer.isBuffer" if !matches!(first, Value::Host(_)) => {
+            Some(Value::Bool(false))
+        }
+        "Array.prototype.slice.call" => match &first {
+            Value::Arr(items) | Value::Args(items) => {
+                let from = relative(args, 1, items.len(), 0)?;
+                let to = relative(args, 2, items.len(), items.len())?;
+                Value::array(items.get(from..to.max(from))?.to_vec())
+            }
+            _ => None,
+        },
+        // Every other object the reader holds is a plain one.
+        "Object.getPrototypeOf" => Some(match &first {
+            Value::Obj(members) if is_bare(members) => Value::Null,
+            Value::Builtin("Object.prototype") => Value::Null,
+            Value::Builtin(path) => Value::Builtin(prototype_of(parent_class(class_of(path)?)?)?),
+            value => Value::Builtin(prototype_of(own_class(value)?)?),
+        }),
+        "Object.hasOwn" | "Object.prototype.hasOwnProperty.call" => {
+            let name = argument(args, 1).to_key()?;
+            let members = match &first {
+                Value::Obj(members) => members,
+                Value::Builtin(class) if name == "prototype" && prototype_of(class).is_some() => {
+                    return Some(Value::Bool(true));
+                }
+                Value::Func(function) if name == "prototype" => {
+                    return Some(Value::Bool(
+                        function.role != Role::Arrow && !function.is_async,
+                    ));
+                }
+                _ => return None,
+            };
+            Some(Value::Bool(members.iter().any(|(known, _)| *known == name)))
+        }
+        "Object.getOwnPropertySymbols" => {
+            let Value::Obj(members) = &first else {
+                return None;
+            };
+            let symbols = members.iter().filter_map(|(name, _)| {
+                let name = name.strip_prefix(SYMBOL_KEY).filter(|_| name != BARE)?;
+                Some(Value::Symbol(Rc::from(name)))
+            });
+            Value::array(symbols.collect())
+        }
+        // An object stays itself; a primitive would get a wrapper.
+        "Object" if first.has_identity() => Some(first),
+        "Object.is" => {
+            let second = argument(args, 1);
+            Some(Value::Bool(match (&first, &second) {
+                (Value::Num(_), Value::Num(_)) => first.same(&second),
+                _ => first.strictly_equals(&second)?,
+            }))
+        }
+        // Only onto an object just made: `args` and `first` hold it, no name.
+        "Object.assign" => {
+            let Value::Obj(members) = &first else {
+                return None;
+            };
+            if Rc::strong_count(members) > 2 {
+                return None;
+            }
+            let mut members = members.to_vec();
+            for source in args.get(1..)? {
+                match source {
+                    Value::Obj(more) => {
+                        for (name, value) in more.iter().filter(|(name, _)| name != BARE) {
+                            match members.iter_mut().find(|(known, _)| known == name) {
+                                Some(slot) => slot.1 = value.clone(),
+                                None => members.push((name.clone(), value.clone())),
+                            }
+                        }
+                    }
+                    source if source.has_identity() || matches!(source, Value::Str(_)) => {
+                        return None;
+                    }
+                    _ => {}
+                }
+            }
+            Value::object(members)
+        }
+        "Promise.resolve" => Some(match first {
+            Value::Promise(_) => first,
+            value => Value::Promise(Rc::new(value)),
+        }),
+        "Array" => array_of_length(args),
+        "Array.of" => Value::array(args.to_vec()),
+        "Array.from" => array_from(run, args),
+        "Object.prototype.toString.call" => text(format!("[object {}]", class_name(&first)?)),
         _ => None,
     }
 }
