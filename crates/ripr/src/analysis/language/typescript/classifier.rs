@@ -12686,6 +12686,10 @@ pub(crate) struct OwnerLineContext<'a> {
     /// #21299: the old side of the file and what else runs the owner, for an
     /// owner in a file whose diff touches a `.value`.
     pub(crate) ref_write: Option<RefWriteFacts<'a>>,
+    /// #21299 / #22201: a test file outside the related set may still run the
+    /// owner through a helper or component. The walk is deferred until rule 13
+    /// disclosure or rule 13b lowering runs.
+    pub(crate) loaded_by_other_tests: Option<std::rc::Rc<dyn Fn() -> bool + 'a>>,
 }
 
 /// What a claim about a Vue ref write needs beyond the owner's current source
@@ -12823,6 +12827,7 @@ pub(crate) fn owner_line_context<'a>(
         named_object_sites: Vec::new(),
         unrecognized_runner: None,
         ref_write: None,
+        loaded_by_other_tests: None,
     }
 }
 
@@ -15701,6 +15706,7 @@ fn classify_resolved_owner_once(
         handwritten_files: &context.handwritten_files,
         body_free_members: body_free_members.as_deref(),
         ref_write: context.ref_write.as_ref(),
+        loaded_by_other_tests: context.loaded_by_other_tests.as_ref(),
         sources_for_other_uses: sources
             .filter(|_| context.tested_callers.is_empty() && !context.cross_module_fan_in_limited),
     };
@@ -18081,6 +18087,7 @@ struct TsPostLadderContext<'a> {
     /// body of the returned `Response` changed and no test reads it.
     body_free_members: Option<&'a str>,
     ref_write: Option<&'a RefWriteFacts<'a>>,
+    loaded_by_other_tests: Option<&'a std::rc::Rc<dyn Fn() -> bool + 'a>>,
     /// The files' text, to look for a use of the owner outside the judged
     /// assertions. `None` beside a tested caller, whose rule asks after these.
     sources_for_other_uses: Option<&'a std::collections::HashMap<PathBuf, String>>,
@@ -18367,7 +18374,7 @@ fn ts_apply_post_ladder_rules(
     if let Some(scope) = ts_unread_returned_member(context) {
         verdict.class = ExposureClass::WeaklyExposed;
         verdict.discriminate_state = StageState::Weak;
-        verdict.missing = vec![scope.missing(&context.owner.name)];
+        verdict.missing = vec![ts_unread_returned_member_missing(&scope, context)];
         return;
     }
     // A value seam only: an error message, a mock payload or a state write
@@ -19024,14 +19031,29 @@ fn ts_unread_returned_member(
             && steady
             && !super::returned_member_effect::setup_hook_names(&test_source, &owner_names)
     };
-    scopes
-        .into_iter()
-        .find(|scope| {
-            witnesses
-                .iter()
-                .all(|candidate| unread_by(scope, candidate))
-        })
-        .or_else(|| ts_unread_ref_write(context, place, change))
+    let unread_scope = scopes.into_iter().find(|scope| {
+        witnesses
+            .iter()
+            .all(|candidate| unread_by(scope, candidate))
+    });
+    unread_scope.or_else(|| ts_unread_ref_write(context, place, change))
+}
+
+/// Rule-13 missing text, with a #22201 note when another test may reach the owner.
+fn ts_unread_returned_member_missing(
+    scope: &super::returned_member_effect::EffectScope,
+    context: &TsPostLadderContext<'_>,
+) -> String {
+    let mut missing = scope.missing(&context.owner.name);
+    if context
+        .loaded_by_other_tests
+        .is_some_and(|loaded| loaded())
+    {
+        missing.push_str(
+            " Another test file also loads this owner through a helper or component, so a new assertion only in the related test files may not notice the change.",
+        );
+    }
+    missing
 }
 
 /// The names `test` may call the owner by; a static method is called as

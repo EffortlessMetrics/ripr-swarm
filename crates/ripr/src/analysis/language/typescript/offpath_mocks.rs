@@ -46,9 +46,11 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 
 mod module_loads;
+mod other_test_reach;
 pub(crate) use module_loads::{
     imported_modules, loads_modules_dynamically, module_loaded_by_other_tests,
 };
+pub(crate) use other_test_reach::{lazy_module_loaded_by_other_tests, oracle_test_files};
 
 /// Most modules one import-closure walk reads before it stops and keeps the
 /// mock.

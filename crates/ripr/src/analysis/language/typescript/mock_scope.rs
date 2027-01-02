@@ -127,6 +127,7 @@ fn with_candidates<'a>(
         unrecognized_runner: context.unrecognized_runner.clone(),
         skipped_call: context.skipped_call.clone(),
         ref_write: context.ref_write.clone(),
+        loaded_by_other_tests: context.loaded_by_other_tests.clone(),
     }
 }
 
