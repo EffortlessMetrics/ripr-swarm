@@ -88,14 +88,20 @@ pub(in crate::analysis::language::python) fn python_guard_raise_match_gap(
         .iter()
         .filter(|candidate| candidate.relation.uses_oracle())
     {
-        if !test_places_boundary_call(gate.owner, boundary, candidate.test) {
+        if !test_places_boundary_call(gate.owner, boundary, candidate.test, candidate.forwarder) {
             continue;
         }
         for assertion in &candidate.test.assertions {
             if !is_strong_error_variant(assertion) || !gate.focus.admits(assertion) {
                 continue;
             }
-            if !assertion_places_boundary_call(gate.owner, boundary, assertion) {
+            if !assertion_places_boundary_call(
+                gate.owner,
+                boundary,
+                assertion,
+                candidate.test,
+                candidate.forwarder,
+            ) {
                 continue;
             }
             let pattern = literal_message_pattern(&assertion.text)?;
@@ -163,6 +169,7 @@ fn test_places_boundary_call(
     owner: &PythonOwner,
     boundary: &PythonBoundaryEvidence,
     test: &PythonTest,
+    forwarder: Option<super::super::forwarder_rows::PythonForwarder<'_>>,
 ) -> bool {
     let Some(discriminator) = boundary.discriminator.as_ref() else {
         return matches!(
@@ -173,13 +180,15 @@ fn test_places_boundary_call(
     let Some(literal) = discriminator.split("==").nth(1).map(str::trim) else {
         return false;
     };
-    test_body_contains_owner_call_with_literal(&test.body_text, &owner.name, literal)
+    body_places_boundary_call(&test.body_text, owner, literal, test, forwarder)
 }
 
 fn assertion_places_boundary_call(
     owner: &PythonOwner,
     boundary: &PythonBoundaryEvidence,
     assertion: &PythonAssertion,
+    test: &PythonTest,
+    forwarder: Option<super::super::forwarder_rows::PythonForwarder<'_>>,
 ) -> bool {
     let Some(discriminator) = boundary.discriminator.as_ref() else {
         return true;
@@ -196,7 +205,27 @@ fn assertion_places_boundary_call(
                 .unwrap_or(assertion.gate_text.as_str())
         })
         .unwrap_or(assertion.gate_text.as_str());
-    test_body_contains_owner_call_with_literal(gate_body, &owner.name, literal)
+    body_places_boundary_call(gate_body, owner, literal, test, forwarder)
+}
+
+fn body_places_boundary_call(
+    body: &str,
+    owner: &PythonOwner,
+    literal: &str,
+    test: &PythonTest,
+    forwarder: Option<super::super::forwarder_rows::PythonForwarder<'_>>,
+) -> bool {
+    if test_body_contains_owner_call_with_literal(body, &owner.name, literal) {
+        return true;
+    }
+    if let Some(forwarder) = forwarder {
+        for name in forwarder.call_names(test) {
+            if test_body_contains_owner_call_with_literal(body, &name, literal) {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 fn test_body_contains_owner_call_with_literal(body: &str, owner: &str, literal: &str) -> bool {
