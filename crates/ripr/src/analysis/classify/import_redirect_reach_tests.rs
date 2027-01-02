@@ -626,3 +626,171 @@ fn a_renamed_file_keeps_the_tests_that_ran_it_before() -> Result<(), String> {
     }
     Ok(())
 }
+
+/// The crate of the tests above with two functions behind turned
+/// re-exports, each with a test of its own, and a third function no test
+/// reaches through a turned name.
+fn crate_with_an_untouched_path(root: &Path) -> Result<(), String> {
+    write(
+        root,
+        "Cargo.toml",
+        "[package]\nname = \"fx\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    )?;
+    write(
+        root,
+        "src/rates.rs",
+        "pub fn scale(n: u32) -> u32 {\n    n * 5\n}\npub fn shift(n: u32) -> u32 {\n    n + 5\n}\n",
+    )?;
+    write(
+        root,
+        "src/tw.rs",
+        "pub static scale: fn(u32) -> u32 = |n| n * 5;\npub static shift: fn(u32) -> u32 = |n| n + 5;\n",
+    )?;
+    write(
+        root,
+        "src/other.rs",
+        "pub fn bump(n: u32) -> u32 {\n    n + 2\n}\n",
+    )?;
+    write(
+        root,
+        "src/lib.rs",
+        "pub mod other;\npub mod rates;\npub mod tw;\npub use self::rates::scale;\npub use self::rates::shift;\n",
+    )?;
+    write(
+        root,
+        "tests/t.rs",
+        "use fx::scale;\nuse fx::shift;\n\n#[test]\nfn scales() {\n    assert_eq!(scale(2), 10);\n}\n\n#[test]\nfn shifts() {\n    assert_eq!(shift(2), 7);\n}\n",
+    )?;
+    write(
+        root,
+        "tests/o.rs",
+        "#[test]\nfn bumps() {\n    assert_eq!(fx::other::bump(1), 3);\n}\n",
+    )
+}
+
+const TURNED_RE_EXPORT: &str = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,5 +1,5 @@\n pub mod other;\n pub mod rates;\n pub mod tw;\n-pub use self::tw::scale;\n-pub use self::tw::shift;\n+pub use self::rates::scale;\n+pub use self::rates::shift;\n";
+
+/// Both functions behind the turned re-exports change.
+const BOTH_RATES_CHANGED: &str = "diff --git a/src/rates.rs b/src/rates.rs\n--- a/src/rates.rs\n+++ b/src/rates.rs\n@@ -1,6 +1,6 @@\n pub fn scale(n: u32) -> u32 {\n-    n * 3\n+    n * 5\n }\n pub fn shift(n: u32) -> u32 {\n-    n + 3\n+    n + 5\n }\n";
+
+/// The findings in `src/rates.rs`, which must cover both changed functions.
+fn both_rates_findings(findings: &[Finding]) -> Result<Vec<&Finding>, String> {
+    let in_rates = findings
+        .iter()
+        .filter(|finding| finding.probe.location.file.ends_with("src/rates.rs"))
+        .collect::<Vec<_>>();
+    for line in [2, 5] {
+        if !in_rates
+            .iter()
+            .any(|finding| finding.probe.location.line == line)
+        {
+            return Err(format!(
+                "fixture premise: no finding on src/rates.rs:{line}: {findings:?}"
+            ));
+        }
+    }
+    Ok(in_rates)
+}
+
+/// #23812: a diff that turns a re-export wants the project as it was, but
+/// the index of that project is built only by a question that reads it. A
+/// changed function no test reaches through the turned name asks nothing of
+/// it, so the run builds no second index.
+#[test]
+fn the_old_project_is_not_indexed_when_no_test_goes_through_the_turned_name() -> Result<(), String>
+{
+    use super::const_flow::old_projects_wanted_and_built;
+
+    let root = temp_root("old-index-unread")?;
+    crate_with_an_untouched_path(&root)?;
+    let diff = format!(
+        "{TURNED_RE_EXPORT}\ndiff --git a/src/other.rs b/src/other.rs\n--- a/src/other.rs\n+++ b/src/other.rs\n@@ -1,3 +1,3 @@\n pub fn bump(n: u32) -> u32 {{\n-    n + 1\n+    n + 2\n }}\n"
+    );
+    let findings = findings(&root, &diff)?;
+    let counts = old_projects_wanted_and_built(&root);
+    fs::remove_dir_all(&root).map_err(|error| error.to_string())?;
+    assert!(
+        findings.iter().any(|finding| {
+            finding.probe.location.file.ends_with("src/other.rs")
+                && finding
+                    .related_tests
+                    .iter()
+                    .any(|test| test.name == "bumps")
+        }),
+        "fixture premise: the changed function is probed and `bumps` is related to it: {findings:?}"
+    );
+    assert_eq!(
+        counts,
+        (1, 0),
+        "the turned re-export wants the old project; nothing reads it"
+    );
+    Ok(())
+}
+
+/// #23812: the same re-exports turned beside a change to the functions tests
+/// reach through them is the #22119 case. The question is asked more than
+/// once, the index is built once, every asker reads it, and no test is
+/// credited.
+#[test]
+fn the_old_project_is_indexed_once_when_a_test_goes_through_the_turned_name() -> Result<(), String>
+{
+    use super::const_flow::{old_project_reads, old_projects_wanted_and_built};
+
+    let root = temp_root("old-index-read")?;
+    crate_with_an_untouched_path(&root)?;
+    let diff = format!("{TURNED_RE_EXPORT}\n{BOTH_RATES_CHANGED}");
+    let findings = findings(&root, &diff)?;
+    let counts = old_projects_wanted_and_built(&root);
+    let reads = old_project_reads(&root);
+    fs::remove_dir_all(&root).map_err(|error| error.to_string())?;
+    for finding in both_rates_findings(&findings)? {
+        assert_ne!(
+            finding.class,
+            ExposureClass::Exposed,
+            "the test ran the `tw` function before the diff: {finding:?}"
+        );
+        assert_ne!(
+            finding.class,
+            ExposureClass::StaticUnknown,
+            "every question reads the one index that was built: {finding:?}"
+        );
+    }
+    assert!(
+        reads >= 2,
+        "fixture premise: more than one question reads the old project: {reads}"
+    );
+    assert_eq!(counts, (1, 1), "{reads} questions, one index");
+    Ok(())
+}
+
+/// #23812: a build of the old project that fails must not read as "there is
+/// no old project": every probe that asks it is unknown, instead of keeping
+/// the test the old project would have ruled out.
+#[test]
+fn a_failed_old_project_build_fails_every_probe_that_asks() -> Result<(), String> {
+    use super::const_flow::{
+        fail_old_project_build, old_project_reads, old_projects_wanted_and_built,
+    };
+
+    let root = temp_root("old-index-fails")?;
+    crate_with_an_untouched_path(&root)?;
+    fail_old_project_build(&root);
+    let diff = format!("{TURNED_RE_EXPORT}\n{BOTH_RATES_CHANGED}");
+    let findings = findings(&root, &diff)?;
+    let counts = old_projects_wanted_and_built(&root);
+    let reads = old_project_reads(&root);
+    fs::remove_dir_all(&root).map_err(|error| error.to_string())?;
+    assert_eq!(counts, (1, 0), "the old project is wanted and never built");
+    assert!(
+        reads >= 2,
+        "fixture premise: a question asks after the one whose build failed: {reads}"
+    );
+    for finding in both_rates_findings(&findings)? {
+        assert_eq!(
+            finding.class,
+            ExposureClass::StaticUnknown,
+            "a probe that asked the failed old project is unknown: {finding:?}"
+        );
+    }
+    Ok(())
+}

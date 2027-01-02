@@ -617,6 +617,9 @@ impl serde::Serialize for IndexFiles<'_> {
 
 const SLACK_CHECKPOINT_STRIDE: usize = 4096;
 
+/// The doc examples of one index ([`RustIndex::doctest_sources`]).
+pub(crate) struct DoctestSources(BTreeMap<(PathBuf, usize), (String, std::sync::Arc<str>)>);
+
 impl RustIndex {
     /// Whether `file`'s package is known to be on edition 2018 or later, where
     /// a `use` path may start at a name in scope (#21740). `false` when that
@@ -724,10 +727,17 @@ impl RustIndex {
             order: Some(&self.function_order),
         }
     }
-    /// Read the doc examples of `other`, an index of the same files at another
-    /// time, as this index's own. Each is a crate of its own in `other`'s lines.
-    pub(crate) fn adopt_doctests_of(&mut self, other: &Self) {
-        self.doctest_sources = other.doctest_sources.clone();
+    /// This index's doc examples, for an index built later of the same files
+    /// at another time ([`Self::adopt_doctests`]).
+    pub(crate) fn doctest_sources(&self) -> DoctestSources {
+        DoctestSources(self.doctest_sources.clone())
+    }
+
+    /// Read the doc examples of another index of the same files at another
+    /// time as this index's own. Each is a crate of its own in that index's
+    /// lines.
+    pub(crate) fn adopt_doctests(&mut self, sources: DoctestSources) {
+        self.doctest_sources = sources.0;
     }
 
     /// The synthetic source of `test` when it is a registered doc example
