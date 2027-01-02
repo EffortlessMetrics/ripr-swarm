@@ -18702,7 +18702,7 @@ tests = [
   "crates/ripr/src/analysis/language/python/row_miss_tests.rs::workspace::a_bare_sibling_module_other_than_the_module_under_test_withholds_no_assertion",
   "crates/ripr/src/analysis/language/python/row_miss_tests.rs::unsupported_custom_assertion_form_gets_no_fabricated_miss",
   "crates/ripr/src/analysis/language/python/row_miss_tests.rs::skipped_and_xfail_rows_gain_no_miss",
-  "crates/ripr/src/analysis/language/python/row_miss_tests.rs::strong_assertion_that_this_row_does_not_credit_is_observation_unconfirmed",
+  "crates/ripr/src/analysis/language/python/row_miss_tests.rs::strong_assertion_on_another_sink_has_no_miss_reason",
   "crates/ripr/src/analysis/language/python/row_miss_tests.rs::hidden_call_shapes_never_get_no_call_path",
   "crates/ripr/src/analysis/language/python/row_miss_tests.rs::several_strong_rows_are_aligned_independently",
   "crates/ripr/src/analysis/language/python/row_miss_tests.rs::medium_strength_mock_row_keeps_no_miss_in_a_weak_finding",

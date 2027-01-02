@@ -3,12 +3,12 @@ mode: fast
 root: fixtures/typescript_vitest_dropped_conjunct_as_cast/input
 config: <cwd>/fixtures/typescript_vitest_dropped_conjunct_as_cast/input/ripr.toml
 
-Summary: 1 changed behavior checked: 0 appear noticed by tests, 1 partly noticed, 0 reached but not noticed, 0 no test path. 1 found, 0 suppressed by your settings
+Summary: 1 changed behavior checked: 1 partly noticed
 
 Changed file(s) by language: typescript = 1
 
 Analysis outcome: findings below (analysis complete)
-  Counts: 1 changed file(s), 2 changed line(s), 1 candidate line(s), 1 changed behavior(s) checked, 1 finding(s)
+  Counts: 1 changed file, 2 changed lines
   Evidence terms:
     Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
       propagation = changed effect reaches output; observation = related test/assertion evidence;
@@ -24,7 +24,7 @@ Analysis outcome: findings below (analysis complete)
 
 Start here:
   State: preview language, advisory only
-  Safe next action: this TypeScript preview finding's repair packet is not ready (TypeScript preview found related test evidence but cannot name a safe target check or observer shape); `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it; add or strengthen a test by hand, then rerun `ripr check`
+  Safe next action: add or strengthen a test by hand, then rerun `ripr check`. No repair is started for this finding (TypeScript preview found related test evidence but cannot name a safe target check or observer shape): `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it
   File: src/validate.ts:4
   Language: typescript
   Language status: preview
@@ -33,12 +33,17 @@ Start here:
   Why weak: a related test reaches this change but does not observe the exact changed value
   Changed behavior: return REGEX.test(id as string);
   Missing check: The change to `validate` only adds or drops the `&&` conjunct `typeof id ===
-    'string'`, and no related test is shown to pass an input on which it decides the result (where
-    the other operands are true and it is false); an exact assertion on any other input passes on
-    both versions. Add a case whose input makes `typeof id === 'string'` decide the result. The
-    credit is only read from owner calls with literal arguments on a returned expression the literal
-    evaluator folds (literals, parameters, arithmetic, comparisons, conditionals, boolean operators
-    and a few `Math` helpers), so other cases are not credited
+    'string'`. Only an input on which it decides the result (for boolean operands, where the other
+    operands are true and it is false) gives the expression a different value in the two versions;
+    an exact assertion on that value for any other input passes on both versions. ripr could not
+    show that any related test input is such an input, and cannot tell whether a test already passes
+    one. It evaluates only an owner call whose whole result a strong value assertion reads, with a
+    literal argument for every parameter, on a returned expression that every call reaches and that
+    the literal evaluator folds (for example literals, parameters, arithmetic, comparisons,
+    conditionals, boolean operators over boolean values and some string and `Math` helpers); no
+    other call is evaluated, and a case ripr does not evaluate is not credited. Check for a test
+    that already asserts the result on a deciding input; if none does, add a case whose input makes
+    `typeof id === 'string'` decide the result
   Related test: test/validate.test.ts:4 validates
   Next step — TypeScript preview advisory: the related test's check is already strong, but ripr
     cannot tie it to the changed line; check by hand whether that test already notices this change,
@@ -53,10 +58,8 @@ Next: drill into the top finding:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/typescript_vitest_dropped_conjunct_as_cast/input --diff <cwd>/fixtures/typescript_vitest_dropped_conjunct_as_cast/diff.patch --mode fast probe:src_validate.ts:typescript_preview:7e700227
   ripr context --root <cwd>/fixtures/typescript_vitest_dropped_conjunct_as_cast/input --diff <cwd>/fixtures/typescript_vitest_dropped_conjunct_as_cast/diff.patch --mode fast --at probe:src_validate.ts:typescript_preview:7e700227
-  no repair start offered: ripr has no complete repair packet for this TypeScript finding (TypeScript preview found related test evidence but cannot name a safe target check or observer shape); add or strengthen the test by hand as the Next step above says, then rerun `ripr check`
+  no repair start offered: see the Safe next action above for why and what to do
 
-More:
-  Full evidence: rerun with --format human-full
-  Machine data: rerun with --format json
+More: rerun with --format human-full (full evidence) or --format json (machine data)
 
 Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.

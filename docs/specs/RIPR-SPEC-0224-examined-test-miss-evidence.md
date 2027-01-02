@@ -58,12 +58,30 @@ facades own none of these.
 
 ### Class gate
 
-- `exposed`: no class-derived row miss. Row-level facts such as a
-  `no_call_path` on a matched row whose relation does not establish reach may
-  still appear.
+- `exposed`: no class-derived row miss. Row-level facts may still appear.
+  They describe what one row's own assertion evidence shows, whatever the
+  finding's class. On a Rust row these are `no_call_path`, `no_assertion`,
+  `assertion_not_observing`, the refused assertion values (`assertion_inert`,
+  `assertion_admission_unproven`) and an `observation_unconfirmed` recorded
+  while matching that row's own assertion, or on a reach-only row with no
+  matched assertion. For example,
+  `fixtures/asserting_same_file_test_positive_control` is `exposed` through
+  `wrapper_reads_back` while `wrapper_is_send` reads `no_call_path`, and in
+  `fixtures/rust_return_value_inline_tail_if_arm_crate_qualified` the row for
+  the other arm's assertion reads `observation_unconfirmed`.
+  `weak_assertion`, `missing_input` and `missing_exact_assertion` are
+  class-derived and never appear on an `exposed` finding.
+- Known oddity: a row-level value can sit on the row that earned an `exposed`
+  verdict. In `fixtures/returned_comparison_panic_guard` the panic guard in
+  `boundary` is the discriminating check, and in
+  `fixtures/rust_expect_text_edit_pinned_by_should_panic` the
+  `#[should_panic]` test is the one that tells the two texts apart; both rows
+  read `no_assertion`, because neither check is an assertion macro.
 - `static_unknown` and every other explicitly unknown, blocked or partial
-  state: no speculative row miss. A withheld `static_unknown` finding may
-  restore the misses its reveal pass established for its rows.
+  state: no class-derived miss is assigned from that class. A finding withheld
+  to `static_unknown` after its rows were marked can keep or restore those
+  misses (`fixtures/rust_indirect_owner_item_scope`), and Python marks a
+  caller-reach row `observation_unconfirmed` on a `static_unknown` finding.
 - A concrete gap class may carry a miss only on a row for which the producer
   established it. A row inside a concrete gap stays `miss: null` when its own
   evidence is unresolved.
@@ -164,12 +182,12 @@ unsupported state as unknown and fabricates no reason conforms.
 | --- | --- | --- | --- | --- |
 | `no_call_path` | yes | yes (closed-body reach fact on a function owner, name-only rows; residual limits below) | no (absence unprovable from one file) | no |
 | `no_assertion` | yes | yes (extraction-complete admission, fail-closed; residual limits below) | no (admission blind spots) | no |
-| `assertion_not_observing` | yes | no (credit-only alignment; withheld pending #5491) | yes (affirmative other-sink only, #5528) | no (#3223) |
+| `assertion_not_observing` | yes | no (known limit: affirmatively-other rows carry no reason) | yes (affirmative other-sink only, #5528) | no (#3223) |
 | `assertion_not_credited` | yes, split into `assertion_inert` and `assertion_admission_unproven` (#5446) | no (no typed refusal) | no (no typed refusal) | no |
 | `weak_assertion` | yes | yes (weak and smoke only) | yes (weak and smoke only) | no |
 | `missing_input` | yes | yes (predicate boundary, row-owned) | yes (row-owned `MissedBoundary` fact only, hedged "seen" wording, #10040) | no (#4061, perl-lsp-swarm#17237, #5562) |
 | `missing_exact_assertion` | yes | no (no row-owned fact) | yes (literal message edit with unchanged built-in class) | no |
-| `observation_unconfirmed` | yes | yes (strong assertion not credited by its own row; a reach-only `helper_owner_call`, `cross_module_caller_call` or `route_helper_call` row showing its caller-side assertion, #17855) | yes | yes |
+| `observation_unconfirmed` | yes | yes (strong assertion neither credited by its own row nor judged to be on another sink; a reach-only `helper_owner_call`, `cross_module_caller_call` or `route_helper_call` row showing its caller-side assertion, #17855) | yes | yes |
 
 Rust "yes" means the reason is emitted; it does not claim conformance with every
 law above (see Current Rust conformance gaps).
@@ -242,8 +260,11 @@ and Bun bridge findings keep `miss: null`.
 prerequisites for it are specified in this document. Perl's narrower coverage is
 a capability difference, not a parity failure.
 
-Python (#5491) writes a miss only on a `weakly_exposed` finding without a
-static limit, one row at a time, in `python/row_miss.rs`:
+Python (#5491) writes a miss on a `weakly_exposed` finding without a static
+limit, one row at a time, in `python/row_miss.rs`. The one other case is a
+`static_unknown` finding with a `helper_owner_call` test: its caller-reach rows
+that show an ungraded assertion carry `observation_unconfirmed` (#21313). The
+reasons are:
 
 - `weak_assertion`: the family-selected assertion is weak or smoke. A bare
   assertion calling the changed owner can distinguish a compound range
@@ -334,8 +355,10 @@ static limit, one row at a time, in `python/row_miss.rs`:
   above and not assertion-like by name, assertions raised inside an imported
   project module, and a test that fails only by crashing the process.
 - `observation_unconfirmed`: a strong family-selected assertion that the row,
-  evaluated alone, does not credit as observing the changed sink. Python's
-  alignment only credits; no credit never becomes an affirmative mismatch.
+  evaluated alone, neither credits as observing the changed sink nor judges to
+  be affirmatively on another sink (that case carries no reason; see
+  `assertion_not_observing` below). No credit never becomes a claimed
+  mismatch.
   A row whose callee is a local stand-in of the owner stays here: stand-in
   detection is textual and errs toward withholding credit, so it cannot
   support an affirmative no-call claim.
@@ -389,9 +412,18 @@ Python does not yet write:
   `sitecustomize`, import-time effects of imported modules and
   `__init__.py` files, and an autouse fixture imported by name into the test
   module.
-- `assertion_not_observing`: alignment cannot separate an affirmative sibling
-  sink from an unresolved one, so the value stays withheld here until
-  alignment can make the affirmative claim. It does not mark a row
+- `assertion_not_observing`: not emitted. Known limit: a strong row that row
+  sink alignment judges affirmatively on another sink carries no public reason
+  at all (`miss` is omitted), unless the `missing_input` proof above applies
+  to it first. `observation_unconfirmed` is not used instead, because it would
+  turn the finding's "does not observe" text into "cannot tell" (#22151,
+  above) for a row alignment did not leave open. `assertion_not_observing` is
+  not yet sound there either: the "affirmatively other" judgement rests partly
+  on the assertion text not naming the changed owner, and an assertion can
+  read the owner's output without naming it (through a result local, say). The
+  limit can be lifted, and these rows can carry `assertion_not_observing`,
+  once that judgement rests only on positive evidence that the assertion reads
+  a different owner, value or sink. The value does not mark a row
   examined-only: that is the explicit `role` (#5563), so emitting it later
   cannot move ordering or witnesses.
 - `missing_exact_assertion`: `missing_discriminators` is finding-wide and no
@@ -518,8 +550,12 @@ written and must not copy these gaps.
   RIPR-SPEC-0229 unselected-arm facts),
   `missing_exact_assertion` (error-variant and field facts) and
   `observation_unconfirmed` for `weakly_exposed` and `reachable_unrevealed`.
-  `exposed` findings and the unknown classes get no class-derived miss; row-level
-  facts such as `no_call_path` can still appear on them.
+  The analyzer also records `observation_unconfirmed` while matching, on a row
+  whose own assertion calls for it or on a reach-only row with no matched
+  assertion; that one is a row-level fact too. `exposed` findings and the
+  unknown classes are assigned no class-derived miss; the row-level facts
+  listed under Class gate can still appear on them, and a finding withheld to
+  `static_unknown` can keep a class-derived one.
 - `observation_unconfirmed` is an unknown, not an established miss: its sentence
   says ripr could not confirm that the assertion observes the changed
   behavior (#5508). Only `assertion_not_observing` claims the assertion

@@ -517,3 +517,80 @@ test('shadow import', () => {
     }
     Ok(())
 }
+
+/// #23806: the finding states what ripr could show, not what is tested. A
+/// call the evaluator does not decide (a member of an object argument, a
+/// callback over an array of objects) passes a deciding input here, so the
+/// finding must not say that no related test passes one.
+#[test]
+fn an_input_ripr_cannot_evaluate_is_not_reported_as_missing() -> Result<(), String> {
+    const SHOWN: &str = "ripr could not show that any related test input is such an input, and cannot tell whether a test already passes one";
+    const ABSENT: &str = "no related test is shown to pass an input";
+    let member = owner_finding(
+        "unread-member",
+        "type O = { checked: boolean; disabled: boolean };\nexport function pick(option: O): boolean {\n  return option.checked;\n}\n",
+        (3, "  return option.checked && !option.disabled;"),
+        "pick",
+        &test_file(
+            "pick",
+            &[("pick({ checked: true, disabled: true })", "false")],
+        ),
+    )?;
+    let callback = owner_finding(
+        "unread-callback",
+        "type O = { checked: boolean; disabled: boolean };\nexport function pick(options: O[]): number {\n  return options.filter((option) => option.checked).length;\n}\n",
+        (
+            3,
+            "  return options.filter((option) => option.checked && !option.disabled).length;",
+        ),
+        "pick",
+        &test_file(
+            "pick",
+            &[("pick([{ checked: true, disabled: true }])", "0")],
+        ),
+    )?;
+    // Inputs the evaluator reads and that do not decide get the same line.
+    let undecided = owner_finding(
+        "read-undecided",
+        "export function pick(checked: boolean, disabled: boolean): boolean {\n  return checked;\n}\n",
+        (2, "  return checked && !disabled;"),
+        "pick",
+        &test_file(
+            "pick",
+            &[
+                ("pick(true, false)", "true"),
+                ("pick(false, true)", "false"),
+            ],
+        ),
+    )?;
+    for (label, found) in [
+        ("member", &member),
+        ("callback", &callback),
+        ("undecided", &undecided),
+    ] {
+        if found.class != "weakly_exposed" {
+            return Err(format!(
+                "{label}: expected weakly_exposed, got {}",
+                found.class
+            ));
+        }
+        if !found.text.contains(SHOWN) || found.text.contains(ABSENT) {
+            return Err(format!("{label}: wrong limitation: {}", found.text));
+        }
+    }
+    // Control: a literal deciding input keeps the credit and carries no line.
+    let decided = owner_finding(
+        "read-decided",
+        "export function pick(checked: boolean, disabled: boolean): boolean {\n  return checked;\n}\n",
+        (2, "  return checked && !disabled;"),
+        "pick",
+        &test_file("pick", &[("pick(true, true)", "false")]),
+    )?;
+    if decided.class != "exposed" || decided.text.contains(SHOWN) {
+        return Err(format!(
+            "decided control: {} {}",
+            decided.class, decided.text
+        ));
+    }
+    Ok(())
+}

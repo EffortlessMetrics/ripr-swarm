@@ -28,7 +28,10 @@ pub(crate) struct DroppedBooleanOperand {
 }
 
 impl DroppedBooleanOperand {
-    /// The missing-evidence line for the owner.
+    /// The missing-evidence line for the owner. It states what ripr could
+    /// show, not what is tested: a call the evaluator does not decide (a
+    /// member of an object argument, a callback, a non-literal argument) may
+    /// already pass a deciding input (#23806).
     pub(crate) fn limitation(&self, owner: &str) -> String {
         let (kind, deciding) = if self.operator == "&&" {
             ("conjunct", "the other operands are true and it is false")
@@ -36,7 +39,7 @@ impl DroppedBooleanOperand {
             ("disjunct", "the other operands are false and it is true")
         };
         format!(
-            "The change to `{owner}` only adds or drops the `{}` {kind} `{}`, and no related test is shown to pass an input on which it decides the result (where {deciding}); an exact assertion on any other input passes on both versions. Add a case whose input makes `{}` decide the result. The credit is only read from owner calls with literal arguments on a returned expression the literal evaluator folds (literals, parameters, arithmetic, comparisons, conditionals, boolean operators and a few `Math` helpers), so other cases are not credited.",
+            "The change to `{owner}` only adds or drops the `{}` {kind} `{}`. Only an input on which it decides the result (for boolean operands, where {deciding}) gives the expression a different value in the two versions; an exact assertion on that value for any other input passes on both versions. ripr could not show that any related test input is such an input, and cannot tell whether a test already passes one. It evaluates only an owner call whose whole result a strong value assertion reads, with a literal argument for every parameter, on a returned expression that every call reaches and that the literal evaluator folds (for example literals, parameters, arithmetic, comparisons, conditionals, boolean operators over boolean values and some string and `Math` helpers); no other call is evaluated, and a case ripr does not evaluate is not credited. Check for a test that already asserts the result on a deciding input; if none does, add a case whose input makes `{}` decide the result.",
             self.operator, self.operand, self.operand
         )
     }
