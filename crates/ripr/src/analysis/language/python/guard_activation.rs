@@ -972,6 +972,55 @@ pub(super) fn python_line_entered_by_every_call(
     })
 }
 
+/// Whether the calls that `candidate` writes on `lines` are each read to miss
+/// `changed_line`: a guard around it fails, an earlier exit is taken, or an
+/// earlier arm of its chain runs. A call that no row shows is the caller's to
+/// rule out.
+pub(super) fn python_calls_between_miss_line(
+    owner: &PythonOwner,
+    owner_source: &str,
+    changed_line: usize,
+    candidate: &PythonRelatedCandidate<'_>,
+    lines: std::ops::Range<usize>,
+    focus: &PythonAssertionFocus,
+) -> bool {
+    let Some(walk) = walk_guards(owner, owner_source, changed_line) else {
+        return false;
+    };
+    let exits = earlier_exits(owner, owner_source, changed_line);
+    let candidates = std::slice::from_ref(candidate);
+    let constants = unrebound_constants(owner, candidates);
+    let (mut rows, gaps) =
+        strong_owner_call_rows_expanding_loops(owner, &constants, candidates, focus);
+    rows.retain(|row| lines.contains(&row.line));
+    let holds = |(line, condition): &(usize, String), row: &CallRow| {
+        super::guard_atoms::guard_condition_holds(
+            owner,
+            condition,
+            *line,
+            row,
+            &constants,
+            owner_source,
+        )
+    };
+    !gaps
+        && !rows.is_empty()
+        && !super::raising_calls::is_wrapped(owner)
+        && rows.iter().all(|row| {
+            walk.conditions
+                .iter()
+                .any(|guard| holds(guard, row) == Some(false))
+                || walk
+                    .else_chains
+                    .iter()
+                    .any(|chain| holds(chain, row) == Some(true))
+                || exits
+                    .conditional
+                    .iter()
+                    .any(|exit| exit.leaves(owner, row, &constants, owner_source) == Some(true))
+        })
+}
+
 /// Whether the calls that `candidate` writes on `lines` are read to enter
 /// every plain `if` around `raise_line`. The guards are read as the exclusion
 /// reader reads them (`not x`, `x is None`), so this only keeps a credit that

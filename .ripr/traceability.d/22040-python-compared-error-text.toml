@@ -1,0 +1,23 @@
+# RIPR-SPEC-0238 rule 2: a caught error compared after its block (#22040).
+[[extend]]
+id = "RIPR-SPEC-0238"
+code = [
+  "crates/ripr/src/analysis/language/python/message_pin/compared_error.rs",
+]
+tests = [
+  "crates/ripr/src/analysis/language/python/message_pin/compared_error/tests.rs::a_text_of_the_other_raise_is_a_gap",
+  "crates/ripr/src/analysis/language/python/message_pin/compared_error/tests.rs::a_text_that_the_changed_raise_gives_keeps_the_credit",
+  "crates/ripr/src/analysis/language/python/message_pin/compared_error/tests.rs::a_stale_pattern_beside_the_text",
+  "crates/ripr/src/analysis/language/python/message_pin/compared_error/tests.rs::a_block_with_another_call_keeps_the_credit",
+  "crates/ripr/src/analysis/language/python/message_pin/compared_error/tests.rs::a_text_raised_by_a_called_function",
+]
+fixtures = [
+  "fixtures/python_error_text_of_the_other_raise",
+  "fixtures/python_error_text_of_the_changed_raise",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/python_error_text_of_the_other_raise",
+]

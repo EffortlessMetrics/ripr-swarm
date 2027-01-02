@@ -152,19 +152,22 @@ impl RaiseChange {
         })
     }
 
+    /// Whether the comparison holds for the error before and after the edit.
+    /// `None` where either is not known, or the edit adds the `raise`.
+    pub(super) fn holds(&self, test: &PythonTest, pin: &LocalPin) -> Option<(bool, bool)> {
+        if str_is_replaced(test) {
+            return None;
+        }
+        Some((self.old.as_ref()?.gives(pin)?, self.new.gives(pin)?))
+    }
+
     /// The comparison that tells the old error from the new one, if any.
     pub(super) fn pinned_by<'t>(
         &self,
         test: &PythonTest,
         assertion: &'t PythonAssertion,
     ) -> Option<&'t LocalPin> {
-        if builtin_is_shadowed(test, "str")
-            || test
-                .constant_rebinding
-                .helper_names
-                .iter()
-                .any(|name| name == "str")
-        {
+        if str_is_replaced(test) {
             return None;
         }
         assertion.exception_local_pins.iter().find(|pin| {
@@ -177,6 +180,16 @@ impl RaiseChange {
             }
         })
     }
+}
+
+/// Whether the test's file may give the name `str` another meaning.
+fn str_is_replaced(test: &PythonTest) -> bool {
+    builtin_is_shadowed(test, "str")
+        || test
+            .constant_rebinding
+            .helper_names
+            .iter()
+            .any(|name| name == "str")
 }
 
 impl Raised {

@@ -69,7 +69,7 @@ pub(in crate::analysis::language::python) fn python_other_raise_gap(
         .filter(|candidate| candidate.relation.uses_oracle());
     for candidate in candidates {
         let mut missed: Option<bool> = None;
-        for assertion in &candidate.test.assertions {
+        for (assertion, pattern) in named_pattern::with_patterns(candidate.test) {
             if !focus.admits(assertion) {
                 continue;
             }
@@ -82,7 +82,7 @@ pub(in crate::analysis::language::python) fn python_other_raise_gap(
             if test_side_may_translate(candidate, assertion) || compares_after(assertion) {
                 return None;
             }
-            let pattern = literal_message_pattern(&assertion.text)?;
+            let pattern = pattern?;
             let misses = |text: &str| {
                 pattern_is_read(&pattern)
                     && pattern_reading(&pattern, text) == PatternReading::MissesText
@@ -171,6 +171,75 @@ fn block_reaches(
     assertion: &PythonAssertion,
     focus: &PythonAssertionFocus,
 ) -> bool {
+    !owner_bound_to_local(owner, &candidate.test.body_text)
+        && guard_activation::python_calls_between_enter_line(
+            owner,
+            source,
+            raise_line,
+            candidate,
+            block_lines(assertion),
+            focus,
+        )
+}
+
+/// Whether the block of `assertion` is one call of the owner that is read to
+/// end without the `raise` at `raise_line`, perhaps in another `raise`.
+pub(super) fn block_misses(
+    owner: &PythonOwner,
+    source: &str,
+    raise_line: usize,
+    candidate: &PythonRelatedCandidate<'_>,
+    assertion: &PythonAssertion,
+    focus: &PythonAssertionFocus,
+) -> bool {
+    block_is_one_call(owner, assertion)
+        && !owner_bound_to_local(owner, &candidate.test.body_text)
+        && (guard_activation::python_calls_between_miss_line(
+            owner,
+            source,
+            raise_line,
+            candidate,
+            block_lines(assertion),
+            focus,
+        ) || owner_raises(source, owner).is_some_and(|raises| {
+            raises
+                .iter()
+                .filter(|raise| !raise.holds(raise_line))
+                .any(|raise| block_reaches(owner, source, raise.first, candidate, assertion, focus))
+        }))
+}
+
+/// Whether the `with` block of `assertion` holds one call of the owner and
+/// nothing else, so no other statement can run the changed line.
+fn block_is_one_call(owner: &PythonOwner, assertion: &PythonAssertion) -> bool {
+    let Some(block) = assertion
+        .exception_body_end
+        .and_then(|end| assertion.gate_text.get(..end))
+        .and_then(|text| text.strip_prefix(assertion.text.as_str()))
+    else {
+        return false;
+    };
+    let Ok(Mod::Module(module)) = parse_module_result(Path::new("<block>"), block.trim()) else {
+        return false;
+    };
+    let value = match module.body.as_slice() {
+        [Stmt::Expr(statement)] => &statement.value,
+        [Stmt::Assign(statement)] => &statement.value,
+        _ => return false,
+    };
+    let call = match value.as_ref() {
+        Expr::Await(awaited) => awaited.value.as_ref(),
+        value => value,
+    };
+    matches!(call, Expr::Call(call) if match call.func.as_ref() {
+        Expr::Name(name) => name.id.as_str() == owner.name,
+        Expr::Attribute(attribute) => attribute.attr.as_str() == owner.name,
+        _ => false,
+    })
+}
+
+/// The lines of the test that the `with` block of `assertion` takes.
+fn block_lines(assertion: &PythonAssertion) -> std::ops::Range<usize> {
     let end = assertion
         .exception_body_end
         .unwrap_or(assertion.gate_text.len());
@@ -178,15 +247,7 @@ fn block_reaches(
         .gate_text
         .get(..end)
         .map_or(1, |block| block.lines().count().max(1));
-    !owner_bound_to_local(owner, &candidate.test.body_text)
-        && guard_activation::python_calls_between_enter_line(
-            owner,
-            source,
-            raise_line,
-            candidate,
-            assertion.line..assertion.line + height,
-            focus,
-        )
+    assertion.line..assertion.line + height
 }
 
 /// Whether `str()` of the raised exception is its message. A module that uses

@@ -1,0 +1,10 @@
+diff --git a/src/stock.py b/src/stock.py
+--- a/src/stock.py
++++ b/src/stock.py
+@@ -2,5 +2,5 @@
+     if count > stock:
+         raise ValueError("invalid count")
+     if count < 1:
+-        raise ValueError("invalid count")
++        raise ValueError("count must be positive")
+     return stock - count
