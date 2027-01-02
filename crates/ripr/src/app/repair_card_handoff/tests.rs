@@ -1705,6 +1705,88 @@ fn card_packet_json_binds_no_checkout_spelling() -> Result<(), String> {
     Ok(())
 }
 
+/// #23864: `card_packet_json` feeds `detail_digest` / card identity, so its
+/// `suggested_test_command` must stay rootless and never read Cargo manifests
+/// from the process launch directory (RIPR-SPEC-0192 authority 4).
+#[test]
+fn card_packet_json_suggested_command_does_not_read_launch_directory() -> Result<(), String> {
+    use crate::analysis::test_grip_evidence::{
+        RelatedTestGrip, RelationConfidence, RelationReason, TestTargetEvidence,
+    };
+    use crate::domain::{
+        MissingDiscriminatorFact, OracleKind, OracleStrength, ValueContext, ValueFact,
+    };
+
+    let seam = boundary_seam();
+    let evidence = TestGripEvidence {
+        seam_id: seam.id().clone(),
+        related_tests: vec![std::sync::Arc::new(RelatedTestGrip {
+            assertion_targets_non_function: None,
+            test_name: "below_threshold_has_no_discount".to_string(),
+            file: std::path::PathBuf::from("tests/pricing.rs"),
+            line: 12,
+            test_target: Some(TestTargetEvidence::fixture(
+                "below_threshold_has_no_discount",
+                std::path::Path::new("tests/pricing.rs"),
+                12,
+            )),
+            oracle_kind: OracleKind::ExactValue,
+            oracle_strength: OracleStrength::Strong,
+            evidence_summary: "exact value assertion".to_string(),
+            relation_reason: RelationReason::DirectOwnerCall,
+            relation_confidence: RelationConfidence::High,
+        })],
+        reach: stage(StageState::Yes),
+        unresolved_reach_limit: None,
+        activate: stage(StageState::Yes),
+        propagate: stage(StageState::Yes),
+        observe: stage(StageState::Yes),
+        discriminate: stage(StageState::Yes),
+        observed_values: vec![
+            ValueFact {
+                line: 12,
+                text: "discounted_total(50, 100)".to_string(),
+                value: "50".to_string(),
+                context: ValueContext::FunctionArgument,
+            }
+            .into(),
+        ],
+        missing_discriminators: vec![MissingDiscriminatorFact {
+            value: "discount_threshold (equality boundary)".to_string(),
+            reason: "observed values do not include the equality-boundary case".to_string(),
+            flow_sink: None,
+            shape: DiscriminatorShape::Other,
+            drafted_boundary: None,
+        }],
+        new_test_target: None,
+        repair_target_spelled_function_names: BTreeMap::new(),
+        statically_contradicted_related_tests: 0,
+    };
+    let entry = ClassifiedSeam {
+        seam,
+        evidence,
+        class: SeamGripClass::WeaklyGripped,
+    };
+    let json = card_packet_json(&entry);
+    let value: serde_json::Value =
+        serde_json::from_str(&json).map_err(|err| format!("card packet JSON parse: {err}"))?;
+    let command = value["packets"][0]["suggested_test_command"]
+        .as_str()
+        .ok_or_else(|| format!("card packet has no suggested_test_command: {json}"))?;
+    let name = value["packets"][0]["recommended_test"]["name"]
+        .as_str()
+        .ok_or_else(|| format!("card packet has no recommended test name: {json}"))?;
+    assert_eq!(
+        command,
+        format!(
+            "cargo test {}",
+            crate::agent::loop_commands::shell_arg(name)
+        ),
+        "card canonical packet must not bind launch-directory manifests: {command}"
+    );
+    Ok(())
+}
+
 /// #5005: equivalent evidence assembled through the producer's own
 /// content-bound render mints one card identity — the packet content
 /// carries no root spelling to differ on.

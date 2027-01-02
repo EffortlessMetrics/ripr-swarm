@@ -2519,6 +2519,48 @@ fn suggested_new_test_run_command_omits_p_when_defaults_name_root_or_none_exist(
     Ok(())
 }
 
+#[test]
+fn suggested_new_test_run_command_decodes_stable_paths_and_escapes_dash_manifests()
+-> Result<(), String> {
+    let root = tempfile::tempdir().map_err(|err| format!("tempdir: {err}"))?;
+    let root_path = root.path();
+    std::fs::write(
+        root_path.join("Cargo.toml"),
+        "[package]\nname = \"rootpkg\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\
+         [workspace]\nmembers = [\"crates/b\"]\ndefault-members = [\"crates/b\"]\n",
+    )
+    .map_err(|err| format!("root manifest: {err}"))?;
+    for (dir, name) in [
+        ("crates/pricing%v2", "pricing_pct"),
+        ("-pricing", "dash_pkg"),
+    ] {
+        let dir_path = root_path.join(dir);
+        std::fs::create_dir_all(&dir_path).map_err(|err| format!("create {dir}: {err}"))?;
+        std::fs::write(
+            dir_path.join("Cargo.toml"),
+            format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n"),
+        )
+        .map_err(|err| format!("write {dir} manifest: {err}"))?;
+    }
+
+    assert_eq!(
+        suggested_new_test_run_command(
+            root_path,
+            "crates/pricing%25v2/tests/discount.rs",
+            "discount_test"
+        ),
+        format!(
+            "cargo test --manifest-path {} discount_test",
+            crate::agent::loop_commands::shell_arg("crates/pricing%v2/Cargo.toml")
+        )
+    );
+    assert_eq!(
+        suggested_new_test_run_command(root_path, "-pricing/tests/discount.rs", "dash_test"),
+        "cargo test --manifest-path ./-pricing/Cargo.toml dash_test"
+    );
+    Ok(())
+}
+
 /// #21814: a condition written over two lines keeps its own refusal; the
 /// unchanged condition above it is not stubbed instead.
 #[test]
