@@ -319,7 +319,7 @@ pub(in super::super) fn pinned_value<'a>(
                     .iter()
                     .chain(bound.module_names.iter())
                     .chain(bound.attributes.iter())
-                    .any(|name| !name.is_ascii())
+                    .any(|name| !name.chars().all(crate::analysis::folds_to_itself))
                 || py::module_value::names_may_differ(&test.body_text)
             {
                 return None;

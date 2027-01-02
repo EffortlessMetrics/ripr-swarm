@@ -1010,8 +1010,10 @@ fn spells_non_ascii_name(source: &str) -> bool {
     !source.is_ascii()
         && lex(source, Mode::Module).any(|token| match token {
             Err(_) => true,
-            Ok((Tok::Name { name }, _)) => !name.is_ascii(),
-            Ok((Tok::String { value, kind, .. }, _)) => kind.is_any_fstring() && !value.is_ascii(),
+            Ok((Tok::Name { name }, _)) => !name.chars().all(crate::analysis::folds_to_itself),
+            Ok((Tok::String { value, kind, .. }, _)) => {
+                kind.is_any_fstring() && !value.chars().all(crate::analysis::folds_to_itself)
+            }
             Ok(_) => false,
         })
 }

@@ -430,7 +430,7 @@ impl MethodResultReads {
         let body_text = test.body_text.as_str();
         // The method named in a string is how a patch or `setattr` replaces
         // it; a walrus binds outside the statements counted below.
-        if !body_text.is_ascii()
+        if super::guard_activation::folding_code_in(body_text)
             || body_text.contains(":=")
             || [format!("{method}\""), format!("{method}'")]
                 .iter()

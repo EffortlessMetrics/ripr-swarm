@@ -3325,11 +3325,11 @@ fn a_dataclass_whose_creation_or_construction_may_raise_is_not_credited() -> Che
 
 #[test]
 fn persisted_lexes_carry_the_loose_name_answer_the_index_uses() {
-    // a.py spells a non-ASCII name, which only a lex finds. The workspace
+    // a.py spells a name with a letter Python folds, which only a lex finds. The workspace
     // pass records that answer with the file's lexes and a warm run serves
     // it from the fact store; the index built from it must match a fresh one.
     let sources = [
-        (Path::new("a.py"), "import b\ncaf\u{e9} = 1\n"),
+        (Path::new("a.py"), "import b\ncaf\u{ff45} = 1\n"),
         (Path::new("b.py"), "LIMIT = 10\n"),
     ];
     assert!(super::module_value::ForeignLexes::of(sources[0].1).loose_names);

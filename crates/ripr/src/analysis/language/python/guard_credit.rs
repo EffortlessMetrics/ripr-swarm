@@ -266,7 +266,8 @@ pub(super) fn field_retained_after(source: &str, start: usize, end: usize, attr:
         }
         match &token {
             Tok::Name { name }
-                if !name.is_ascii() || matches!(name.as_str(), "setattr" | "delattr") =>
+                if !name.chars().all(crate::analysis::folds_to_itself)
+                    || matches!(name.as_str(), "setattr" | "delattr") =>
             {
                 return false;
             }

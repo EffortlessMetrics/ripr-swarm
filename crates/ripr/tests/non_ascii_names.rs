@@ -1,6 +1,7 @@
 //! #21281: a name's spelling does not change a verdict. Each case renames one
 //! name of a fixture everywhere, once with an ASCII letter and once with a
-//! non-ASCII one, and both have to read the same.
+//! non-ASCII one, and both have to read the same. So does a comment that holds
+//! a symbol.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -46,6 +47,22 @@ const COMPARED_AS_WRITTEN: &[(&str, &str)] = &[
     ("python_deleted_guarded_assignment_outside", "total"),
     ("python_guard_body_loop_input", "n"),
     ("rust_changed_guard_no_call_separates", "price_cents"),
+    (
+        "invisible_change_test_file_const_argument",
+        "same_const_twice",
+    ),
+    ("python_bool_method_bare_assert_exposed", "is_dir"),
+    ("python_property_membership_getter", "is_redirect"),
+    (
+        "python_unittest_bool_assert_on_boundary_exposed",
+        "is_small",
+    ),
+    ("python_error_path_shape", "require_positive"),
+    ("python_call_chain_credit", "render_ledger"),
+    ("python_method_result_local_exposed", "expire"),
+    ("python_guarded_field_retained", "note"),
+    ("python_guarded_write_entered", "note"),
+    ("python_method_result_module_factory_exposed", "bump_pre"),
 ];
 
 /// A precomposed letter, a decomposed one (`e` and U+0301) and a letter
@@ -68,7 +85,7 @@ fn renamed(text: &str, from: &str, to: &str) -> String {
     out + rest
 }
 
-fn copy_renamed(source: &Path, target: &Path, from: &str, to: &str) -> Result<(), String> {
+fn copy_edited(source: &Path, target: &Path, edit: &dyn Fn(&str) -> String) -> Result<(), String> {
     fs::create_dir_all(target).map_err(|error| error.to_string())?;
     for entry in fs::read_dir(source).map_err(|error| error.to_string())? {
         let path = entry.map_err(|error| error.to_string())?.path();
@@ -76,27 +93,33 @@ fn copy_renamed(source: &Path, target: &Path, from: &str, to: &str) -> Result<()
         let copy = target.join(name);
         if path.is_dir() {
             if name != "target" {
-                copy_renamed(&path, &copy, from, to)?;
+                copy_edited(&path, &copy, edit)?;
             }
             continue;
         }
         let text = fs::read_to_string(&path).map_err(|error| error.to_string())?;
-        fs::write(copy, renamed(&text, from, to)).map_err(|error| error.to_string())?;
+        fs::write(copy, edit(&text)).map_err(|error| error.to_string())?;
     }
     Ok(())
 }
 
 /// The class and line of every finding for `fixture` with `from` named `to`.
 fn classes(fixture: &str, from: &str, to: &str) -> Result<Vec<String>, String> {
+    classes_edited(fixture, &|text| renamed(text, from, to))
+}
+
+/// The class and line of every finding for `fixture` with `edit` applied to
+/// its sources and its diff.
+fn classes_edited(fixture: &str, edit: &dyn Fn(&str) -> String) -> Result<Vec<String>, String> {
     let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../fixtures")
         .join(fixture);
     let dir = tempfile::tempdir().map_err(|error| error.to_string())?;
     let root = dir.path().join("repo");
-    copy_renamed(&fixture.join("input"), &root, from, to)?;
+    copy_edited(&fixture.join("input"), &root, edit)?;
     let diff = fs::read_to_string(fixture.join("diff.patch")).map_err(|error| error.to_string())?;
     let patch = dir.path().join("diff.patch");
-    fs::write(&patch, renamed(&diff, from, to)).map_err(|error| error.to_string())?;
+    fs::write(&patch, edit(&diff)).map_err(|error| error.to_string())?;
     let output = Command::new(env!("CARGO_BIN_EXE_ripr"))
         .args(["check", "--format", "json", "--root"])
         .arg(&root)
@@ -170,6 +193,71 @@ fn keep_their_verdicts(cases: &[(&str, &str)], letters: &[&str]) -> Result<(), S
                 .collect::<Result<Vec<_>, String>>()
         })?;
         wrong.extend(results.into_iter().flatten());
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    Ok(())
+}
+
+/// Python reads the fullwidth `\u{ff52}` as `r`, so two names in one file can
+/// be the same without looking so. Such a name still withholds the credit.
+#[test]
+fn a_letter_that_python_folds_still_withholds_the_credit() -> Result<(), String> {
+    let mut wrong = Vec::new();
+    for (fixture, name) in [
+        ("python_bool_method_bare_assert_exposed", "is_dir"),
+        (
+            "python_unittest_bool_assert_on_boundary_exposed",
+            "is_small",
+        ),
+        ("python_method_result_local_exposed", "expire"),
+    ] {
+        let found = classes(fixture, name, &format!("{name}\u{ff52}"))?;
+        if found.is_empty() || found.iter().any(|class| class.ends_with("\"exposed\"")) {
+            wrong.push(format!("{fixture}: {found:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    Ok(())
+}
+
+/// `text`, a Python file or a diff of one, with `comment` at the end of its
+/// `def`, `class` and `assert` lines.
+fn commented(text: &str, comment: &str) -> String {
+    let mut out = String::new();
+    for line in text.split_inclusive('\n') {
+        let code = line.trim_end_matches('\n');
+        out.push_str(code);
+        let start = code.trim_start_matches(['+', '-', ' ']);
+        if ["def ", "class ", "assert "]
+            .iter()
+            .any(|word| start.starts_with(word))
+        {
+            out.push_str("  # ");
+            out.push_str(comment);
+        }
+        out.push_str(&line[code.len()..]);
+    }
+    out
+}
+
+/// A comment spells no name, so an arrow or a currency sign in it changes no
+/// verdict.
+#[test]
+fn a_symbol_in_a_comment_keeps_the_verdict() -> Result<(), String> {
+    let mut wrong = Vec::new();
+    for fixture in [
+        "python_dunder_truthiness_integer",
+        "python_init_default_return_arrow_no_boundary",
+        "python_method_result_alternate_constructor_exposed",
+        "python_method_result_local_exposed",
+        "python_method_result_module_factory_exposed",
+        "python_property_membership_getter",
+    ] {
+        let expected = classes_edited(fixture, &|text| commented(text, "to 5 EUR"))?;
+        let found = classes_edited(fixture, &|text| commented(text, "\u{2192} 5 \u{20ac}"))?;
+        if expected.is_empty() || found != expected {
+            wrong.push(format!("{fixture}: {found:?}, not {expected:?}"));
+        }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     Ok(())

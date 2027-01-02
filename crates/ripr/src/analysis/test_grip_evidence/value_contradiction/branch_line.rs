@@ -422,7 +422,7 @@ fn test_owner_calls(
                 // shadows its name. Only a complete immutable literal carries.
                 calls.extend(owner_calls_in(&value, owner, scopes, &literals)?);
                 let name = name.trim_start_matches("r#");
-                if !name.is_ascii() {
+                if !name.chars().all(crate::analysis::folds_to_itself) {
                     // A visually different Unicode spelling can bind the same
                     // normalized identifier. Forget previous literal names.
                     literals.clear();
