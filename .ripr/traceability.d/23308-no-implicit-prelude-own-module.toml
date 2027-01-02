@@ -1,0 +1,11 @@
+# no_implicit_prelude holds in its module and below (#23308), RIPR-SPEC-0197.
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/tests/no_implicit_prelude_module.rs::a_test_outside_the_module_keeps_its_credit",
+  "crates/ripr/tests/no_implicit_prelude_module.rs::a_test_in_the_module_or_below_it_does_not",
+]
+code = [
+  "crates/ripr/src/analysis/classify/owner_pin.rs",
+  "crates/ripr/src/analysis/syntax/owner_pin.rs",
+]

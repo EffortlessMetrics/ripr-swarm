@@ -267,6 +267,14 @@ a glob only: an explicit `use std::concat;` keeps its import site, since in a
 `#![no_std]` target a glob may supply a module named `std`. The
 assertion-family imports keep the #15263 reading.
 
+The same holds for a glob import in the body of a `macro_rules!` or `macro`
+(`use num::*;` in tracing-core's `impl_one_value!`, #23179): rustc gives E0659
+for the glob an expansion writes, whether the macro is invoked at the crate
+root, inside a module the expansion creates or inside a function. The body
+reports what a written glob reports, wherever the macro may expand. A
+`macro_use`, a `no_implicit_prelude`, a `macro_rules!` and an import by name in
+the same body keep their own sites.
+
 The rule does not reach a scope under `#[no_implicit_prelude]`, where a glob
 does bind the name without error; that attribute reports its own site for
 every trusted name. An explicit import, a `macro_rules!` definition, a

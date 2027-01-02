@@ -2500,3 +2500,60 @@ fn a_let_the_fold_cannot_type_stays_unread() {
     let typed = "pub fn f(n: u64) -> u64 { let k: u64 = n * 2; let j = k + 1; j * 3 }";
     assert_eq!(fold_owner_body_at(typed, 2), Some(15));
 }
+
+/// One owner and one test that binds the owner's name in a closure that ends
+/// before `assertion` calls the owner itself (#3727). The closure sits in a
+/// macro, where the body's own item walk sees no pattern, so the binding
+/// check alone decides.
+fn after_an_ended_scope(
+    assertion: &str,
+) -> Result<(FunctionSummary, TestSummary, RustIndex), String> {
+    let source = format!(
+        "pub fn score(x: i32) -> i32 {{ if x > 10 {{ x + 1 }} else {{ 0 }} }}\n#[cfg(test)]\nmod tests {{\n    use super::score;\n    #[test]\n    fn pins() {{\n        println!(\"{{:?}}\", [f].map(|score| score(3)));\n        {assertion}\n    }}\n}}\n"
+    );
+    let facts = RaRustSyntaxAdapter
+        .summarize_file(std::path::Path::new("src/lib.rs"), &source)
+        .map_err(|error| format!("source summarizes: {error}"))?;
+    let owner = facts
+        .functions
+        .iter()
+        .find(|function| function.name == "score")
+        .ok_or("owner is indexed")?
+        .clone();
+    let test = facts.tests.first().ok_or("test is indexed")?.clone();
+    if !test
+        .let_bindings
+        .iter()
+        .any(|binding| binding.name == "score" && binding.scope_end.is_some())
+    {
+        return Err(format!("no scoped binding: {:?}", test.let_bindings));
+    }
+    Ok((owner, test, RustIndex::default()))
+}
+
+#[test]
+fn an_ended_scope_does_not_shadow_the_bare_owner_call() -> Result<(), String> {
+    let assertion = "assert_eq!(score(3), 0);";
+    let (owner, test, index) = after_an_ended_scope(assertion)?;
+    assert!(!bare_owner_call_is_shadowed(
+        &test, &owner, assertion, &index
+    ));
+    Ok(())
+}
+
+#[test]
+fn an_ended_scope_does_not_rebind_the_owner_name() -> Result<(), String> {
+    let (owner, test, index) = after_an_ended_scope("assert_eq!(score(3), 0);")?;
+    assert!(!owner_name_rebinds_in_test(&test, &owner, Some(&index)));
+    Ok(())
+}
+
+#[test]
+fn an_ended_scope_leaves_a_text_fold_readable() -> Result<(), String> {
+    let assertion = "assert_eq!(score(3).is_positive(), false);";
+    let (owner, test, _) = after_an_ended_scope(assertion)?;
+    assert!(text_fold_collapses_change(
+        &owner, "x >= 10", "x > 10", &test, assertion
+    ));
+    Ok(())
+}

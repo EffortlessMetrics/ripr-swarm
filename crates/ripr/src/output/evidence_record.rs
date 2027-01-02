@@ -721,10 +721,17 @@ fn canonical_item_for(
             static_limitations,
         ),
         repair_route: canonical_repair_route_for(entry, recommendation, gap_state),
-        related_test: recommendation
-            .nearest_test_to_imitate
-            .as_ref()
-            .map(alignment_related_test_for)
+        // Where to work, not a model assertion: a strong pick, else the
+        // first followable related test, whether or not it has an oracle to
+        // imitate. A weaker model in another file does not move the work
+        // away from it (#12824).
+        related_test: nearest_strong_test_to_imitate(entry.seam.kind(), &entry.evidence)
+            .or_else(|| {
+                crate::analysis::test_grip_evidence::first_related_test_to_follow(
+                    entry.evidence.related_tests.iter().map(AsRef::as_ref),
+                )
+            })
+            .map(|test| alignment_related_test_for(&related_test_record(test, &entry.seam)))
             .or_else(|| {
                 recommendation
                     .recommended_test
@@ -1099,11 +1106,19 @@ fn recommendation_for(
     let nearest_test_to_imitate =
         nearest_strong_test_to_imitate(entry.seam.kind(), &entry.evidence)
             .or_else(|| {
-                // A test whose only assertion pins a different arm shows the
-                // reader nothing to imitate for this seam (#12734).
-                crate::analysis::test_grip_evidence::first_related_test_to_follow(
-                    entry.evidence.related_tests.iter().map(AsRef::as_ref),
-                )
+                // Only a test with a credited oracle is a model to imitate
+                // (#12824). A placement-only test stays in
+                // `canonical_item.related_test` and `related_tests[]`.
+                entry
+                    .evidence
+                    .related_tests
+                    .iter()
+                    .map(AsRef::as_ref)
+                    .find(|test| {
+                        crate::analysis::test_grip_evidence::related_test_has_oracle_to_imitate(
+                            test,
+                        )
+                    })
             })
             .map(|test| related_test_record(test, &entry.seam));
 

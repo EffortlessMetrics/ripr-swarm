@@ -10,7 +10,7 @@
 //! except its own `target/`. A file read that way needs no module edge to be
 //! seen, so a default-layout `mod name;`, a `#[path]` that stays inside the
 //! member, and an `include!` of a member file compile nothing ripr has not
-//! read. Each top-level `#[path = "literal"] mod name;` that resolves outside
+//! read. Each `#[path = "literal"] mod name;` item that resolves outside
 //! the member names one *mounted* file, which [`super::TargetRoots`] withholds
 //! from placement while every other file keeps it.
 //!
@@ -18,7 +18,7 @@
 //! placement off for the whole workspace as before: a symlink (except a
 //! `LICENSE` link, see [`link_carries_no_rust`]), a file that is not a regular file, an unreadable or non-UTF-8 file, a member whose
 //! read closure passes the file or byte budget (charged before each read), a
-//! manifest target outside the member, a non-literal or nested `#[path]`,
+//! manifest target outside the member, a non-literal `#[path]`, one on or below an inline module that has its own,
 //! `#![path]`, `r#path` or a `cfg_attr`-introduced path, an `include!` that
 //! is not one literal or that leaves the member, and a mounted file that
 //! itself declares `mod name;`, `#[path]` or `include!`.
@@ -28,7 +28,8 @@ use std::path::{Path, PathBuf};
 
 use super::{
     ModulePathTarget, RustIndex, cfg_attr_may_introduce_path, mask_comments_and_strings,
-    module_path_targets, own_path_literals, source_may_declare_file_module, whole_word_offsets,
+    module_path_targets, nested_module_path_literals, own_path_literals,
+    source_may_declare_file_module, whole_word_offsets,
 };
 use crate::analysis::committed_source::{
     canonicalize_at, committed_bytes_at, entry_kind_at, is_file_at, read_dir_at,
@@ -228,6 +229,19 @@ fn link_carries_no_rust(link: &Path) -> bool {
     })
 }
 
+/// Every `.rs` file under `directory` with its text, or `None` when one cannot
+/// be read or the bounds of [`member_mounts`] are passed.
+pub(super) fn sources_below(directory: &Path) -> Option<Vec<(PathBuf, String)>> {
+    let mut bytes_read = 0;
+    member_sources(directory, MEMBER_FILES)?
+        .into_iter()
+        .map(|path| {
+            let source = read_bounded(&path, &mut bytes_read)?;
+            Some((path, source))
+        })
+        .collect()
+}
+
 /// Every `.rs` file under `member_dir`, skipping the member's own `target/`.
 /// `None` for a symlink that may carry Rust, an unlistable directory, a `.rs` entry that is not a
 /// regular file, or past [`MEMBER_FILES`].
@@ -370,9 +384,39 @@ fn file_reading(path: &Path, source: &str, member_dir: &Path) -> Option<FileRead
             }
         }
     }
-    // A `#[path` the top-level declarations do not account for sits on a
-    // nested module or another item, whose base directory this reading does
-    // not resolve.
+    if literals < attributes {
+        // Items of inline modules (#23569). The directory those modules own
+        // starts at this file's directory where the file is a crate root, a
+        // `mod.rs` or itself loaded by `#[path]`, and below its stem
+        // otherwise. Every file either reading finds is read.
+        let stem = directory.join(path.file_stem()?);
+        for (inline, literal) in nested_module_path_literals(source)? {
+            literals += 1;
+            let mut found = false;
+            for base in [directory, stem.as_path()] {
+                let target = inline
+                    .iter()
+                    .fold(base.to_path_buf(), |at, name| at.join(name));
+                let Ok(target) = canonicalize_at(&target.join(&literal)) else {
+                    continue;
+                };
+                if !is_file_at(&target) {
+                    return None;
+                }
+                found = true;
+                if target.starts_with(member_dir) {
+                    modules.push(target);
+                } else {
+                    mounted.push(target);
+                }
+            }
+            if !found {
+                return None;
+            }
+        }
+    }
+    // A `#[path` still not accounted for sits on an inline module or another
+    // item, whose base directory this reading does not resolve.
     (literals == attributes).then_some(FileReading {
         included,
         modules,

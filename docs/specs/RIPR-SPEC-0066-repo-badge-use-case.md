@@ -294,6 +294,14 @@ artifact — never a silent green.
   Rust source that parses and holds no seam keeps `0 actionable`: ripr read
   it and found nothing to list.
 
+### Measured `ripr+` over a walk with no verdict (#23536)
+
+- Source: a repo `ripr+` badge with a `test-efficiency.json` report, where
+  the repo walk meets one of the two cases above. The exposure half of the
+  `ripr+` count comes from that walk.
+- Badge: `ripr+: limited`, with the same `run_status`, `limited_reason` and
+  `preview_skipped` as the `ripr` badge on that root. Never `0 actionable`.
+
 ### Stale endpoint
 
 - Source: committed `badges/ripr.json` older than the configured

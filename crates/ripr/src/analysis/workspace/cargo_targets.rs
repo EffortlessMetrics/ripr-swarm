@@ -49,7 +49,7 @@
 //! output — fails closed to `manifest_unavailable`: a registration
 //! grants nothing, never over-credits.
 
-use crate::analysis::committed_source::is_file_at;
+use crate::analysis::committed_source::{canonicalize_at, is_file_at};
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -614,7 +614,7 @@ impl ManifestInventory {
             cfg!(windows),
         )));
         inventory.package_dirs.contains(&anchored)
-            || std::fs::canonicalize(&absolute).is_ok_and(|real| {
+            || canonicalize_at(&absolute).is_ok_and(|real| {
                 inventory.package_dirs.contains(&lexical(&normalize(
                     &crate::analysis::plain_drive_verbatim_path(&real, cfg!(windows)),
                 )))
@@ -689,7 +689,8 @@ impl ManifestInventory {
         if let Some(owners) = targets.get(&anchored) {
             return (Some(anchored), InventoryLookup::Present(owners.clone()));
         }
-        let Some((matched, owners)) = std::fs::canonicalize(&absolute)
+        // A committed file the disk has lost still has its place at `HEAD`.
+        let Some((matched, owners)) = canonicalize_at(&absolute)
             .ok()
             .and_then(|real| targets.get_key_value(&key(&real)))
         else {

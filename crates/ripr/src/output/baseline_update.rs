@@ -88,6 +88,7 @@ impl Identity {
 struct CurrentRecord {
     identity: Identity,
     check_gap_id: Option<String>,
+    moved_from_gap_id: Option<String>,
     already_observed: bool,
 }
 
@@ -687,6 +688,7 @@ fn current_record_from_value(value: &Value) -> Option<CurrentRecord> {
     Some(CurrentRecord {
         identity,
         check_gap_id: super::baseline_delta::check_gap_id_from_value(value),
+        moved_from_gap_id: string_field(value.get("moved_from_gap_id")),
         already_observed: super::baseline_delta::is_already_observed(value),
     })
 }
@@ -747,6 +749,11 @@ fn build_current_indexes(records: &[CurrentRecord]) -> CurrentIndexes {
                 index,
             );
         }
+        push_index(
+            &mut indexes.canonical_gap_id,
+            record.moved_from_gap_id.as_ref(),
+            index,
+        );
         push_index(
             &mut indexes.seam_id,
             record.identity.seam_id.as_ref(),

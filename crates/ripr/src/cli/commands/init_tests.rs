@@ -639,6 +639,17 @@ fn generated_config_enables_python_beside_nested_rust_crates() -> Result<(), Str
     for (files, expected) in [
         (&["rust/Cargo.toml"][..], "[\"rust\", \"python\"]"),
         (&["crates/core/Cargo.toml"], "[\"rust\", \"python\"]"),
+        // #22083: a crate three folders down is read with no config file, and
+        // so are the packages; the list keeps both.
+        (
+            &["services/x/core/Cargo.toml", "services/x/core/src/lib.rs"],
+            "[\"rust\", \"python\"]",
+        ),
+        // The Rust is below a web root here.
+        (
+            &["tsconfig.json", "services/x/core/src/lib.rs"],
+            "[\"rust\", \"python\", \"typescript\"]",
+        ),
         // #22769: below a Rust or web root too, as with no config file.
         (&["Cargo.toml"], "[\"rust\", \"python\"]"),
         (

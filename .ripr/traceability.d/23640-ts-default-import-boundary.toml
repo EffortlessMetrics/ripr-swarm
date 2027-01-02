@@ -1,0 +1,9 @@
+# A default import under another name at the changed boundary (#23640) under RIPR-SPEC-0251.
+[[extend]]
+id = "RIPR-SPEC-0251"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/tests/default_import_boundary_tests.rs::a_default_import_under_another_name_witnesses_the_boundary",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/related_tests.rs",
+]

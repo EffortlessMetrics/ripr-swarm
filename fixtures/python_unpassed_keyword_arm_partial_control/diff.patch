@@ -1,0 +1,6 @@
+diff --git a/src/cookies.py b/src/cookies.py
+--- a/src/cookies.py
++++ b/src/cookies.py
+@@ -4 +4 @@ def parse_cookie(header, **options):
+-        pairs = pairs[: options["limit"]]
++        pairs = pairs[: options["limit"] + 1]

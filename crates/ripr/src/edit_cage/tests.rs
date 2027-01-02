@@ -2160,7 +2160,7 @@ fn python_env_exemption_never_covers_links_or_executables() -> Result<(), String
     fs::write(external.root.join("log/a.log"), "outside").map_err(|err| format!("write: {err}"))?;
     // The log-dir, env-dir and package-dir subcases stay observed because Git
     // lists the symlinked directory itself, which is off the allowlist. Only
-    // the `file` subcase and the direct `is_plain_data_file` assertions below
+    // the `file` subcase and the direct `PlainDataFiles` assertions below
     // exercise the link check.
     for (name, link, target) in [
         ("file", ".tox/py/log/a.log", external.root.join("log/a.log")),
@@ -2193,13 +2193,14 @@ fn python_env_exemption_never_covers_links_or_executables() -> Result<(), String
     // A path reached through a linked ancestor is not plain either.
     let (fixture, _) = python_fixture("python-env-linked-ancestor", ".tox/\n")?;
     write_fixture_file(&fixture, ".tox/py/log/a.log", "x")?;
-    assert!(is_plain_data_file(&fixture.root, ".tox/py/log/a.log"));
+    let plain_data = PlainDataFiles::new(&fixture.root);
+    assert!(plain_data.contains(".tox/py/log/a.log"));
     symlink(
         fixture.root.join(".tox/py"),
         fixture.root.join(".tox/linked"),
     )
     .map_err(|err| format!("symlink: {err}"))?;
-    assert!(!is_plain_data_file(&fixture.root, ".tox/linked/log/a.log"));
+    assert!(!plain_data.contains(".tox/linked/log/a.log"));
 
     let (fixture, policy) = python_fixture("python-env-executable", ".tox/\n")?;
     let baseline = capture_attempt_baseline(&fixture.root, &policy)?;
@@ -2213,6 +2214,83 @@ fn python_env_exemption_never_covers_links_or_executables() -> Result<(), String
         &evaluate_repository_edit_cage(&baseline)?,
         &[".tox/py/log/a.log"],
     );
+    Ok(())
+}
+
+/// #23046: a link or an executable named like a cache file, and a cache
+/// directory that is a link, are not what a test run writes. They are
+/// reported when they appear and when they replace a plain cache file.
+#[cfg(unix)]
+#[test]
+fn python_cache_exemption_never_covers_links_or_executables() -> Result<(), String> {
+    use std::os::unix::fs::{PermissionsExt as _, symlink};
+
+    let external = external_fixture("python-cache-link")?;
+    fs::write(external.root.join("data"), "outside").map_err(|err| format!("write: {err}"))?;
+    for ignored in ["", ".pytest_cache/\n.hypothesis\nhtmlcov/\n__pycache__/\n"] {
+        for (path, target) in [
+            (".pytest_cache/x", Some("data")),
+            ("__pycache__/pricing.cpython-313.pyc", Some("data")),
+            (".hypothesis", Some("")),
+            ("htmlcov/run", None),
+        ] {
+            let (fixture, policy) = python_fixture("python-cache-link", ignored)?;
+            write_fixture_file(&fixture, "htmlcov/index.html", "<html></html>")?;
+            if path == "htmlcov/run" {
+                write_fixture_file(&fixture, path, "plain")?;
+            }
+            let baseline = capture_attempt_baseline(&fixture.root, &policy)?;
+            let full = fixture.root.join(path);
+            if let Some(target) = target {
+                let parent = full.parent().ok_or("link has no parent")?;
+                fs::create_dir_all(parent).map_err(|err| format!("mkdir: {err}"))?;
+                symlink(external.root.join(target), &full)
+                    .map_err(|err| format!("symlink: {err}"))?;
+            } else {
+                write_fixture_file(&fixture, path, "#!/bin/sh\n")?;
+                fs::set_permissions(&full, fs::Permissions::from_mode(0o755))
+                    .map_err(|err| format!("chmod: {err}"))?;
+            }
+            let verdict = evaluate_repository_edit_cage(&baseline)?;
+            assert_ne!(
+                verdict.status,
+                EditCageVerdictStatus::Compliant,
+                "{path} ignored={ignored:?}: {verdict:?}"
+            );
+            assert_eq!(verdict.changed_paths, [path], "ignored={ignored:?}");
+        }
+    }
+    Ok(())
+}
+
+/// #23046: where Git does not record executable bits, as on a Windows drive
+/// under WSL, every file can carry one, and the cache stays exempt.
+#[cfg(unix)]
+#[test]
+fn python_cache_exemption_ignores_executable_bits_git_does_not_record() -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    for (mode, expected) in [
+        ("false", EditCageVerdictStatus::Compliant),
+        ("true", EditCageVerdictStatus::Violated),
+    ] {
+        let (fixture, policy) = python_fixture("python-cache-file-mode", "")?;
+        git_ok(&fixture.root, &["config", "core.fileMode", mode])?;
+        let baseline = capture_attempt_baseline(&fixture.root, &policy)?;
+        write_fixture_file(&fixture, ".pytest_cache/v/cache/lastfailed", "{}")?;
+        fs::set_permissions(
+            fixture.root.join(".pytest_cache/v/cache/lastfailed"),
+            fs::Permissions::from_mode(0o777),
+        )
+        .map_err(|err| format!("chmod: {err}"))?;
+        write_fixture_file(
+            &fixture,
+            "tests/test_pricing.py",
+            "def test_a():\n    assert 1\n",
+        )?;
+        let verdict = evaluate_repository_edit_cage(&baseline)?;
+        assert_eq!(verdict.status, expected, "{mode}: {verdict:?}");
+    }
     Ok(())
 }
 

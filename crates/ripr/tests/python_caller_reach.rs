@@ -772,3 +772,86 @@ fn a_test_passed_over_for_one_function_is_still_found_for_the_next() -> Result<(
     );
     Ok(())
 }
+
+/// Python calls a module's `__getattr__` for a name the module does not have
+/// (#23403, cut down from structlog).
+#[test]
+fn a_module_getattr_names_the_test_that_reads_a_name_it_serves() -> Result<(), String> {
+    const INIT: &str = "import os\n\nfrom demo.log import get\n\nlimit = 3\n\n\ndef __getattr__(name):\n    if name not in (\"__version__\", \"NEW\"):\n        raise AttributeError(name)\n    return get(name)\n";
+    const LOG: &str = "def get(name):\n    return name\n";
+    let run = |init: &str, test: &str| {
+        finding(&[
+            ("demo/__init__.py", init),
+            ("demo/log.py", LOG),
+            ("tests/test_packaging.py", test),
+        ])
+    };
+    for (name, test) in [
+        (
+            "read off the module",
+            "import demo\n\n\ndef test_version():\n    assert demo.__version__ == \"1.0\"\n",
+        ),
+        (
+            "beside a name the module does not quote",
+            "import demo\n\n\ndef test_version(kind: demo.Kind):\n    assert demo.__version__ == \"1.0\"\n",
+        ),
+        (
+            "read in a class, off another name",
+            "import demo as d\n\n\nclass TestIt:\n    def test_version(self):\n        assert d.__version__ == \"1.0\"\n",
+        ),
+        (
+            "imported",
+            "from demo import __version__\n\n\ndef test_version():\n    assert __version__ == \"1.0\"\n",
+        ),
+        (
+            "imported in the test",
+            "def test_version():\n    from demo import __version__\n\n    assert __version__ == \"1.0\"\n",
+        ),
+    ] {
+        let (class, missing, related) = run(INIT, test)?;
+        assert_eq!(class, ExposureClass::StaticUnknown, "{name}: {missing}");
+        assert_eq!(related, 0, "{name}");
+        assert!(
+            missing
+                .contains("`tests/test_packaging.py` uses `__version__`, whose code leads to it"),
+            "{name}: {missing}"
+        );
+    }
+    let star = INIT.replace("import get\n", "import *\n");
+    for (name, init, test) in [
+        (
+            "the module has the name",
+            INIT,
+            "import demo\n\n\ndef test_limit():\n    assert demo.limit == 3\n    assert demo.os\n    assert demo.get(\"a\") == \"a\"\n",
+        ),
+        (
+            "every module has the name",
+            INIT,
+            "import demo\n\n\ndef test_name():\n    assert demo.__name__ == \"demo\"\n",
+        ),
+        (
+            "a submodule",
+            INIT,
+            "from demo import log\n\n\ndef test_get():\n    assert log.get(\"a\") == \"a\"\n",
+        ),
+        (
+            "a star import may bring the name",
+            star.as_str(),
+            "import demo\n\n\ndef test_get():\n    assert demo.take(\"a\") == \"a\"\n",
+        ),
+        (
+            "read off something else",
+            INIT,
+            "import demo\nimport other\n\n\ndef test_version():\n    assert demo.limit == 3\n    assert other.__version__ == \"1.0\"\n",
+        ),
+        (
+            "no test uses it",
+            INIT,
+            "from demo import __version__\n\n\ndef test_nothing():\n    assert True\n",
+        ),
+    ] {
+        let (class, missing, _) = run(init, test)?;
+        assert_eq!(class, ExposureClass::NoStaticPath, "{name}: {missing}");
+    }
+    Ok(())
+}

@@ -427,7 +427,27 @@ pub(crate) fn build_agent_status_report_from(
     let missing_commands = if gap_bound_seam {
         Vec::new()
     } else {
-        missing_commands(root_argument, seam.as_ref(), &artifacts)
+        // #20825: a root inside a Cargo package analyzes nothing, so the
+        // commands that produce the missing artifacts name the root plain
+        // `ripr check` resolves, and each reason says so.
+        match crate::analysis::rust_subdirectory_of_cargo_package(root) {
+            Some(enclosing) => {
+                let analysis_root = crate::path_text::human_path(&enclosing.analysis_root);
+                let mut commands =
+                    missing_commands(Path::new(&analysis_root), seam.as_ref(), &artifacts);
+                for command in &mut commands {
+                    command.reason.push_str(&format!(
+                        " under the selected root, which is inside the {} at {} and analyzes no Rust as a root; the command names {} and `ripr status --root {}` reads what it writes",
+                        enclosing.noun(),
+                        crate::path_text::human_path(&enclosing.package_root),
+                        analysis_root,
+                        shell_arg(&analysis_root)
+                    ));
+                }
+                commands
+            }
+            None => missing_commands(root_argument, seam.as_ref(), &artifacts),
+        }
     };
     let receipt = read_workflow_receipt(root);
     // One lazily loaded repair-admission gate per status read (#8766).
@@ -565,8 +585,45 @@ enum WorkflowReceiptRead {
     Parsed(Value),
 }
 
+/// A report an earlier `ripr` run left for status to repeat. One that Git
+/// tracks came with the repository, not from a run here, so it reads as absent
+/// (#17514).
 fn read_repository_status_text(root: &Path, relative: &str) -> Option<String> {
-    crate::bounded_input::read_repository_artifact(root.join(relative)).ok()
+    let path = root.join(relative);
+    let text = crate::bounded_input::read_repository_artifact(&path).ok()?;
+    status_report_is_local(&path).then_some(text)
+}
+
+/// Whether Git tracks nothing in the directory of `report`. An answer Git
+/// cannot give counts as no.
+fn status_report_is_local(report: &Path) -> bool {
+    report
+        .parent()
+        .is_some_and(|directory| matches!(crate::git::tracked_files_under(directory), Ok(false)))
+}
+
+/// Says why status does not use a `ripr pilot` summary that is there.
+fn tracked_pilot_summary_warning(root: &Path) -> Option<AgentStatusWarning> {
+    let path = root.join(PILOT_SUMMARY_ARTIFACT);
+    (path.is_file() && !status_report_is_local(&path)).then(|| AgentStatusWarning {
+        kind: "pilot_summary_not_local".to_string(),
+        artifact: PILOT_SUMMARY_ARTIFACT.to_string(),
+        message: "status does not use the last `ripr pilot` summary, because Git tracks files in its directory or could not say whether it does; keep `target/` out of Git (`git rm -r --cached target/ripr`), then rerun `ripr pilot`"
+            .to_string(),
+    })
+}
+
+/// Whether `command` is the repair start `ripr pilot` writes: one command with
+/// a root, a seam id and nothing else.
+fn is_pilot_repair_start(command: &str) -> bool {
+    use crate::agent::command_specs::rendered_shell_arg;
+    command
+        .strip_prefix("ripr agent repair --root ")
+        .and_then(|rest| rest.strip_suffix(" --phase before"))
+        .and_then(|rest| rest.rsplit_once(" --seam-id "))
+        .is_some_and(|(root, seam)| {
+            rendered_shell_arg(root).is_some() && rendered_shell_arg(seam).is_some()
+        })
 }
 
 fn read_pilot_summary_text(root: &Path) -> Option<String> {
@@ -1680,7 +1737,7 @@ fn pilot_repair_command(root: &Path) -> Option<PilotRepairStart> {
     let command = summary
         .pointer("/next/repair_command")
         .and_then(Value::as_str)
-        .filter(|command| command.starts_with("ripr agent repair "))
+        .filter(|command| is_pilot_repair_start(command))
         .map(str::to_string)?;
     // Pilot records `next.repair_command` for its first ranked seam, so that
     // seam's producer-owned id (not the command text) is the gate's subject.
@@ -2516,6 +2573,7 @@ impl PilotGapStart {
 fn pilot_routed_to_check_message(
     routes: &PilotCheckRoutes,
     root_display: &str,
+    pilot_root: &str,
     gap_start: Option<&PilotGapStart>,
 ) -> String {
     let mut message =
@@ -2562,7 +2620,7 @@ fn pilot_routed_to_check_message(
     }
     message.push_str(&format!(
         ". If the workspace changed since that run, rerun `{}`",
-        pilot_select_command(root_display)
+        pilot_select_command(pilot_root)
     ));
     message
 }
@@ -2582,6 +2640,7 @@ fn legacy_next_command(
 ) -> Option<AgentStatusCommand> {
     let first = missing_commands.first()?;
     let Some(seam) = seam else {
+        warnings.extend(tracked_pilot_summary_warning(root));
         if let Some(PilotRepairStart { command, seam_id }) = pilot_repair_command(root) {
             // #8766: the recorded pilot start was decided when pilot ran; it
             // is repeated only while the repair gate still admits its seam.
@@ -2629,6 +2688,7 @@ fn legacy_next_command(
                     message: pilot_routed_to_check_message(
                         &routes,
                         root_display,
+                        &pilot_rerun_root(root, root_display),
                         pilot_routed_gap_start(root, root_display, &routes).as_ref(),
                     ),
                 });
@@ -2675,6 +2735,7 @@ fn legacy_next_command(
                 message: pilot_routed_to_check_message(
                     &routes,
                     root_display,
+                    &pilot_rerun_root(root, root_display),
                     pilot_routed_gap_start(root, root_display, &routes).as_ref(),
                 ),
             });
@@ -2802,6 +2863,24 @@ fn legacy_next_command(
             command: pilot_select_command(root_display),
         });
     };
+    // #20825: a seam recovered from artifacts left under a root inside a
+    // Cargo package. The missing commands write under the analysis root, where
+    // this read does not look, so none of them is offered as the next step.
+    if let Some(enclosing) = crate::analysis::rust_subdirectory_of_cargo_package(root) {
+        let analysis_root = crate::path_text::human_path(&enclosing.analysis_root);
+        warnings.push(AgentStatusWarning {
+            kind: "selected_root_inside_cargo_package".to_string(),
+            artifact: root_display.to_string(),
+            message: format!(
+                "the selected root is inside the {} at {}, and the commands that produce the missing artifacts write under {}; run `ripr status --root {}` for the next step",
+                enclosing.noun(),
+                crate::path_text::human_path(&enclosing.package_root),
+                analysis_root,
+                shell_arg(&analysis_root)
+            ),
+        });
+        return None;
+    }
     let target_directory_exists = Path::new(&first.artifact)
         .parent()
         .is_none_or(|parent| root.join(parent).is_dir());

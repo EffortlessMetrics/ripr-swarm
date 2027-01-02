@@ -168,7 +168,17 @@ bind:
   starts from the opening line. A changed `if`/`elif` condition keeps the
   predicate boundary rule and a conditional expression keeps its own
   unreached-arm reading (#9184); the guard walk applies when neither names a
-  gap. A `raise` in the arm is read the same way: a message assertion on
+  gap. An edit of one arm of a conditional expression moves no limit (#23493).
+  Related tests that hold only assignments, calls, assertions and loops are run on
+  both versions: the predicate boundary rule does not apply when an assertion
+  holds on the new version and fails on the old one, whatever the condition,
+  and a test whose assertions all hold on both gives no credit. For the tests
+  that cannot be run, the rule does not apply when a strong call whose whole
+  result (not `sorted(f(9))` or `f(9)[0]`) a strong assertion compares takes the
+  changed arm. It does not apply either
+  when all strong calls are read and take the other arm. There the condition is
+  read as a parameter, `not` before one, a comparison, or such tests joined by
+  `and`; a comment at the end of the line is left out. A `raise` in the arm is read the same way: a message assertion on
   another arm that happens to tell the edited messages apart never sees the
   edit. Class-body and module-body statements are not read: the call rows bind
   the parameters of the owner, and those bodies have none. That refusal is a
@@ -333,7 +343,28 @@ an `and` chain (split outside quotes and brackets) may be:
   `if not (weight is None or express):`, and `grade(9)` never enters
   `if not a > 5:`. An operand that was not read stays unread under `not`.
   The parentheses must enclose the whole operand and hold one expression: a
-  tuple, an empty pair, a generator expression and a lambda are not read.
+  tuple, an empty pair, a generator expression and a lambda are not read;
+- a test for a keyword of the owner's `**kwargs` that no code of the workspace
+  passes (`unpassed_keyword.rs`, #23186): `"k" in kwargs`, `"k" not in kwargs`,
+  and `kwargs.get("k"[, default])`, or a local that one statement at the top of
+  the body binds to such a `get` or `pop`, read as its default in `X is None`,
+  `X is SENTINEL` for the default's own name, `X == literal` and as a truth
+  value. The owner may only read `kwargs`, pass it on as `**kwargs`, or store
+  other literal keys in it. The keyword counts as passed when any function,
+  method or statement of a workspace file, other than the owner, names the owner
+  and spells the keyword (`f(x, k=1)`, `partial(f, k=1)`, the string `"k"`) or
+  passes `**` of a value that is not its own `**` parameter. Code that forwards
+  its own `**` parameter to the owner, or imports it under another name, is
+  followed by its name in the same way. Once any such code uses the owner as a
+  value (`run(f)`, `self.fn = f`, `TABLE["f"] = f`, `return f`), or forwards
+  under a decorator or in a dunder method, it may be called from anywhere: then
+  the keyword counts as passed when any code of the workspace other than the owner
+  spells it or passes such a `**`. A name in `__all__` is no use. The owner's own
+  call of itself with the keyword, or with a `**` that is not its own, counts as
+  passing it. Names are followed, not objects, except that a file which only
+  imports another module's function of the owner's name is not read. The keywords
+  of `sorted`, `min`, `max` and `.sort` do not count. A
+  dunder method and a decorated owner are not read.
 
 A row is excluded exactly as for a comparison: the conjunct is provably false.
 Everything else keeps the existing verdict, documented as the known limit: a

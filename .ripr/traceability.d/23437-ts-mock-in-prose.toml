@@ -1,0 +1,11 @@
+# Registers the #23437 proofs under RIPR-SPEC-0243.
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/tests/prose_mention_tests.rs::prose_about_mocks_replaces_no_member",
+  "crates/ripr/src/analysis/language/typescript/tests/prose_mention_tests.rs::a_mention_that_may_be_the_api_still_replaces_every_name",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/prose_mention.rs",
+  "crates/ripr/src/analysis/language/typescript/tests_extract.rs",
+]

@@ -205,7 +205,13 @@ fn eval_expression(text: &str, inputs: &ExactInputs, steps: &mut Vec<EvalStep>) 
     // A bare identifier is exact only when it names an exact input.
     if is_identifier(text) {
         return match inputs.get(text) {
-            Some(literal) => eval_expression(literal, inputs, steps),
+            // The value is read without the name it is for: `n` given as `n + 1`
+            // is another `n`, and reading it here would never end.
+            Some(literal) => {
+                let mut others = inputs.clone();
+                others.remove(text);
+                eval_expression(literal, &others, steps)
+            }
             None => Err(unsupported(&format!(
                 "identifier `{text}` is not one of the exact inputs"
             ))),

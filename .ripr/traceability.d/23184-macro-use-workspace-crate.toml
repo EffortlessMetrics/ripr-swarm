@@ -1,0 +1,8 @@
+# Macros of a workspace crate leave the assertion alone (#23184), RIPR-SPEC-0197.
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/tests/macro_use_workspace_crate.rs::macros_of_a_workspace_crate_leave_the_assertion_alone",
+  "crates/ripr/tests/macro_use_workspace_crate.rs::a_crate_that_may_hand_over_the_assertion_keeps_the_doubt",
+]
+code = ["crates/ripr/src/analysis/classify/owner_pin/macro_use_crate.rs"]

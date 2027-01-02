@@ -358,10 +358,11 @@ limit).
 
 `cargo xtask check-package-content`, which `cargo xtask precommit` runs on
 every merge, builds the same archive in memory and fails when its size is
-above 9,437,184 bytes, the point 10% below the limit
+above 9,961,472 bytes, 512 KiB below the limit
 (`xtask/src/policy/package_content/upload_size.rs`). That figure is an
-estimate that omits the small files Cargo generates; the rehearsal remains
-the exact measurement. A passing rehearsal leaves the stage at
+estimate that omits the small files Cargo generates (29,475 bytes on
+2026-12-31); the rehearsal remains the exact measurement, and
+`release-readiness` warns from 1 MiB below the limit. A passing rehearsal leaves the stage at
 `target/publish-stage`, and the real publish runs from there (see
 [Publish](#publish)).
 

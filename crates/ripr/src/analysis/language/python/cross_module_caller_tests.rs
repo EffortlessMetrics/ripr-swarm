@@ -366,8 +366,9 @@ fn given_a_method_caller_in_another_module_then_a_same_named_bare_call_makes_no_
 -> Result<(), String> {
     // Devin review of #13890: `Checkout.checkout` imports and calls the owner,
     // and the test calls an unrelated `checkout` from another module without
-    // ever building a `Checkout`. A method in another module is never a
-    // cross-module entry, so no test is linked and the owner keeps its reading.
+    // ever building a `Checkout`. A method in another module is an entry only
+    // for a test that calls it on its class (#23362), so no test is linked and
+    // the owner keeps its reading.
     let wrapper = "from wscore.core import discount\n\n\nclass Checkout:\n    def checkout(self, price):\n        return discount(price)\n";
     let unrelated = "from other.lib import checkout\n\n\ndef test_checkout_at_boundary():\n    assert checkout(100) == 90\n";
     let finding = finding_with(
@@ -412,8 +413,8 @@ fn given_a_cross_module_entry_six_calls_below_the_test_then_the_reading_stays_cr
 #[test]
 fn given_a_method_behind_a_cross_module_hop_then_no_edge_is_made() -> Result<(), String> {
     // Exact-head review of #13890: past the module boundary a method is not a
-    // caller at a later hop either, whether the test calls its name bare or on
-    // an unrelated receiver.
+    // caller at a later hop either when the test calls its name bare or on an
+    // unrelated receiver.
     let tests = [
         "from app.app import Checkout\n\n\ndef test_cart():\n    cart = object()\n    assert cart.checkout(100) == 90\n",
         "def test_cart():\n    assert checkout(100) == 90\n",
@@ -636,7 +637,7 @@ fn given_an_in_body_import_that_may_not_be_the_owner_then_no_edge_is_made() -> R
             "def checkout(price, rate=discount(1)):\n    from wscore.core import discount\n    return price\n",
             vec![],
         ),
-        // A method is not a cross-module entry.
+        // A bare call is not shown to reach a method of that name.
         (
             "class Checkout:\n    def checkout(self, price):\n        from wscore.core import discount\n        return discount(price)\n",
             vec![],

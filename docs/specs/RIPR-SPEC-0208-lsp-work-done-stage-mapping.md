@@ -9,6 +9,7 @@ Created: 2026-10-02
 Linked issues:
 
 - #4811 — this slice: standard LSP work-done mapping and cross-surface parity
+- #5143 — spot inventory folds into `analyzing`; no stage of its own
 - #2608 — parent shared progress contract (final closeout matrix lands there;
   not closed here)
 - #4810 / #4857 — CLI projection of the producer contract this slice consumes
@@ -78,6 +79,15 @@ testable parity contract.
 6. Progress remains passive and outside semantic analysis identity: the
    snapshot bytes, `ripr/analysisStatus` payload, and CLI stdout are
    unchanged by emitting or dropping stage reports.
+
+7. The repo-wide spot inventory has no stage of its own; it is part of
+   `analyzing` (#5143). On a repo-scope walk the producer already runs the
+   inventory inside `analyzing`. A full editor refresh walks it after the
+   shared check returns, so when that walk will run, the LSP holds the
+   check's `building_output` and `completed` events until the walk has
+   finished (`OutputStageHold`). The last report during the walk is
+   `analyzing workspace`, and no stage is added, renamed or reordered. A
+   deferred or disabled inventory holds nothing.
 
 ## Cross-surface parity
 
@@ -171,6 +181,7 @@ denominator honesty, and terminal state may not diverge.
 - `crates/ripr/src/lsp/progress_stages/tests.rs::bridge_forwards_events_without_blocking_the_producer`
 - `crates/ripr/src/lsp/progress_stages/tests.rs::stalled_progress_sink_cannot_block_the_bounded_stage_drain`
 - `crates/ripr/src/lsp/tests.rs::work_done_progress_stage_reports_through_real_refresh_journey`
+- `crates/ripr/src/lsp/diagnostics.rs::full_refresh_reports_building_output_after_the_spot_inventory`
 
 ## Implementation Mapping
 
@@ -180,7 +191,8 @@ denominator honesty, and terminal state may not diverge.
   (capability, phase, duplicate, and terminal guards)
 - `crates/ripr/src/lsp/backend/refresh_orchestrator/execution.rs` — stage bridge and
   per-attempt drain task in `run_refresh_request` (both bounded by `STAGE_DRAIN_BUDGET`)
-- `crates/ripr/src/lsp/diagnostics.rs` — sink-bearing diagnostics entry
+- `crates/ripr/src/lsp/diagnostics.rs` — sink-bearing diagnostics entry and
+  the output-stage hold around the spot inventory walk
 - `crates/ripr/src/app/check.rs` — sink-bearing worktree entry point
 
 ## Metrics

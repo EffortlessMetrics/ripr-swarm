@@ -29,6 +29,8 @@ use std::collections::HashMap;
 struct ModuleAnswers {
     /// [`super::builtin_name_holds`] by (module node, name).
     builtin_names: HashMap<(SyntaxNode, String), bool>,
+    /// [`super::imported_test::imported_test_path`] by module node (#23339).
+    imported_tests: HashMap<SyntaxNode, Option<String>>,
     /// Per node, its child attributes whose test-build availability is not
     /// established as on, in child order.
     unsettled_attributes: HashMap<SyntaxNode, Vec<ast::Attr>>,
@@ -132,6 +134,27 @@ pub(super) fn builtin_name_holds(name: &str, module: &SyntaxNode) -> bool {
         }
     });
     holds
+}
+
+/// [`super::imported_test::imported_test_path_uncached`], memoized within a
+/// scan: every attribute of every test of the module asks it.
+pub(super) fn imported_test_path(module: &SyntaxNode) -> Option<String> {
+    let known = MODULE_ANSWERS.with(|answers| {
+        answers
+            .borrow()
+            .as_ref()
+            .and_then(|answers| answers.imported_tests.get(module).cloned())
+    });
+    if let Some(known) = known {
+        return known;
+    }
+    let path = super::imported_test::imported_test_path_uncached(module);
+    MODULE_ANSWERS.with(|answers| {
+        if let Some(answers) = answers.borrow_mut().as_mut() {
+            answers.imported_tests.insert(module.clone(), path.clone());
+        }
+    });
+    path
 }
 
 /// The first child attribute of `node` whose test-build availability is not

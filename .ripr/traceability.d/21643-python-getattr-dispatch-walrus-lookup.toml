@@ -1,0 +1,7 @@
+# RIPR-SPEC-0201: a name dispatch lookup bound by a branch-test walrus (#21643).
+[[extend]]
+id = "RIPR-SPEC-0201"
+tests = [
+  "crates/ripr/src/analysis/language/python/same_class_caller_reach_tests.rs::given_a_lookup_bound_by_a_branch_test_walrus_when_the_method_changes_then_related",
+  "crates/ripr/src/analysis/language/python/same_class_caller_reach_tests.rs::given_a_walrus_lookup_outside_the_branch_test_shape_then_unrelated",
+]

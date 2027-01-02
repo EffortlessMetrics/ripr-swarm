@@ -3,10 +3,11 @@ use std::convert::Infallible;
 use std::path::{Path, PathBuf};
 
 use crate::core_error::CoreError;
+use crate::diff_scope_guard::DiffScopeOversized;
 
 use super::{
-    ChangedFile, MAX_DIFF_PATH_COMPONENTS, ParsedDiff, is_new_path_marker, parse_old_path_marker,
-    parser_state, path_marker_exceeds_depth_bound,
+    ChangedFile, ChangedLineBudget, MAX_DIFF_PATH_COMPONENTS, ParsedDiff, is_new_path_marker,
+    parse_old_path_marker, parser_state, path_marker_exceeds_depth_bound,
 };
 
 #[cfg(test)]
@@ -75,6 +76,7 @@ pub(super) fn parse_bounded_lines_scoped<'a>(
     line_limit: usize,
     keep: impl Fn(&Path) -> bool,
 ) -> Result<ParsedDiff, CoreError> {
+    let mut budget = ChangedLineBudget::new(line_limit);
     parse_lines(
         lines,
         keep,
@@ -83,20 +85,12 @@ pub(super) fn parse_bounded_lines_scoped<'a>(
                 return Ok(());
             }
             Err(CoreError::from(
-                crate::diff_scope_guard::DiffScopeOversized::parser_at_least_changed_files(
-                    limit, count,
-                ),
+                DiffScopeOversized::parser_at_least_changed_files(limit, count),
             ))
         },
-        |count| {
-            if count <= line_limit {
-                return Ok(());
-            }
-            Err(CoreError::from(
-                crate::diff_scope_guard::DiffScopeOversized::parser_at_least_changed_lines(
-                    line_limit, count,
-                ),
-            ))
+        |path| {
+            budget.add(path, 1);
+            budget.check(path, DiffScopeOversized::parser_at_least_changed_lines)
         },
         |raw| {
             if !path_marker_exceeds_depth_bound(raw) {
@@ -122,7 +116,7 @@ fn parse_lines<'a, E>(
     lines: impl Iterator<Item = &'a str>,
     keep: impl Fn(&Path) -> bool,
     mut admit_file_count: impl FnMut(usize) -> Result<(), E>,
-    mut admit_changed_lines: impl FnMut(usize) -> Result<(), E>,
+    mut admit_changed_line: impl FnMut(&Path) -> Result<(), E>,
     mut admit_line: impl FnMut(&str) -> Result<(), E>,
 ) -> Result<ParsedDiff, E> {
     let mut files: BTreeMap<PathBuf, ChangedFile> = BTreeMap::new();
@@ -196,8 +190,10 @@ fn parse_lines<'a, E>(
         state.consume_hunk_line(raw, &mut files);
         // The ceiling is checked at the one site that records a payload, before
         // another input line is read, so the oversized tail stays unconsumed.
-        if state.changed_line_count() != before {
-            admit_changed_lines(state.changed_line_count())?;
+        if state.changed_line_count() != before
+            && let Some(path) = state.current_path()
+        {
+            admit_changed_line(path)?;
         }
     }
 

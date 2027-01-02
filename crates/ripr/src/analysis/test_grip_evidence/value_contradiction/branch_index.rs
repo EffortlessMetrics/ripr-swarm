@@ -82,7 +82,7 @@ fn calls_a_method_on(block: &ast::BlockExpr, name: &str) -> bool {
 /// call or path use of the name counts: a record field, a field access or a
 /// method on another receiver names something else. A local or parameter that
 /// shares the name is told apart by the call.
-fn calls_itself(function: &ast::Fn, block: &ast::BlockExpr, name: &str) -> bool {
+pub(super) fn calls_itself(function: &ast::Fn, block: &ast::BlockExpr, name: &str) -> bool {
     let names_a_local = function
         .syntax()
         .descendants()
