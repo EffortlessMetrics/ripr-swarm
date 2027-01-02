@@ -190,6 +190,9 @@ mod tap;
 mod then_handler_rejected;
 mod unseen_write;
 pub(crate) use fact_store::TypeScriptFileFactStore;
+
+mod parameter_field;
+
 mod bodiless_signatures;
 mod comment_whitespace_only;
 mod erased_type_lines;
