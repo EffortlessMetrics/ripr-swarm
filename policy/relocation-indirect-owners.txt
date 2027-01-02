@@ -46,6 +46,7 @@ crates/ripr/src/analysis/language/typescript/dropped_operand_guard/tests.rs
 crates/ripr/src/analysis/language/typescript/extend_plugin_reach/tests.rs
 crates/ripr/src/analysis/language/typescript/literal_mask_tests.rs
 crates/ripr/src/analysis/language/typescript/local_registration.rs
+crates/ripr/src/analysis/language/typescript/module_objects_tests.rs
 crates/ripr/src/analysis/language/typescript/offpath_mocks/other_tests/tests.rs
 crates/ripr/src/analysis/language/typescript/offpath_mocks_tests.rs
 crates/ripr/src/analysis/language/typescript/one_line_if_body/tests.rs

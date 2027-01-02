@@ -7892,6 +7892,25 @@ fn owner_name_destructure_inits(test: &TypeScriptTest, owner_name: &str) -> Vec<
         .collect()
 }
 
+/// The initializer `rhs`, with the lines below that go on reading a member of
+/// it (`= ns` and then `.other;`).
+fn with_members_below(rhs: &str, below: &[&str]) -> String {
+    let mut init = rhs.trim().to_string();
+    if !init.is_empty() {
+        for line in below.iter().map(|line| line.trim()) {
+            let reads_on = line.starts_with("?.")
+                || line
+                    .strip_prefix('.')
+                    .is_some_and(|name| !name.starts_with('.'));
+            if !reads_on || init.ends_with(';') {
+                break;
+            }
+            init.push_str(line);
+        }
+    }
+    init.trim_end_matches(';').trim_end().to_string()
+}
+
 /// One body-local destructure that names the owner as a key: its
 /// initializer, and whether the key binds a local of the same name
 /// (`{ owner }` or `{ owner: owner }`) rather than a rename
@@ -7917,9 +7936,11 @@ fn owner_name_destructure_bindings(
     if !body.contains('{') {
         return Vec::new();
     }
-    body.lines()
+    let lines: Vec<&str> = body.lines().collect();
+    lines
+        .iter()
         .enumerate()
-        .filter_map(|(line_index, line)| {
+        .filter_map(|(line_index, &line)| {
             let trimmed = line.trim_start();
             if trimmed.starts_with("//") {
                 return None;
@@ -7949,9 +7970,8 @@ fn owner_name_destructure_bindings(
             Some(OwnerNameDestructure {
                 init: after_keyword[close_rel + 1..]
                     .split_once('=')
-                    .map(|(_, rhs)| rhs.trim().trim_end_matches(';').trim())
-                    .unwrap_or("")
-                    .to_string(),
+                    .map(|(_, rhs)| with_members_below(rhs, &lines[line_index + 1..]))
+                    .unwrap_or_default(),
                 binds_owner_name,
                 is_const,
                 line: line_index,
@@ -8142,14 +8162,21 @@ fn owner_name_destructure_binding_mismatch(
             }
             // `require("<path>")`: a shadow only when the path is NOT the
             // owner's own module.
-            if let Some(source) = require_source_from_text(init) {
-                return from_resolution(import_source_resolution(
+            if let Some((source, tail)) = require_source_from_text(init) {
+                return match import_source_resolution(
                     &test.file,
                     &source,
                     owner,
                     alias_map,
                     workspace_root,
-                ));
+                ) {
+                    ImportSourceResolution::OwnerModule
+                        if !destructure_reads_owner(tail, owner, workspace_root) =>
+                    {
+                        Some(OwnerBindingMismatch::Unresolved)
+                    }
+                    resolution => from_resolution(resolution),
+                };
             }
             // `await import("<path>")` (#6940): resolved like `require`.
             // Destructuring the module namespace binds the owner only when
@@ -8207,7 +8234,8 @@ fn owner_name_destructure_binding_mismatch(
                 })
                 .collect();
             if resolutions.contains(&ImportSourceResolution::OwnerModule) {
-                None
+                (!destructure_reads_owner(&init[init_ident.len()..], owner, workspace_root))
+                    .then_some(OwnerBindingMismatch::Unresolved)
             } else if resolutions.contains(&ImportSourceResolution::Unresolved) {
                 Some(OwnerBindingMismatch::Unresolved)
             } else {
@@ -8234,14 +8262,15 @@ fn owner_name_destructured_from_owner_source(
     owner_name_destructure_inits(test, &owner.name)
         .iter()
         .any(|init| {
-            if let Some(source) = require_source_from_text(init) {
+            if let Some((source, tail)) = require_source_from_text(init) {
                 return import_source_resolution(
                     &test.file,
                     &source,
                     owner,
                     alias_map,
                     workspace_root,
-                ) == ImportSourceResolution::OwnerModule;
+                ) == ImportSourceResolution::OwnerModule
+                    && destructure_reads_owner(tail, owner, workspace_root);
             }
             // `await import("<path>")` of the owner's module (#6940).
             if let Some(source) = awaited_dynamic_import_source(init) {
@@ -8268,7 +8297,7 @@ fn owner_name_destructured_from_owner_source(
                         alias_map,
                         workspace_root,
                     )
-            })
+            }) && destructure_reads_owner(&init[init_ident.len()..], owner, workspace_root)
         })
 }
 
@@ -8319,8 +8348,8 @@ pub(crate) fn dynamic_import_destructure_binds_owner(owner: &TypeScriptOwner) ->
 }
 
 /// Extract the string-literal path from a `require("...")` call in `init`
-/// text, when it is the simple literal form.
-fn require_source_from_text(init: &str) -> Option<String> {
+/// text, when it is the simple literal form, and the text behind the call.
+fn require_source_from_text(init: &str) -> Option<(String, &str)> {
     let start = init.find("require(")? + "require(".len();
     let rest = init[start..].trim_start();
     let quote = rest.chars().next()?;
@@ -8329,7 +8358,28 @@ fn require_source_from_text(init: &str) -> Option<String> {
     }
     let body = rest.strip_prefix(quote)?;
     let end = body.find(quote)?;
-    Some(body[..end].to_string())
+    let after = body[end + quote.len_utf8()..].trim_start();
+    let after = after.strip_prefix(')').unwrap_or(after);
+    Some((body[..end].to_string(), after))
+}
+
+/// Whether `const { owner } = <module><tail>` may bind the owner. It does not
+/// when it reads an object of the module that holds something else under that
+/// name (`export const other = { owner: () => 2 }`, #22791).
+fn destructure_reads_owner(
+    tail: &str,
+    owner: &TypeScriptOwner,
+    workspace_root: Option<&Path>,
+) -> bool {
+    let (Some(object), Some(root)) = (module_objects::member_after(tail), workspace_root) else {
+        return true;
+    };
+    !run_memoized(
+        &owner.file,
+        |cache| &mut cache.module_objects,
+        || std::sync::Arc::new(module_objects::ModuleObjects::read(root, &owner.file)),
+    )
+    .hold_another(object, &owner.name, owner.start_line)
 }
 
 /// The locals of every `import { owner as local }` from the owner's module
@@ -10848,6 +10898,8 @@ struct RunResolverCache {
         HashMap<PathBuf, Option<std::sync::Arc<super::then_handler_rejected::ModuleLoads>>>,
     package_manifests: HashMap<PathBuf, Option<std::sync::Arc<serde_json::Value>>>,
     sole_repair_bindings: HashMap<PathBuf, std::sync::Arc<HashSet<String>>>,
+    /// The objects a module writes out (#22791).
+    module_objects: HashMap<PathBuf, std::sync::Arc<module_objects::ModuleObjects>>,
     stable_repair_callables: HashMap<PathBuf, std::sync::Arc<HashSet<String>>>,
     directory_modules: HashMap<(PathBuf, String), Option<String>>,
     build_output_layouts: HashMap<PathBuf, std::sync::Arc<BuildOutputLayouts>>,

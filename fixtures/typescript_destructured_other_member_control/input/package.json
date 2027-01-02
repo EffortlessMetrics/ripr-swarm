@@ -1,0 +1,6 @@
+{
+  "name": "typescript-destructured-other-member",
+  "private": true,
+  "type": "module",
+  "devDependencies": { "vitest": "5.1.2" }
+}
