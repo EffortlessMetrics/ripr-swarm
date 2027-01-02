@@ -405,7 +405,7 @@ fn a_cast_on_the_kept_operand_keeps_credit_with_a_deciding_literal_input() -> Re
 fn immer_freeze_deep_disjunct_reads_the_operand_not_a_negated_call() -> Result<(), String> {
     let owner = "export function freezeShallow(obj) {\n\tif (Object.isFrozen(obj) || typeof obj !== 'object') return false\n\tObject.freeze(obj)\n\treturn true\n}\nexport function freeze(obj, deep = false) {\n\tif (!freezeShallow(obj)) return obj\n\tObject.values(obj).forEach(v => freeze(v, true))\n\treturn obj\n}\n";
     let old = (7, "\tif (!freezeShallow(obj) || !deep) return obj");
-    let limitation = "only adds or drops the `||` disjunct `!deep`";
+    let limitation = "drops `!deep` from a condition";
     let weak_only = r#"import { expect, test } from 'vitest';
 import { freeze } from '../src/lib';
 test('deep only', () => {

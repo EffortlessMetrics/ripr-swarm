@@ -1612,3 +1612,69 @@ fn a_function_storing_itself_on_the_returned_object_is_not_recursion() -> Result
     }
     Ok(())
 }
+
+/// #20744: a part added to a condition is no fallback value. The advice names
+/// the part and the inputs on which it decides, not "leave the rest false".
+#[test]
+fn a_part_added_to_a_condition_names_the_input_it_decides() -> Result<(), String> {
+    let advice = |label: &str, old: &str, new: &str| -> Result<String, String> {
+        let source = format!(
+            "export function join(s: string, base: string): string {{\n  const next = s[base.length];\n  {new}\n    return s;\n  }}\n  return base + s;\n}}\n"
+        );
+        let test = "import { expect, test } from 'vitest';\nimport { join } from '../src/join';\ntest('join', () => {\n  expect(join('/a', '/x')).toBe('/x/a');\n});\n";
+        let found = owner_finding(
+            label,
+            &[
+                ("package.json", r#"{"devDependencies":{"vitest":"4"}}"#),
+                ("src/join.ts", &source),
+                ("test/join.test.ts", test),
+            ],
+            "src/join.ts",
+            (3, &format!("  {old}")),
+            "join",
+        )?;
+        assert_eq!(found.class, "weakly_exposed", "{label}: {}", found.text);
+        Ok(found.text.replace("\\\"", "\""))
+    };
+    for (label, old, new, expected) in [
+        (
+            "or-on-a-local",
+            r#"if (!next || next === "/") {"#,
+            r#"if (!next || next === "/" || next === "$") {"#,
+            r#"adds `next === "$"` to a condition, so the two versions differ only for an input where `next === "$"` decides the condition: it is true and every part joined to it with `||` is false"#,
+        ),
+        (
+            "or-dropped",
+            r#"if (s === "/" || s === "$") {"#,
+            r#"if (s === "/") {"#,
+            r#"drops `s === "$"` from a condition"#,
+        ),
+        (
+            "and-on-a-local",
+            r#"if (next !== "/") {"#,
+            r#"if (next !== "/" && next !== "$") {"#,
+            r#"`next !== "$"` decides the condition: it is false and every part joined to it with `&&` is true"#,
+        ),
+    ] {
+        let text = advice(label, old, new)?;
+        assert!(text.contains(expected), "{label}: {text}");
+        assert!(!text.contains("missing or falsy"), "{label}: {text}");
+    }
+    // The same name in a condition and in a returned fallback: the edit is the
+    // fallback's.
+    let text = advice(
+        "or-in-both-places",
+        r#"if (next || base) return s;  if (next) {"#,
+        r#"if (next || base) return s || base;  if (next) {"#,
+    )?;
+    assert!(!text.contains("to a condition"), "{text}");
+    // A fallback inside an argument is still a value.
+    let text = advice(
+        "or-as-a-value",
+        r#"if (next === String(base)) {"#,
+        r#"if (next === String(base || "/")) {"#,
+    )?;
+    assert!(text.contains("missing or falsy"), "{text}");
+    assert!(!text.contains("to a condition"), "{text}");
+    Ok(())
+}

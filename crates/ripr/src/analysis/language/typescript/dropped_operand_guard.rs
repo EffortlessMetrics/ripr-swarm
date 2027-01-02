@@ -117,6 +117,65 @@ pub(crate) fn ts_dropped_boolean_operand(
     })
 }
 
+/// #20744: a `&&` / `||` operand added to or dropped from a condition: the
+/// test of an `if`, a `while` or a conditional.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ConditionPart {
+    operand: DroppedBooleanOperand,
+    /// The new line holds the operand, the old one does not.
+    added: bool,
+}
+
+impl ConditionPart {
+    pub(crate) fn read(old_line: &str, new_line: &str) -> Option<Self> {
+        let operand = ts_dropped_boolean_operand(old_line, new_line)?;
+        let (old, new) = (
+            ts_erase_type_only_syntax(old_line),
+            ts_erase_type_only_syntax(new_line),
+        );
+        let added = new.trim().chars().count() > old.trim().chars().count();
+        let line = if added { new.trim() } else { old.trim() };
+        let masked = ts_mask_literals_and_comments(line);
+        // Offsets are read in both texts, so they must line up.
+        if masked.len() != line.len() {
+            return None;
+        }
+        let word = |c: char| c.is_alphanumeric() || matches!(c, '_' | '$');
+        let mut places = line
+            .match_indices(operand.operand.as_str())
+            .map(|(at, text)| (at, at + text.len()))
+            .filter(|&(at, end)| {
+                !line[..at].chars().next_back().is_some_and(word)
+                    && !line[end..].chars().next().is_some_and(word)
+            })
+            .peekable();
+        // `if (b || a) return c || b;`: which `b` the edit touched is not
+        // read again here, so each one has to stand in a condition.
+        (places.peek().is_some() && places.all(|(at, end)| condition_position(&masked, at, end)))
+            .then_some(Self { operand, added })
+    }
+
+    /// Names the inputs on which the operand decides the condition. Whether a
+    /// test already passes one is left open: the condition may read a value
+    /// the function works out itself.
+    pub(crate) fn limitation(&self, owner: &str) -> String {
+        let operand = &self.operand.operand;
+        let edit = if self.added {
+            format!("adds `{operand}` to a condition")
+        } else {
+            format!("drops `{operand}` from a condition")
+        };
+        let deciding = if self.operand.operator == "&&" {
+            "it is false and every part joined to it with `&&` is true"
+        } else {
+            "it is true and every part joined to it with `||` is false"
+        };
+        format!(
+            "The change to `{owner}` {edit}, so the two versions differ only for an input where `{operand}` decides the condition: {deciding}. ripr cannot tell whether a related test passes one. Check the existing tests first, and add such a case if none does."
+        )
+    }
+}
+
 /// #13726: a boolean condition the change replaces with `true` or `false`.
 /// `typeof value === "string" ? value : JSON.stringify(value)` becoming
 /// `true ? value : JSON.stringify(value)` changes behavior only for an input
