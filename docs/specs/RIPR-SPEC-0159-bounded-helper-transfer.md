@@ -181,6 +181,71 @@ can only hint that a caller "may lead here" without changing anything.
   re-exports, aliases and module-qualified hop calls are not admitted: the
   bare name is only trusted where one scope declares it. Only the test's call
   of the entry may be crate-qualified.
+- Line reach at the entry pin (#23587): the method and free-call entry pins
+  also have to show that the pinned call ran the owner's changed line. Shown
+  means one of: (1) every call of the owner that returns runs the line; (2)
+  every other exit is empty and the assertion holds only for a filled result;
+  (3) the chain hands the owner's result back unchanged and the pinned integer
+  or `bool` literal is a value no other exit returns; (4) the literal
+  arguments the chain hands on unchanged decide every enclosing `if`,
+  `match`, `&&` or `||` towards the line, and neither an earlier statement nor
+  anything evaluated earlier in the same expression can leave the owner.
+- Readings (1) and (2) do not apply where the syntax tree puts the line in an
+  `if` or `else` branch, a `match` arm, a `while`, `for` or `loop`, a closure,
+  a labeled or `async` block, a nested `fn`, a `let ... else` block, or the
+  right side of `&&` or `||`. Reading (3) refuses an owner with a `?`, a
+  closure, a nested `fn`, a labeled `break` or a macro not known to fall
+  through.
+- A macro is known to fall through only when its name is on the fixed list
+  (`log::` and `tracing::` paths included) and its arguments hold no `return`,
+  `break`, `continue`, `yield`, `.await`, `?` after a value, or invocation of
+  another macro off the list. No reading applies where an attribute other than
+  a lint level sits on or around the line; where the owner invokes a listed
+  bare name that the workspace defines with `macro_rules!`, or that the
+  owner's file imports from outside `std`, `core`, `log` and `tracing` or
+  through one of those roots when it may be the workspace's own; where a glob
+  import of the owner's file starts at a name the owner's module binds, unless
+  a `use` of the owner's module or of the top of its body, carrying no
+  attribute other than a lint level, binds that name (only the name is
+  compared, so an import of a type or value of the same name, such as
+  `use std::error;`, also hides the glob, and such a pin is still credited);
+  where a listed name is written with any other path, or with `std::`,
+  `core::`, `alloc::`, `log::` or `tracing::` while that first segment may be
+  the workspace's own; or where a macro outside the standard list has space
+  before its `!`. A crate name may be the workspace's own when it names a
+  workspace member or a dependency that is not from a registry or git, when
+  an indexed file renames an `extern crate` to it, or, without a leading
+  `::`, when the owner's module or body binds it with `mod` or `use`, or has
+  a glob import while an indexed file binds it. In edition 2015, or an edition not read, a binding in any indexed file
+  counts, also with a leading `::`. A leading `r#` is not part of a name
+  where this reading compares macro, crate, module or constant names. Not
+  read: a macro brought in by `#[macro_use]` or by a glob import of another
+  crate, through `crate`, `super` or a second glob, or defined outside the
+  indexed files; and an item macro call whose expansion declares a crate
+  name's module or imports a macro (`decl!();` giving `mod log;`,
+  `shim::mk!();` giving `use .. as debug;`), so such a pin is still credited.
+- In reading (4) a condition may name an immutable `let NAME = <integer>;` of
+  the body whose name no other pattern or `const` generic parameter of the
+  owner binds (an integer literal of any radix, with no suffix; without a
+  written type, only where every comparison that names it is against a
+  parameter of an integer type that holds the value or an integer literal that
+  type holds, or, against no parameter, where an `i8` holds the value and
+  those literals); a `const` statement
+  of the body, the only `const` or `static` of that name there; or a `const`
+  that is an item of the same module node as the owner `fn` and the only item
+  of that module with the name, where the module has no glob import, no import
+  of the name and no item macro call. A `const` may carry lint levels only.
+  No `const` is read under a name that a pattern, a parameter or a `const`
+  generic parameter of the owner binds (a nested `fn`'s generic parameters do
+  not count), and none for a method.
+  No name is read when the body holds a `use` item or a statement macro call
+  off the list.
+- The line running is not the line's value mattering: a changed argument or
+  element that the result discards is still credited. A pin that none of the
+  readings shows is not credited, including a real catch whose argument a hop
+  transforms or whose line sits in a shape not read. Not read either: an exit
+  through a call such as `std::process::exit` before the line, so such a pin
+  is still credited.
 - Computed chain-edge argument (#9638): a hop argument that is a closed integer
   expression over the hop caller's own parameters (`add_fee(items * 10)`)
   binds the owner's parameter when the test calls the entry with an exact
@@ -1502,6 +1567,9 @@ offset, type, name-binding, scope, test-form and trait-entry controls);
 entry pin: crate-root and child-module positives, and the swallowed,
 reshaped, non-pinning-test, rebound-crate-name, duplicated-name, wrong-module,
 trait-entry and cfg-variant controls);
+`crates/ripr/tests/chain_entry_line_reach.rs` (#23587 line reach at the entry
+pin: pins that leave before the changed line, and the shapes that stay
+credited);
 `crates/ripr/tests/crate_qualified_entry_reach.rs` (own-crate qualified
 entry call, `[lib] name` and hyphen spellings, and each refusal above).
 `crates/ripr/tests/helper_wrapper_reach.rs` (qualified effect refusal and lower

@@ -18,7 +18,7 @@ pub(in crate::analysis) enum LineReach {
 
 /// Macros of the standard library that hand control back to the next line,
 /// or end the test.
-const PLAIN_MACROS: [&str; 16] = [
+pub(in crate::analysis) const PLAIN_MACROS: [&str; 16] = [
     "assert",
     "assert_eq",
     "assert_ne",
@@ -147,7 +147,7 @@ fn enclosing_block_heads(masked: &str, open: usize, at: usize) -> Vec<&str> {
 /// Whether the assertion `text`, which compares `operands`, can hold only
 /// when a call of `owner` gave `Some` or `Ok`: it unwraps the result, or
 /// expects a `Some(..)` or `Ok(..)` of it.
-pub(in crate::analysis::classify::reveal) fn shows_a_filled_result(
+pub(in crate::analysis::classify) fn shows_a_filled_result(
     text: &str,
     operands: Option<[&str; 2]>,
     owner: Callee<'_>,

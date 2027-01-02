@@ -3755,9 +3755,12 @@ pub(crate) fn chain_forwards_owner_result(owner_name: &str, chain: &HelperChain)
 /// and unshadowed, and the assertion holds exactly one entry call as
 /// an operand. Identity is the resolved entry function, never a name
 /// token alone; any other shape fails closed.
+///
+/// #23587: the pin also has to show that the pinned call ran the changed
+/// line ([`chain_entry_call_runs_line`]).
 pub(crate) fn chain_entry_pin_admits(
-    owner_name: &str,
-    probe_expression: &str,
+    owner: &FunctionSummary,
+    (probe_expression, probe_line): (&str, usize),
     chain: &HelperChain,
     related_tests: &[(
         &crate::analysis::facts::TestSummary,
@@ -3771,6 +3774,7 @@ pub(crate) fn chain_entry_pin_admits(
     identity: &std::cell::OnceCell<bool>,
 ) -> bool {
     use crate::domain::OracleKind;
+    let owner_name = owner.name.as_str();
     if !matches!(assertion.kind, OracleKind::ExactValue) || !helper_only_reach(related_tests) {
         return false;
     }
@@ -3877,6 +3881,17 @@ pub(crate) fn chain_entry_pin_admits(
     if super::owner_pin::expected_reaches_owner(test, &assertion.text, expected, entry_name) {
         return false;
     }
+    let qualified = super::own_crate_qualified_owner_path(index, test, &entry.caller);
+    if !chain_entry_call_runs_line(
+        owner,
+        probe_line,
+        chain,
+        (test, &assertion.text),
+        qualified.as_deref(),
+        index,
+    ) {
+        return false;
+    }
     // The entry pin is the method-hop claim (#5352), or a chain of free
     // direct calls whose bare-name identity is established (#9638). The
     // chain checks run last: they read whole source files, and the identity
@@ -3893,6 +3908,319 @@ pub(crate) fn chain_entry_pin_admits(
         return false;
     }
     chain_forwards_return_to_observed_hops(owner_name, chain, related_tests, index, identity)
+}
+
+/// #23587: whether the entry call `assertion_text` pins is shown to run the
+/// owner's changed line. A pin of a value the line never produced says
+/// nothing about the change. Shown means one of:
+///
+/// - every call of the owner that returns runs the line
+///   ([`super::line_reach`], `Always`);
+/// - every other exit is empty and the assertion holds only for a filled
+///   result (`UnlessEmpty`);
+/// - the chain hands the owner's result back as it is, and the pinned
+///   literal is a value no other exit returns
+///   ([`super::owner_result_comes_from_line`]);
+/// - the literal arguments the chain forwards unchanged run the owner to the
+///   line, by the same control-flow reading that withholds the direct
+///   route's pin ([`super::owner_call_surely_reaches_line`]).
+fn chain_entry_call_runs_line(
+    owner: &FunctionSummary,
+    line: usize,
+    chain: &HelperChain,
+    (test, assertion_text): (&crate::analysis::facts::TestSummary, &str),
+    qualified_entry_path: Option<&str>,
+    index: &RustIndex,
+) -> bool {
+    use super::LineReach;
+    let Some(entry) = chain.hops.last().map(|hop| &hop.caller) else {
+        return false;
+    };
+    let gate = super::owner_line_gate(owner, line);
+    if gate == super::LineGate::Attributed || owner_macro_may_be_rebound(owner, index) {
+        return false;
+    }
+    // `line_reach` reads braces as text, so a brace in a condition head can
+    // hide the branch from it. The syntax tree decides whether the line sits
+    // in code a call may skip.
+    let reach = match gate {
+        super::LineGate::Clear => {
+            super::line_reach(&owner.body, line.saturating_sub(owner.start_line))
+        }
+        _ => LineReach::Unknown,
+    };
+    let filled = || {
+        let operands = super::reveal::equality_operands(assertion_text);
+        super::shows_a_filled_result(
+            assertion_text,
+            operands
+                .as_ref()
+                .map(|[left, right]| [left.as_str(), right.as_str()]),
+            super::callee_for_function(entry),
+        )
+    };
+    if reach == LineReach::Always || (reach == LineReach::UnlessEmpty && filled()) {
+        return true;
+    }
+    let pinned_literal_names_the_line = || {
+        chain.hops.iter().enumerate().all(|(step, hop)| {
+            hop_callee(chain, &owner.name, step)
+                .is_some_and(|callee| body_is_the_call(&hop.caller.body, callee))
+        }) && !assertion_text.trim_start().starts_with("assert_ne")
+            && super::reveal::equality_operands(assertion_text).is_some_and(|operands| {
+                operands
+                    .iter()
+                    .any(|operand| super::owner_result_comes_from_line(owner, line, operand))
+            })
+    };
+    if pinned_literal_names_the_line() {
+        return true;
+    }
+    let arguments = crate::analysis::test_grip_evidence::compared_owner_call_arguments(
+        entry,
+        assertion_text,
+        qualified_entry_path,
+        test,
+    );
+    let arguments = forwarded_arguments(&owner.name, chain, arguments.unwrap_or_default());
+    super::owner_call_surely_reaches_line(owner, line, test, &arguments, index)
+}
+
+/// Whether the owner invokes a macro this reading takes to fall through but
+/// that may be another one: a bare name the workspace defines itself
+/// (`macro_rules! debug`) or the owner's file imports from elsewhere (also
+/// through a `std`, `core`, `log` or `tracing` that the workspace binds to
+/// something of its own), or a path whose first segment it binds so.
+/// Also a name written apart from its `!`, which [`super::line_reach`] does
+/// not see. Such a macro may leave the owner.
+fn owner_macro_may_be_rebound(owner: &FunctionSummary, index: &RustIndex) -> bool {
+    let Some(invoked) = super::owner_invoked_macros(&owner.body) else {
+        return true;
+    };
+    let is_trusted = |name: &str| {
+        super::PLAIN_MACROS.contains(&name) || super::is_falls_through_macro_name(name)
+    };
+    if invoked
+        .iter()
+        .any(|call| call.spaced && !super::PLAIN_MACROS.contains(&call.name.as_str()))
+    {
+        return true;
+    }
+    let mut bare = BTreeSet::new();
+    let mut roots = BTreeSet::new();
+    for call in invoked.iter().filter(|call| is_trusted(&call.name)) {
+        match call.qualifier.as_str() {
+            "" => {
+                bare.insert(call.name.as_str());
+            }
+            "std::" | "core::" | "alloc::" | "log::" | "tracing::" => {
+                roots.insert(call.qualifier.trim_end_matches(':'));
+            }
+            _ => return true,
+        }
+    }
+    // Whether the crate name `root` may mean something of the workspace's own
+    // where the owner writes it; `absolute` for a leading `::`.
+    let dependencies = index.member_crates.foreign_dependency_names(&owner.file);
+    let owner_source = index
+        .files()
+        .get(&owner.file)
+        .map(|file| file.source.to_string());
+    let any_file = |root: &str, binds: fn(&str, &str) -> bool| {
+        index
+            .files()
+            .values()
+            .any(|file| file.source.contains(root) && binds(&file.source, root))
+    };
+    let in_scope = |root: &str| {
+        let binding = owner_source
+            .as_deref()
+            .and_then(|source| super::owner_module_binding(source, owner, root));
+        // Edition 2015 reads a `use` path from the crate root, and an owner
+        // not found in its file has no scope to read.
+        match binding {
+            Some(binding) if dependencies.extern_prelude_paths => {
+                binding.direct || (binding.glob && any_file(root, super::file_rebinds_crate_name))
+            }
+            _ => any_file(root, super::file_rebinds_crate_name),
+        }
+    };
+    let rebound = |root: &str, absolute: bool| {
+        index.workspace_member_crates().contains(root)
+            || (dependencies.declared.contains(root) && !dependencies.foreign.contains(root))
+            || any_file(root, super::file_renames_extern_crate)
+            || ((!absolute || !dependencies.extern_prelude_paths) && in_scope(root))
+    };
+    if roots.iter().any(|root| rebound(root, false)) {
+        return true;
+    }
+    if bare.is_empty() {
+        return false;
+    }
+    let defines_a_macro = index
+        .files()
+        .values()
+        .any(|file| file.source.contains("macro_rules"));
+    let defined = if defines_a_macro {
+        super::owner_pin::macro_rules_names(index)
+    } else {
+        BTreeSet::new()
+    };
+    // `r#name` and `name` are one name.
+    let imports: Vec<(String, Option<String>)> = owner_source
+        .as_deref()
+        .map(super::reveal::flattened_use_paths)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|import| {
+            (
+                import.path.replace("r#", ""),
+                import.alias.map(|alias| alias.replace("r#", "")),
+            )
+        })
+        .collect();
+    // Whether the owner's module itself binds `root`; no glob or item macro.
+    let binds_locally = |root: &str| {
+        let binding = owner_source
+            .as_deref()
+            .and_then(|source| super::owner_module_binding(source, owner, root));
+        match binding {
+            Some(binding) if dependencies.extern_prelude_paths => binding.direct,
+            _ => any_file(root, super::file_rebinds_crate_name),
+        }
+    };
+    let owner_names = |name: &str| {
+        owner_source
+            .as_deref()
+            .and_then(|source| super::owner_module_binding(source, owner, name))
+            .is_some_and(|binding| binding.used.iter().any(|used| used == name))
+    };
+    bare.into_iter().any(|name| {
+        let binds_it = |(path, alias): &(String, Option<String>)| {
+            alias.as_deref().or(path.rsplit("::").next()) == Some(name)
+        };
+        let local_root = |path: &str| {
+            let absolute = path.starts_with("::");
+            let path = path.trim_start_matches("::");
+            let path = path.strip_prefix("self::").unwrap_or(path);
+            (absolute, path.split("::").next().unwrap_or("").to_string())
+        };
+        defined.contains(name)
+            || imports.iter().filter(|import| binds_it(import)).any(|(path, _)| {
+                let (absolute, root) = local_root(path);
+                !matches!(root.as_str(), "std" | "core" | "log" | "tracing")
+                    || rebound(&root, absolute)
+            })
+            // A glob of something the owner's scope binds may bring the name
+            // when no `use` the owner surely sees names it.
+            || (!owner_names(name)
+                && imports.iter().any(|(path, _)| {
+                    let (absolute, root) = local_root(path);
+                    path.ends_with('*') && !absolute && binds_locally(&root)
+                }))
+    })
+}
+
+/// Whether the body of `caller_body` is one call of `callee` and nothing
+/// else, so the caller returns the callee's result as it is.
+fn body_is_the_call(caller_body: &str, callee: &str) -> bool {
+    use ra_ap_syntax::AstNode;
+    use ra_ap_syntax::ast;
+    let Some(body) = crate::analysis::syntax::parse_clean_source_file(caller_body)
+        .and_then(|parse| parse.tree().syntax().descendants().find_map(ast::Fn::cast))
+        .and_then(|function| function.body())
+    else {
+        return false;
+    };
+    let name = match body.tail_expr() {
+        Some(ast::Expr::CallExpr(call)) => match call.expr() {
+            Some(ast::Expr::PathExpr(path)) => path
+                .path()
+                .and_then(|path| path.segment())
+                .and_then(|segment| segment.name_ref()),
+            _ => None,
+        },
+        Some(ast::Expr::MethodCallExpr(call)) => call.name_ref(),
+        _ => None,
+    };
+    body.statements().next().is_none() && name.is_some_and(|name| name.text() == callee)
+}
+
+/// The arguments the chain passes to the owner when the entry is called with
+/// `arguments`: a hop whose whole body is one expression hands on a parameter
+/// it names bare, and a literal it writes. Any other argument is `None`, and
+/// so is every argument past a hop that is not read.
+fn forwarded_arguments(
+    owner_name: &str,
+    chain: &HelperChain,
+    arguments: Vec<String>,
+) -> Vec<Option<String>> {
+    let mut values: Vec<Option<String>> = arguments.into_iter().map(Some).collect();
+    for (step, hop) in chain.hops.iter().enumerate().rev() {
+        values = hop_callee(chain, owner_name, step)
+            .and_then(|callee| hop_arguments(&hop.caller.body, callee, &values))
+            .unwrap_or_default();
+    }
+    values
+}
+
+/// The arguments of the one call of `callee` in `caller_body`, a function
+/// whose body is a single tail expression, when its parameters hold `values`.
+fn hop_arguments(
+    caller_body: &str,
+    callee: &str,
+    values: &[Option<String>],
+) -> Option<Vec<Option<String>>> {
+    use ra_ap_syntax::AstNode;
+    use ra_ap_syntax::ast::{self, HasArgList, HasName};
+    let parse = crate::analysis::syntax::parse_clean_source_file(caller_body)?;
+    let function = parse
+        .tree()
+        .syntax()
+        .descendants()
+        .find_map(ast::Fn::cast)?;
+    let body = function.body()?;
+    if body.statements().next().is_some() {
+        return None;
+    }
+    let parameters: Vec<Option<String>> = function
+        .param_list()?
+        .params()
+        .map(|param| match param.pat() {
+            Some(ast::Pat::IdentPat(ident)) => ident.name().map(|name| name.text().to_string()),
+            _ => None,
+        })
+        .collect();
+    let mut calls = body.syntax().descendants().filter_map(|node| {
+        if let Some(call) = ast::CallExpr::cast(node.clone()) {
+            let ast::Expr::PathExpr(path) = call.expr()? else {
+                return None;
+            };
+            let name = path.path()?.segment()?.name_ref()?;
+            (name.text() == callee).then(|| call.arg_list())?
+        } else {
+            let call = ast::MethodCallExpr::cast(node)?;
+            (call.name_ref()?.text() == callee).then(|| call.arg_list())?
+        }
+    });
+    let (arguments, None) = (calls.next()?, calls.next()) else {
+        return None;
+    };
+    Some(
+        arguments
+            .args()
+            .map(|argument| {
+                let text = argument.syntax().text().to_string();
+                match parameters
+                    .iter()
+                    .position(|name| name.as_deref() == Some(text.as_str()))
+                {
+                    Some(at) => values.get(at).cloned().flatten(),
+                    None => strict_literal(&text),
+                }
+            })
+            .collect(),
+    )
 }
 
 /// Whether `operand` is exactly one direct call of `name` (`entry(1)`),

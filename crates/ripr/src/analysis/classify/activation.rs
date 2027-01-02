@@ -298,6 +298,76 @@ pub(in crate::analysis) fn assertion_call_leaves_before_line(
     )
 }
 
+/// #23587: whether a call of `owner` with these arguments, `None` where not
+/// known, is shown to run the code that starts on `line`.
+pub(in crate::analysis) fn owner_call_surely_reaches_line(
+    owner: &FunctionSummary,
+    line: usize,
+    test: &TestSummary,
+    arguments: &[Option<String>],
+    index: &crate::analysis::rust_index::RustIndex,
+) -> bool {
+    let owner_source = index
+        .files()
+        .get(&owner.file)
+        .map(|facts| &*facts.data().source);
+    earlier_exit::call_surely_reaches_line(
+        owner,
+        owner_source,
+        line,
+        (arguments, &test.file),
+        &index.member_crates,
+    )
+}
+
+/// #23587: whether a result of `expected` shows `owner` ran the returned
+/// value on `line`.
+pub(in crate::analysis) fn owner_result_comes_from_line(
+    owner: &FunctionSummary,
+    line: usize,
+    expected: &str,
+) -> bool {
+    earlier_exit::result_comes_from_line(owner, line, expected)
+}
+
+/// #23587: what keeps the code on `line` of `owner` from being read at all.
+pub(in crate::analysis) fn owner_line_gate(owner: &FunctionSummary, line: usize) -> LineGate {
+    earlier_exit::line_gate(owner, line)
+}
+
+/// #23587: whether `name` is a macro this reading takes to fall through.
+pub(in crate::analysis) fn is_falls_through_macro_name(name: &str) -> bool {
+    earlier_exit::FALLS_THROUGH_MACROS.contains(&name)
+}
+
+/// #23587: the macros a function body invokes.
+pub(in crate::analysis) fn owner_invoked_macros(
+    text: &str,
+) -> Option<Vec<earlier_exit::InvokedMacro>> {
+    earlier_exit::invoked_macros(text)
+}
+
+/// #23587: whether `source` renames an `extern crate` to `name`.
+pub(in crate::analysis) fn file_renames_extern_crate(source: &str, name: &str) -> bool {
+    earlier_exit::renames_extern_crate(source, name)
+}
+
+/// #23587: how the owner's module scope may bind the crate name `name`.
+pub(in crate::analysis) fn owner_module_binding(
+    source: &str,
+    owner: &FunctionSummary,
+    name: &str,
+) -> Option<earlier_exit::ScopeBinding> {
+    earlier_exit::owner_scope_binding(source, owner, name)
+}
+
+/// #23587: whether `source` binds `name` to something of its own.
+pub(in crate::analysis) fn file_rebinds_crate_name(source: &str, name: &str) -> bool {
+    earlier_exit::rebinds_crate_name(source, name)
+}
+
+pub(in crate::analysis) use earlier_exit::LineGate;
+
 /// `test` as [`reached_test_views`] read it: its view when it has one.
 pub(in crate::analysis) fn reached_view_of<'a>(
     tests: &[&'a TestSummary],

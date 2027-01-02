@@ -7781,7 +7781,10 @@ fn called_paths(text: &str) -> Vec<(Option<String>, String)> {
 }
 
 mod owner_call_inputs;
-pub(in crate::analysis) use owner_call_inputs::{LineReach, callee_for_function, line_reach};
+pub(in crate::analysis::classify) use owner_call_inputs::shows_a_filled_result;
+pub(in crate::analysis) use owner_call_inputs::{
+    LineReach, PLAIN_MACROS, callee_for_function, line_reach,
+};
 
 #[cfg(any(test, kani))]
 mod cap_contract;

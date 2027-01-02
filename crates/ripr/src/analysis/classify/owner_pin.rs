@@ -438,7 +438,7 @@ fn imported_comparison_macros(source: &str) -> BTreeSet<&'static str> {
 }
 
 /// Every name some `macro_rules!` in the index defines.
-fn macro_rules_names(index: &RustIndex) -> BTreeSet<String> {
+pub(super) fn macro_rules_names(index: &RustIndex) -> BTreeSet<String> {
     let mut names = BTreeSet::new();
     for file in index.files().values() {
         let masked = mask_comments_and_strings(&file.source);
@@ -449,8 +449,11 @@ fn macro_rules_names(index: &RustIndex) -> BTreeSet<String> {
             else {
                 continue;
             };
+            // `r#debug` defines the macro `debug`.
+            let rest = rest.trim_start();
             let name: String = rest
-                .trim_start()
+                .strip_prefix("r#")
+                .unwrap_or(rest)
                 .chars()
                 .take_while(|ch| crate::analysis::is_name_letter(ch) || *ch == '_')
                 .collect();

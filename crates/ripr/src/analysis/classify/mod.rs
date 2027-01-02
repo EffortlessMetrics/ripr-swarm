@@ -163,6 +163,11 @@ pub(in crate::analysis) use activation::drop_receivers_built_by_changed_code;
 pub(in crate::analysis) use activation::prime_rebound_scans;
 #[cfg(feature = "lang-python")]
 pub(in crate::analysis) use activation::sort_value_facts;
+use activation::{
+    LineGate, file_rebinds_crate_name, file_renames_extern_crate, is_falls_through_macro_name,
+    owner_call_surely_reaches_line, owner_invoked_macros, owner_line_gate, owner_module_binding,
+    owner_result_comes_from_line,
+};
 pub(in crate::analysis) use activation::{
     LocalBoundary, MovedThreshold, TestValueFacts, UnselectedArm, activation_and_boundary_input,
     assigned_field_gap_is_placed, assigned_field_is_unread, assigned_field_of,
@@ -438,6 +443,7 @@ pub(in crate::analysis) use macro_item_names::macro_may_define_item_named;
 pub(in crate::analysis) use old_value_returned::OldValueReturned;
 pub(crate) use reveal::compares_value_with_its_own_copy;
 pub(in crate::analysis) use reveal::is_inline_expect_snapshot;
+use reveal::shows_a_filled_result;
 pub(in crate::analysis) use reveal::unconditional_owner_insert_field;
 pub(in crate::analysis) use reveal::wrapper_error_seam_expression;
 pub(in crate::analysis) use reveal::{
@@ -445,7 +451,7 @@ pub(in crate::analysis) use reveal::{
     ASSERTIONS_NOT_OBSERVING_DISCRIMINATE_SUMMARY, FileUseStatements,
     NO_ASSERTION_DISCRIMINATE_SUMMARY, NO_OBSERVING_ASSERTION_SUMMARY, oracle_crediting_relations,
 };
-pub(in crate::analysis) use reveal::{LineReach, callee_for_function, line_reach};
+pub(in crate::analysis) use reveal::{LineReach, PLAIN_MACROS, callee_for_function, line_reach};
 pub(in crate::analysis) use reveal::{
     MovedExpectations, OwnerGuardChange, RecordFieldLine, ReturnOracleAdmission,
     contains_as_whole_word, owner_returns_record, predicate_initialized_field,

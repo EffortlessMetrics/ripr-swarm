@@ -15,8 +15,8 @@
 
 mod line_reach;
 
-pub(super) use line_reach::shows_a_filled_result;
-pub(in crate::analysis) use line_reach::{LineReach, line_reach};
+pub(in crate::analysis::classify) use line_reach::shows_a_filled_result;
+pub(in crate::analysis) use line_reach::{LineReach, PLAIN_MACROS, line_reach};
 
 use crate::analysis::extract::mask_comments_and_strings;
 
