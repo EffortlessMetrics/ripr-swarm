@@ -37,6 +37,7 @@
 mod clean_inputs;
 mod clone_path;
 mod comments;
+mod indentation;
 
 use std::fs;
 use std::path::Path;
@@ -344,7 +345,7 @@ pub(crate) fn verify_stage(stage: &Path) -> Result<StripIdentity, String> {
                     .map_err(|e| format!("cannot read {path}: {e}"))?;
                 if !expected.changed() || expected.text != actual {
                     return Err(format!(
-                        "publish stage file {path} is not its HEAD content with inline test modules stripped and unpublished comments blanked"
+                        "publish stage file {path} is not its HEAD content with inline test modules stripped, unpublished comments blanked and indentation dropped"
                     ));
                 }
                 identity.files += 1;
@@ -480,12 +481,15 @@ pub(crate) struct Stripped {
     /// Comments blanked by [`publish_transform`]; always zero from
     /// [`strip_inline_test_modules`] alone.
     pub(crate) comments: usize,
+    /// Lines whose leading indentation [`publish_transform`] dropped
+    /// (`publish_stage/indentation.rs`, #14198).
+    pub(crate) indented_lines: usize,
 }
 
 impl Stripped {
     /// Whether the transform changed the file at all.
     pub(crate) fn changed(&self) -> bool {
-        self.modules > 0 || self.comments > 0
+        self.modules > 0 || self.comments > 0 || self.indented_lines > 0
     }
 }
 
@@ -498,10 +502,12 @@ impl Stripped {
 pub(crate) fn publish_transform(source: &str) -> Result<Stripped, String> {
     let stripped = strip_inline_test_modules(source)?;
     let (text, comments) = comments::blank_unpublished_comments(&stripped.text)?;
+    let (text, indented_lines) = indentation::drop_indentation(&text)?;
     Ok(Stripped {
         text,
         modules: stripped.modules,
         comments,
+        indented_lines,
     })
 }
 
@@ -564,6 +570,7 @@ pub(crate) fn strip_inline_test_modules(source: &str) -> Result<Stripped, String
         text,
         modules,
         comments: 0,
+        indented_lines: 0,
     })
 }
 
@@ -1121,7 +1128,7 @@ mod tests {
         let staged = fs::read_to_string(stage.join("crates/ripr/src/lib.rs")).map_err(io)?;
         assert_eq!(
             staged,
-            "//! Kept module docs.\n\n\n\nfn hidden() {}\n\n/// Public docs.\npub fn shown() {\n    hidden();\n}\n"
+            "//! Kept module docs.\n\n\n\nfn hidden() {}\n\n/// Public docs.\npub fn shown() {\nhidden();\n}\n"
         );
         assert_eq!(report.stripped_bytes, commented.len() - staged.len());
         // Only ripr is transformed; the contract crate keeps its comments.

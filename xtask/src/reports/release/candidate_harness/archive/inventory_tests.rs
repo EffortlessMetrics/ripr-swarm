@@ -546,7 +546,8 @@ fn real_stage_archive(root: &Path) -> Result<(), String> {
         ("crates/ripr/src/plain.rs", PLAIN.to_string()),
         (
             "crates/ripr/src/main.rs",
-            "fn main() {\n    println!(\"{}\", ripr::keep());\n}\n".to_string(),
+            // One line, so the publish stage leaves this file as committed.
+            "fn main() { println!(\"{}\", ripr::keep()); }\n".to_string(),
         ),
         (
             "crates/ripr-contract/Cargo.toml",
