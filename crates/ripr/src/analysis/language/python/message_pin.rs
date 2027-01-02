@@ -98,6 +98,7 @@ pub(super) mod silent_argument;
 pub(super) mod argument_raise;
 pub(super) mod local_read;
 pub(super) mod membership;
+mod named_pattern;
 pub(super) mod other_raise;
 mod owner_run;
 mod several_arguments;
@@ -174,7 +175,7 @@ pub(super) fn python_message_pin_gap(
         .filter(|candidate| candidate.relation.uses_oracle())
     {
         let mut candidate_reaches_raise: Option<bool> = None;
-        for assertion in &candidate.test.assertions {
+        for (assertion, pattern) in named_pattern::with_patterns(candidate.test) {
             if !focus.admits(assertion) {
                 continue;
             }
@@ -246,7 +247,7 @@ pub(super) fn python_message_pin_gap(
             {
                 return None;
             }
-            let pattern = literal_message_pattern(&assertion.text)?;
+            let pattern = pattern?;
             if !pattern_is_read(&pattern) {
                 return None;
             }
@@ -254,13 +255,6 @@ pub(super) fn python_message_pin_gap(
             // the caught exception (`local_read.rs`) says whether a later
             // line checks the message.
             if (argument_raise_line.is_some() || !pattern_is_literal(&pattern))
-                && several_arguments::reads_caught_exception(&candidate.test.body_text)
-            {
-                return None;
-            }
-            // With several arguments no reader of the caught exception
-            // (`local_read.rs`) says whether a later line checks the message.
-            if argument_raise_line.is_some()
                 && several_arguments::reads_caught_exception(&candidate.test.body_text)
             {
                 return None;
@@ -294,7 +288,8 @@ pub(super) fn python_message_pin_gap(
                         every_call_reaches(owner, source, raise_line, candidate, focus)
                     })
                 });
-                if reaches {
+                // One row of a table may reach it where another does not.
+                if reaches || named_pattern::from_a_table(candidate.test, assertion) {
                     return None;
                 }
                 if !unreached.contains(&pattern) {
@@ -1846,6 +1841,13 @@ fn single_raise_argument(line: &str) -> Option<(String, RaiseArgument)> {
 /// other shape (the callable form of `pytest.raises` hands `match=` to the
 /// callable, RIPR-SPEC-0238 rule 13).
 pub(super) fn literal_message_pattern(assertion_text: &str) -> Option<String> {
+    let (pattern, escaped) = pattern_argument(assertion_text)?;
+    literal_pattern_text(&pattern, escaped)
+}
+
+/// The pattern argument of an error assertion, or the text that `re.escape`
+/// takes there, with whether it does.
+fn pattern_argument(assertion_text: &str) -> Option<(Expr, bool)> {
     let Ok(Mod::Module(module)) =
         parse_module_result(Path::new("<message-pattern>"), assertion_text.trim())
     else {
@@ -1871,7 +1873,7 @@ pub(super) fn literal_message_pattern(assertion_text: &str) -> Option<String> {
         _ => return None,
     };
     // `re.escape("...")` is the pattern of its text.
-    let (pattern, escaped) = match pattern {
+    match pattern {
         Expr::Call(call)
             if call.keywords.is_empty()
                 && super::expr_full_name(&call.func).as_deref() == Some("re.escape") =>
@@ -1879,10 +1881,14 @@ pub(super) fn literal_message_pattern(assertion_text: &str) -> Option<String> {
             let [text] = call.args.as_slice() else {
                 return None;
             };
-            (text, true)
+            Some((text.clone(), true))
         }
-        pattern => (pattern, false),
-    };
+        pattern => Some((pattern.clone(), false)),
+    }
+}
+
+/// The pattern a string literal gives.
+fn literal_pattern_text(pattern: &Expr, escaped: bool) -> Option<String> {
     let Expr::Constant(constant) = pattern else {
         return None;
     };

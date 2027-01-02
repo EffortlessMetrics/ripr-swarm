@@ -69,7 +69,7 @@ pub(in crate::analysis::language::python) fn python_other_raise_gap(
         .filter(|candidate| candidate.relation.uses_oracle());
     for candidate in candidates {
         let mut missed: Option<bool> = None;
-        for assertion in &candidate.test.assertions {
+        for (assertion, pattern) in named_pattern::with_patterns(candidate.test) {
             if !focus.admits(assertion) {
                 continue;
             }
@@ -82,7 +82,7 @@ pub(in crate::analysis::language::python) fn python_other_raise_gap(
             if test_side_may_translate(candidate, assertion) || compares_after(assertion) {
                 return None;
             }
-            let pattern = literal_message_pattern(&assertion.text)?;
+            let pattern = pattern?;
             let misses = |text: &str| {
                 pattern_is_read(&pattern)
                     && pattern_reading(&pattern, text) == PatternReading::MissesText

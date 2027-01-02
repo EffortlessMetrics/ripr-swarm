@@ -22,7 +22,7 @@
 //! one the owner raises.
 
 use super::{
-    MessagePinGap, builtin_str_is_message, is_strong_error_variant, literal_message_pattern,
+    MessagePinGap, builtin_str_is_message, is_strong_error_variant, named_pattern,
     pattern_is_literal, pattern_matches, related_tests_may_rebind, single_raise_message,
 };
 use crate::analysis::language::python::admission::nested_blocks;
@@ -84,11 +84,11 @@ pub(in crate::analysis::language::python) fn python_argument_raise_gap(
         .iter()
         .filter(|candidate| candidate.relation.uses_oracle())
     {
-        for assertion in &candidate.test.assertions {
+        for (assertion, pattern) in named_pattern::with_patterns(candidate.test) {
             if !is_strong_error_variant(assertion) || !focus.admits(assertion) {
                 continue;
             }
-            let pattern = literal_message_pattern(&assertion.text)?;
+            let pattern = pattern?;
             if !pattern_is_literal(&pattern)
                 || raises
                     .iter()
