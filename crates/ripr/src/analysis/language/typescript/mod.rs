@@ -345,6 +345,9 @@ mod nested_callback;
 mod parse;
 mod paths;
 mod plain_blanks;
+
+mod context_expect;
+
 mod probe_shape;
 mod pure_reads;
 mod rebound_export_names;
