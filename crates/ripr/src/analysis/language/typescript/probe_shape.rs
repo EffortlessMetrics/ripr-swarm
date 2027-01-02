@@ -2246,8 +2246,9 @@ pub(crate) fn dedup_typescript_probe_ids(
             let probe = &finding.probe;
             // Every TypeScript producer minted its id over
             // `normalize_expression(probe.expression)` and an owner: the
-            // probe's own, or the `Enum::Member` identity an enum-member
-            // finding was minted with (`minted_owners`, by finding index).
+            // probe's own, or the one a finding was minted with instead
+            // (`minted_owners`, by finding index): the `Enum::Member` of an
+            // enum member, the constant of an object method.
             let owner = minted_owners
                 .get(&index)
                 .map(String::as_str)

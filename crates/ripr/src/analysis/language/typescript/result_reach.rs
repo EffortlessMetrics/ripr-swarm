@@ -259,7 +259,7 @@ fn without_row(file: &Path, source: &str, line: usize) -> Option<String> {
 /// The assertions the test always gets to, as written: statements of the test
 /// callback itself, when no statement there branches, leaves early, assigns or
 /// may skip the test.
-fn assertions_that_run(test: &TypeScriptTest) -> Vec<String> {
+pub(super) fn assertions_that_run(test: &TypeScriptTest) -> Vec<String> {
     parse_on_worker(&test.file, &test.body_text, |file, source, allocator| {
         let parsed = Parser::new(allocator, source, source_type_for(file)).parse();
         let [Statement::ExpressionStatement(registration)] = parsed.program.body.as_slice() else {

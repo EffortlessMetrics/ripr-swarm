@@ -104,6 +104,7 @@ fn with_candidates<'a>(
         single_line_replacement: context.single_line_replacement,
         versions: context.versions.clone(),
         result_reading: std::sync::OnceLock::new(),
+        identity_owner: context.identity_owner.clone(),
         deleted_line: context.deleted_line,
         single_owner_replacement: context.single_owner_replacement,
         changed_line_runs: context.changed_line_runs.clone(),
