@@ -71,6 +71,40 @@ fn nested_ifs_without_an_else_are_not_walked_again_per_level() {
     assert_eq!(read("if (process.env.CI) return;"), (true, 0));
 }
 
+/// The chain has a sibling, so the exit check is needed even though the
+/// chain ultimately holds no return. One search covers every inner arm.
+#[test]
+fn braceless_chain_without_a_return_is_searched_once() -> Result<(), String> {
+    use super::RETURN_READS;
+    for depth in [500, 2_000] {
+        let source = format!("if(true)\n{}y();\nz();\n", "if(x)\n".repeat(depth - 1));
+        let (exit, reads) = super::super::parse_on_worker(
+            std::path::Path::new("tests/m.test.ts"),
+            &source,
+            |_, text, allocator| {
+                let parsed =
+                    oxc_parser::Parser::new(allocator, text, oxc_span::SourceType::ts()).parse();
+                let [chain, _] = parsed.program.body.as_slice() else {
+                    return None;
+                };
+                if !parsed.errors.is_empty() {
+                    return None;
+                }
+                RETURN_READS.set(0);
+                let exit = super::environment_exit(chain, text).is_some();
+                Some((exit, RETURN_READS.get()))
+            },
+        )?
+        .ok_or_else(|| format!("could not parse the {depth}-deep chain and its sibling"))?;
+        assert!(!exit);
+        assert!(
+            (1..=depth).contains(&reads),
+            "{depth}-deep return search read {reads} statements"
+        );
+    }
+    Ok(())
+}
+
 /// Whether the first statement of `body` can end the test on a condition from
 /// outside it.
 fn exits(body: &str) -> bool {
@@ -89,6 +123,9 @@ fn a_return_decided_outside_the_test_ends_it() {
         "if (load(0) > 0) return;",
         "if (load(0) > 0) { return; }",
         "if (Date.now() > 0) return;",
+        "if (result.ok) if (process.env.CI) return;",
+        "if (x) if (process.env.CI) return;",
+        "if (READY && x) if (READY) return;",
         "if ([1].length) return;",
         "if (!READY) return;",
         "if (probe(1)) return;",
@@ -104,6 +141,10 @@ fn a_return_decided_outside_the_test_ends_it() {
         "if (!result.ok) return;",
         "if (load(input) > 0) return;",
         "if (store.ready) return;",
+        "if (READY && x) if (READY.member) return;",
+        // A return in a dead arm is not a return in the chosen arm.
+        "if (x) if (false) return; else if (process.env.CI) work();",
+        "if (x) if (true) if (process.env.CI) work(); else other(); else return;",
         "if (!ready()) return;",
         "if (load(() => done)) return;",
         // A taken guard fails the test, or ends something else.

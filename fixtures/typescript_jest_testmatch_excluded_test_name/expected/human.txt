@@ -24,7 +24,7 @@ Analysis outcome: findings below (analysis complete)
 
 Start here:
   State: preview language, advisory only
-  Safe next action: this JavaScript preview finding's repair packet is not ready (JavaScript preview found related test evidence but cannot name a safe target check or observer shape); `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it; add or strengthen a test by hand, then rerun `ripr check`
+  Safe next action: add or strengthen a test by hand, then rerun `ripr check`. No repair is started for this finding (JavaScript preview found related test evidence but cannot name a safe target check or observer shape): `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it
   File: src/scripts/test.js:3
   Language: javascript
   Language status: preview
@@ -33,13 +33,17 @@ Start here:
   Why weak: a related test reaches this change but does not observe the exact changed value
   Changed behavior: !args.includes('--no-watch')
   Missing check: The change to `watchArgs` only adds or drops the `&&` conjunct
-    `!args.includes('--updateSnapshot')`, and no related test is shown to pass an input on which it
-    decides the result (where the other operands are true and it is false); an exact assertion on
-    any other input passes on both versions. Add a case whose input makes
-    `!args.includes('--updateSnapshot')` decide the result. The credit is only read from owner calls
-    with literal arguments on a returned expression the literal evaluator folds (literals,
-    parameters, arithmetic, comparisons, conditionals, boolean operators and a few `Math` helpers),
-    so other cases are not credited
+    `!args.includes('--updateSnapshot')`. Only an input on which it decides the result (for boolean
+    operands, where the other operands are true and it is false) gives the expression a different
+    value in the two versions; an exact assertion on that value for any other input passes on both
+    versions. ripr could not show that any related test input is such an input, and cannot tell
+    whether a test already passes one. It evaluates only an owner call whose whole result a strong
+    value assertion reads, with a literal argument for every parameter, on a returned expression
+    that every call reaches and that the literal evaluator folds (for example literals, parameters,
+    arithmetic, comparisons, conditionals, boolean operators over boolean values and some string and
+    `Math` helpers); no other call is evaluated, and a case ripr does not evaluate is not credited.
+    Check for a test that already asserts the result on a deciding input; if none does, add a case
+    whose input makes `!args.includes('--updateSnapshot')` decide the result
   Related test: src/__tests__/script.test.js:3 does not watch with --updateSnapshot (asserts, but not on the changed value)
   Next step — JavaScript preview advisory: the related test's check is already strong, but ripr
     cannot tie it to the changed line; check by hand whether that test already notices this change,

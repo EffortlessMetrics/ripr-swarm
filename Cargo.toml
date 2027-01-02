@@ -260,3 +260,20 @@ opt-level = 3
 # integrity checks also hash multi-megabyte archives repeatedly.
 [profile.dev.package.sha2]
 opt-level = 3
+
+# Keeps one `ripr` library for `cargo build -p xtask` and `cargo run -p ripr`.
+# Cargo drops debuginfo from a crate that only build scripts and proc macros
+# use, unless a runtime dependency shares it. `proc-macro2` is shared that way
+# in the `xtask` graph and not in the `ripr` graph, so with the dev profile's
+# own debuginfo the two graphs disagreed on about 70 units, and
+# `cargo run -p ripr` after `cargo build -p xtask` compiled the whole `ripr`
+# library a second time (measured once at 276 s and 12.8 GB, #14201). Stating
+# the value for this one crate makes both graphs resolve it the same way. It
+# is stated for the crate, not under `build-override`, because that table adds
+# second copies of about 16 crates to test builds and to builds that set
+# `CARGO_PROFILE_DEV_DEBUG=0`. A package setting wins over
+# `CARGO_PROFILE_DEV_DEBUG` and is inherited by the test profile, so the three
+# `proc-macro2` units keep line tables even where debuginfo is otherwise off
+# or full.
+[profile.dev.package.proc-macro2]
+debug = "line-tables-only"

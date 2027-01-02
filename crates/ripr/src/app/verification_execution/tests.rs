@@ -765,3 +765,72 @@ fn atomic_write_creates_a_new_result_exactly() -> Result<(), String> {
     assert_eq!(leftovers, 0);
     Ok(())
 }
+
+/// #23777: a whole-repository snapshot and a seam-file snapshot are not a
+/// pair. Both are provenance-valid producer artifacts, so only the scope
+/// check refuses the route. Control: two seam-file snapshots of the same file
+/// bind a route.
+#[test]
+fn refuses_a_whole_snapshot_paired_with_a_seam_file_snapshot() -> Result<(), String> {
+    use crate::testing::fixture_git::fixture_git_ok;
+    use crate::testing::verify_fixture::{
+        mint_repo_exposure_snapshot, mint_seam_file_snapshot, snapshot_seam,
+    };
+    let root = TempRoot::new("scope")?;
+    fixture_git_ok(&root.path, &["init", "-q"])?;
+    fixture_git_ok(&root.path, &["config", "user.name", "RIPR test"])?;
+    fixture_git_ok(
+        &root.path,
+        &["config", "user.email", "ripr-test@example.invalid"],
+    )?;
+    root.write("Cargo.toml", b"[workspace]\n")?;
+    fixture_git_ok(&root.path, &["add", "Cargo.toml"])?;
+    fixture_git_ok(&root.path, &["commit", "--no-gpg-sign", "-qm", "fixture"])?;
+    let seams = || {
+        serde_json::json!([snapshot_seam(
+            "seam-a",
+            "predicate_boundary",
+            "src/pricing.rs",
+            1,
+            "weakly_gripped"
+        )])
+    };
+    let whole = mint_repo_exposure_snapshot(&root.path, seams())?;
+    let scoped = mint_seam_file_snapshot(&root.path, "src/pricing.rs", seams())?;
+    root.write("before.json", whole.as_bytes())?;
+    root.write("scoped-before.json", scoped.as_bytes())?;
+    root.write("after.json", scoped.as_bytes())?;
+    let packet_for = |before: &str, name: &str| -> Result<PathBuf, String> {
+        let route = crate::agent::loop_commands::agent_verify_command(
+            &root.bound(),
+            before,
+            "after.json",
+            None,
+        );
+        let envelope = producer_envelope(&root.path, std::slice::from_ref(&route), &route);
+        root.write_packet(name, &envelope)
+    };
+
+    let mixed = packet_for("before.json", "mixed.json")?;
+    let error = validate_packet(&root.path, &mixed)
+        .err()
+        .ok_or("a whole snapshot paired with a seam-file snapshot must be refused")?;
+    assert_eq!(error.disposition, DISPOSITION_REJECTED);
+    assert!(
+        error.reason.contains("cover different scopes")
+            && error
+                .reason
+                .contains("`ripr repair` lists each gap's start command"),
+        "the refusal must name the scopes and the next step, got: {}",
+        error.reason
+    );
+
+    let same = packet_for("scoped-before.json", "same.json")?;
+    if let Err(error) = validate_packet(&root.path, &same) {
+        return Err(format!(
+            "two seam-file snapshots of one file must bind a route: {}",
+            error.reason
+        ));
+    }
+    Ok(())
+}

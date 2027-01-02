@@ -4,6 +4,8 @@
 
 use super::*;
 
+mod handed_suite;
+
 type Files<'a> = &'a [(&'a str, &'a str)];
 
 const UNKNOWN: ExposureClass = ExposureClass::StaticUnknown;
@@ -581,6 +583,34 @@ fn the_test_named_after_the_module_is_preferred() -> Result<(), String> {
     reached("reach-prefixed-suite", "src/persist.ts", &prefixed, "`test/persistAsync.test.ts` uses `persist`")
 }
 
+/// The suite of the changed module takes the export through the package, a
+/// few modules further than an unrelated test does (#23121), as with Vue's
+/// `Teleport.spec.ts` and `@vue/runtime-test`.
+#[test]
+#[rustfmt::skip] // one file or row per line
+fn the_suite_that_imports_through_the_package_is_preferred() -> Result<(), String> {
+    let source = "const width = (n: number) => (extra: number) => {\n  return n + 1;\n};\nexport const persist = [width].map((make) => make(1))[0];\n";
+    let through = |module: &str| TEST_PERSIST.replace("../src/persist", module);
+    let (suite, short) = (through("../src/testing"), ("test/devtools.test.ts", TEST_PERSIST));
+    let mut files = vec![
+        ("src/persist.ts", source),
+        ("src/index.ts", "export { persist } from \"./persist\";\n"),
+        ("src/testing.ts", "export * from \"./index\";\n"),
+        short,
+        ("test/persist.test.ts", suite.as_str()),
+    ];
+    reached("reach-package-suite", "src/persist.ts", &files, "`test/persist.test.ts` uses `persist`")?;
+    // The same way leads to a test of another name: the nearest one stays.
+    files[4].0 = "test/another.test.ts";
+    reached("reach-package-other", "src/persist.ts", &files, "`test/devtools.test.ts` uses `persist`")?;
+    // A suite of that name that only tests a user of the export is no suite of it.
+    let user = "import { persist } from \"./persist\";\nexport const user = (n: number) => persist(n);\n";
+    let of_user = TEST_PERSIST.replace("../src/persist", "../src/user").replace("persist }", "user }").replace("persist(1)", "user(1)");
+    files[4] = ("test/persist.test.ts", &of_user);
+    files.push(("src/user.ts", user));
+    reached("reach-package-user", "src/persist.ts", &files, "`test/devtools.test.ts` uses `persist`")
+}
+
 const HOOK: &str =
     "export function useWidth(n: number) {\n  return n + 1;\n}\nexport const other = 1;\n";
 const PROBE: &str = "function Probe() { const width = useWidth(1); return <p>{width}</p>; }";
@@ -882,6 +912,36 @@ fn a_class_component_counts_where_a_test_renders_it() -> Result<(), String> {
         let finding = finding("class-rendered", "src/width.ts", &files)?;
         assert_eq!(&finding.class, expected, "{body}\n{source}");
         assert!(!finding.missing.iter().any(|line| line.contains("</>")), "{:?}", finding.missing);
+    }
+    Ok(())
+}
+
+/// Cut down from minimatch, whose main function carries its class (#23608).
+#[test]
+fn a_class_that_a_function_carries_is_not_replaced() -> Result<(), String> {
+    let class = "export class Mini {\n  set = 0;\n  constructor(n: number) {\n    this.set = this.make(n);\n  }\n  make(n: number) {\n  return n + 1;\n  }\n}\nexport const mini = (n: number) => new Mini(n).set;\n";
+    let test = "import { expect, it } from \"vitest\";\nimport { mini } from \"../src/mini\";\nit(\"makes\", () => {\n  expect(mini(1)).toBe(2);\n});\n";
+    let fake = "class Fake {\n  set = 2;\n}\n";
+    for (label, tail, expected) in [
+        ("carried", "mini.Mini = Mini;\n".to_string(), UNKNOWN),
+        (
+            "carried-cast",
+            "(mini as any).Mini = Mini as any;\n".to_string(),
+            UNKNOWN,
+        ),
+        (
+            "carried-other",
+            format!("{fake}(mini as any).Mini = Fake;\n"),
+            GAP,
+        ),
+    ] {
+        let source = format!("{class}{tail}");
+        let files = [
+            ("src/mini.ts", source.as_str()),
+            ("test/mini.test.ts", test),
+        ];
+        let finding = finding(label, "src/mini.ts", &files)?;
+        assert_eq!(finding.class, expected, "{label}: {:?}", finding.missing);
     }
     Ok(())
 }

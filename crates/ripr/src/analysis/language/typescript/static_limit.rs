@@ -370,6 +370,16 @@ struct RelativeImportGap {
     build_output: bool,
 }
 
+/// Whether a relative import plausibly targets `owner`.
+fn relative_import_name_matches(owner: &TypeScriptOwner, import: &TypeScriptImport) -> bool {
+    match &import.imported {
+        Some(name) if name == "default" => owner.exported_as_default || import.local == owner.name,
+        Some(name) => name == &owner.name,
+        // Namespace imports cannot pin a single owner name — skip.
+        None => false,
+    }
+}
+
 /// The first unattributable relative import of the owner in `test`'s file.
 fn relative_import_gap(
     owner: &TypeScriptOwner,
@@ -381,13 +391,7 @@ fn relative_import_gap(
         if !is_relative_specifier(&import.source) {
             continue;
         }
-        let name_matches = match &import.imported {
-            Some(name) if name == "default" => import.local == owner.name,
-            Some(name) => name == &owner.name,
-            // Namespace imports cannot pin a single owner name — skip.
-            None => false,
-        };
-        if !name_matches {
+        if !relative_import_name_matches(owner, import) {
             continue;
         }
         // An escaping join cannot name an in-workspace package. It
@@ -976,9 +980,12 @@ pub(crate) fn named_limitations_for_spy_fabrication_from_candidates(
         ) {
             continue;
         }
-        if let Some(replacement) =
-            super::function_replacement::owner_replacement_beside(test, owner, &other_default)
-        {
+        if let Some(replacement) = super::function_replacement::owner_replacement_beside(
+            test,
+            owner,
+            reexport_index,
+            &other_default,
+        ) {
             limitations.push(TypeScriptNamedLimitation {
                 name: "typescript_spy_fabricated_observer",
                 sample_source: format!("{}:{}", normalized_path(&test.file), test.line),
@@ -1000,6 +1007,12 @@ fn replaced_owner_reason(
 ) -> String {
     use super::function_replacement::OwnerReplacement;
     let what = match replacement {
+        // #21857: the target or the member name is not read.
+        OwnerReplacement::NotRuledOut => {
+            return format!(
+                "ripr cannot rule out that the file of test `{test}` replaces `{owner}` on its module object (it writes or stubs through an object or a member name that ripr does not read); the observed value may not flow from the changed sink"
+            );
+        }
         OwnerReplacement::Named => format!(
             "replaces `{owner}` on its module object (a stub, a member assignment or a spy fabricated outside the test body)"
         ),
@@ -1937,3 +1950,5 @@ pub(crate) fn derived_boundary_operand_limitation(
 
 #[cfg(test)]
 mod dynamic_why_tests;
+#[cfg(test)]
+mod relative_import_default_binding_tests;

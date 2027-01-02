@@ -42,7 +42,7 @@ import {
   topLimitationNextStep,
   topLimitationReportLines
 } from './statusPlainLanguage';
-import { isFileNotFound, readReportFile } from './reportFile';
+import { isFileNotFound, readWorkspaceFile } from './reportFile';
 import {
   validateFirstPrPacket,
   firstPrSummaryPacket,
@@ -564,7 +564,7 @@ const defaultRuntime: RiprClientRuntime = {
         )
       : new LanguageClient('ripr', 'ripr', serverOptions, clientOptions),
   createFileSystemWatcher: (pattern) => vscode.workspace.createFileSystemWatcher(pattern),
-  readFile: readReportFile,
+  readFile: readWorkspaceFile,
   fileExists: fileExistsOnDisk,
   openFileInEditor: openFileInVsCodeEditor,
   runRipr,
@@ -730,6 +730,7 @@ export class RiprClientController {
       warnWithOutput: (message) => this.warnWithOutput(message),
       setupRepairBlocker: () => setupRepairBlocker(this.statusContext()),
       isRiprFileDocument: (document) => isRiprFileDocument(document),
+      openRelatedTest: (target) => this.openRelatedTest(target),
       tryStartSharedRepairBefore: (editor, actions) =>
         this.tryStartSharedRepairBefore(editor, actions)
     });
@@ -1058,8 +1059,16 @@ export class RiprClientController {
       );
       client.setTrace(traceFromConfig(config.traceServer));
       registrations.push(
-        client.onNotification('ripr/analysisStatus', (params) => this.handleAnalysisStatus(params)),
-        client.onNotification('window/logMessage', (params) => this.handleServerLog(params))
+        client.onNotification('ripr/analysisStatus', (params) => {
+          if (this.client === client) {
+            this.handleAnalysisStatus(params);
+          }
+        }),
+        client.onNotification('window/logMessage', (params) => {
+          if (this.client === client) {
+            this.handleServerLog(params);
+          }
+        })
       );
       if (client.onDidChangeState) {
         registrations.push(client.onDidChangeState((event) => this.handleClientStateChange(client, event)));
@@ -1508,6 +1517,20 @@ export class RiprClientController {
       this.client = undefined;
     }
     this.disposeNotifications(client);
+    this.forgetServerReports();
+  }
+
+  /**
+   * Drops what the ended server said about its analysis and configuration, so
+   * the next server is not read through it (#23472).
+   */
+  private forgetServerReports(): void {
+    this.receivedTypedAnalysisStatus = false;
+    this.typedAnalysisStatusState = undefined;
+    this.reportedEnabledLanguages = undefined;
+    this.lastCompletedStatus = undefined;
+    this.configurationFailurePainted = false;
+    this.configurationFailureStatus = undefined;
   }
 
   private async executeCrashRecoveryRetry(capturedGeneration: number): Promise<void> {
@@ -1578,6 +1601,7 @@ export class RiprClientController {
         ? 'ripr server stopped unexpectedly too many times; automatic restarts are paused.'
         : 'ripr server stopped unexpectedly; scheduling bounded retry.'
     );
+    this.forgetServerReports();
     this.paintCrashRecoveryStatus(outcome);
   }
 
@@ -1717,18 +1741,13 @@ export class RiprClientController {
         this.stoppingClient = false;
       }
       this.server = undefined;
-      this.receivedTypedAnalysisStatus = false;
-      this.reportedEnabledLanguages = undefined;
+      this.forgetServerReports();
       this.workspaceRoot = undefined;
       this.workspaceRootState = workspaceRootStateNoWorkspace();
       this.setupStatus = setupStatusWithoutWorkspace();
-      this.typedAnalysisStatusState = undefined;
       this.firstUsefulAction = undefined;
       this.dirtyRiprDocuments.clear();
-      this.lastCompletedStatus = undefined;
       this.lastResolvedFindingsSnapshot = undefined;
-      this.configurationFailurePainted = false;
-      this.configurationFailureStatus = undefined;
       this.clearAttemptStatusBar();
       this.updateStatus(config.enabled
         ? {
@@ -4436,6 +4455,14 @@ function analysisStatusDetail(status: RiprAnalysisStatusPayload): string {
 const REFRESH_DIAGNOSTICS_COMMAND_TITLE = 'ripr: Refresh Full Analysis';
 
 /**
+ * A server recovery route as a person can follow it (#21100). The wire text
+ * names the command id; the Command Palette only finds the title.
+ */
+function readableRecovery(recovery: string): string {
+  return recovery.replaceAll('ripr.refreshDiagnostics', REFRESH_DIAGNOSTICS_COMMAND_TITLE);
+}
+
+/**
  * Per-status disclosure for the limited run-status family (#4326). The server
  * derives these statuses in `crates/ripr/src/lsp/diagnostics.rs`
  * (`derive_run_status_with_outcome`); each one means the refresh completed but
@@ -4766,7 +4793,7 @@ function presentRunStatus(
     const recoveries = uniqueStrings(
       degraded.map((component) => component.recovery)
     );
-    const recoveryStep = recoveries.map(capitalizeFirst).join('; ');
+    const recoveryStep = recoveries.map(readableRecovery).map(capitalizeFirst).join('; ');
     const detail = [
       input.detail,
       limited.detail,

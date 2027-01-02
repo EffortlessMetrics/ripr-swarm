@@ -156,8 +156,8 @@ fn a_crate_qualified_pin_that_cannot_tell_the_versions_apart_stays_below_exposed
 /// A test-local rebinding of the owner's name is not the owner. These
 /// bare spellings never reach the inline-arm credit (it needs a
 /// crate-qualified owner call); the older owner-pin routes refuse them.
-/// The inline-arm shadow guard itself is pinned by
-/// `a_crate_qualified_pin_in_a_body_that_rebinds_the_owner_name_is_not_credited`.
+/// A crate-qualified call beside such a rebinding is pinned by
+/// `a_crate_qualified_pin_in_a_body_that_rebinds_the_owner_name_is_credited`.
 #[test]
 fn a_test_local_namesake_of_the_owner_is_not_credited() -> Result<(), String> {
     for (prelude, body) in [
@@ -196,17 +196,26 @@ fn a_test_local_namesake_of_the_owner_is_not_credited() -> Result<(), String> {
     Ok(())
 }
 
-/// A crate-qualified pin in a body that also rebinds the owner's name is
-/// refused by the inline-arm route (fail closed), so it stays below
-/// `exposed`.
+/// A closure or a nested function with the owner's name does not change what
+/// `pkg::oneline(..)` calls, so both versions run for the pin and it is
+/// credited (#23479). The inline-arm route alone still refuses such a body.
 #[test]
-fn a_crate_qualified_pin_in_a_body_that_rebinds_the_owner_name_is_not_credited()
--> Result<(), String> {
-    for body in [
-        "let oneline = |n: u32| -> u32 { n };\n    assert_eq!(pkg::oneline(50), 2);",
-        "fn oneline(n: u32) -> u32 { n }\n    assert_eq!(pkg::oneline(50), 2);",
+fn a_crate_qualified_pin_in_a_body_that_rebinds_the_owner_name_is_credited() -> Result<(), String> {
+    for rebinding in [
+        "let oneline = |n: u32| -> u32 { n };",
+        "fn oneline(n: u32) -> u32 { n }",
     ] {
-        assert_eq!(class_of("", body)?, ExposureClass::WeaklyExposed, "{body}");
+        for (assertion, class) in [
+            ("assert_eq!(pkg::oneline(50), 3);", ExposureClass::Exposed),
+            // The other arm: both versions answer 1.
+            (
+                "assert_eq!(pkg::oneline(5), 1);",
+                ExposureClass::WeaklyExposed,
+            ),
+        ] {
+            let body = format!("{rebinding}\n    {assertion}");
+            assert_eq!(class_of("", &body)?, class, "{body}");
+        }
     }
     Ok(())
 }

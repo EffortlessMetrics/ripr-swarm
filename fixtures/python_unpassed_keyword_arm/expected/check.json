@@ -1,0 +1,174 @@
+{
+  "schema_version": "0.2",
+  "tool": "ripr",
+  "mode": "fast",
+  "root": "fixtures/python_unpassed_keyword_arm/input",
+  "config_path": "<cwd>/fixtures/python_unpassed_keyword_arm/input/ripr.toml",
+  "summary": {"changed_rust_files":0,"probes":1,"findings":1,"exposed":0,"weakly_exposed":1,"reachable_unrevealed":0,"no_static_path":0,"infection_unknown":0,"propagation_unknown":0,"static_unknown":0,"changed_files_by_language":[{"language":"python","files":1}]},
+  "analysis_outcome": {
+    "analysis_complete": true,
+    "outcome": {"schema_version":"0.1","kind":"complete_with_findings","identity":{"repository_identity":null,"root_identity":null,"config_identity":"fnv1a64:22d926b58d6300e8","base_revision":null,"input_identity":"sha256:590f5b1d7bd54b4fa45f1daf774b8ea2ed2fe6d6e44b8d6a183b08e30c8492ed","snapshot_identity":null,"git_candidate_subject":null},"counts":{"changed_file_count":1,"changed_line_count":2,"candidate_line_count":1,"probe_count":1,"finding_count":1},"limitations":[],"claim_boundary":"Static analysis outcome only; no correctness, test-adequacy, runtime-execution, or merge-readiness claim."}
+  },
+  "findings": [
+    {
+      "id": "probe:src_cookies.py:python_preview:e7035d4f",
+      "canonical_gap_id": "gap:python:src/cookies.py:parse_cookie:predicate_boundary:predicate:pairs=pairs[options[limit]+1]",
+      "canonical_gap_group_size": 1,
+      "canonical_gap": {
+        "id": "gap:python:src/cookies.py:parse_cookie:predicate_boundary:predicate:pairs=pairs[options[limit]+1]",
+        "language": "python",
+        "file": "src/cookies.py",
+        "owner": "parse_cookie",
+        "behavior_kind": "predicate_boundary",
+        "probe_kind": "predicate",
+        "normalized_discriminator": "pairs=pairs[options[limit]+1]"
+
+      },
+      "classification": "weakly_exposed",
+      "severity": "warning",
+      "confidence": 0.40,
+      "confidence_basis": [
+        {"code": "preview_stages_not_modeled", "summary": "preview adapter: infection/propagation not modeled (Python)"},
+        {"code": "syntax_first_no_type_resolution", "summary": "syntax-first, no type or import resolution"},
+        {"code": "observation_not_confirmed", "summary": "the assertion is not confirmed to observe the changed value"}
+      ],
+      "confidence_why_capped": "Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; the assertion is not confirmed to observe the changed value. Preview score, not on the same scale as Rust confidence.",
+      "probe": {
+        "id": "probe:src_cookies.py:python_preview:e7035d4f",
+        "family": "predicate",
+        "delta": "control",
+        "file": "src/cookies.py",
+        "line": 4,
+        "expression": "        pairs = pairs[: options[\"limit\"] + 1]",
+        "owner": "python:src/cookies.py::parse_cookie"
+       },
+      "ripr": {
+        "reach": {"state":"yes","confidence":"low","summary":"1 related Python test(s) found for owner `parse_cookie`"},
+        "infect": {"state":"weak","confidence":"low","summary":"Related tests reach the changed owner, but every strong related test call provably fails the guarding arm, so the changed line never executes under an observed input."},
+        "propagate": {"state":"weak","confidence":"low","summary":"Changed Python fallback expression can propagate through selected behavior; preview evidence does not prove the concrete downstream sink."},
+        "observe": {"state":"yes","confidence":"low","summary":"Strongest extracted Python oracle kind: `exact_value` (rank 5)"},
+        "discriminate": {"state":"weak","confidence":"low","summary":"Related Python test uses an `exact_value` oracle, but static evidence does not establish discrimination of the changed behavior."}
+       },
+      "evidence_stages": [
+        {"stage":"reach","state":"yes","confidence":"low"},
+        {"stage":"infect","state":"weak","confidence":"low"},
+        {"stage":"propagate","state":"weak","confidence":"low"},
+        {"stage":"observe","state":"yes","confidence":"low","basis":[{"code":"observation_not_confirmed","summary":"the assertion is not confirmed to observe the changed value"}]},
+        {"stage":"discriminate","state":"weak","confidence":"low"}
+      ],
+      "evidence_path": ["reach yes: 1 related Python test(s) found for owner `parse_cookie`", "infection weak: Related tests reach the changed owner, but every strong related test call provably fails the guarding arm, so the changed line never executes under an observed input.", "propagation weak: Changed Python fallback expression can propagate through selected behavior; preview evidence does not prove the concrete downstream sink.", "observation yes: Strongest extracted Python oracle kind: `exact_value` (rank 5)", "discriminator weak: Related Python test uses an `exact_value` oracle, but static evidence does not establish discrimination of the changed behavior.", "local flow reaches unknown sink: pairs = pairs[: options[\"limit\"] + 1] (line 4)", "related test tests/test_cookies.py:4 test_parse_cookie uses strong exact value oracle: assert parse_cookie(\"a=1; b=2\") == {\"a\": \"1\", \"b\": \"2\"}", "source function argument value header = \"a=1; b=2\" at line 5", "missing discriminator \"limit\" in options: no strong related test input satisfies `\"limit\" in options`; the changed line never executes under an observed input"],
+      "flow_sinks": [
+        {"kind":"unknown","text":"pairs = pairs[: options[\"limit\"] + 1]","line":4}
+      ],
+      "evidence": ["owner: parse_cookie", "owner_kind: function", "missing_discriminator: \"limit\" in options", "suggested_repair_action: strengthen_existing_test", "suggested_test_file: tests/test_cookies.py", "suggested_test_name: test_parse_cookie", "suggested_test_node_id: tests/test_cookies.py::test_parse_cookie", "suggested_verify_command: python -m pytest tests/test_cookies.py::test_parse_cookie", "suggested_verify_command_confidence: high", "suggested_test_location_reason: strengthen existing weak pytest relation", "test_framework: pytest (test_parse_cookie)", "test_verify_command: python -m pytest tests/test_cookies.py::test_parse_cookie (test_parse_cookie)", "related_test_relation: syntactic_call (test_parse_cookie)", "test_oracle: exact_value strong (test_parse_cookie)"],
+      "missing": ["A strong Python oracle reaches `parse_cookie`, but static evidence does not place a related test input inside the guarding arm `\"limit\" in options`; every observed input leaves the changed line unexecuted (observation_unverified). Add a test input that satisfies the guarding condition."],
+      "assertion_texts": {
+        "5": "assert parse_cookie(\"a=1; b=2\") == {\"a\": \"1\", \"b\": \"2\"}"
+      },
+      "activation": {
+        "observed_values": [
+          {
+            "line": 5,
+            "value": "header = \"a=1; b=2\"",
+            "context": "function_argument"
+          }
+        ],
+        "missing_discriminators": [
+          {
+            "value": "\"limit\" in options",
+            "reason": "no strong related test input satisfies `\"limit\" in options`; the changed line never executes under an observed input",
+            "flow_sink": {"kind":"unknown","text":"pairs = pairs[: options[\"limit\"] + 1]","line":4}
+          }
+        ]
+      },
+      "observed_values": [
+        {
+          "line": 5,
+          "value": "header = \"a=1; b=2\"",
+          "context": "function_argument"
+        }
+      ],
+      "missing_discriminators": [
+        {
+          "value": "\"limit\" in options",
+          "reason": "no strong related test input satisfies `\"limit\" in options`; the changed line never executes under an observed input",
+          "flow_sink": {"kind":"unknown","text":"pairs = pairs[: options[\"limit\"] + 1]","line":4}
+        }
+      ],
+      "related_tests_total": 1,
+      "related_tests": [
+        {
+          "name": "test_parse_cookie",
+          "file": "tests/test_cookies.py",
+          "line": 4,
+          "oracle_strength": "strong",
+          "oracle_kind": "exact_value",
+          "oracle": "assert parse_cookie(\"a=1; b=2\") == {\"a\": \"1\", \"b\": \"2\"}"
+        }
+      ],
+      "repair_placement": {
+        "suggested_test_file": "tests/test_cookies.py",
+        "suggested_test_name": "test_parse_cookie",
+        "suggested_test_node_id": "tests/test_cookies.py::test_parse_cookie",
+        "verify_command": "python -m pytest tests/test_cookies.py::test_parse_cookie",
+        "verify_command_confidence": "high"
+       },
+      "python_repair_card": {
+        "card_version": "python_repair_card.v1",
+        "source": "check_python_preview",
+        "canonical_gap_id": "gap:python:src/cookies.py:parse_cookie:predicate_boundary:predicate:pairs=pairs[options[limit]+1]",
+        "language": "python",
+        "language_status": "preview",
+        "authority_boundary": "preview_advisory_only",
+        "repair_action": "strengthen_existing_test",
+        "changed_owner": "parse_cookie",
+        "changed_behavior": "predicate_boundary changed at src/cookies.py:4: `pairs = pairs[: options[\"limit\"] + 1]`",
+        "current_test_evidence": "tests/test_cookies.py:4 test_parse_cookie currently has oracle_strength=strong, oracle_kind=exact_value: assert parse_cookie(\"a=1; b=2\") == {\"a\": \"1\", \"b\": \"2\"}",
+        "missing_discriminator": "\"limit\" in options",
+        "recommended_test_shape": "Strengthen the existing pytest boundary assertion for `\"limit\" in options`.",
+        "suggested_assertion": "Assert the owner result or effect at the boundary `\"limit\" in options`.",
+        "suggested_location": {
+          "test_file": "tests/test_cookies.py",
+          "test_name": "test_parse_cookie",
+          "pytest_node_id": "tests/test_cookies.py::test_parse_cookie"
+         },
+        "verify": {
+          "command": "python -m pytest tests/test_cookies.py::test_parse_cookie",
+          "confidence": "high"
+         },
+        "receipt": {
+          "command": null,
+          "status": "unavailable_until_python_gap_ledger",
+          "guidance": "Save this `ripr check --format json` report, then run `ripr first-pr --check-output <check.json>` or `ripr reports gap-ledger --check-output <check.json>` to materialize a gap ledger with a concrete receipt command."
+         },
+        "stop_conditions": ["Stop if imports, fixtures, or test setup cannot call the changed owner.", "Stop if the expected value for the missing discriminator is ambiguous.", "Stop if adding the test appears to require a production-code edit."],
+        "limits": ["Syntax-first Python preview evidence only.", "No source edits, generated tests, mutation execution, provider calls, or gate authority.", "Verify success alone is not a gap-closure receipt."]
+       },
+      "stop_reasons": [],
+      "oracle_kind": "exact_value",
+      "oracle_strength": "strong",
+      "recommended_next_step": "Python preview: strengthen the existing related test with a focused boundary assertion for the missing check `\"limit\" in options`.",
+      "suggested_next_action": "Python preview: strengthen the existing related test with a focused boundary assertion for the missing check `\"limit\" in options`.",
+      "language": "python",
+      "language_status": "preview",
+      "owner_kind": "function",
+      "changed_sink": "pairs, options, limit",
+      "observed_sink": "assert parse_cookie(\"a=1; b=2\") == {\"a\": \"1\", \"b\": \"2\"}",
+      "oracle_alignment": "direct",
+      "alignment_reason": "strong_oracle_observes_owner_name",
+      "source_currentness": "candidate_current"
+    }
+  ],
+  "preview_languages": [
+    {
+      "language": "python",
+      "file_count": 1,
+      "sample_paths": ["src/cookies.py"],
+      "enabled": true,
+      "analyzed": true,
+      "category": "preview_language_advisory",
+      "why": "preview adapter; advisory; may be incomplete; empty result is not Rust-grade clean"
+    }
+  ],
+  "source_subject": {"digest_algorithm":"sha256","files":[{"path":"src/cookies.py","digest":"sha256:f8fb57b77b490b7f6e8edcc0321ad383d585cdb4047c40ce198048e6544e9122"},{"path":"tests/test_cookies.py","digest":"sha256:b23993e7ccc6617af817cd4dd75d7c92662d1da1caa253a1ca6e689a84b739bb"}]}
+}

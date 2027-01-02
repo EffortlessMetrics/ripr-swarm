@@ -1,0 +1,11 @@
+diff --git a/src/lib.py b/src/lib.py
+--- a/src/lib.py
++++ b/src/lib.py
+@@ -10,6 +10,6 @@ def keep(fn):
+ def tally(xs):
+     n = 0
+     for x in xs:
+-        if x > 10:
++        if x >= 10:
+             n += 1
+     return n

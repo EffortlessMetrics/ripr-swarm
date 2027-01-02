@@ -127,11 +127,15 @@ fn contract_violations(workflow: &str) -> Vec<String> {
     }
     // ci-policy already owns these required leaves. Reintroducing their shell
     // commands repeats the same source scans, rather than adding qualification.
-    // The PR evidence job (#20606) must not repeat them either.
-    let evidence_blocks: Vec<_> = job_body(workflow, "pr-evidence")
-        .unwrap_or_default()
-        .split("\n      - ")
-        .skip(1)
+    // The PR evidence and Perl jobs (#20606) must not repeat them either.
+    let evidence_blocks: Vec<_> = ["pr-evidence", "perl-lib-tests"]
+        .into_iter()
+        .flat_map(|id| {
+            job_body(workflow, id)
+                .unwrap_or_default()
+                .split("\n      - ")
+                .skip(1)
+        })
         .collect();
     for command in COLLECTED_POLICY_COMMANDS {
         if blocks.iter().chain(&evidence_blocks).any(|block| {
@@ -204,6 +208,7 @@ fn contract_violations(workflow: &str) -> Vec<String> {
         }
     }
     findings.extend(pr_evidence_job_violations(workflow));
+    findings.extend(perl_job_violations(workflow));
     for id in ["dependencies", "process_policy", "network_policy"] {
         if summary.contains(&format!("steps.{id}.outcome"))
             || summary.contains(&format!("| {id} |"))
@@ -529,6 +534,161 @@ fn pr_evidence_job_violations(workflow: &str) -> Vec<String> {
         if !upload.lines().any(|candidate| candidate == line) {
             findings.push(format!("pr-evidence: upload lost `{}`", line.trim()));
         }
+    }
+    findings
+}
+
+/// The header of the Perl library tests job (#20606), up to `steps:`: no
+/// `needs`, no job-level `if:`, and no output.
+const PERL_JOB_HEADER: &[&str] = &[
+    "name: Perl library tests",
+    "runs-on: ${{ fromJSON(inputs.runner-config) }}",
+    "timeout-minutes: ${{ inputs.job-timeout-minutes }}",
+    "permissions:",
+    "contents: read",
+    "actions: read",
+    "checks: read",
+    "env:",
+    "CARGO_BUILD_JOBS: ${{ inputs.cargo-build-jobs }}",
+    "CARGO_TERM_COLOR: always",
+    "steps:",
+];
+/// Every step in order with its only allowed `if:`. The guards, the tests and
+/// everything they need run on plain job-local success.
+const PERL_JOB_STEPS: &[(&str, Option<&str>)] = &[
+    (
+        "uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0",
+        None,
+    ),
+    (
+        "name: Check native queue group before Perl library test setup",
+        None,
+    ),
+    ("name: Verify admitted integration before proof", None),
+    ("name: Isolate hosted Rust toolchain", Some(HOSTED_ONLY_IF)),
+    (
+        "uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1",
+        None,
+    ),
+    ("name: Verify hosted Rust toolchain", Some(HOSTED_ONLY_IF)),
+    (
+        "name: Align hosted dev and test debug settings",
+        Some(HOSTED_ONLY_IF),
+    ),
+    ("name: Restore hosted Rust cache", Some(HOSTED_ONLY_IF)),
+    (
+        "name: Add swap headroom for the memory-heavy builds",
+        Some(HOSTED_ONLY_IF),
+    ),
+    (
+        "name: Fetch locked dependencies for the Perl library tests",
+        None,
+    ),
+    (
+        "name: Check native queue group before Perl library tests",
+        None,
+    ),
+    ("name: Perl adapter library tests (lang-perl)", None),
+];
+/// Setup the Perl job must keep identical to the evidence job's.
+const PERL_SHARED_SETUP_STEPS: &[&str] = &[
+    "uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0",
+    "name: Verify admitted integration before proof",
+    "name: Isolate hosted Rust toolchain",
+    "uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1",
+    "name: Verify hosted Rust toolchain",
+    "name: Align hosted dev and test debug settings",
+    "name: Restore hosted Rust cache",
+    "name: Add swap headroom for the memory-heavy builds",
+];
+const PERL_COMMAND: &str = "cargo test -p ripr --lib --locked --features lang-perl -- perl";
+
+/// #20606: the Perl library tests run in their own job, behind the same setup
+/// and queue guards, and a failure there fails the job.
+fn perl_job_violations(workflow: &str) -> Vec<String> {
+    let mut findings = Vec::new();
+    let (Some(evidence), Some(job)) = (
+        job_body(workflow, "pr-evidence"),
+        job_body(workflow, "perl-lib-tests"),
+    ) else {
+        return vec!["perl-lib-tests: expected one evidence job and one Perl job".to_owned()];
+    };
+    let header: Vec<_> = job
+        .lines()
+        .take_while(|line| !line.starts_with("      - "))
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .collect();
+    if header != PERL_JOB_HEADER {
+        findings.push(format!("perl-lib-tests: job header changed: {header:?}"));
+    }
+    for forbidden in ["continue-on-error", "/mnt/ci-scratch", "needs:", "shell:"] {
+        if job
+            .lines()
+            .any(|line| !line.trim_start().starts_with('#') && line.contains(forbidden))
+        {
+            findings.push(format!("perl-lib-tests: must not contain `{forbidden}`"));
+        }
+    }
+    let steps = job_steps(job);
+    let evidence_steps = job_steps(evidence);
+    let layout: Vec<_> = steps
+        .iter()
+        .map(|step| {
+            let conditions: Vec<_> = step
+                .lines()
+                .filter(|line| line.starts_with("        if:"))
+                .map(str::trim)
+                .collect();
+            (step.lines().next().unwrap_or_default(), conditions)
+        })
+        .collect();
+    let expected: Vec<_> = PERL_JOB_STEPS
+        .iter()
+        .map(|(title, condition)| (*title, condition.iter().copied().collect::<Vec<_>>()))
+        .collect();
+    if layout != expected {
+        findings.push("perl-lib-tests: step order or step conditions changed".to_owned());
+    }
+    for (title, inputs) in [
+        (
+            "name: Check native queue group before Perl library test setup",
+            "",
+        ),
+        (
+            "name: Check native queue group before Perl library tests",
+            "\n        with:\n          predecessors: 'true'",
+        ),
+    ] {
+        let guard = format!("{title}\n        uses: ./.github/actions/queue-group-current{inputs}");
+        if step_titled(&steps, title) != Some(guard.as_str()) {
+            findings.push(format!(
+                "perl-lib-tests: `{title}` must be the native guard"
+            ));
+        }
+    }
+    for title in PERL_SHARED_SETUP_STEPS {
+        let own = step_titled(&steps, title);
+        if own.is_none() || own != step_titled(&evidence_steps, title) {
+            findings.push(format!(
+                "perl-lib-tests: `{title}` must equal the evidence job's step"
+            ));
+        }
+    }
+    let test = format!(
+        "name: Perl adapter library tests (lang-perl)\n        id: perl-lib-tests\n        timeout-minutes: 30\n        run: {PERL_COMMAND}"
+    );
+    if step_titled(&steps, "name: Perl adapter library tests (lang-perl)") != Some(test.as_str()) {
+        findings.push("perl-lib-tests: the test step changed".to_owned());
+    }
+    // One execution per qualification: nowhere else in this workflow.
+    if workflow
+        .lines()
+        .filter(|line| !line.trim_start().starts_with('#') && line.contains(PERL_COMMAND))
+        .count()
+        != 1
+    {
+        findings.push("perl-lib-tests: the Perl tests must run once".to_owned());
     }
     findings
 }
@@ -1339,7 +1499,7 @@ fn routed_result_reads_the_evidence_job_through_the_reusable_result() {
         "          GITHUB_PR_EVIDENCE: ${{ needs.rust-github.outputs.pr_evidence }}\n",
         "          GITHUB_RESULT: ${{ needs.rust-github.result }}\n",
         "elif [ \"$GITHUB_RESULT\" != \"success\" ]; then status=fail",
-        "                    (.name | test(\"^Ripr Rust Small on GitHub Hosted / (Rust gates|PR evidence)$\")) or\n",
+        "                    (.name | test(\"^Ripr Rust Small on GitHub Hosted / (Rust gates|PR evidence|Perl library tests)$\")) or\n",
     ] {
         assert_eq!(ROUTED.matches(required).count(), 1, "{required}");
     }
@@ -2397,65 +2557,111 @@ fn sharded_hosted_tests_keep_the_one_command_selection() {
     assert!(findings.is_empty(), "{findings:?}");
 }
 
-#[test]
-fn perl_continuation_requires_green_rust_only_for_merge_groups()
--> Result<(), Box<dyn std::error::Error>> {
-    use yaml_rust2::{Yaml, YamlLoader};
+/// Edits only the Perl job, so a control cannot pass by breaking another job's
+/// copy of a shared line.
+fn edit_perl_job(from: &str, to: &str) -> Result<String, String> {
+    let job = job_body(WORKFLOW, "perl-lib-tests").ok_or("missing Perl job")?;
+    if !job.contains(from) {
+        return Err(format!("control must engage: {from}"));
+    }
+    Ok(WORKFLOW.replacen(job, &job.replacen(from, to, 1), 1))
+}
 
-    let documents = YamlLoader::load_from_str(SHARDS)?;
-    let workflow = documents
-        .first()
-        .ok_or("shards workflow has no YAML document")?;
-    let job = &workflow["jobs"]["rust-test-shard"];
-    let steps = job["steps"]
-        .as_vec()
-        .ok_or("rust-test-shard has no steps list")?;
-    let position = |key: &str, value: &str| {
-        steps
-            .iter()
-            .position(|step| step[key].as_str() == Some(value))
-            .ok_or_else(|| format!("no rust-test-shard step with {key} = {value}"))
-    };
-    let rust = position("id", "rust-test-shard")?;
-    let upload = position("name", "Upload shard results")?;
-    let current = position("id", "queue-perl-current")?;
-    let perl = position("id", "perl-lib-tests")?;
-    assert!(rust < upload && upload < current && current < perl);
+/// #17207: one required job runs the `lang-perl` library tests. #20418 moved
+/// them from shard 1 to the evidence job, #20606 to their own job.
+#[test]
+fn perl_library_tests_have_their_own_required_job() -> Result<(), String> {
+    assert_eq!(perl_job_violations(WORKFLOW), Vec::<String>::new());
+    assert!(!SHARDS.contains(PERL_COMMAND));
+    // A failed job fails the one reusable result, and counts as a product lane.
+    assert!(ROUTED.contains("elif [ \"$GITHUB_RESULT\" != \"success\" ]; then status=fail"));
+    assert!(ROUTED.contains("(Rust gates|PR evidence|Perl library tests)$"));
+    let run = "        run: cargo test -p ripr --lib --locked --features lang-perl -- perl";
+    let id = "        id: perl-lib-tests\n";
+    for (from, to, expected) in [
+        (run, "        run: 'true'", "test step changed"),
+        (
+            run,
+            "        run: cargo test -p ripr --lib --locked --features lang-perl -- perl || true",
+            "test step changed",
+        ),
+        (
+            id,
+            "        id: perl-lib-tests\n        shell: bash -n {0}\n",
+            "must not contain `shell:`",
+        ),
+        (
+            id,
+            "        id: perl-lib-tests\n        continue-on-error: true\n",
+            "must not contain `continue-on-error`",
+        ),
+        (
+            id,
+            "        id: perl-lib-tests\n        if: github.event_name == 'pull_request'\n",
+            "step order",
+        ),
+        (
+            "        timeout-minutes: 30\n",
+            "        timeout-minutes: 90\n",
+            "test step changed",
+        ),
+        (
+            "    timeout-minutes: ${{ inputs.job-timeout-minutes }}\n",
+            "    timeout-minutes: ${{ inputs.job-timeout-minutes }}\n    if: ${{ false }}\n",
+            "job header changed",
+        ),
+        (
+            "    timeout-minutes: ${{ inputs.job-timeout-minutes }}\n",
+            "    timeout-minutes: ${{ inputs.job-timeout-minutes }}\n    needs: [pr-evidence]\n",
+            "must not contain `needs:`",
+        ),
+        (
+            "          predecessors: 'true'\n",
+            "          predecessors: 'false'\n",
+            "must be the native guard",
+        ),
+        (
+            "      - name: Check native queue group before Perl library test setup\n        uses: ./.github/actions/queue-group-current\n",
+            "",
+            "step order",
+        ),
+        (
+            "          save-if: \"false\"\n",
+            "          save-if: \"true\"\n",
+            "must equal the evidence job's step",
+        ),
+        (
+            "              [[ \"$(git rev-parse 'HEAD^{tree}')\" == \"$ADMITTED_TREE\" ]]\n",
+            "",
+            "must equal the evidence job's step",
+        ),
+    ] {
+        let changed = edit_perl_job(from, to)?;
+        let findings = perl_job_violations(&changed);
+        if !findings.iter().any(|finding| finding.contains(expected)) {
+            return Err(format!("{to:?} was accepted: {findings:?}"));
+        }
+        if contract_violations(&changed).is_empty() {
+            return Err(format!("{to:?} did not reach the gate contract"));
+        }
+    }
+    // A dropped job, and the tests running again beside the evidence.
+    let dropped = WORKFLOW.replacen("\n  perl-lib-tests:\n", "\n  perl-renamed:\n", 1);
+    assert_ne!(dropped, WORKFLOW);
     assert!(
-        steps[rust]["run"]
-            .as_str()
-            .ok_or("rust-test-shard step has no run script")?
-            .lines()
-            .any(|line| line == "exit \"$test_exit\"")
+        contract_violations(&dropped)
+            .iter()
+            .any(|finding| finding.contains("one Perl job"))
     );
-    assert_eq!(steps[upload]["if"].as_str(), Some("${{ !cancelled() }}"));
-    let guard = "matrix.shard == 1 && !cancelled() && steps.queue-build-current.outcome != 'failure' && steps.queue-test-current.outcome != 'failure' && (github.event_name != 'merge_group' || steps.rust-test-shard.outcome == 'success')";
-    for (step, suffix) in [
-        (current, ""),
-        (perl, " && steps.queue-perl-current.outcome == 'success'"),
-    ] {
-        let expected = format!("${{{{ {guard}{suffix} }}}}");
-        assert_eq!(steps[step]["if"].as_str(), Some(expected.as_str()));
-    }
-    // Inherit the Linux runner shell: a syntax-only override accepts a failing
-    // Perl command without ever running it.
-    for shell in [
-        &workflow["defaults"]["run"]["shell"],
-        &job["defaults"]["run"]["shell"],
-        &steps[perl]["shell"],
-    ] {
-        assert_eq!(
-            shell,
-            &Yaml::BadValue,
-            "Perl must use the runner's default shell"
-        );
-    }
-    assert_eq!(
-        steps[perl]["run"].as_str(),
-        Some("cargo test -p ripr --lib --locked --features lang-perl -- perl")
+    let twice = edit_evidence_job(
+        "          if-no-files-found: ignore\n",
+        &format!("          if-no-files-found: ignore\n      - run: {PERL_COMMAND}\n"),
+    )?;
+    assert!(
+        perl_job_violations(&twice)
+            .iter()
+            .any(|finding| finding.contains("run once"))
     );
-    assert_eq!(steps[perl]["continue-on-error"], Yaml::BadValue);
-    assert!(ROUTED.contains("elif [ \"$GITHUB_TESTS_RESULT\" != \"success\" ]; then status=fail"));
     Ok(())
 }
 

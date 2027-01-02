@@ -291,6 +291,12 @@ fn walk(name: &str, package: &str) -> Result<(), String> {
         &format!("inside the Cargo package at {}", shown(&member)?),
     )?;
     assert_commands(&doctor, &source, &root)?;
+    // Doctor's checks describe the selected directory, so it names the
+    // doctor run that checks the recommended root; that run has no such line.
+    // `assert_commands` above replayed it and held it to the package root.
+    assert_contains(&doctor, "`ripr doctor --root ")?;
+    let at_root = run(RIPR, &source, &["doctor", "--root", &shown(&root)?])?;
+    assert_absent(&at_root, "Analysis root:")?;
 
     let init = run(RIPR, &source, &["init"])?;
     assert_contains(&init, &format!("the analysis root is `{}`", shown(&root)?))?;
@@ -344,6 +350,142 @@ fn roots_with_their_own_manifest_are_unchanged() -> Result<(), String> {
         assert_analyzed(&check)?;
         let init = run(RIPR, &root, &["init", "--root", selected, "--dry-run"])?;
         assert_absent(&init, "this is a subdirectory of a")?;
+    }
+    Ok(())
+}
+
+/// `ripr status --json` for `selected`, run from `dir`: the next command and
+/// the reason given for it.
+fn status_next(dir: &Path, selected: &str) -> Result<(String, String), String> {
+    let json = run(RIPR, dir, &["status", "--root", selected, "--json"])?;
+    let (report, _) = json_run(&json)?;
+    let field = |name: &str| {
+        report["next_command"][name]
+            .as_str()
+            .map(str::to_string)
+            .ok_or_else(|| format!("status names no next_command.{name}:\n{json}"))
+    };
+    Ok((field("command")?, field("reason")?))
+}
+
+/// The root each `missing_commands` entry of `ripr status --json` selects,
+/// with the reason given for it.
+fn status_missing(dir: &Path, selected: &str) -> Result<Vec<(String, String)>, String> {
+    let json = run(RIPR, dir, &["status", "--root", selected, "--json"])?;
+    let (report, _) = json_run(&json)?;
+    let entries = report["missing_commands"]
+        .as_array()
+        .filter(|entries| !entries.is_empty())
+        .ok_or_else(|| format!("status lists no missing_commands:\n{json}"))?;
+    let mut rooted = Vec::new();
+    for entry in entries {
+        let command = entry["command"].as_str().unwrap_or_default();
+        let words = words(command)?;
+        let root = words
+            .iter()
+            .position(|word| word == "--root")
+            .and_then(|at| words.get(at + 1))
+            .ok_or_else(|| format!("`{command}` selects no root:\n{json}"))?;
+        let reason = entry["reason"].as_str().unwrap_or_default();
+        rooted.push((root.clone(), reason.to_string()));
+    }
+    Ok(rooted)
+}
+
+#[test]
+fn status_from_a_subdirectory_names_the_root_pilot_analyzes() -> Result<(), String> {
+    let repository = fixture("status", "")?;
+    let root = canonical(&repository)?;
+    let source = root.join("src");
+    let expected = shown(&root)?;
+
+    // Control: the package root is recommended as it always was.
+    let (command, reason) = status_next(&root, &expected)?;
+    assert_absent(&reason, "inside the Cargo package")?;
+    assert_eq!(words(&command)?.get(3), Some(&expected), "{command}");
+
+    for (selected_root, reason) in status_missing(&root, &expected)? {
+        assert_eq!(selected_root, expected);
+        assert_absent(&reason, "inside the Cargo package")?;
+    }
+
+    let selected_source = shown(&source)?;
+    for selected in [".", selected_source.as_str()] {
+        // No command that produces a missing artifact runs at the subdirectory.
+        for (selected_root, reason) in status_missing(&source, selected)? {
+            assert_eq!(selected_root, expected, "{reason}");
+            assert_contains(&reason, &format!("inside the Cargo package at {expected}"))?;
+            assert_contains(&reason, &format!("`ripr status --root {expected}`"))?;
+        }
+        let (command, reason) = status_next(&source, selected)?;
+        assert_contains(&reason, &format!("inside the Cargo package at {expected}"))?;
+        assert_contains(&reason, &format!("`ripr status --root {expected}`"))?;
+        let words = words(&command)?;
+        assert_eq!(words.get(1).map(String::as_str), Some("pilot"), "{command}");
+        assert_eq!(words.get(3), Some(&expected), "{command}");
+        // The printed pilot analyzes the package instead of ranking nothing.
+        let arguments: Vec<&str> = words.iter().skip(1).map(String::as_str).collect();
+        let pilot = run(RIPR, &source, &arguments)?;
+        assert_absent(&pilot, "analysis incomplete")?;
+        assert_absent(&pilot, "pilot analyzed no Rust code")?;
+        // The status the reason names reads that pilot.
+        let after = run(RIPR, &source, &["status", "--root", &expected, "--json"])?;
+        // The fixture's change is uncommitted, so the start is withheld.
+        assert_contains(&after, "pilot_repair_start_premise_withheld")?;
+        assert_absent(&after, "no repair gap is known yet")?;
+        std::fs::remove_dir_all(root.join("target"))
+            .map_err(|error| format!("remove pilot output: {error}"))?;
+    }
+
+    // A seam recovered from an artifact left under the subdirectory: no
+    // missing command is offered as the next step, since each writes under
+    // the package root, where this read does not look.
+    let packet = source.join("target/ripr/workflow/agent-packet.json");
+    write(
+        &packet,
+        "{\"packets\": [{\"seam_id\": \"0123456789abcdef\"}]}\n",
+    )?;
+    let seamed = run(RIPR, &source, &["status", "--root", ".", "--json"])?;
+    let (report, _) = json_run(&seamed)?;
+    if !report["seam"].is_null() {
+        assert!(report["next_command"].is_null(), "{seamed}");
+        assert_contains(&seamed, "selected_root_inside_cargo_package")?;
+        assert_contains(&seamed, &format!("`ripr status --root {expected}`"))?;
+    } else {
+        return Err(format!("the fixture packet names no seam:\n{seamed}"));
+    }
+    std::fs::remove_dir_all(source.join("target"))
+        .map_err(|error| format!("remove leftover artifacts: {error}"))?;
+
+    // A pilot already run at the subdirectory of a package with no change
+    // and no code outside it analyzed nothing; the rerun status prints must
+    // not go back there.
+    std::fs::remove_dir_all(root.join(".git")).map_err(|error| format!("remove .git: {error}"))?;
+    std::fs::remove_dir_all(root.join("tests"))
+        .map_err(|error| format!("remove tests: {error}"))?;
+    // A Python file beside the Rust source adds the routed-to-check warning,
+    // whose rerun is held to the same root.
+    write(&source.join("helper.py"), "def helper(x):\n    return x\n")?;
+    git(&root, &["init", "-q", "-b", "main"])?;
+    git(&root, &["add", "-A"])?;
+    git(&root, &["commit", "-q", "-m", "init"])?;
+    run(
+        RIPR,
+        &root,
+        &["pilot", "--root", "src", "--out", "src/target/ripr/pilot"],
+    )?;
+    let human = run(RIPR, &root, &["status", "--root", "src"])?;
+    assert_contains(&human, "pilot_found_no_code_to_analyze")?;
+    assert_contains(&human, "pilot_routed_to_check_no_repair_target")?;
+    let reruns: Vec<&str> = human
+        .split('`')
+        .skip(1)
+        .step_by(2)
+        .filter(|command| command.starts_with("ripr pilot --root "))
+        .collect();
+    assert!(!reruns.is_empty(), "status names no pilot rerun:\n{human}");
+    for rerun in reruns {
+        assert_eq!(words(rerun)?.get(3), Some(&expected), "{human}");
     }
     Ok(())
 }

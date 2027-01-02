@@ -31,6 +31,7 @@ fn row_align_owner(name: &str) -> PythonOwner {
         used_otherwise: false,
         method_named_elsewhere: None,
         used_beyond_raises: false,
+        test_file_reach: None,
         module_constants: Vec::new(),
         same_class_callees: Vec::new(),
         same_class_dispatch: Vec::new(),
@@ -52,6 +53,7 @@ fn row_align_owner(name: &str) -> PythonOwner {
         cli_subcommand: None,
         nested_called_by_parent: false,
         nested_result_discarded: false,
+        nested_returned_by_parent: false,
         trusted_stdlib_click_alias: false,
         route_returns_body: false,
         route_dispatch_ambiguous: false,
@@ -121,6 +123,35 @@ fn row_importing_test(name: &str, imported: &str) -> PythonTest {
         assertion_admission: super::super::admission::PythonAssertionAdmission::NoAssertionLike,
         bare_sibling_modules: Vec::new(),
     }
+}
+
+#[test]
+fn repeated_owner_aliases_keep_first_seen_order_and_test_scope() {
+    let owner = row_align_owner("calculate_tax");
+    let tests = ["quote", "tax", "quote", "tax"].map(|alias| {
+        let mut test = row_importing_test("test_fees", "calculate_tax");
+        test.imports[0].alias = alias.to_string();
+        test
+    });
+    let prep = AlignmentPrep::new(&owner, &tests);
+    assert_eq!(prep.alias_tokens, ["quote", "tax"]);
+    assert_eq!(owner_import_aliases(&owner, &tests[1]), ["tax"]);
+}
+
+#[test]
+fn exact_start_preserves_all_source_matches_in_order() {
+    let row = row_related("test_total", "assert calculate_tax(10) == 2");
+    let test = row_importing_test("test_total", "calculate_tax");
+    let mut tests = vec![test; 5];
+    tests[0].line += 1;
+    tests[2].file = PathBuf::from("tests/test_other.py");
+    tests[3].name = "test_other".into();
+    let lookup = TestLookup::new(&tests);
+    let matches: Vec<_> = lookup.matching_at(&row).collect();
+    assert_eq!(matches.len(), 2);
+    assert!(std::ptr::eq(matches[0], &tests[1]));
+    assert!(std::ptr::eq(matches[1], &tests[4]));
+    assert_eq!(lookup.matching(&row).count(), 3);
 }
 
 #[test]

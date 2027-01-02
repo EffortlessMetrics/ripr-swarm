@@ -1210,14 +1210,14 @@ fn skipped_and_xfail_rows_gain_no_miss() -> Result<(), String> {
 }
 
 #[test]
-fn strong_assertion_that_this_row_does_not_credit_is_observation_unconfirmed() -> Result<(), String>
-{
+fn strong_assertion_on_another_sink_has_no_miss_reason() -> Result<(), String> {
     let finding = score_case(
         "from src.subject import other\n\ndef test_score():\n    score(0)\n    assert other(1) == 2\n",
     )?;
     assert_eq!(finding.class, ExposureClass::WeaklyExposed);
-    // #5574: a row that affirmatively observes another sink is not
-    // `observation_unconfirmed`; #5491 will assign `assertion_not_observing`.
+    // #5574: a row judged affirmatively on another sink is not
+    // `observation_unconfirmed`, and `assertion_not_observing` is not yet
+    // sound for it, so it carries no reason (RIPR-SPEC-0224 known limit).
     assert_eq!(miss_of(&finding, "test_score"), None);
     Ok(())
 }
@@ -1832,8 +1832,10 @@ mod direct {
                 other_member: None,
                 unreturned_field_store: false,
                 self_returned_fields: &[],
+                owner_source: None,
                 fields_apart: None,
                 unread_store: false,
+                unread_members: &[],
                 focus: &focus,
                 boundary_fact: None,
                 exact_discriminator_fact: None,
@@ -2615,8 +2617,10 @@ mod direct {
                 other_member: None,
                 unreturned_field_store: false,
                 self_returned_fields: &[],
+                owner_source: None,
                 fields_apart: None,
                 unread_store: false,
+                unread_members: &[],
                 boundary_fact: Some(&fact),
                 exact_discriminator_fact: None,
             },
@@ -2677,8 +2681,10 @@ mod direct {
                     other_member: None,
                     unreturned_field_store: false,
                     self_returned_fields: &[],
+                    owner_source: None,
                     fields_apart: None,
                     unread_store: false,
+                    unread_members: &[],
                     focus: &focus,
                     boundary_fact: None,
                     exact_discriminator_fact: None,
@@ -2739,8 +2745,10 @@ mod direct {
                 other_member: None,
                 unreturned_field_store: false,
                 self_returned_fields: &[],
+                owner_source: None,
                 fields_apart: None,
                 unread_store: false,
+                unread_members: &[],
                 focus: &focus,
                 boundary_fact: None,
                 exact_discriminator_fact: None,
@@ -2839,7 +2847,7 @@ mod direct {
 }
 
 #[test]
-fn multiline_sibling_only_row_is_observation_unconfirmed() -> Result<(), String> {
+fn multiline_sibling_only_row_has_no_miss_reason() -> Result<(), String> {
     // The row is rechecked against the same joined-literal element gate as the finding.
     let source =
         "def labels():\n    return {\n        \"name\": \"x\",\n        \"label\": \"y\",\n    }\n";

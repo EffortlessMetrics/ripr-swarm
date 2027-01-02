@@ -1594,6 +1594,13 @@ fn gap_records_from_repo_exposure_json(contents: &str) -> Result<Vec<GapRecord>,
         .get("seams")
         .and_then(Value::as_array)
         .ok_or_else(|| "expected repo exposure object with seams array; regenerate the input with the command that wrote it, then rerun".to_string())?;
+    // #23777: a seam-file snapshot reads complete but holds one file's seams;
+    // a ledger built from it, and any badge count read from that ledger,
+    // would present one file as the repository.
+    crate::output::repo_exposure::require_repo_scope(
+        &value,
+        "the ledger and any badge count read from it would present one file's gaps as the repository's",
+    )?;
     let mut records = Vec::new();
     for (index, seam) in seams.iter().enumerate() {
         if let Some(canonical_item) = seam

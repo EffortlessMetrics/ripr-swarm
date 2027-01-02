@@ -13,7 +13,7 @@ use super::*;
 
 /// Wrappers that let an owner's recorded source parse as a program: a
 /// function or arrow declaration as-is, a class member inside a class body.
-const WRAPPERS: [(&str, &str); 2] = [("", ""), ("class __ripr_owner__ {\n", "\n}")];
+pub(super) const WRAPPERS: [(&str, &str); 2] = [("", ""), ("class __ripr_owner__ {\n", "\n}")];
 
 /// What the edit does to the default value.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -48,6 +48,10 @@ pub(crate) struct ChangedDefaultBinding {
     pub(crate) change: ChangedDefault,
     pub(crate) old_defaults: Vec<Option<String>>,
     pub(crate) new_defaults: Vec<Option<String>>,
+    /// The expression a call of the owner returns, when the owner is a plain
+    /// synchronous function whose body is that one expression or `return`,
+    /// however its lines are broken.
+    pub(crate) returned_expression: Option<String>,
 }
 
 /// `Some` when the old and new owner sources (the changed 0-based line
@@ -76,35 +80,7 @@ pub(crate) fn changed_default_binding(
     new_line: &str,
     old_line: &str,
 ) -> Option<ChangedDefaultBinding> {
-    if old_line.contains('\n') {
-        return None;
-    }
-    let new_lines: Vec<&str> = owner_source.lines().collect();
-    if changed >= new_lines.len() || new_lines[changed].trim() == old_line.trim() {
-        return None;
-    }
-    // The recorded owner source starts at its declaration, so its first line
-    // can be a suffix of the file line (`export ` dropped). For an arrow
-    // function bound to a name it is the arrow alone, so a one-line
-    // `export const wait = (s, ms = 500) => s + ms;` records
-    // `(s, ms = 500) => s + ms` and the `;` goes too (#22131): cut the same
-    // prefix and suffix from the old line.
-    let old_line = if new_lines[changed] == new_line {
-        old_line
-    } else {
-        let owner_line = new_lines[changed];
-        let at = new_line.find(owner_line)?;
-        if new_line[at + 1..].contains(owner_line) {
-            return None;
-        }
-        let prefix = &new_line[..at];
-        let suffix = &new_line[at + owner_line.len()..];
-        old_line.strip_prefix(prefix)?.strip_suffix(suffix)?
-    };
-    let mut old_lines = new_lines.clone();
-    old_lines[changed] = old_line;
-    let old_source = old_lines.join("\n");
-    let new_source = new_lines.join("\n");
+    let (old_source, new_source) = owner_versions(owner_source, changed, new_line, old_line)?;
     let new_params = signature(file, &new_source)?;
     let old_params = signature(file, &old_source)?;
     if new_params.params.len() != old_params.params.len() {
@@ -168,7 +144,46 @@ pub(crate) fn changed_default_binding(
             .iter()
             .map(|param| param.default.clone())
             .collect(),
+        returned_expression: new_params.returned_expression,
     })
+}
+
+/// The owner's recorded source before and after the edit of its 0-based line
+/// `changed`, whose whole file line is `new_line` and was `old_line`.
+pub(super) fn owner_versions(
+    owner_source: &str,
+    changed: usize,
+    new_line: &str,
+    old_line: &str,
+) -> Option<(String, String)> {
+    if old_line.contains('\n') {
+        return None;
+    }
+    let new_lines: Vec<&str> = owner_source.lines().collect();
+    if changed >= new_lines.len() || new_lines[changed].trim() == old_line.trim() {
+        return None;
+    }
+    // The recorded owner source starts at its declaration, so its first line
+    // can be a suffix of the file line (`export ` dropped). For an arrow
+    // function bound to a name it is the arrow alone, so a one-line
+    // `export const wait = (s, ms = 500) => s + ms;` records
+    // `(s, ms = 500) => s + ms` and the `;` goes too (#22131): cut the same
+    // prefix and suffix from the old line.
+    let old_line = if new_lines[changed] == new_line {
+        old_line
+    } else {
+        let owner_line = new_lines[changed];
+        let at = new_line.find(owner_line)?;
+        if new_line[at + 1..].contains(owner_line) {
+            return None;
+        }
+        let prefix = &new_line[..at];
+        let suffix = &new_line[at + owner_line.len()..];
+        old_line.strip_prefix(prefix)?.strip_suffix(suffix)?
+    };
+    let mut old_lines = new_lines.clone();
+    old_lines[changed] = old_line;
+    Some((old_lines.join("\n"), new_lines.join("\n")))
 }
 
 /// Whether a parameter as written (`a`, `a?: number`, `a: T`) binds one
@@ -383,6 +398,8 @@ struct Signature {
     params: Vec<Param>,
     /// 0-based line where the owner's body opens.
     body_line: usize,
+    /// See [`ChangedDefaultBinding::returned_expression`].
+    returned_expression: Option<String>,
 }
 
 /// The owner's own parameter list, read from the first function or arrow in
@@ -426,6 +443,7 @@ fn signature(file: &Path, source: &str) -> Option<Signature> {
                     })
                     .collect::<Option<Vec<_>>>()?,
                 body_line: signature.body_line.saturating_sub(prefix_lines),
+                returned_expression: signature.returned_expression,
             })
         })
         .ok()
@@ -456,7 +474,27 @@ impl SignatureReader<'_> {
             .map(str::to_string)
     }
 
-    fn read(&mut self, params: &oxc_ast::ast::FormalParameters<'_>, body_start: u32) {
+    /// The value a call returns when `body` is one `return` with nothing
+    /// before or after it.
+    fn returned(&self, body: &oxc_ast::ast::FunctionBody<'_>) -> Option<String> {
+        if !body.directives.is_empty() {
+            return None;
+        }
+        let [statement] = body.statements.as_slice() else {
+            return None;
+        };
+        let Statement::ReturnStatement(statement) = statement else {
+            return None;
+        };
+        self.slice(statement.argument.as_ref()?.span())
+    }
+
+    fn read(
+        &mut self,
+        params: &oxc_ast::ast::FormalParameters<'_>,
+        body_start: u32,
+        returned_expression: Option<String>,
+    ) {
         if self.found.is_some() || self.refused {
             return;
         }
@@ -498,6 +536,7 @@ impl SignatureReader<'_> {
         self.found = Some(Signature {
             params: read,
             body_line: self.line_of(body_start),
+            returned_expression,
         });
     }
 }
@@ -507,11 +546,23 @@ impl<'a> oxc_ast_visit::Visit<'a> for SignatureReader<'_> {
         use oxc_ast::ast_kind::AstKind;
         match kind {
             AstKind::Function(function) => match &function.body {
-                Some(body) => self.read(&function.params, body.span.start),
+                Some(body) => {
+                    let returned = (!function.r#async && !function.generator)
+                        .then(|| self.returned(body))
+                        .flatten();
+                    self.read(&function.params, body.span.start, returned);
+                }
                 None => self.refused |= self.found.is_none(),
             },
             AstKind::ArrowFunctionExpression(arrow) => {
-                self.read(&arrow.params, arrow.body.span.start);
+                let returned = match arrow.body.statements.first() {
+                    _ if arrow.r#async => None,
+                    Some(Statement::ExpressionStatement(value)) if arrow.expression => {
+                        self.slice(value.expression.span())
+                    }
+                    _ => self.returned(&arrow.body),
+                };
+                self.read(&arrow.params, arrow.body.span.start, returned);
             }
             _ => {}
         }

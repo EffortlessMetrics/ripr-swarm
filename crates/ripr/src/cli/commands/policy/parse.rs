@@ -9,6 +9,24 @@ use super::super::{non_empty_path_arg, non_empty_string_arg};
 pub(crate) fn parse_policy_readiness_options(
     args: &[String],
 ) -> Result<PolicyReadinessOptions, String> {
+    // #23746: a repeat of one of these with a different value is refused.
+    crate::cli::parse::refuse_conflicting_repeats(
+        args,
+        "policy readiness",
+        &[
+            "--gate-decision",
+            "--baseline-delta",
+            "--recommendation-calibration",
+            "--mutation-calibration",
+            "--waiver-aging",
+            "--suppression-health",
+            "--repo-config",
+            "--previous-readiness",
+            "--out",
+            "--out-md",
+        ],
+        &["--root"],
+    )?;
     let mut root = ".".to_string();
     let mut root_explicit = false;
     let mut gate_decision = None;
@@ -185,6 +203,24 @@ pub(crate) fn refuse_policy_readiness_output_naming_input(
 pub(crate) fn parse_policy_operations_options(
     args: &[String],
 ) -> Result<PolicyOperationsOptions, String> {
+    // #23746: a repeat of one of these with a different value is refused.
+    crate::cli::parse::refuse_conflicting_repeats(
+        args,
+        "policy operations",
+        &[
+            "--policy-readiness",
+            "--waiver-aging",
+            "--suppression-health",
+            "--baseline-delta",
+            "--gate-decision",
+            "--recommendation-calibration",
+            "--mutation-calibration",
+            "--preview-boundary",
+            "--out",
+            "--out-md",
+        ],
+        &["--root"],
+    )?;
     let mut root = ".".to_string();
     let mut root_explicit = false;
     let mut policy_readiness = None;
@@ -351,6 +387,21 @@ pub(crate) fn refuse_policy_operations_output_naming_input(
 pub(crate) fn parse_policy_history_options(
     args: &[String],
 ) -> Result<PolicyHistoryOptions, String> {
+    // #23746: a repeat of one of these with a different value is refused.
+    crate::cli::parse::refuse_conflicting_repeats(
+        args,
+        "policy history",
+        &[
+            "--current",
+            "--history",
+            "--commit",
+            "--pr-number",
+            "--out",
+            "--out-md",
+            "--out-jsonl",
+        ],
+        &["--root"],
+    )?;
     let mut root = ".".to_string();
     let mut root_explicit = false;
     let mut current = None;
@@ -468,6 +519,13 @@ pub(crate) fn refuse_policy_history_output_naming_input(
 pub(crate) fn parse_policy_promotion_options(
     args: &[String],
 ) -> Result<PolicyPromotionOptions, String> {
+    // #23746: a repeat of one of these with a different value is refused.
+    crate::cli::parse::refuse_conflicting_repeats(
+        args,
+        "policy promote",
+        &["--operations", "--history", "--out", "--out-md", "--to"],
+        &["--root"],
+    )?;
     let mut root = ".".to_string();
     let mut root_explicit = false;
     let mut target_mode = None;
@@ -585,6 +643,13 @@ pub(crate) fn refuse_policy_promotion_output_naming_input(
 pub(crate) fn parse_policy_preview_promotion_options(
     args: &[String],
 ) -> Result<PolicyPreviewPromotionOptions, String> {
+    // #23746: a repeat of one of these with a different value is refused.
+    crate::cli::parse::refuse_conflicting_repeats(
+        args,
+        "policy preview-promote",
+        &["--language", "--class", "--evidence", "--out", "--out-md"],
+        &["--root"],
+    )?;
     let mut root = ".".to_string();
     let mut root_explicit = false;
     let mut language = None;
@@ -723,6 +788,13 @@ pub(crate) fn refuse_policy_preview_promotion_output_naming_input(
 pub(crate) fn parse_policy_waiver_aging_options(
     args: &[String],
 ) -> Result<PolicyWaiverAgingOptions, String> {
+    // #23746: a repeat of one of these with a different value is refused.
+    crate::cli::parse::refuse_conflicting_repeats(
+        args,
+        "policy waiver-aging",
+        &["--ledger", "--history", "--out", "--out-md"],
+        &["--root"],
+    )?;
     let mut root = ".".to_string();
     let mut root_explicit = false;
     let mut ledger = None;
@@ -804,6 +876,13 @@ pub(crate) fn refuse_policy_waiver_aging_output_naming_input(
 pub(crate) fn parse_policy_suppression_health_options(
     args: &[String],
 ) -> Result<PolicySuppressionHealthOptions, String> {
+    // #23746: a repeat of one of these with a different value is refused.
+    crate::cli::parse::refuse_conflicting_repeats(
+        args,
+        "policy suppression-health",
+        &["--manifest", "--out", "--out-md"],
+        &["--root"],
+    )?;
     let mut root = PathBuf::from(".");
     let mut root_explicit = false;
     let mut manifest = PathBuf::from(output::suppressions::SUPPRESSIONS_PATH);

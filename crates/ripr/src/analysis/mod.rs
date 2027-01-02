@@ -18,6 +18,7 @@ mod extract;
 mod facts;
 pub(crate) use classify::HELPER_VALUE_REACH_ONLY;
 pub(crate) use classify::compares_value_with_its_own_copy;
+pub(crate) use classify::{MovedLimitValues, moved_limit_values};
 #[cfg(all(test, feature = "lang-rust"))]
 pub(crate) use facts::index_build_probe;
 pub(crate) use facts::{rust_source_raw_offset, rust_source_text};
@@ -78,6 +79,7 @@ pub(crate) use pipeline::{
 };
 pub(crate) use pipeline::{names_parsed_file_limitation, unsupported_diff_outcomes};
 pub(crate) use syntax::enable_process_assertion_readings;
+pub(crate) use syntax::rust_source_has_syntax_error;
 mod diff_intake_disclosure;
 pub(crate) mod evidence_only;
 /// Honest seam-count reports for repo-scope inventory progress (#8643).
@@ -284,6 +286,7 @@ pub(crate) use test_grip_evidence::EVIDENCE_SEAMS_EVALUATED;
 pub(crate) use executable_tests::{
     executable_test_function_bodies, executable_test_function_names,
 };
+pub(crate) use test_grip_evidence::ChangedLineReading;
 pub(crate) use workspace::DiffOnlySource;
 pub(crate) use workspace::PathDependencyAdjacency;
 pub(crate) use workspace::SourceRoleContext;
@@ -302,6 +305,7 @@ pub(crate) use workspace::path_enters_ignored_dir;
 pub(crate) use workspace::resolve_workspace_root;
 pub(crate) use workspace::seeds_diff_probes;
 pub(crate) use workspace::seeds_repo_seams;
+pub(crate) use workspace::walk_enters;
 pub(crate) use workspace::{ImplicitRootReason, resolve_project_root};
 pub(crate) use workspace::{UnlinkedPythonTests, discover_python_test_files};
 pub(crate) use workspace::{enclosing_cargo_package_above, owning_manifest_dir};

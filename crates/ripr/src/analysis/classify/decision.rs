@@ -519,6 +519,8 @@ pub(in crate::analysis) fn recommended_next_step_with_boundary(
                 && collection_contents_check_side_effect
             {
                 crate::analysis::repair_route::COLLECTION_CONTENTS_CHECK_NEXT_STEP
+            } else if let Some(success) = super::owner_pin::unit_success::UnitSuccess::read(probe) {
+                success.next_step()
             } else {
                 weakly_exposed_guidance_for_family(&probe.family)
             }

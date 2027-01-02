@@ -40,6 +40,13 @@ pub(super) struct ExistingOptions {
 pub(super) fn parse_pr_comments_existing_options(
     args: &[String],
 ) -> Result<ExistingOptions, String> {
+    // #23746: a repeat of one of these with a different value is refused.
+    crate::cli::parse::refuse_conflicting_repeats(
+        args,
+        EXISTING,
+        &["--raw", "--out"],
+        &["--root"],
+    )?;
     let mut options = ExistingOptions {
         root: PathBuf::from("."),
         raw: PathBuf::from(DEFAULT_RAW),
@@ -117,6 +124,14 @@ pub(super) struct RequestsOptions {
 pub(super) fn parse_pr_comments_requests_options(
     args: &[String],
 ) -> Result<RequestsOptions, String> {
+    // #23746: a repeat of one of these with a different value is refused.
+    crate::cli::parse::refuse_conflicting_repeats_aliased(
+        args,
+        REQUESTS,
+        &["--plan", "--output-dir", "--pull-request", "--head-sha"],
+        &[("--out-dir", "--output-dir")],
+        &["--root"],
+    )?;
     let mut options = RequestsOptions {
         root: PathBuf::from("."),
         plan: PathBuf::from(DEFAULT_PLAN),
@@ -293,6 +308,21 @@ pub(super) struct SummaryOptions {
 }
 
 pub(super) fn parse_pr_comments_summary_options(args: &[String]) -> Result<SummaryOptions, String> {
+    // #23746: a repeat of one of these with a different value is refused.
+    crate::cli::parse::refuse_conflicting_repeats_aliased(
+        args,
+        SUMMARY,
+        &[
+            "--pr-guidance",
+            "--raw",
+            "--output-dir",
+            "--pull-request",
+            "--head-sha",
+            "--run-url",
+        ],
+        &[("--out-dir", "--output-dir")],
+        &["--root"],
+    )?;
     let mut options = SummaryOptions {
         root: PathBuf::from("."),
         pr_guidance: PathBuf::from(DEFAULT_GUIDANCE),

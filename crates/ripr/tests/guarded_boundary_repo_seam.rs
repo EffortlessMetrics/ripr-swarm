@@ -230,6 +230,78 @@ fn an_immutable_local_off_the_boundary_does_not_hold_it() -> Result<(), String> 
     Ok(())
 }
 
+// RIPR-SPEC-0061. Hold the comparison fixed so the field alone cannot select
+// the route when a loop or closure binds the other operand.
+fn check_field_boundary_route(body: &str, expected_route: &str) -> Result<(), String> {
+    let source = format!(
+        "struct Rate {{ limit: u32 }}
+
+pub fn shipping_cost(total: u32) -> u32 {{
+    let rate = Rate {{ limit: 5 }};
+    {body}
+}}
+"
+    );
+    // Both calls return 0. Changing >= to > changes only the result at 6.
+    // Neither call lets the analyzer resolve this derived operand yet.
+    for total in [6, 7] {
+        let test = format!("assert_eq!(shipping_cost({total}), 0);");
+        let seam = TempRepo::create(&source, &test)?.comparison_seam_for("value >= rate.limit")?;
+        let item = &seam["evidence_record"]["canonical_item"];
+        assert_eq!(
+            item["related_test"]["reason"], "direct_owner_call",
+            "{test}"
+        );
+        assert_eq!(item["gap_state"], "static_limitation", "{test}");
+        assert_eq!(item.get("repair_route"), Some(&Value::Null), "{test}");
+        let mut rows = item["static_limitations"]
+            .as_array()
+            .ok_or("missing static limitations")?
+            .iter()
+            .filter(|row| row["stage"] == "activate");
+        let (Some(row), None) = (rows.next(), rows.next()) else {
+            return Err(format!(
+                "expected one activation limitation for {test}: {item}"
+            ));
+        };
+        assert_eq!(row["state"], "unknown", "{test}");
+        assert_eq!(
+            row["category"], "activation_boundary_input_unresolved",
+            "{test}"
+        );
+        assert_eq!(row["repair_route"], expected_route, "{test}");
+    }
+    Ok(())
+}
+
+#[test]
+fn an_iterator_binding_keeps_the_iterator_route_against_a_field() -> Result<(), String> {
+    check_field_boundary_route(
+        "for value in [total.saturating_sub(1)].into_iter() {
+        if value >= rate.limit { return 0; }
+    }
+    5",
+        "analysis/iterator-boundary-operand-resolution",
+    )
+}
+
+#[test]
+fn a_closure_parameter_keeps_the_closure_route_against_a_field() -> Result<(), String> {
+    check_field_boundary_route(
+        "if [total.saturating_sub(1)].into_iter().any(|value| value >= rate.limit) { 0 } else { 5 }",
+        "analysis/closure-boundary-operand-resolution",
+    )
+}
+
+#[test]
+fn a_local_compared_with_a_field_uses_the_member_route() -> Result<(), String> {
+    check_field_boundary_route(
+        "let value = total.saturating_sub(1);
+    if value >= rate.limit { 0 } else { 5 }",
+        "analysis/local-member-boundary-operand-resolution",
+    )
+}
+
 /// #18044: two owner calls on one line share the line's text, so which
 /// arguments each passes is not read. Either may sit on the boundary, so a
 /// readable guard-holding call away from it does not settle the seam.

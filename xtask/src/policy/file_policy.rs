@@ -749,6 +749,8 @@ fn validate_test_covered_by_recorded(
     // Main's opportunistic combined preparation may fall back after a
     // failed status. A receipt capture/cleanup error must stop all spawns.
     let mut fatal: Option<String> = None;
+    // Say once per reason when the size guard alone keeps a build at one job.
+    let mut size_guard_notices = std::collections::BTreeSet::new();
     validate_test_covered_by_resolved_with(
         path,
         commands,
@@ -757,6 +759,12 @@ fn validate_test_covered_by_recorded(
         in_source,
         |spawn| {
             let envs = envs_for(&spawn.args);
+            if let Some(notice) =
+                jobs.and_then(|jobs| jobs.size_guard_notice(&spawn.args, &source_bytes))
+                && size_guard_notices.insert(notice.clone())
+            {
+                eprintln!("precommit: {notice}");
+            }
             let capture = |timeout| {
                 announce_cargo_child(&cargo_child_label(spawn.description, &spawn.args), || {
                     if deadline.is_some() {

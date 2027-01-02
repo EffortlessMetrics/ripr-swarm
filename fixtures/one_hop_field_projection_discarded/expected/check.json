@@ -42,7 +42,7 @@
         "discriminate": {"state":"weak","confidence":"medium","summary":"Discriminator unconfirmed: no assertion text references this probe's changed expression (observation_unverified)"}
        },
       "evidence_stages": [
-        {"stage":"reach","state":"yes","confidence":"medium"},
+        {"stage":"reach","state":"yes","confidence":"medium","tests":[{"role":"establishing","related_test_index":0}]},
         {"stage":"infect","state":"yes","confidence":"medium"},
         {"stage":"propagate","state":"unknown","confidence":"low"},
         {"stage":"observe","state":"yes","confidence":"medium"},

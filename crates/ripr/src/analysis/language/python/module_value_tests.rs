@@ -221,12 +221,8 @@ fn a_value_no_assertion_distinguishes_abstains() -> Check {
         "    assert not over_limit(5)",
     ))?);
     assert_abstains(&classify_limit(&limit_test("    assert over_limit(100)"))?);
-    // An assertion that already fails under the old value, or that the edit
-    // would only make pass, is not a discriminator of the edit.
+    // Neither does one that fails under both.
     assert_abstains(&classify_limit(&limit_test("    assert over_limit(5)"))?);
-    assert_abstains(&classify_limit(&limit_test(
-        "    assert not over_limit(11)",
-    ))?);
     Ok(())
 }
 
@@ -1269,6 +1265,91 @@ fn a_test_file_edited_in_the_same_diff_is_not_read_as_an_oracle() -> Check {
 }
 
 #[test]
+fn an_assertion_of_the_new_value_notices_the_edit() -> Check {
+    // `11 > 10` was true and `11 > 12` is false: the test failed before the
+    // edit and passes now (#23499).
+    for edited in [false, true] {
+        for assertion in [
+            "assert not over_limit(11)",
+            "assert over_limit(11) == False",
+            "assert over_limit(11) is False",
+        ] {
+            let test = limit_test(&format!("    {assertion}"));
+            let finding = classify_in_workspace(&[], false, edited, &test)?;
+            assert_credited(&finding);
+            assert!(
+                finding.evidence.iter().any(|line| line.contains(&format!(
+                    "module_value_current_pin: `LIMIT` 10 -> 12 through `over_limit` rejects the old value with `{assertion}`"
+                ))),
+                "{assertion}: {:?}",
+                finding.evidence
+            );
+        }
+        let read =
+            "from hostile.settings import LIMIT\n\n\ndef test_it():\n    assert LIMIT == 12\n";
+        assert_credited(&classify_in_workspace(&[], false, edited, read)?);
+        for unmoved in ["assert not over_limit(5)", "assert over_limit(100) is True"] {
+            let test = limit_test(&format!("    {unmoved}"));
+            assert_abstains(&classify_in_workspace(&[], false, edited, &test)?);
+        }
+    }
+    // Written for the new value and wider than it: the diff may have chosen
+    // the range, so only an unedited test counts.
+    let wide = "from hostile.settings import LIMIT\n\n\ndef test_it():\n    assert LIMIT > 11\n";
+    assert_credited(&classify_in_workspace(&[], false, false, wide)?);
+    assert_abstains(&classify_in_workspace(&[], false, true, wide)?);
+    Ok(())
+}
+
+#[test]
+fn a_new_table_row_or_lambda_body_is_pinned_by_its_new_value() -> Check {
+    for (source, old, assertion, class) in [
+        (
+            "RATES = {'a': 1, 'b': 3}\n\n\ndef over_limit(n):\n    return RATES[n]\n",
+            "RATES = {'a': 1, 'b': 2}",
+            "over_limit('b') == 3",
+            ExposureClass::Exposed,
+        ),
+        (
+            "over_limit = lambda n: n * 3\n",
+            "over_limit = lambda n: n * 2",
+            "over_limit(2) == 6",
+            ExposureClass::Exposed,
+        ),
+        (
+            "over_limit = lambda n: n * 3\n",
+            "over_limit = lambda n: n * 2",
+            "over_limit(0) == 0",
+            ExposureClass::StaticUnknown,
+        ),
+    ] {
+        let new = source.lines().next().unwrap_or_default();
+        let test = limit_test(&format!("    assert {assertion}"));
+        let finding = classify_edit(
+            source,
+            1,
+            new,
+            old,
+            &[("tests/test_settings.py", &test)],
+            true,
+        )?;
+        assert_eq!(finding.class, class, "{assertion}: {finding:?}");
+    }
+    let table = "RATES = {'a': 1, 'b': 3}\n\n\ndef over_limit(n):\n    return RATES[n]\n";
+    let test = limit_test("    assert over_limit('a') == 1");
+    let finding = classify_edit(
+        table,
+        1,
+        "RATES = {'a': 1, 'b': 3}",
+        "RATES = {'a': 1, 'b': 2}",
+        &[("tests/test_settings.py", &test)],
+        true,
+    )?;
+    assert_ne!(finding.class, ExposureClass::Exposed);
+    Ok(())
+}
+
+#[test]
 fn statements_that_leave_the_test_before_the_assertion_are_not_credited() -> Check {
     for body in [
         "    x = 1; return\n    assert over_limit(11)",
@@ -1580,6 +1661,28 @@ fn subtracting_the_excluded_file_matches_rebuilding_every_write_set() {
             "{own:?}"
         );
     }
+}
+
+#[test]
+fn implicit_builtin_mapping_is_guarded_without_a_dict_declaration() {
+    let reader = Path::new("reader.py");
+    let helper = Path::new("helper.py");
+    let sources = [
+        (reader, "def lookup(): return str('before')\n"),
+        (helper, "mapping = __builtins__\nmapping['str'] = stable\n"),
+    ];
+    let index = super::module_value::ForeignIndex::build(sources.iter().copied(), false);
+    assert!(
+        index
+            .excluding(reader)
+            .may_mutate_table("__builtins__", reader)
+    );
+    assert!(
+        !index
+            .excluding(helper)
+            .may_mutate_table("__builtins__", helper)
+    );
+    assert!(!index.excluding(reader).may_mutate_table("TABLE", reader));
 }
 
 #[test]

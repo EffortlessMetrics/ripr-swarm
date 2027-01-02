@@ -136,8 +136,7 @@ const CASES: &[(&str, &str, ExposureClass, Option<bool>)] = &[
         ExposureClass::WeaklyExposed,
         Some(false),
     ),
-    // A `vec!` whose loop may stop early, or hands on only a part of a row,
-    // is not read.
+    // A `vec!` whose loop may stop early is not read.
     (
         "vec_rows_left_early",
         "for (x, want) in vec![(4, weight(4)), (0, 0)] { assert_eq!(weight(x), want); break; }",
@@ -147,7 +146,7 @@ const CASES: &[(&str, &str, ExposureClass, Option<bool>)] = &[
     (
         "vec_row_fields",
         "for row in vec![(4, 12)] { assert_eq!(weight(row.0), row.1); }",
-        ExposureClass::ReachableUnrevealed,
+        ExposureClass::Exposed,
         Some(true),
     ),
     // An iterable whose length is not visible may be empty.

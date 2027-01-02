@@ -25,6 +25,8 @@ RUN = 123
 ATTEMPT = 1
 RESULT = "Ripr Rust Small Result"
 EVIDENCE = "Ripr Rust Small on GitHub Hosted / PR evidence"
+PERL = "Ripr Rust Small on GitHub Hosted / Perl library tests"
+PERL_STEP = "Perl adapter library tests (lang-perl)"
 PREFIX = "Ripr Rust Small tests on GitHub Hosted"
 RUNS = f"actions/runs?event=merge_group&head_sha={SHA}&per_page=100&page=1"
 JOBS = f"actions/runs/{RUN}/attempts/{ATTEMPT}/jobs?per_page=100&page=1"
@@ -34,7 +36,11 @@ MAIN = "git/ref/heads/main"
 
 
 def fixture(docs=False, extension=False, legacy=False, failure_stops=False, admission_policy=None, refusal_hygiene=None,
-            inline_evidence=False):
+            inline_evidence=False, perl="job"):
+    # `perl` names the producer of the Perl library tests: their own job, or the
+    # earlier generations' evidence job (#20418) or test shard 1.
+    if inline_evidence:
+        perl = "shard"
     branch = f"gh-readonly-queue/main/pr-7-{OTHER}"
     run = dict(id=RUN, run_attempt=ATTEMPT, run_number=99, check_suite_id=456,
                workflow_id=279777287, path=".github/workflows/routed-rust.yml",
@@ -70,6 +76,8 @@ def fixture(docs=False, extension=False, legacy=False, failure_stops=False, admi
                          f"{PREFIX} / Rust test shards verify": "success"})
         if not (legacy or inline_evidence):
             outcomes[EVIDENCE] = "success"
+        if not legacy and perl == "job":
+            outcomes[PERL] = "success"
     jobs = []
     for job_id, (name, conclusion) in enumerate(outcomes.items(), start=1000):
         steps = []
@@ -83,6 +91,13 @@ def fixture(docs=False, extension=False, legacy=False, failure_stops=False, admi
             )]
         elif inline_evidence and name == OBSERVER.GATES:
             steps = [dict(name="PR evidence", status="completed", conclusion="success")]
+        elif (perl, name) in (("job", PERL), ("evidence", EVIDENCE),
+                              ("shard", f"{PREFIX} / Rust tests shard 1 of 2")):
+            steps = [dict(name=PERL_STEP, status="completed", conclusion="success")]
+        elif perl == "shard" and name == f"{PREFIX} / Rust tests shard 2 of 2":
+            # The matrix twin of the shard 1 step: present and skipped (#22390's
+            # run 52980501946 is a real instance).
+            steps = [dict(name=PERL_STEP, status="completed", conclusion="skipped")]
         jobs.append(dict(id=job_id, name=name, run_id=RUN, run_attempt=ATTEMPT,
                          head_sha=SHA, head_branch=branch, status="completed", conclusion=conclusion,
                          check_run_url=f"https://api.github.com/repos/{REPO}/check-runs/{job_id}",
@@ -95,8 +110,8 @@ def fixture(docs=False, extension=False, legacy=False, failure_stops=False, admi
             JOBS: dict(total_count=len(jobs), jobs=jobs), CHECKS: dict(total_count=1, check_runs=[check])}
 
 
-def packed_fixture():
-    facts = fixture()
+def packed_fixture(perl="job"):
+    facts = fixture(perl=perl)
     inventory = facts[JOBS]
     rows = inventory["jobs"]
     first = next(row for row in rows if row["name"] == f"{PREFIX} / Rust tests shard 1 of 2")
@@ -113,7 +128,6 @@ def packed_fixture():
         "Required Rust tests (concurrent native partitions)",
         "Upload partition 1 results",
         "Upload partition 2 results",
-        "Perl adapter library tests (lang-perl)",
         "Strict Rust-only ripr library Clippy",
     )]
     verifier = next(row for row in rows if row["name"] == f"{PREFIX} / Rust test shards verify")
@@ -303,6 +317,100 @@ class MainQualificationTests(unittest.TestCase):
         facts = fixture(failure_stops=True)
         job(facts, OBSERVER.GATES)["steps"] = [dict(name="PR evidence", status="completed", conclusion="success")]
         self.unknown(facts)
+
+    def test_perl_job_is_required_unless_an_earlier_producer_ran_the_tests(self):
+        # #20606: the Perl library tests left the evidence job. A run without
+        # their job is an earlier generation only if the evidence job or test
+        # shard 1 shows the green step.
+        for perl in ("job", "evidence", "shard"):
+            with self.subTest(perl=perl):
+                self.assertEqual("green", self.observe(fixture(failure_stops=True, perl=perl))["verdict"])
+        for conclusion in ("skipped", "failure", "cancelled", None):
+            with self.subTest(conclusion=conclusion):
+                facts = fixture(failure_stops=True)
+                job(facts, PERL)["conclusion"] = conclusion
+                self.unknown(facts)
+                for perl, producer in (("evidence", EVIDENCE), ("shard", f"{PREFIX} / Rust tests shard 1 of 2")):
+                    facts = fixture(failure_stops=True, perl=perl)
+                    job(facts, producer)["steps"][0]["conclusion"] = conclusion
+                    self.unknown(facts)
+        # Neither the job nor an earlier step.
+        facts = fixture(failure_stops=True)
+        facts[JOBS]["jobs"].remove(job(facts, PERL))
+        facts[JOBS]["total_count"] -= 1
+        self.unknown(facts)
+        self.assertEqual("missing_or_failed_perl_library_tests", self.observe(facts)["reason"])
+        # Both the job and an earlier step, and two earlier steps.
+        for producer in (EVIDENCE, f"{PREFIX} / Rust tests shard 1 of 2"):
+            facts = fixture(failure_stops=True)
+            job(facts, producer)["steps"] = [dict(name=PERL_STEP, status="completed", conclusion="success")]
+            self.assertEqual("mixed_perl_generation", self.observe(facts)["reason"])
+        facts = fixture(failure_stops=True, perl="evidence")
+        job(facts, f"{PREFIX} / Rust tests shard 1 of 2")["steps"] = copy.deepcopy(job(facts, EVIDENCE)["steps"])
+        self.unknown(facts)
+        # The shard generation binds the exact owner: shard 1 ran the step and
+        # shard 2 skipped its copy or had none. Swapped, lone-twin, repeated,
+        # twice-run and evidence-mixed shapes are not that generation.
+        first, second = (f"{PREFIX} / Rust tests shard {i} of 2" for i in (1, 2))
+        ran = dict(name=PERL_STEP, status="completed", conclusion="success")
+        unused = dict(ran, conclusion="skipped")
+        facts = fixture(failure_stops=True, perl="shard")
+        self.assertEqual([unused], job(facts, second)["steps"])
+        job(facts, second)["steps"] = []
+        self.assertEqual("green", self.observe(facts)["verdict"])
+        for shape in (
+            {first: [unused], second: [ran]},
+            {first: [], second: [ran]},
+            {first: [], second: [unused]},
+            {first: [ran], second: [ran]},
+            {first: [ran, ran], second: [unused]},
+            {first: [ran], second: [unused, unused]},
+            {first: [dict(ran, status="in_progress")], second: [unused]},
+            {first: [ran], second: [unused], EVIDENCE: [ran]},
+            {first: [ran], second: [unused], EVIDENCE: [unused]},
+        ):
+            facts = fixture(failure_stops=True, perl="shard")
+            for name, steps in shape.items():
+                job(facts, name)["steps"] = copy.deepcopy(steps)
+            self.assertEqual("missing_or_failed_perl_library_tests", self.observe(facts)["reason"], shape)
+        for shape in ([unused], [ran, ran], [dict(ran, status="in_progress")]):
+            facts = fixture(failure_stops=True, perl="evidence")
+            job(facts, EVIDENCE)["steps"] = copy.deepcopy(shape)
+            self.assertEqual("missing_or_failed_perl_library_tests", self.observe(facts)["reason"], shape)
+        facts = fixture(failure_stops=True, perl="evidence")
+        job(facts, second)["steps"] = [unused]
+        self.assertEqual("missing_or_failed_perl_library_tests", self.observe(facts)["reason"])
+        # The dedicated job must show its one green step, and no twin elsewhere.
+        for edit in (lambda steps: steps.clear(), lambda steps: steps.append(copy.deepcopy(steps[0])),
+                     lambda steps: steps[0].update(conclusion="skipped"),
+                     lambda steps: steps[0].update(status="in_progress")):
+            facts = fixture(failure_stops=True)
+            edit(job(facts, PERL)["steps"])
+            self.assertEqual("missing_or_failed_perl_library_tests", self.observe(facts)["reason"])
+        for malformed in (None, "absent", 5, [ran, "junk"]):
+            facts = fixture(failure_stops=True)
+            if malformed == "absent":
+                del job(facts, PERL)["steps"]
+            else:
+                job(facts, PERL)["steps"] = copy.deepcopy(malformed)
+            self.assertEqual("missing_or_failed_perl_library_tests", self.observe(facts)["reason"])
+        facts = fixture(failure_stops=True)
+        job(facts, second)["steps"] = [unused]
+        self.assertEqual("mixed_perl_generation", self.observe(facts)["reason"])
+        # A retired-route run never had the job: one that shows it is mixed.
+        facts = fixture(legacy=True)
+        self.assertEqual("green", self.observe(facts)["verdict"])
+        extra = copy.deepcopy(job(facts, f"{PREFIX} / Rust tests shard 1 of 2"))
+        extra.update(id=1999, name=PERL, steps=[ran],
+                     check_run_url=f"https://api.github.com/repos/{REPO}/check-runs/1999",
+                     html_url=f"https://github.com/{REPO}/actions/runs/{RUN}/job/1999")
+        facts[JOBS]["jobs"].append(extra)
+        facts[JOBS]["total_count"] += 1
+        self.assertEqual("mixed_perl_generation", self.observe(facts)["reason"])
+        # The docs route owes no Perl job.
+        docs = fixture(docs=True, failure_stops=True)
+        self.assertNotIn(PERL, [row["name"] for row in docs[JOBS]["jobs"]])
+        self.assertEqual("green", self.observe(docs)["verdict"])
 
     def test_skipped_stops_do_not_admit_other_roster_changes(self):
         for replacement in ("Unexpected skipped job", "Stop the merge group after a hosted test failure"):
@@ -1038,6 +1146,24 @@ class PackedObserverTests(unittest.TestCase):
                 self.assertEqual(OBSERVER.observe(REPO, SHA, NativeAPI(facts))["verdict"], "unknown")
         facts = packed_fixture()
         facts[JOBS]["jobs"].remove(job(facts, EVIDENCE))
+        facts[JOBS]["total_count"] -= 1
+        self.assertEqual(OBSERVER.observe(REPO, SHA, NativeAPI(facts))["verdict"], "unknown")
+
+    def test_packed_layout_requires_the_perl_library_tests(self):
+        # #20418: they left the packed test job; its own steps no longer show
+        # them. #20606: they run in their own job, or earlier in the evidence job.
+        for perl, producer in (("job", PERL), ("evidence", EVIDENCE)):
+            self.assertEqual(OBSERVER.observe(REPO, SHA, NativeAPI(packed_fixture(perl)))["verdict"], "green")
+            for edit in (
+                lambda steps: steps.pop(),
+                lambda steps: steps.append(copy.deepcopy(steps[-1])),
+                lambda steps: steps[-1].update(conclusion="skipped"),
+            ):
+                facts = packed_fixture(perl)
+                edit(job(facts, producer)["steps"])
+                self.assertEqual(OBSERVER.observe(REPO, SHA, NativeAPI(facts))["verdict"], "unknown")
+        facts = packed_fixture()
+        facts[JOBS]["jobs"].remove(job(facts, PERL))
         facts[JOBS]["total_count"] -= 1
         self.assertEqual(OBSERVER.observe(REPO, SHA, NativeAPI(facts))["verdict"], "unknown")
 

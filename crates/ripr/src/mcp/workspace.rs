@@ -511,24 +511,55 @@ fn stat_says_gone(is_dir: std::io::Result<bool>) -> bool {
     }
 }
 
-/// A failure met after the repository root vanished, replaced by the restart
-/// route. A failure that already carries it keeps its own detail, and a
-/// cancelled attempt stays cancelled.
-fn root_gone_or(root: &Path, failure: AttemptFailure) -> AttemptFailure {
-    if !root_is_gone(root)
-        || crate::analysis::cancellation::current_abort_kind().is_some()
-        || failure.recovery == RESTART_ROOT_GONE_RECOVERY
-    {
-        return failure;
-    }
+/// The restart route for an attempt whose repository root vanished.
+fn root_gone_failure(root: &Path) -> AttemptFailure {
+    let state = if root_is_gone(root) {
+        "does not exist or is not a directory"
+    } else {
+        "lost its `.git` entry while the refresh ran (the directory was deleted or replaced)"
+    };
     AttemptFailure::new(
         CODE_ANALYSIS_FAILED,
         format!(
-            "repository root {} does not exist or is not a directory, so this refresh could not finish",
+            "repository root {} {state}, so this refresh could not finish",
             root.display()
         ),
         RESTART_ROOT_GONE_RECOVERY,
     )
+}
+
+/// Whether `root` held a `.git` entry when the attempt started. A root that
+/// had one and lost it was deleted, even where a late write (the cache under
+/// `target/ripr`) has since recreated the directory itself.
+fn root_git_entry(root: &Path) -> bool {
+    matches!(root.join(".git").try_exists(), Ok(true))
+}
+
+/// The attempt's result, read once the root is known to be there still
+/// (#21582). An attempt can finish after the root was deleted, because its
+/// late steps read what earlier ones held; it then describes a repository no
+/// later call can read, so it fails with the restart route and commits no
+/// snapshot. A failure met after the root vanished takes the same route in
+/// place of that stage's retry (#20434); one that already carries it keeps
+/// its own detail. `had_git_entry` is [`root_git_entry`] from before the
+/// attempt. A cancelled attempt stays cancelled.
+fn settle_against_root<T>(
+    root: &Path,
+    had_git_entry: bool,
+    result: Result<T, AttemptFailure>,
+) -> Result<T, AttemptFailure> {
+    let live = || crate::analysis::cancellation::current_abort_kind().is_none();
+    let deleted = || {
+        root_is_gone(root) || (had_git_entry && matches!(root.join(".git").try_exists(), Ok(false)))
+    };
+    match result {
+        Ok(_done) if live() && deleted() => Err(root_gone_failure(root)),
+        Ok(done) => Ok(done),
+        Err(failure) if failure.recovery != RESTART_ROOT_GONE_RECOVERY && live() && deleted() => {
+            Err(root_gone_failure(root))
+        }
+        Err(failure) => Err(failure),
+    }
 }
 
 /// The command that fetches a shallow clone's missing history, with the root
@@ -701,6 +732,10 @@ pub(crate) struct Snapshot {
     /// compares (#20432), filled once at commit by
     /// `repair::record_uncompared_sources`.
     pub(super) uncompared_sources: BTreeMap<String, PathBuf>,
+    /// Finding id to (kept, matched) related-test rows, for an item
+    /// bound to no seam whose finding matched more rows than it kept
+    /// (#21582): the tests outside the window are compared by no read.
+    pub(super) unlisted_related_tests: BTreeMap<String, (usize, usize)>,
     /// The committed check input for the separate, on-demand CLI gap route.
     pub(super) gap_repair_output: Option<crate::app::CheckOutput>,
     /// The revisions this snapshot's diff analyzed, so a projected CLI start
@@ -832,6 +867,18 @@ impl Snapshot {
         self.uncompared_sources
             .get(&item.canonical_id)
             .map(PathBuf::as_path)
+    }
+
+    /// The limitation line for what no evidence read compares for this item:
+    /// a file with no captured digest (#20432), or related tests outside the
+    /// finding's kept window (#21582). `None` when every read is compared.
+    pub(crate) fn custody_gap_note(&self, item: &GapItem) -> Option<String> {
+        if let Some(path) = self.uncompared_source(item) {
+            return Some(super::repair::uncompared_source_note(path));
+        }
+        self.unlisted_related_tests
+            .get(&item.finding_id)
+            .map(|&(kept, matched)| super::repair::unlisted_related_tests_note(kept, matched))
     }
 }
 
@@ -1084,6 +1131,7 @@ impl Snapshot {
             card_producers: None,
             preview_sources: Default::default(),
             uncompared_sources: Default::default(),
+            unlisted_related_tests: Default::default(),
             gap_repair_output: None,
             analyzed_revisions: output.analyzed_revisions.clone(),
             budget,
@@ -2251,7 +2299,7 @@ impl WorkspaceSession {
         let mut document = item.document(&snapshot.snapshot_id);
         // #20432: never claim currentness over a file that no read compares
         // with what the analysis consumed.
-        if snapshot.uncompared_source(item).is_some()
+        if snapshot.custody_gap_note(item).is_some()
             && let Some(currentness) = document.pointer_mut("/item/source_currentness")
             && currentness.as_str() == Some("candidate_current")
         {
@@ -2339,11 +2387,11 @@ impl WorkspaceSession {
         let mut document = item.limitation_document(&snapshot.snapshot_id);
         // Said where `ripr_get_gap` reads `not_checked`. The limitation
         // schema is closed, so the disclosure is a `limitations` line.
-        if let Some(path) = snapshot.uncompared_source(item)
+        if let Some(note) = snapshot.custody_gap_note(item)
             && item.evidence_core["source_currentness"] == "candidate_current"
             && let Some(limitations) = document["limitations"].as_array_mut()
         {
-            limitations.push(Value::from(super::repair::uncompared_source_note(path)));
+            limitations.push(Value::from(note));
         }
         mark_stale_after_failure(&mut document, self);
         bounded_document(document, RECOVERY_LIMITATION_TOO_LARGE)
@@ -3471,8 +3519,10 @@ pub(crate) fn run_check_cancellable(
     #[cfg(not(unix))]
     let own_token: Option<AnalysisCancellationToken> = None;
     // Whichever stage first meets a vanished root (#20434), the answer is the
-    // restart route, not that stage's retry.
-    let attempt = || attempt().map_err(|failure| root_gone_or(root, failure));
+    // restart route, not that stage's retry; an attempt that finished without
+    // meeting it is refused the same way (#21582).
+    let had_git_entry = root_git_entry(root);
+    let attempt = || settle_against_root(root, had_git_entry, attempt());
     let Some(token) = explicit_token.or(own_token.as_ref()) else {
         return attempt();
     };

@@ -3,6 +3,7 @@ name = "xtask"
 version = "0.1.0"
 edition.workspace = true
 publish = false
+default-run = "xtask"
 license.workspace = true
 rust-version.workspace = true
 
@@ -58,6 +59,7 @@ product = [
     "dep:object",
     "dep:rayon",
     "dep:serde",
+    "formal-evidence-audit",
     "dep:sha2",
     "dep:toml",
     "dep:ra_ap_syntax",
@@ -68,6 +70,8 @@ product = [
     "dep:signal-hook",
     "dep:rustix",
 ]
+# Pure document admission can be tested without compiling the product library.
+formal-evidence-audit = ["dep:serde", "dep:sha2"]
 # Producer-to-policy SARIF identity controls need the Perl adapter. They run in
 # the dedicated Perl lane (`--features perl-identity`) so the shared workspace
 # test graph keeps the shipped `ripr` feature set.
@@ -79,6 +83,11 @@ resident-session = ["dep:sha2", "dep:rustix"]
 name = "xtask"
 path = "src/main.rs"
 required-features = ["automation"]
+
+[[bin]]
+name = "formal-evidence-audit"
+path = "src/bin/formal-evidence-audit.rs"
+required-features = ["formal-evidence-audit"]
 
 [[example]]
 name = "resident_session"

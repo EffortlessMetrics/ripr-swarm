@@ -41,6 +41,8 @@ use std::path::PathBuf;
 #[path = "transitive_reach/cross_module_dispatch_table.rs"]
 mod cross_module_dispatch_table;
 
+mod base_class_hook;
+
 const MAX_TRANSITIVE_DEPTH: usize = 5;
 const ANALYZER_ROUTE: &str = "analysis/python-same-class-transitive-reach";
 const ENCLOSING_FACTORY_ROUTE: &str = "analysis/python-enclosing-factory-reach";
@@ -85,10 +87,13 @@ pub(super) fn apply_python_no_static_path_limit(
         Some(witness) => (witness, WitnessRoute::SameClass),
         None => match find_enclosing_factory_witness(owner, owners, tests) {
             Some(witness) => (witness, WitnessRoute::EnclosingFactory),
-            None => {
-                apply_value_reference_limit(finding, owner, owners, tests);
-                return;
-            }
+            None => match base_class_hook::find_base_class_hook_witness(owner, owners, tests) {
+                Some((base, witness)) => (witness, WitnessRoute::BaseClassHook(base)),
+                None => {
+                    apply_value_reference_limit(finding, owner, owners, tests);
+                    return;
+                }
+            },
         },
     };
     finding.static_limit_kind = Some(StaticLimitKind::PythonTransitiveReachUnresolved);
@@ -103,6 +108,9 @@ pub(super) fn apply_python_no_static_path_limit(
                     let (cause, next) = crate::domain::PYTHON_ENCLOSING_FACTORY_LIMIT;
                     format!("{cause} {next}")
                 }
+                WitnessRoute::BaseClassHook(base) => {
+                    base_class_hook::missing_line(base, owner, &witness)
+                }
             };
         }
     }
@@ -110,6 +118,7 @@ pub(super) fn apply_python_no_static_path_limit(
         match route {
             WitnessRoute::SameClass => PYTHON_TRANSITIVE_REACH_MESSAGE,
             WitnessRoute::EnclosingFactory => PYTHON_ENCLOSING_FACTORY_MESSAGE,
+            WitnessRoute::BaseClassHook(_) => base_class_hook::PYTHON_BASE_CLASS_HOOK_MESSAGE,
         }
         .to_string(),
     );
@@ -133,11 +142,13 @@ pub(super) fn has_named_reach_witness(
 
 /// How a witness test may lead to the owner.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum WitnessRoute {
+enum WitnessRoute<'a> {
     /// Through a bounded same-class method path.
     SameClass,
     /// Through the enclosing function that defines the nested owner (#17437).
     EnclosingFactory,
+    /// Through this base class, which calls the owner itself (#23553).
+    BaseClassHook(&'a str),
 }
 
 /// How many enclosing functions the enclosing-factory route climbs: a
@@ -167,12 +178,15 @@ fn find_enclosing_factory_witness(
     tests: &[PythonTest],
 ) -> Option<PythonTransitiveWitness> {
     let mut inner = owner;
+    let mut best: Option<PythonTransitiveWitness> = None;
     for _ in 0..MAX_ENCLOSING_FUNCTIONS {
         if inner.owner_kind != Some(OwnerKind::Function) || inner.nested_called_by_parent {
-            return None;
+            break;
         }
-        let (parent_path, _) = inner.qualified_name.rsplit_once('.')?;
-        let parent = owners.iter().find(|candidate| {
+        let Some((parent_path, _)) = inner.qualified_name.rsplit_once('.') else {
+            break;
+        };
+        let Some(parent) = owners.iter().find(|candidate| {
             candidate.file == inner.file
                 && candidate.qualified_name == parent_path
                 && matches!(
@@ -181,13 +195,16 @@ fn find_enclosing_factory_witness(
                 )
                 && candidate.start_line < inner.start_line
                 && inner.end_line <= candidate.end_line
-        })?;
+        }) else {
+            break;
+        };
         if let Some(witness) = enclosing_function_witness(parent, owners, tests) {
-            return Some(witness);
+            // Climbing outward: keep the outermost witness (#17437 cachetools depth).
+            best = Some(witness);
         }
         inner = parent;
     }
-    None
+    best
 }
 
 /// Whether a relation says the test runs the owner, for the enclosing-factory
@@ -202,6 +219,14 @@ fn relation_calls_the_owner(relation: PythonRelationKind) -> bool {
             | PythonRelationKind::FixtureName
             | PythonRelationKind::ActivationLimited
     )
+}
+
+/// Like [`relation_calls_the_owner`], but inline factory-return relations
+/// (#21866) still link the nested owner they return; they must not pick the
+/// enclosing-factory limitation entry (`cached(store)(f)` names `cached`, not
+/// the middle `decorator` factory).
+fn enclosing_factory_relation_calls_the_owner(relation: PythonRelationKind) -> bool {
+    relation_calls_the_owner(relation) && relation != PythonRelationKind::InlineFactoryReturn
 }
 
 /// The first test (by file, line and name) that reaches `parent`, an
@@ -219,7 +244,8 @@ fn enclosing_function_witness(
         .iter()
         .filter(|test| {
             super::test_activation::never_runs(test).is_none()
-                && related_test_relation(test, parent).is_some_and(relation_calls_the_owner)
+                && related_test_relation(test, parent)
+                    .is_some_and(enclosing_factory_relation_calls_the_owner)
                 // A method name alone does not identify the class
                 // (`other.escape(...)`): the test must also import it.
                 && class.is_none_or(|class| !owner_class_locals(test, parent, class).is_empty())
@@ -241,7 +267,7 @@ fn enclosing_function_witness(
         helper_owner_call_candidates(parent, owners, tests)
             .into_iter()
             .filter(|found| {
-                relation_calls_the_owner(found.candidate.relation)
+                enclosing_factory_relation_calls_the_owner(found.candidate.relation)
                     && super::test_activation::never_runs(found.candidate.test).is_none()
             })
             .map(|found| PythonTransitiveWitness {
@@ -303,7 +329,7 @@ fn apply_value_reference_limit(
         .stop_reasons
         .push(StopReason::TransitiveReachUnresolved);
     for line in &mut finding.missing {
-        if line.starts_with("No Python test references") {
+        if line.starts_with(super::classify::NO_PYTHON_TEST_REFERENCE_PREFIX) {
             *line = NO_STATICALLY_REACHABLE_PYTHON_PATH_VALUE.to_string();
         }
     }
@@ -683,7 +709,7 @@ fn witness_pointer(witness: &PythonTransitiveWitness) -> String {
 fn limitation_detail_lines(
     witness: &PythonTransitiveWitness,
     owner_name: &str,
-    route: WitnessRoute,
+    route: WitnessRoute<'_>,
 ) -> [String; 4] {
     let location = format!(
         "{}:{}",
@@ -707,6 +733,7 @@ fn limitation_detail_lines(
                 WitnessRoute::SameClass => "a bounded same-class Python method path",
                 WitnessRoute::EnclosingFactory =>
                     "a function value the enclosing function may return or pass on",
+                WitnessRoute::BaseClassHook(_) => "a base class that calls the method itself",
             }
         ),
         format!(
@@ -715,6 +742,7 @@ fn limitation_detail_lines(
             match route {
                 WitnessRoute::SameClass => ANALYZER_ROUTE,
                 WitnessRoute::EnclosingFactory => ENCLOSING_FACTORY_ROUTE,
+                WitnessRoute::BaseClassHook(_) => base_class_hook::ANALYZER_ROUTE,
             }
         ),
         format!(

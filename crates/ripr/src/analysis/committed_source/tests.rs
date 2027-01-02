@@ -9,6 +9,29 @@ use crate::testing::fixture_git::fixture_git_ok;
 
 const DEADLINE: Option<Duration> = Some(Duration::from_mins(1));
 
+/// Cargo names a package folder without the verbatim prefix `\\?\` that
+/// `canonicalize` gives. When the run was given yet another name for that
+/// folder, the files under Cargo's name were read from the disk.
+#[cfg(windows)]
+#[test]
+fn the_name_cargo_gives_the_root_reads_the_commit() -> Result<(), String> {
+    let root = std::env::temp_dir().join(format!("ripr-plain-root-{}", std::process::id()));
+    std::fs::create_dir_all(&root).map_err(|error| error.to_string())?;
+    let canonical = root.canonicalize().map_err(|error| error.to_string());
+    let removed = std::fs::remove_dir_all(&root).map_err(|error| error.to_string());
+    let (canonical, ()) = (canonical?, removed?);
+    let plain = crate::analysis::plain_drive_verbatim_path(&canonical, true);
+    assert_ne!(plain, canonical);
+    let mut overlay = CommittedSourceOverlay::from_entries(&canonical, [("src/draft.rs", None)]);
+    overlay.canonical_root = Some(canonical);
+    assert!(overlay.serves(&plain));
+    with_overlay(Some(Arc::new(overlay)), || {
+        assert!(absent_at_head(&plain.join("src/draft.rs")));
+        assert!(!absent_at_head(&plain.join("src/lib.rs")));
+    });
+    Ok(())
+}
+
 #[test]
 fn vendored_dependency_paths_are_not_user_sources() {
     for vendored in [
@@ -2052,4 +2075,18 @@ fn a_listing_reads_the_disk_only_as_far_as_its_caller() {
     assert_eq!(listing.by_ref().take(2).count(), 2);
     assert_eq!(read.get(), 2);
     assert_eq!(listing.count(), 99, "each name once, the lost one included");
+}
+
+#[test]
+fn an_ignored_folder_outside_the_root_with_another_encoding_is_skipped() -> Result<(), String> {
+    let outside_directory = parse_porcelain_z(
+        b"!! apps/\xff-build/\0!! apps/nested/dist/\0",
+        "apps/nested",
+    )?;
+    assert_eq!(
+        outside_directory.ignored_directories,
+        vec!["apps/nested/dist"],
+        "an ignored folder outside the root whose name is not UTF-8 hides none inside it"
+    );
+    Ok(())
 }

@@ -15,6 +15,13 @@ pub(crate) fn pr_evidence(args: &[String]) -> Result<(), String> {
 }
 
 pub(crate) fn parse_options(args: &[String]) -> Result<PrEvidenceOptions, String> {
+    // #23746: a repeat of one of these with a different value is refused.
+    crate::cli::parse::refuse_conflicting_repeats(
+        args,
+        "pr-evidence",
+        &["--base", "--head"],
+        &["--root"],
+    )?;
     let mut options = PrEvidenceOptions::default();
     let mut i = 0usize;
     while i < args.len() {

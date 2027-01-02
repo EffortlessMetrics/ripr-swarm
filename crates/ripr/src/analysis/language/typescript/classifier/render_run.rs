@@ -9,13 +9,17 @@
 mod dom;
 mod eval;
 mod library;
+mod names;
+mod quiet;
 mod react;
+mod shared;
 mod value;
 
 use super::super::types::TypeScriptTest;
 use oxc_allocator::Allocator;
 use oxc_ast::ast::*;
 use oxc_span::GetSpan;
+use quiet::OnLoad;
 use react::PageElement;
 use std::cell::RefCell;
 use std::path::{Component, Path, PathBuf};
@@ -38,23 +42,31 @@ struct RunSource {
     source: String,
 }
 
-/// Whether one test passes on the old and on the new version of a line.
+/// What the run answers for one test on one version of a line.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct RenderOutcome {
-    pub(crate) passes_before: bool,
-    pub(crate) passes_after: bool,
+pub(crate) enum TestAnswer {
+    Passes,
+    /// The first and last line of the test statement that fails.
+    FailsAt(usize, usize),
 }
 
-/// The outcome of every test on the component before and after one replaced
-/// line, or `None` when any of them leaves the modeled subset.
+/// One test on the old and on the new version of a line.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct RenderOutcome {
+    pub(crate) before: TestAnswer,
+    pub(crate) after: TestAnswer,
+}
+
+/// The outcome of each test on the component before and after one replaced
+/// line, `None` for a test that leaves the modeled subset. No outcome at all
+/// when a version cannot be read.
 pub(crate) fn outcomes(
     root: &Path,
     component: &Path,
     (line, old_text, new_text): (usize, &str, &str),
     tests: &[&TypeScriptTest],
-) -> Option<Vec<RenderOutcome>> {
-    let renders = |test: &&TypeScriptTest| test.body_text.contains("render(");
-    if tests.is_empty() || tests.len() > MAX_TESTS || !tests.iter().all(renders) {
+) -> Option<Vec<Option<RenderOutcome>>> {
+    if tests.len() > MAX_TESTS || !tests.iter().any(|test| test.body_text.contains("render(")) {
         return None;
     }
     let after = read_run_source(root, component)?;
@@ -62,16 +74,14 @@ pub(crate) fn outcomes(
         file: after.file.clone(),
         source: with_line(&after.source, line, new_text, old_text)?,
     };
-    tests
-        .iter()
-        .map(|test| {
-            let test_source = read_run_source(root, &test.file)?;
-            Some(RenderOutcome {
-                passes_after: passes(&after, &test_source, test.line)?,
-                passes_before: passes(&before, &test_source, test.line)?,
-            })
+    let outcome = |test: &&TypeScriptTest| {
+        let test_source = read_run_source(root, &test.file)?;
+        Some(RenderOutcome {
+            after: answer(&after, &test_source, test.line)?,
+            before: answer(&before, &test_source, test.line)?,
         })
-        .collect()
+    };
+    Some(tests.iter().map(outcome).collect())
 }
 
 fn read_run_source(root: &Path, file: &Path) -> Option<RunSource> {
@@ -103,7 +113,7 @@ fn with_line(source: &str, line: usize, new_text: &str, old_text: &str) -> Optio
     Some(lines.join("\n"))
 }
 
-fn passes(component: &RunSource, test: &RunSource, test_line: usize) -> Option<bool> {
+fn answer(component: &RunSource, test: &RunSource, test_line: usize) -> Option<TestAnswer> {
     let (component, given) = (component.clone(), test.clone());
     super::super::parse::parse_on_worker(&test.file, &test.source, move |_, _, allocator| {
         run_test(&component, &given, test_line, allocator).ok()
@@ -117,6 +127,7 @@ struct Module<'a> {
     program: &'a Program<'a>,
     source: &'a str,
     scope: Scope<'a>,
+    sharing: shared::Sharing,
     /// Module bindings being evaluated, to stop at a cycle.
     pending: Vec<&'a str>,
 }
@@ -129,7 +140,12 @@ struct Machine<'a> {
     depth: usize,
     /// The next call is the test callback, which may be `async`.
     entering_test: bool,
+    /// The expression under the last `await`, and whether the next call is it.
+    awaited: Option<oxc_span::Span>,
+    awaiting: bool,
     asserted: bool,
+    /// The innermost statement of the test file that failed.
+    failed: Option<oxc_span::Span>,
     /// Every scope of the run. A function and the scope that names it hold
     /// each other, so the run empties them all when it ends.
     scopes: Vec<Scope<'a>>,
@@ -145,13 +161,14 @@ impl Drop for Machine<'_> {
 }
 
 /// Whether the test registered at `test_line` of `test` passes with the
-/// component file as given. `Err` names what stopped the run.
+/// component file as given, and where it fails. `Err` names what stopped the run.
 fn run_test(
     component: &RunSource,
     test: &RunSource,
     test_line: usize,
     allocator: &Allocator,
-) -> Result<bool, &'static str> {
+) -> Result<TestAnswer, &'static str> {
+    let mut failed = None;
     let outcome = (|| {
         let mut machine = Machine {
             modules: Vec::new(),
@@ -159,23 +176,35 @@ fn run_test(
             steps: 0,
             depth: 0,
             entering_test: false,
+            awaited: None,
+            awaiting: false,
             asserted: false,
+            failed: None,
             scopes: Vec::new(),
         };
         for given in [test, component] {
             let module = load(given, machine.modules.len(), allocator)?;
             machine.modules.push(module);
         }
-        machine.run(test_line)?;
+        let ended = machine.run(test_line);
+        failed = machine.failed;
+        ended?;
         if machine.asserted {
-            Ok(true)
+            Ok(())
         } else {
             Err(Stop::Unknown("no assertion ran"))
         }
     })();
     match outcome {
-        Ok(passed) => Ok(passed),
-        Err(Stop::Thrown) => Ok(false),
+        Ok(()) => Ok(TestAnswer::Passes),
+        Err(Stop::Thrown) => {
+            let line = |at: u32| {
+                let before = test.source.bytes().take(at as usize);
+                1 + before.filter(|byte| *byte == b'\n').count()
+            };
+            let (start, end) = failed.map_or((0, 0), |span| (span.start, span.end));
+            Ok(TestAnswer::FailsAt(line(start), line(end)))
+        }
         Err(Stop::Unknown(why)) => Err(why),
     }
 }
@@ -192,6 +221,21 @@ fn load<'a>(given: &RunSource, index: usize, allocator: &'a Allocator) -> Run<Mo
         return unknown("parse error");
     }
     let program: &'a Program<'a> = allocator.alloc(parsed.program);
+    // `import "./patch";`, also behind an alias, can change anything the run relies on.
+    let runs_unread_code = program.body.iter().any(|statement| {
+        matches!(statement, Statement::ImportDeclaration(import)
+            if import.specifiers.is_none()
+                && !shared::from_library(import.source.value.as_str())
+                && ![".css", ".less", ".sass", ".scss"]
+                    .iter()
+                    .any(|style| import.source.value.ends_with(style)))
+    });
+    if runs_unread_code {
+        return unknown("import for its effects");
+    }
+    if quiet::calls_own_global(program) {
+        return unknown("a known name for the file's own code");
+    }
     Ok(Module {
         file: given.file.clone(),
         program,
@@ -201,6 +245,7 @@ fn load<'a>(given: &RunSource, index: usize, allocator: &'a Allocator) -> Run<Mo
             parent: None,
             module: index,
         }),
+        sharing: shared::Sharing::read(program, index == 0),
         pending: Vec::new(),
     })
 }
@@ -291,7 +336,47 @@ impl<'a> Machine<'a> {
             .get(at..)
             .and_then(|rest| rest.find('\n'))
             .map_or(source.len(), |end| at + end);
+        // Imports run first.
+        for index in (0..self.modules.len()).rev() {
+            self.on_load(index)?;
+        }
         self.suite(&program.body, &scope, at as u32, line_end as u32, true)
+    }
+
+    /// Names are read on use, so a first value that calls other code is worked
+    /// out here, whether or not the test uses it.
+    fn on_load(&mut self, index: usize) -> Run<()> {
+        let Some(module) = self.modules.get(index) else {
+            return unknown("module");
+        };
+        let program = module.program;
+        for statement in &program.body {
+            match quiet::on_load(statement, program, index == 0) {
+                OnLoad::Nothing => {}
+                OnLoad::Other => return unknown("module statement"),
+                OnLoad::Values(declared) => {
+                    for one in &declared.declarations {
+                        let BindingPattern::BindingIdentifier(id) = &one.id else {
+                            return unknown("module pattern");
+                        };
+                        if one.init.is_some() {
+                            self.module_value(index, id.name.as_str())?;
+                        }
+                    }
+                }
+            }
+        }
+        self.page_is_as_before(0)
+    }
+
+    /// A page rendered outside `beforeEach` and the test is gone after the
+    /// first test, and which test ran first is not read.
+    fn page_is_as_before(&self, shown: usize) -> Run<()> {
+        if self.page.len() == shown {
+            Ok(())
+        } else {
+            unknown("page rendered before the tests")
+        }
     }
 
     /// Run the hooks and declarations around the test, then the test itself.
@@ -310,6 +395,12 @@ impl<'a> Machine<'a> {
                     let Expression::CallExpression(call) = &expression.expression else {
                         return unknown("suite statement");
                     };
+                    let program = self.modules.first().map(|module| module.program);
+                    let Some(program) =
+                        program.filter(|program| quiet::only_registers(call, program))
+                    else {
+                        return unknown("suite call");
+                    };
                     let name = call_name(call);
                     match name {
                         Some("beforeEach" | "beforeAll") => {
@@ -318,13 +409,21 @@ impl<'a> Machine<'a> {
                             };
                             let hook = self.eval(hook, scope)?;
                             self.entering_test = true;
+                            let shown = self.page.len();
                             self.call(&hook, Vec::new())?;
+                            if name == Some("beforeAll") {
+                                self.page_is_as_before(shown)?;
+                            }
                         }
                         Some("it" | "test") if (at..=line_end).contains(&call.span.start) => {
                             inner = Some((*call).as_ref());
                         }
                         Some("describe") if call.span.start <= at && at < call.span.end => {
                             inner = Some((*call).as_ref());
+                        }
+                        // Its body runs before any test does.
+                        Some("describe") if !quiet::quiet_suite(call, program) => {
+                            return unknown("suite call");
                         }
                         Some("it" | "test" | "describe" | "afterEach" | "afterAll") => {}
                         _ => {
@@ -333,6 +432,8 @@ impl<'a> Machine<'a> {
                             if !["it.", "test.", "describe."]
                                 .iter()
                                 .any(|other| written.starts_with(other))
+                                || (written.starts_with("describe.")
+                                    && !quiet::quiet_suite(call, program))
                             {
                                 return unknown("suite call");
                             }
@@ -343,7 +444,19 @@ impl<'a> Machine<'a> {
                 _ if top => {}
                 Statement::VariableDeclaration(_) | Statement::FunctionDeclaration(_) => {
                     let one = std::slice::from_ref(statement);
+                    let shown = self.page.len();
                     self.block(one, scope)?;
+                    self.page_is_as_before(shown)?;
+                    if let Statement::VariableDeclaration(declared) = statement {
+                        let mut names = Vec::new();
+                        for one in &declared.declarations {
+                            shared::bound(&one.id, &mut names);
+                        }
+                        for name in names {
+                            let value = self.read_name(&name, scope)?;
+                            self.outlives_tests(&value, 0, &name)?;
+                        }
+                    }
                 }
                 Statement::TSTypeAliasDeclaration(_)
                 | Statement::TSInterfaceDeclaration(_)
@@ -514,10 +627,37 @@ impl<'a> Machine<'a> {
             if let Some(module) = self.modules.get_mut(index) {
                 module.pending.pop();
             }
+            self.outlives_tests(&value, index, bound)?;
             scope.declare(bound, value.clone());
             return Ok(Some(value));
         }
         Ok(None)
+    }
+
+    /// Stops at an object that code before the judged test may have changed.
+    fn outlives_tests(&self, value: &Val<'a>, index: usize, name: &str) -> Run<()> {
+        if !matches!(value, Val::Arr(_) | Val::Obj(_)) {
+            return Ok(());
+        }
+        let files: Vec<_> = self
+            .modules
+            .iter()
+            .map(|module| (module.program, &module.sharing))
+            .collect();
+        let may_be_component = |from: &str| match self.modules.as_slice() {
+            // A path alias is not followed, so it may name any file.
+            [test, component] if from.starts_with('.') => test
+                .file
+                .parent()
+                .and_then(|base| joined(base, from))
+                .is_none_or(|target| names_module(&target, &component.file)),
+            _ => true,
+        };
+        if shared::holds(&files, index, name, may_be_component) {
+            Ok(())
+        } else {
+            unknown("object that other code may change")
+        }
     }
 
     fn imported(&mut self, index: usize, from: &str, name: &str) -> Run<Val<'a>> {

@@ -37,8 +37,8 @@
 //!   Snippet and body parses outside it are not counted.
 //! * `python_text_bytes_read`: bytes of text those parses read, plus the bytes
 //!   read by the passes over a whole Python file that are not parses: the lex
-//!   for strings that cross a line, the module-constant scan for writes to
-//!   the module namespace and the name walk of the unrelated-patch reach. A count of
+//!   for strings that cross a line, the two scans for writes to the module
+//!   namespace and the name walk of the unrelated-patch reach. A count of
 //!   parses cannot tell a snippet from a file; this grows with file size
 //!   times changed lines when such a pass runs once per changed line
 //!   (#20592). Other whole-file passes are not counted.

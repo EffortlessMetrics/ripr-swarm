@@ -30,7 +30,7 @@
 use super::assertion_selection::PythonAssertionFocus;
 use super::boundary::discarded_call::{joined_statement, makes_assertion};
 use super::boundary::{
-    PythonOwnerCallValues, literal_value, static_operand, strong_owner_call_values,
+    CallRow, PythonOwnerCallValues, literal_value, static_operand, strong_owner_call_values,
     unrebound_constants,
 };
 use super::effect_alignment::ChangedEffect;
@@ -40,13 +40,13 @@ use super::related_tests::{PythonHiddenCode, PythonRelatedCandidate, python_text
 use super::source_utils::{SourceText, line_for_range_end, line_for_range_start, text_for_range};
 use super::static_limits::has_identifier_boundary;
 use super::{PythonAssertion, PythonOwner, PythonParameter, PythonTest, expr_full_name};
+use crate::analysis::language::python::rustpython_substrate::{Mode, parse};
 use crate::{
     domain::{OracleStrength, OwnerKind, ValueContext},
     value_origins::LocatedValueFact as ValueFact,
 };
 use rustpython_parser::ast::{self, Expr, Mod, Ranged, Stmt};
 use rustpython_parser::text_size::TextSize;
-use rustpython_parser::{Mode, parse};
 
 /// A function body that is one guarded return of literals:
 /// `if <parameter> <op> <operand>: return <then>` then `return <else>`.
@@ -122,6 +122,11 @@ pub(super) struct PythonTermFacts {
     /// with every parameter in order, literals aside (#21491, #22645).
     #[serde(default)]
     forwards_to: Option<ForwardedCall>,
+    /// The keywords the body asks of its `**kwargs` that no code of the
+    /// workspace passes (`unpassed_keyword/callers.rs`, #23186). Found per run,
+    /// so it is never stored: a cached fact has none.
+    #[serde(skip)]
+    unpassed_keywords: Vec<String>,
 }
 
 /// The one call a pure forwarder makes (#21491).
@@ -179,6 +184,14 @@ fn literal_text(value: &Expr) -> Option<String> {
 }
 
 impl PythonTermFacts {
+    pub(super) fn unpassed_keywords(&self) -> &[String] {
+        &self.unpassed_keywords
+    }
+
+    pub(super) fn set_unpassed_keywords(&mut self, keywords: Vec<String>) {
+        self.unpassed_keywords = keywords;
+    }
+
     /// The start line of the first top-level body statement that mentions
     /// `name`: before it, the body cannot have changed the object the caller
     /// passed (#16203).
@@ -361,6 +374,7 @@ pub(super) fn term_facts(
         first_mention_lines,
         module_namesake_reach: None,
         forwards_to: None,
+        unpassed_keywords: Vec::new(),
     }
 }
 
@@ -855,6 +869,19 @@ fn observed_term_call_rows(
         }
     }
     (!observed.is_empty()).then_some(observed)
+}
+
+/// Whether a strong assertion observes the result of the call `row`, in its
+/// own expression or through the local the call binds. A call beside it is not
+/// observed: `f(5)` before `assert f(2) == 0`.
+pub(super) fn strong_assertion_observes(
+    owner: &PythonOwner,
+    related_candidates: &[PythonRelatedCandidate<'_>],
+    focus: &PythonAssertionFocus,
+    row: CallRow,
+) -> bool {
+    call_observation(owner, related_candidates, focus, &row.into(), false)
+        == CallObservation::Observed
 }
 
 /// How a strong related owner-call row is observed.

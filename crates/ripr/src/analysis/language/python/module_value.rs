@@ -16,9 +16,9 @@
 //!   constant itself (`from settings import LIMIT`) or calls a module function
 //!   with literal arguments (`over_limit(11)`) whose body is one `return
 //!   <expression>` over its parameters, literals and the constant;
-//! - ordinarily the assertion holds under the old value and fails under the
-//!   new one. A direct string reader comparison also establishes the reverse
-//!   distinction; only an exact current-side string pin may be newly edited.
+//! - the assertion holds under one of the two values and fails under the
+//!   other. A test the same diff edits was written for the new value, so it
+//!   counts only as an exact pin of that value (#23499).
 //!
 //! One pre-existing string membership assertion that accepts both distinct
 //! reader returns supplies weak observation and a concrete return-value gap.
@@ -42,13 +42,13 @@ use super::table_reads::{
     unsafe_table_uses,
 };
 use super::{PythonAssertion, PythonOwner, PythonTest, expr_full_name};
-use crate::analysis::committed_source::{read_bytes_at, read_dir_at};
+use crate::analysis::committed_source::{file_presence_at, is_dir_at, read_bytes_at, read_dir_at};
 use crate::analysis::disk_spelling::{is_dir_exactly, is_file_exactly};
 use crate::domain::{FlowSinkFact, FlowSinkKind, OwnerKind};
 use rayon::prelude::*;
 use rustpython_parser::ast::{self, Expr, Mod, Ranged, Stmt};
-use std::collections::HashSet;
-use std::path::Path;
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 /// Words that mark a file able to rewrite another module's attribute at
@@ -633,6 +633,15 @@ pub(super) struct ForeignLexes {
 }
 
 impl ForeignLexes {
+    /// Lex the source for the foreign index, or withhold lexes when the
+    /// substrate budget refuses the file (#20754).
+    pub(super) fn for_workspace(source: &str) -> Option<Self> {
+        if super::rustpython_substrate::rustpython_substrate_refusal(source).is_some() {
+            return None;
+        }
+        Some(Self::of(source))
+    }
+
     pub(super) fn of(source: &str) -> Self {
         let lexed = LexedSource::new(source);
         Self {
@@ -994,7 +1003,10 @@ pub(super) fn names_may_differ(source: &str) -> bool {
 }
 
 fn spells_non_ascii_name(source: &str) -> bool {
-    use rustpython_parser::{Mode, Tok, lexer::lex};
+    use crate::analysis::language::python::rustpython_substrate::{Mode, Tok, lexer::lex};
+    if super::rustpython_substrate::rustpython_substrate_refusal(source).is_some() {
+        return true;
+    }
     !source.is_ascii()
         && lex(source, Mode::Module).any(|token| match token {
             Err(_) => true,
@@ -1319,6 +1331,238 @@ pub(super) fn shadowed_by_extension(
             })
 }
 
+/// Per-run memoization for [`compiled_package_shadow`] filesystem probes
+/// (#20760). One instance is reused for every module checked in a workspace
+/// pass so each directory is listed at most once.
+#[derive(Debug, Default)]
+pub(super) struct CompiledPackageShadowProbe {
+    file_exactly: HashMap<PathBuf, bool>,
+    dir_exactly: HashMap<PathBuf, bool>,
+    plain_dir: HashMap<PathBuf, bool>,
+    directory_listings: HashMap<PathBuf, DirectoryListing>,
+    #[cfg(test)]
+    io_probe_count: usize,
+    #[cfg(test)]
+    metadata_probe_count: usize,
+}
+
+#[derive(Debug)]
+enum DirectoryListing {
+    Unreadable,
+    Readable(Vec<String>),
+}
+
+impl CompiledPackageShadowProbe {
+    fn record_io_probe(&mut self) {
+        #[cfg(test)]
+        {
+            self.io_probe_count += 1;
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn io_probe_count(&self) -> usize {
+        self.io_probe_count
+    }
+
+    #[cfg(test)]
+    pub(super) fn retained_positive_path_cache_len(&self) -> usize {
+        self.file_exactly.len() + self.dir_exactly.len() + self.plain_dir.len()
+    }
+
+    #[cfg(test)]
+    pub(super) fn directory_listing_cache_len(&self) -> usize {
+        self.directory_listings.len()
+    }
+
+    #[cfg(test)]
+    pub(super) fn metadata_probe_count(&self) -> usize {
+        self.metadata_probe_count
+    }
+
+    #[cfg(test)]
+    fn record_metadata_probe(&mut self) {
+        self.metadata_probe_count += 1;
+    }
+
+    fn path_is_dir(&mut self, path: &Path) -> bool {
+        #[cfg(test)]
+        self.record_metadata_probe();
+        is_dir_at(path)
+    }
+
+    /// Followed metadata read after a readable parent listing already proved
+    /// exact spelling. Errors are not converted into a cacheable `false`
+    /// (#20760).
+    fn followed_is_file(&mut self, path: &Path) -> Result<bool, ()> {
+        #[cfg(test)]
+        self.record_metadata_probe();
+        // The commit answers for a path the working tree has changed.
+        if let Some(committed) = file_presence_at(path) {
+            return Ok(committed);
+        }
+        match std::fs::metadata(path) {
+            Ok(metadata) => Ok(metadata.file_type().is_file()),
+            Err(_) => Err(()),
+        }
+    }
+
+    fn followed_is_dir(&mut self, path: &Path) -> Result<bool, ()> {
+        #[cfg(test)]
+        self.record_metadata_probe();
+        if is_dir_at(path) {
+            return Ok(true);
+        }
+        match std::fs::metadata(path) {
+            // A directory on disk that the commit does not hold is none.
+            Ok(_) => Ok(false),
+            Err(_) => Err(()),
+        }
+    }
+
+    /// Whether the last path component is listed in its parent with exact
+    /// spelling, when the parent's listing is already cached and readable.
+    fn leaf_listed_exactly_cached(&mut self, path: &Path) -> Option<bool> {
+        let parent = path.parent()?;
+        let name = path.file_name()?.to_str()?;
+        let parent = if parent.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            parent
+        };
+        self.ensure_directory_listing(parent);
+        match self.directory_listings.get(parent) {
+            Some(DirectoryListing::Readable(names)) => {
+                Some(names.iter().any(|listed| listed == name))
+            }
+            Some(DirectoryListing::Unreadable) => None,
+            None => None,
+        }
+    }
+
+    fn cached_file_exactly(&mut self, path: &Path) -> bool {
+        if let Some(&cached) = self.file_exactly.get(path) {
+            return cached;
+        }
+        let listed = self.leaf_listed_exactly_cached(path);
+        let present = match listed {
+            Some(false) => false,
+            Some(true) => match self.followed_is_file(path) {
+                Ok(is_file) => {
+                    self.file_exactly.insert(path.to_path_buf(), is_file);
+                    is_file
+                }
+                Err(()) => false,
+            },
+            None => {
+                self.record_io_probe();
+                is_file_exactly(path)
+            }
+        };
+        if listed.is_none() && present {
+            self.file_exactly.insert(path.to_path_buf(), true);
+        }
+        present
+    }
+
+    fn cached_dir_exactly(&mut self, path: &Path) -> bool {
+        if let Some(&cached) = self.dir_exactly.get(path) {
+            return cached;
+        }
+        let listed = self.leaf_listed_exactly_cached(path);
+        let present = match listed {
+            Some(false) => false,
+            Some(true) => match self.followed_is_dir(path) {
+                Ok(is_dir) => {
+                    self.dir_exactly.insert(path.to_path_buf(), is_dir);
+                    is_dir
+                }
+                Err(()) => false,
+            },
+            None => {
+                self.record_io_probe();
+                is_dir_exactly(path)
+            }
+        };
+        if listed.is_none() && present {
+            self.dir_exactly.insert(path.to_path_buf(), true);
+        }
+        present
+    }
+
+    fn cached_plain_dir(&mut self, path: &Path) -> bool {
+        if matches!(self.plain_dir.get(path), Some(&true)) {
+            return true;
+        }
+        if !self.path_is_dir(path) {
+            return false;
+        }
+        self.plain_dir.insert(path.to_path_buf(), true);
+        true
+    }
+
+    fn ensure_directory_listing(&mut self, directory: &Path) {
+        if self.directory_listings.contains_key(directory) {
+            return;
+        }
+        self.record_io_probe();
+        let listing = match read_dir_at(directory) {
+            Ok(entries) => {
+                let mut names = Vec::new();
+                for entry in entries {
+                    let Ok(entry) = entry else {
+                        self.directory_listings
+                            .insert(directory.to_path_buf(), DirectoryListing::Unreadable);
+                        return;
+                    };
+                    let file_name = entry.file_name();
+                    let Some(file_name) = file_name.to_str() else {
+                        self.directory_listings
+                            .insert(directory.to_path_buf(), DirectoryListing::Unreadable);
+                        return;
+                    };
+                    names.push(file_name.to_string());
+                }
+                DirectoryListing::Readable(names)
+            }
+            Err(_) => DirectoryListing::Unreadable,
+        };
+        self.directory_listings
+            .insert(directory.to_path_buf(), listing);
+    }
+
+    fn initializer_in(&mut self, directory: &Path) -> bool {
+        self.ensure_directory_listing(directory);
+        match self.directory_listings.get(directory) {
+            None | Some(DirectoryListing::Unreadable) => true,
+            Some(DirectoryListing::Readable(names)) => names.iter().any(|file_name| {
+                file_name.split('.').next() == Some("__init__")
+                    && [".py", ".pyc", ".so", ".pyd"]
+                        .iter()
+                        .any(|suffix| file_name.ends_with(suffix))
+            }),
+        }
+    }
+
+    fn compiled_entry(&mut self, directory: &Path, name: &str) -> bool {
+        self.ensure_directory_listing(directory);
+        match self.directory_listings.get(directory) {
+            None | Some(DirectoryListing::Unreadable) => true,
+            Some(DirectoryListing::Readable(names)) => names.iter().any(|file_name| {
+                let module = file_name.split('.').next().unwrap_or_default();
+                (module == name || module == "__init__")
+                    && (file_name.ends_with(".so")
+                        || file_name.ends_with(".pyd")
+                        || file_name.ends_with(".pyc"))
+            }),
+        }
+    }
+
+    fn initializer_in_package(&mut self, path: &Path) -> bool {
+        self.cached_dir_exactly(path) && self.initializer_in(path)
+    }
+}
+
 /// Whether a package directory below an import root, along a dotted path
 /// the owner `file` can be imported by, holds compiled code (`.so`, `.pyd`,
 /// sourceless `.pyc`) for the next component of that path or for the
@@ -1338,6 +1582,7 @@ pub(super) fn shadowed_by_extension(
 /// own compiled entries are left to `extension_names`. An unreadable
 /// directory or name counts as one (#9226).
 pub(super) fn compiled_package_shadow(
+    probe: &mut CompiledPackageShadowProbe,
     root: &Path,
     roots: &std::collections::BTreeSet<&Path>,
     file: &Path,
@@ -1368,7 +1613,7 @@ pub(super) fn compiled_package_shadow(
                 .map(|(index, _)| index + 1),
         )
         .collect();
-    let own_ancestors: Vec<std::path::PathBuf> = file
+    let own_ancestors: HashSet<PathBuf> = file
         .ancestors()
         .skip(1)
         .map(|ancestor| root.join(ancestor))
@@ -1377,12 +1622,12 @@ pub(super) fn compiled_package_shadow(
         // pytest's prepend mode inserts the first directory above a test that
         // has no `__init__.py`, so a package directory below the workspace
         // root is never an import root of its own for the prefix rule.
-        let package_base =
-            !base.as_os_str().is_empty() && is_file_exactly(&root.join(base).join("__init__.py"));
+        let package_base = !base.as_os_str().is_empty()
+            && probe.cached_file_exactly(&root.join(base).join("__init__.py"));
         (0..parts.len()).any(|start| {
             let mut directory = root.join(base);
             for (depth, name) in parts[start..].iter().enumerate() {
-                if depth > 0 && compiled_entry(&directory, name) {
+                if depth > 0 && probe.compiled_entry(&directory, name) {
                     return true;
                 }
                 if !package_base
@@ -1391,8 +1636,8 @@ pub(super) fn compiled_package_shadow(
                 {
                     let path = directory.join(name);
                     if !own_ancestors.contains(&path)
-                        && (is_file_exactly(&path.with_extension("py"))
-                            || initializer_in_package(&path))
+                        && (probe.cached_file_exactly(&path.with_extension("py"))
+                            || probe.initializer_in_package(&path))
                     {
                         return true;
                     }
@@ -1402,17 +1647,28 @@ pub(super) fn compiled_package_shadow(
                 // another root's are candidates read in Python's
                 // letter-case rules (#16385).
                 let present = if own_ancestors.contains(&directory) {
-                    crate::analysis::committed_source::is_dir_at(&directory)
+                    probe.cached_plain_dir(&directory)
                 } else {
-                    is_dir_exactly(&directory)
+                    probe.cached_dir_exactly(&directory)
                 };
                 if !present {
                     return false;
                 }
             }
-            own_package.as_ref() != Some(&directory) && initializer_in(&directory)
+            own_package.as_ref() != Some(&directory) && probe.initializer_in(&directory)
         })
     })
+}
+
+#[cfg(test)]
+pub(super) fn compiled_package_shadow_for_test(
+    root: &Path,
+    roots: &std::collections::BTreeSet<&Path>,
+    file: &Path,
+) -> (bool, CompiledPackageShadowProbe) {
+    let mut probe = CompiledPackageShadowProbe::default();
+    let shadowed = compiled_package_shadow(&mut probe, root, roots, file);
+    (shadowed, probe)
 }
 
 /// Whether `directory` is a directory holding a package initializer of any
@@ -1439,28 +1695,6 @@ fn initializer_in(directory: &Path) -> bool {
             && [".py", ".pyc", ".so", ".pyd"]
                 .iter()
                 .any(|suffix| file_name.ends_with(suffix))
-    })
-}
-
-/// Whether `directory` holds compiled code named `name` or `__init__`, or
-/// cannot be read.
-fn compiled_entry(directory: &Path, name: &str) -> bool {
-    let Ok(entries) = read_dir_at(directory) else {
-        return true;
-    };
-    entries.into_iter().any(|entry| {
-        let Ok(entry) = entry else {
-            return true;
-        };
-        let file_name = entry.file_name();
-        let Some(file_name) = file_name.to_str() else {
-            return true;
-        };
-        let module = file_name.split('.').next().unwrap_or_default();
-        (module == name || module == "__init__")
-            && (file_name.ends_with(".so")
-                || file_name.ends_with(".pyd")
-                || file_name.ends_with(".pyc"))
     })
 }
 
@@ -2111,7 +2345,7 @@ fn scan_source<'a>(
         || DYNAMIC_WRITERS.iter().any(|writer| mentions(writer))
         || source.contains("sys.modules");
     let lexes = prior.and_then(|facts| facts.lexes.as_ref());
-    let table_unsafe: Vec<String> = if tables.is_empty() || !mentions_any_table(words, tables) {
+    let mut table_unsafe: Vec<String> = if tables.is_empty() || !mentions_any_table(words, tables) {
         Vec::new()
     } else if let Some(lexes) = lexes {
         let supplied: Vec<String> = lexes
@@ -2138,6 +2372,15 @@ fn scan_source<'a>(
         .into_iter()
         .collect()
     };
+    // CPython installs the shared builtin mapping without a dict literal
+    // in the source. Another module can change a constructor in place via
+    // `__builtins__["str"]` or an alias of the mapping (#19111).
+    if hides_import
+        && mentions("__builtins__")
+        && let Err(index) = table_unsafe.binary_search_by(|name| name.as_str().cmp("__builtins__"))
+    {
+        table_unsafe.insert(index, "__builtins__".to_string());
+    }
     // Reflection reaches a module's dict without naming it, or with a name
     // built at runtime (`getattr(module, n)`, `dir(module)`,
     // `inspect.getmembers`, `locals()`, `fn.__globals__`).
@@ -2372,7 +2615,7 @@ pub(super) struct ModuleConstantEvidence<'a> {
     /// Fully evaluated direct string comparisons retain their oracle kind
     /// while gaining strong discrimination; other consumers keep their rows.
     pub(super) string_pins: Vec<ModuleStringPin<'a>>,
-    /// Current-side string assertions reject the old value. Only an exact
+    /// Current-side assertions reject the old value. Only an exact
     /// equality pin may be edited in the diff.
     pub(super) current_pins: Vec<&'a PythonAssertion>,
     pub(super) weak_reads: Vec<ModuleValueRead<'a>>,
@@ -2610,11 +2853,7 @@ fn credits<'a>(
             (&name, &parameters, &new_body),
             module_owner,
             all_tests,
-        )
-        .map(|credits| ModuleConstantEvidence {
-            credits,
-            ..ModuleConstantEvidence::default()
-        });
+        );
     }
     let (name, new_value) = constant_line(line_text)?;
     let (old_name, old_value) = constant_line(old_line_text?)?;
@@ -2719,8 +2958,8 @@ fn credits<'a>(
         }
     };
     for test in all_tests {
-        // An edited test can contribute only the current-side exact string
-        // pin below. It cannot lend a pre-existing oracle or weak repair route.
+        // An edited test can contribute only an exact pin of the new value. It
+        // cannot lend a pre-existing oracle or weak repair route.
         if super::test_activation::activation_control(test).is_some()
             || test.constant_rebinding.assigns_attribute(&name)
         {
@@ -2749,18 +2988,24 @@ fn credits<'a>(
                 continue;
             };
             // The constant read directly.
-            if !test.constant_rebinding.edited_in_diff
-                && !constant_spellings.is_empty()
-                && flips(
-                    &expression,
-                    &name,
-                    (&old_value, &new_value),
-                    &constant_spellings,
-                    &[],
-                    [(None, None), (None, None)],
-                    &preceding,
+            let edited = test.constant_rebinding.edited_in_diff;
+            if !constant_spellings.is_empty()
+                && let Some(side) = side_held(
+                    edited,
+                    outcomes(
+                        &expression,
+                        &name,
+                        (&old_value, &new_value),
+                        &constant_spellings,
+                        &[],
+                        [(None, None), (None, None)],
+                        &preceding,
+                    ),
                 )
             {
+                if side == Side::New {
+                    out.current_pins.push(assertion);
+                }
                 out.credits.push(credit(
                     test,
                     assertion,
@@ -2802,8 +3047,9 @@ fn credits<'a>(
                         && reading.new_holds
                         && (!test.constant_rebinding.edited_in_diff || reading.exact)
                 });
-                let old_pin = !test.constant_rebinding.edited_in_diff
-                    && (flips(
+                let held = side_held(
+                    edited,
+                    outcomes(
                         &expression,
                         &name,
                         (&old_value, &new_value),
@@ -2811,9 +3057,15 @@ fn credits<'a>(
                         &spellings,
                         [(Some(old_reader), None), (Some(new_reader), None)],
                         &preceding,
-                    ) || reading
-                        .as_ref()
-                        .is_some_and(|reading| reading.old_holds && !reading.new_holds));
+                    ),
+                );
+                // A string pin is read by `string_reader_assertion` alone.
+                let current_pin = current_pin || (held == Some(Side::New) && !string_values);
+                let old_pin = held == Some(Side::Old)
+                    || (!edited
+                        && reading
+                            .as_ref()
+                            .is_some_and(|reading| reading.old_holds && !reading.new_holds));
                 if !old_pin && !current_pin {
                     // A single, selected assertion avoids lending another
                     // row's oracle or repair placement to this read.
@@ -2874,7 +3126,7 @@ fn credits<'a>(
             for forwarder in &forwarders {
                 // The positive string-import fact covers the changed file,
                 // not this additional module's import identity.
-                if string_values || test.constant_rebinding.edited_in_diff {
+                if string_values {
                     continue;
                 }
                 let (_, old_reader, new_reader) = &readers[forwarder.reader];
@@ -2898,7 +3150,13 @@ fn credits<'a>(
                 // may be a name the package `__init__` rebinds.
                 if test.imports.iter().any(|import| {
                     (import_source_module_matches_owner(import, forwarder.owner, &test.file)
-                        || !submodule_receivers(import, forwarder.owner, &test.file).is_empty())
+                        || !submodule_receivers(import, forwarder.owner, &test.file).is_empty()
+                        || !super::related_tests::star_export_submodule_receivers(
+                            import,
+                            forwarder.owner,
+                            test,
+                        )
+                        .is_empty())
                         && !(import.imported == forwarder.owner.name
                             && import
                                 .source_module
@@ -2918,8 +3176,12 @@ fn credits<'a>(
                     constant: &name,
                     reader,
                 };
-                if spellings.is_empty()
-                    || !flips(
+                if spellings.is_empty() {
+                    continue;
+                }
+                let Some(side) = side_held(
+                    edited,
+                    outcomes(
                         &expression,
                         "",
                         (&old_value, &new_value),
@@ -2930,9 +3192,12 @@ fn credits<'a>(
                             (Some(&forwarder.body), Some(callee(new_reader))),
                         ],
                         &preceding,
-                    )
-                {
+                    ),
+                ) else {
                     continue;
+                };
+                if side == Side::New {
+                    out.current_pins.push(assertion);
                 }
                 out.credits.push(credit(
                     test,
@@ -3166,14 +3431,14 @@ fn inert_module(body: &[Stmt], relative: Option<&str>) -> bool {
 }
 
 /// The credits for a body-only edit of a top-level `NAME = lambda ...`
-/// binding: an assertion that holds with the old body and fails with the new
-/// one when the test calls the lambda with literal arguments.
+/// binding: an assertion that holds with one of the two bodies and fails with
+/// the other when the test calls the lambda with literal arguments.
 fn lambda_credits<'a>(
     edit: &ModuleEdit<'_>,
     (name, parameters, new_body): (&str, &[String], &Expr),
     module_owner: &PythonOwner,
     all_tests: &'a [PythonTest],
-) -> Option<Vec<ModuleValueCredit<'a>>> {
+) -> Option<ModuleConstantEvidence<'a>> {
     let ModuleEdit {
         file,
         line,
@@ -3229,10 +3494,9 @@ fn lambda_credits<'a>(
     callee.qualified_name = name.to_string();
     let unused = Value::Bool(false);
 
-    let mut out = Vec::new();
+    let mut out = ModuleConstantEvidence::default();
     for test in all_tests {
         if super::test_activation::activation_control(test).is_some()
-            || test.constant_rebinding.edited_in_diff
             || test.constant_rebinding.assigns_attribute(name)
         {
             continue;
@@ -3257,16 +3521,23 @@ fn lambda_credits<'a>(
             else {
                 continue;
             };
-            if flips(
-                &expression,
-                "",
-                (&unused, &unused),
-                &[],
-                &spellings,
-                [(Some(&old_reader), None), (Some(&new_reader), None)],
-                &preceding,
-            ) {
-                out.push(ModuleValueCredit {
+            let held = side_held(
+                test.constant_rebinding.edited_in_diff,
+                outcomes(
+                    &expression,
+                    "",
+                    (&unused, &unused),
+                    &[],
+                    &spellings,
+                    [(Some(&old_reader), None), (Some(&new_reader), None)],
+                    &preceding,
+                ),
+            );
+            if let Some(side) = held {
+                if side == Side::New {
+                    out.current_pins.push(assertion);
+                }
+                out.credits.push(ModuleValueCredit {
                     test,
                     assertion,
                     constant: name.to_string(),
@@ -3470,9 +3741,38 @@ fn module_condition(expression: &Expr, scope: &Scope<'_>) -> Option<bool> {
     Some(right.contains(&left) == (*operator == ast::CmpOp::In))
 }
 
-/// Whether the assertion holds under the old value and fails under the new
-/// one, with every part of both evaluations decided.
-fn flips(
+/// The version on which an assertion holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Side {
+    Old,
+    New,
+}
+
+/// An assertion's truth under the old and under the new value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Outcomes {
+    old: bool,
+    new: bool,
+    /// No second result passes: one `==` or `is`, or the truth of a `bool`.
+    exact: bool,
+}
+
+/// The one version on which the assertion holds, when it tells them apart.
+///
+/// A test the diff edits was written for the new value, so it can only pin
+/// that value, and only with an exact comparison (#23499).
+fn side_held(edited: bool, outcomes: Option<Outcomes>) -> Option<Side> {
+    let outcomes = outcomes?;
+    match (outcomes.old, outcomes.new) {
+        (true, false) if !edited => Some(Side::Old),
+        (false, true) if !edited || outcomes.exact => Some(Side::New),
+        _ => None,
+    }
+}
+
+/// The assertion's truth under the old and under the new value, when every
+/// part of both evaluations is decided.
+fn outcomes(
     expression: &Expr,
     name: &str,
     values: (&Value, &Value),
@@ -3480,7 +3780,7 @@ fn flips(
     reader_spellings: &[String],
     sides: [(Option<&Reader>, Option<Callee<'_>>); 2],
     preceding: &[Expr],
-) -> bool {
+) -> Option<Outcomes> {
     let outcome = |value: &Value, reader: Option<&Reader>, callee: Option<Callee<'_>>| {
         let scope = Scope {
             constant: name,
@@ -3500,11 +3800,29 @@ fn flips(
         {
             return None;
         }
-        evaluate(expression, &scope).map(|result| result.truthy())
+        let mut subject = expression;
+        while let Expr::UnaryOp(unary) = subject
+            && matches!(unary.op, ast::UnaryOp::Not)
+        {
+            subject = &unary.operand;
+        }
+        let exact = match (expression, subject) {
+            (Expr::Compare(compare), _) => {
+                matches!(compare.ops.as_slice(), [ast::CmpOp::Eq | ast::CmpOp::Is])
+            }
+            (_, Expr::Call(_)) => matches!(evaluate(subject, &scope), Some(Value::Bool(_))),
+            _ => false,
+        };
+        evaluate(expression, &scope).map(|result| (result.truthy(), exact))
     };
     let [(old_reader, old_callee), (new_reader, new_callee)] = sides;
-    outcome(values.0, old_reader, old_callee) == Some(true)
-        && outcome(values.1, new_reader, new_callee) == Some(false)
+    let (old, old_exact) = outcome(values.0, old_reader, old_callee)?;
+    let (new, new_exact) = outcome(values.1, new_reader, new_callee)?;
+    Some(Outcomes {
+        old,
+        new,
+        exact: old_exact && new_exact,
+    })
 }
 
 fn constant_line(text: &str) -> Option<(String, Value)> {
@@ -3722,7 +4040,14 @@ pub(super) fn constant_spellings(
         {
             spellings.push(import.alias.clone());
         }
-        for receiver in submodule_receivers(import, module_owner, &test.file) {
+        for receiver in submodule_receivers(import, module_owner, &test.file)
+            .into_iter()
+            .chain(super::related_tests::star_export_submodule_receivers(
+                import,
+                module_owner,
+                test,
+            ))
+        {
             if !package_init_refuses_submodule(&module_owner.file, &module_owner.foreign_writes) {
                 spellings.push(format!("{receiver}.{name}"));
             }
@@ -3741,7 +4066,13 @@ pub(super) fn reader_spellings(
         let blocked = test
             .imports
             .iter()
-            .flat_map(|import| submodule_receivers(import, owner, &test.file))
+            .flat_map(|import| {
+                submodule_receivers(import, owner, &test.file)
+                    .into_iter()
+                    .chain(super::related_tests::star_export_submodule_receivers(
+                        import, owner, test,
+                    ))
+            })
             .collect::<std::collections::BTreeSet<_>>();
         callees.retain(|callee| {
             blocked
@@ -3765,7 +4096,12 @@ fn direct_reader_spellings(
         if import.imported == owner.name && modules.contains(&import.source_module) {
             direct.insert(import.alias.clone());
         }
-        for receiver in submodule_receivers(import, owner, &test.file) {
+        for receiver in submodule_receivers(import, owner, &test.file)
+            .into_iter()
+            .chain(super::related_tests::star_export_submodule_receivers(
+                import, owner, test,
+            ))
+        {
             direct.insert(format!("{receiver}.{}", owner.name));
         }
     }
@@ -3834,15 +4170,17 @@ const LEAVING_CALLS: [&str; 12] = [
 /// context or calls a skipping function.
 pub(super) fn straight_line_assertion(test: &PythonTest, assertion: &PythonAssertion) -> bool {
     // A call of a generator test does not execute its body.
-    if rustpython_parser::lexer::lex(&test.body_text, rustpython_parser::Mode::Module).any(
-        |token| match token {
-            Ok((rustpython_parser::Tok::Yield, _)) | Err(_) => true,
-            // The lexer keeps formatted expressions inside a string token;
-            // they may contain `yield` before or after this assertion.
-            Ok((rustpython_parser::Tok::String { kind, .. }, _)) => kind.is_any_fstring(),
-            _ => false,
-        },
-    ) {
+    if crate::analysis::language::python::rustpython_substrate::lexer::lex(
+        &test.body_text,
+        rustpython_parser::Mode::Module,
+    )
+    .any(|token| match token {
+        Ok((rustpython_parser::Tok::Yield, _)) | Err(_) => true,
+        // The lexer keeps formatted expressions inside a string token;
+        // they may contain `yield` before or after this assertion.
+        Ok((rustpython_parser::Tok::String { kind, .. }, _)) => kind.is_any_fstring(),
+        _ => false,
+    }) {
         return false;
     }
     let lines: Vec<&str> = test.body_text.lines().collect();
@@ -4289,6 +4627,13 @@ pub(super) fn comparison(
         ast::CmpOp::LtE => Some(ordering? != std::cmp::Ordering::Greater),
         ast::CmpOp::Gt => Some(ordering? == std::cmp::Ordering::Greater),
         ast::CmpOp::GtE => Some(ordering? != std::cmp::Ordering::Less),
+        // `True` and `False` are single objects, and no other value is one of
+        // them. Which other equal values are one object is up to Python.
+        ast::CmpOp::Is | ast::CmpOp::IsNot
+            if matches!(left, Value::Bool(_)) || matches!(right, Value::Bool(_)) =>
+        {
+            Some((left == right) == matches!(op, ast::CmpOp::Is))
+        }
         _ => None,
     }
 }

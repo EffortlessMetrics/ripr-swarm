@@ -1076,6 +1076,73 @@ fn ambiguous_field_line_stub_commands_run_and_target_the_changed_field() -> Resu
     Ok(())
 }
 
+/// #11978: a changed constant is `static_unknown`, a family `--kind` rejects;
+/// its stub is for the consumer's seam. MCP must name the line and kind
+/// `ripr check` prints, as a command that runs.
+#[test]
+fn changed_const_stub_route_names_the_consumer_line_and_kind_check_prints() -> Result<(), String> {
+    let lib = |n: u32| {
+        format!(
+            "pub const LIMIT: u32 = {n};\n\npub fn over(x: u32) -> bool {{\n    x > LIMIT\n}}\n"
+        )
+    };
+    let fixture = Fixture::create(
+        "changed-const-stub-route",
+        &[
+            ("Cargo.toml", CARGO_TOML.to_string()),
+            ("src/lib.rs", lib(9)),
+            (".gitignore", "target/\n.ripr/\n".to_string()),
+        ],
+        &[("src/lib.rs", lib(10))],
+    )?;
+    let root = fixture.0.as_path();
+    let check = ripr()
+        .current_dir(root)
+        .args(["check", "--root", ".", "--base", "main"])
+        .output()
+        .map_err(|e| e.to_string())?;
+    let check = String::from_utf8_lossy(&check.stdout).to_string();
+
+    let mut mcp = Mcp::spawn(root)?;
+    let refresh = mcp.tool("ripr_refresh", json!({}))?;
+    if refresh["attempt"]["state"] != "completed" {
+        return Err(format!("refresh did not complete: {refresh}"));
+    }
+    let gaps = mcp.tool("ripr_list_gaps", json!({}))?;
+    let items = gaps["items"].as_array().ok_or("gap list omitted items")?;
+    assert_eq!(items.len(), 1, "one changed constant: {gaps}");
+    let prepare = mcp.tool(
+        "ripr_prepare_repair",
+        json!({ "canonical_id": items[0]["canonical_id"] }),
+    )?;
+    let route = &prepare["next"]["stub_route"];
+    let command = route["command"]
+        .as_str()
+        .ok_or_else(|| format!("no stub route: {prepare}"))?;
+    let words: Vec<String> = command
+        .split_whitespace()
+        .skip(1)
+        .map(str::to_string)
+        .collect();
+    let [.., at_flag, at, kind_flag, kind] = words.as_slice() else {
+        return Err(format!("unexpected command shape: {command}"));
+    };
+    assert_eq!((at_flag.as_str(), at.as_str()), ("--at", "src/lib.rs:4"));
+    assert_eq!(kind_flag, "--kind");
+    assert_ne!(kind, "static_unknown", "{command}");
+    // `check` adds `--root`; the selector itself must be the same.
+    assert!(
+        check.contains(&format!("--at {at} --kind {kind}\n")),
+        "`ripr check` must print the same selector as {command}: {check}"
+    );
+    assert_eq!(
+        route["at_target"],
+        json!({ "requested_line": 1, "nearest_line": 4 })
+    );
+    replay_stub(root, &words)?;
+    Ok(())
+}
+
 // The Python fixture needs the Python adapter compiled in to yield a listed
 // item at all (the Rust-only feature lane builds without it).
 #[cfg(feature = "lang-python")]
@@ -1579,6 +1646,18 @@ fn assert_withheld(packet: &Value, reason: &str) {
     assert!(limitation.contains(reason), "{reason}: {packet}");
 }
 
+/// A hold that names its own way out does not also send the caller to
+/// `ripr pilot`, whose commands would be refused for the same reason
+/// (#21582 item 8).
+fn assert_withheld_with_own_route(packet: &Value, reason: &str, route: &str) {
+    assert_withheld(packet, reason);
+    let limitation = packet["command_route_limitation"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(limitation.contains(route), "{route}: {limitation}");
+    assert!(!limitation.contains("ripr pilot"), "{limitation}");
+}
+
 /// #20435 controls: a replayed prepare answers for the workspace as it is now.
 /// The command is withdrawn when the tree turns dirty, `HEAD` moves or the
 /// base moves, and offered again once that is undone or re-analyzed, while the
@@ -1595,7 +1674,11 @@ fn replayed_prepare_reads_the_durable_command_again() -> Result<(), String> {
     fixture.write_all(&[("README.md", "edited\n".to_string())])?;
     let committed = json!({ "source": "committed" });
     let (id, dirty) = refresh_and_prepare(&mut mcp, committed.clone())?;
-    assert_withheld(&dirty, "uncommitted README.md");
+    assert_withheld_with_own_route(
+        &dirty,
+        "uncommitted README.md",
+        "commit or stash the change, then run ripr_refresh and call ripr_prepare_repair again",
+    );
     fixture.write_all(&[("README.md", "fixture\n".to_string())])?;
     let (_, restored) = refresh_and_prepare(&mut mcp, committed.clone())?;
     assert_offered(&restored);
@@ -1607,16 +1690,33 @@ fn replayed_prepare_reads_the_durable_command_again() -> Result<(), String> {
     fixture.write_all(&[("README.md", "fixture\n".to_string())])?;
     assert_offered(&prepare(&mut mcp)?);
 
+    // The default build directory is gone: the reason names the directory to
+    // create under the root, and creating it brings the command back.
+    let target = fixture.0.join("target");
+    std::fs::remove_dir_all(&target).map_err(|e| format!("remove target: {e}"))?;
+    assert_withheld_with_own_route(
+        &prepare(&mut mcp)?,
+        "default build directory `target/` under the root, wherever CARGO_TARGET_DIR points",
+        "create the directory `target/` under the root, then call ripr_prepare_repair again",
+    );
+    std::fs::create_dir(&target).map_err(|e| format!("create target: {e}"))?;
+    assert_offered(&prepare(&mut mcp)?);
+
     fixture.git(&["commit", "-qm", "empty", "--allow-empty"])?;
-    assert_withheld(
+    assert_withheld_with_own_route(
         &prepare(&mut mcp)?,
         "HEAD is not the commit this snapshot analyzed",
+        "run ripr_refresh, then call ripr_prepare_repair again",
     );
     let (_, refreshed) = refresh_and_prepare(&mut mcp, committed)?;
     assert_offered(&refreshed);
 
     fixture.git(&["branch", "-f", "main", "HEAD"])?;
-    assert_withheld(&prepare(&mut mcp)?, "the base no longer names the commit");
+    assert_withheld_with_own_route(
+        &prepare(&mut mcp)?,
+        "the base no longer names the commit",
+        "run ripr_refresh, then call ripr_prepare_repair again",
+    );
 
     // The stored transaction carries no route to go stale.
     let attempt = refreshed["attempt"]["attempt_id"]
@@ -2309,7 +2409,14 @@ fn six_step_agent_contract(reported: ReportedRun) -> Result<(), String> {
             .is_some_and(|paths| !paths.iter().any(|path| path == SCAN_BUNDLE)),
         "{bound}"
     );
-    let bundle_before_recheck = read(SCAN_BUNDLE)?;
+    // The finish asks `ripr check` itself (#23045), so the bundle is already
+    // current. Replace it, so the receipt is read over another bundle than the
+    // one at the finish and the next check has something to rewrite.
+    let bundle_before_recheck = b"{}".to_vec();
+    std::fs::write(fixture.0.join(SCAN_BUNDLE), &bundle_before_recheck)
+        .map_err(|error| format!("replace {SCAN_BUNDLE}: {error}"))?;
+    let receipt = mcp.tool("ripr_get_receipt_status", json!({ "receipt_id": id }))?;
+    assert_eq!(receipt["status"], "improved", "{receipt}");
     let verify = agent_check_verify_line(&fixture, true)?;
     assert!(
         verify.starts_with("verify=complete|") && verify.ends_with("findings=1|exposed=1"),

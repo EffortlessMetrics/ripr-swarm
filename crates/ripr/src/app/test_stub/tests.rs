@@ -358,6 +358,91 @@ fn stub_route_seam_choice_names_the_changed_field_on_an_ambiguous_line() -> Resu
     std::fs::remove_dir_all(&root).map_err(|error| error.to_string())
 }
 
+/// #11978: a finding line that resolves only to another line's gap gets no MCP
+/// command; a line inside a multi-line condition is that condition's own, and a
+/// changed constant names its consumer's line.
+#[cfg(feature = "lang-rust")]
+#[test]
+fn stub_route_seam_choice_fails_closed_off_target() -> Result<(), String> {
+    fn finding(label: &str, source: &str, diff_text: &str) -> Result<(PathBuf, Finding), String> {
+        let root = scratch_stub_crate(label, source)?;
+        let diff = root.join("change.patch");
+        std::fs::write(&diff, diff_text).map_err(|error| error.to_string())?;
+        let output = crate::app::check_workspace(crate::app::CheckInput {
+            root: root.clone(),
+            diff_file: Some(diff),
+            ..Default::default()
+        })?;
+        let finding = output
+            .findings
+            .into_iter()
+            .find(|finding| stub_route_location(finding, &root).is_some())
+            .ok_or("no stub-routed finding")?;
+        Ok((root, finding))
+    }
+    let (root, mut off_line) = finding(
+        "route-off-target",
+        "pub fn clamp_to(x: i32) -> i32 {\n    if x >= 100 { 0 } else { x }\n}\n",
+        "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -2 +2 @@\n-    if x > 100 { 0 } else { x }\n+    if x >= 100 { 0 } else { x }\n",
+    )?;
+    off_line.probe.location.line = 3;
+    assert_eq!(
+        stub_route_mcp_projection(&root, &off_line, None).0,
+        StubRouteSeamChoice::Unrunnable
+    );
+    std::fs::remove_dir_all(&root).map_err(|error| error.to_string())?;
+
+    let (root, mut contained) = finding(
+        "route-contained",
+        "pub fn both(a: u32, _b: bool) -> u32 {\n    if a\n        > 10\n    {\n        1\n    } else {\n        2\n    }\n}\n",
+        "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -3 +3 @@\n-        >= 10\n+        > 10\n",
+    )?;
+    contained.probe.location.line = 3;
+    assert_eq!(
+        stub_route_mcp_projection(&root, &contained, None).0,
+        StubRouteSeamChoice::Location
+    );
+    std::fs::remove_dir_all(&root).map_err(|error| error.to_string())?;
+
+    let (root, constant) = finding(
+        "route-const",
+        "pub const LIMIT: u32 = 10;\n\npub fn over(x: u32) -> bool {\n    x > LIMIT\n}\n",
+        "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1 +1 @@\n-pub const LIMIT: u32 = 9;\n+pub const LIMIT: u32 = 10;\n",
+    )?;
+    let StubRouteSeamChoice::Line { line, kind } =
+        stub_route_mcp_projection(&root, &constant, None).0
+    else {
+        return Err("a changed constant routes to its consumer's line".to_string());
+    };
+    assert_eq!(line, 4);
+    // The consumer's kind, never the constant's own `static_unknown`, and one
+    // the `--kind` flag accepts.
+    TestStubSelector::parse_at(&format!("src/lib.rs:{line}"))?.with_kind(kind)?;
+    std::fs::remove_dir_all(&root).map_err(|error| error.to_string())?;
+
+    // A consumer whose stub is refused leaves no command: the location form
+    // would print `--kind static_unknown`.
+    let (root, refused) = finding(
+        "route-const-refused",
+        "pub const LIMIT: u32 = 10;\n\npub async fn over(x: u32) -> bool {\n    x > LIMIT\n}\n",
+        "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1 +1 @@\n-pub const LIMIT: u32 = 9;\n+pub const LIMIT: u32 = 10;\n",
+    )?;
+    let config = RiprConfig::default();
+    let route = stub_route_for_finding(&root, &config, &refused, None, &mut None);
+    assert!(
+        matches!(
+            route.as_ref().map(|route| &route.decision),
+            Some(StubRouteDecision::Refused { .. })
+        ),
+        "precondition, the consumer is refused: {route:?}"
+    );
+    assert_eq!(
+        stub_route_mcp_projection(&root, &refused, None).0,
+        StubRouteSeamChoice::Unrunnable
+    );
+    std::fs::remove_dir_all(&root).map_err(|error| error.to_string())
+}
+
 /// #10710: the narrowed seam is only offered when `ripr agent stub
 /// --seam-id` itself produces a stub. Here the changed field's seam is
 /// already strongly gripped by a whole-value assertion, so the classified
@@ -799,6 +884,17 @@ fn run_command_targets_the_package_that_owns_the_stub() -> Result<(), String> {
         run_command("Cargo.toml", Some("pricing"), &integration, Some("owner")).as_deref(),
         Some("cargo test --manifest-path Cargo.toml -p pricing --test owner owner_boundary")
     );
+    // A `[[test]]` name may hold a space or a sign that a shell reads.
+    for name in ["owner cases", "owner&cases"] {
+        let quoted = crate::agent::loop_commands::shell_arg(name);
+        assert_ne!(quoted, name);
+        assert_eq!(
+            run_command("Cargo.toml", None, &integration, Some(name)),
+            Some(format!(
+                "cargo test --manifest-path Cargo.toml --test {quoted} owner_boundary"
+            ))
+        );
+    }
     Ok(())
 }
 
@@ -1728,6 +1824,8 @@ impl Size {
         substituted.at_note.is_some(),
         "predicate still discloses nearest-gap substitution"
     );
+    assert!(substituted.at_off_target);
+    assert!(!exact.at_off_target);
     if substituted.outcome.is_err() {
         return Err(format!(
             "predicate off-line still stubs: {:?}",
@@ -2172,6 +2270,7 @@ fn write_test_stub_refuses_symlinked_tests_dir() -> Result<(), String> {
         outcome: Ok(stub.clone()),
         grip_class: None,
         at_note: None,
+        at_off_target: false,
         next_repair: None,
         seam_line: 1,
         seam_expression: String::new(),
@@ -2284,6 +2383,45 @@ fn package_outside_default_members_names_only_an_excluded_root_package() -> Resu
     Ok(())
 }
 
+/// #11978: the repair refusal's starter command is withheld when `--at` would
+/// send it to another seam. The first field is not returned, so its own shape
+/// is refused and `--at` on its line picks the returned field instead.
+#[cfg(feature = "lang-rust")]
+#[test]
+fn no_test_route_refusal_withholds_an_off_target_stub_command() -> Result<(), String> {
+    const SOURCE: &str = "pub struct P {\n    pub x: u32,\n}\npub struct Q {\n    pub y: u32,\n}\n\npub fn mk() -> Q {\n    let _p = P {\n        x: 1,\n    };\n    Q {\n        y: 2,\n    }\n}\n";
+    let root = scratch_stub_crate("route-refusal-off-target", SOURCE)?;
+    let config = RiprConfig::default();
+    let (classified, _) = analysis::inventory_classified_seams_at_with_config(&root, &config)?;
+    let refusal = |needle: &str| -> Result<String, String> {
+        let mut entry = classified
+            .iter()
+            .find(|entry| {
+                entry.seam.kind() == SeamKind::FieldConstruction
+                    && entry.seam.expression().contains(needle)
+            })
+            .cloned()
+            .ok_or_else(|| format!("no field seam for {needle}"))?;
+        // A non-gap class hides the shape refusal from the classified check.
+        entry.class = SeamGripClass::StronglyGripped;
+        Ok(crate::app::task_first::no_test_route_refusal(
+            &root,
+            entry.seam.id().as_str(),
+            Some(&entry),
+            Some(SOURCE),
+        ))
+    };
+    let unreturned = refusal("x: 1")?;
+    assert!(!unreturned.contains("ripr agent stub"), "{unreturned}");
+    assert!(
+        unreturned.contains("Write the test by hand"),
+        "{unreturned}"
+    );
+    let returned = refusal("y: 2")?;
+    assert!(returned.contains("ripr agent stub"), "{returned}");
+    std::fs::remove_dir_all(&root).map_err(|error| error.to_string())
+}
+
 #[test]
 fn suggested_new_test_run_command_selects_the_owning_package() -> Result<(), String> {
     let root = tempfile::tempdir().map_err(|err| format!("tempdir: {err}"))?;
@@ -2377,6 +2515,102 @@ fn suggested_new_test_run_command_omits_p_when_defaults_name_root_or_none_exist(
     assert_eq!(
         suggested_new_test_run_command(root_path, "tests/t.rs", "t_one"),
         "cargo test t_one"
+    );
+    Ok(())
+}
+
+#[test]
+fn suggested_new_test_run_command_decodes_stable_paths_and_escapes_dash_manifests()
+-> Result<(), String> {
+    let root = tempfile::tempdir().map_err(|err| format!("tempdir: {err}"))?;
+    let root_path = root.path();
+    std::fs::write(
+        root_path.join("Cargo.toml"),
+        "[package]\nname = \"rootpkg\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\
+         [workspace]\nmembers = [\"crates/b\"]\ndefault-members = [\"crates/b\"]\n",
+    )
+    .map_err(|err| format!("root manifest: {err}"))?;
+    for (dir, name) in [
+        ("crates/pricing%v2", "pricing_pct"),
+        ("-pricing", "dash_pkg"),
+    ] {
+        let dir_path = root_path.join(dir);
+        std::fs::create_dir_all(&dir_path).map_err(|err| format!("create {dir}: {err}"))?;
+        std::fs::write(
+            dir_path.join("Cargo.toml"),
+            format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n"),
+        )
+        .map_err(|err| format!("write {dir} manifest: {err}"))?;
+    }
+
+    assert_eq!(
+        suggested_new_test_run_command(
+            root_path,
+            "crates/pricing%25v2/tests/discount.rs",
+            "discount_test"
+        ),
+        format!(
+            "cargo test --manifest-path {} discount_test",
+            crate::agent::loop_commands::shell_arg("crates/pricing%v2/Cargo.toml")
+        )
+    );
+    assert_eq!(
+        suggested_new_test_run_command(root_path, "-pricing/tests/discount.rs", "dash_test"),
+        "cargo test --manifest-path ./-pricing/Cargo.toml dash_test"
+    );
+    Ok(())
+}
+
+/// Unix manifests whose names carry a literal backslash or non-UTF-8 bytes
+/// must never be rewritten into a different path by `\` -> `/` or U+FFFD.
+#[cfg(unix)]
+#[test]
+fn suggested_new_test_run_command_keeps_unix_backslash_and_non_utf8_manifests_honest()
+-> Result<(), String> {
+    use std::os::unix::ffi::OsStringExt;
+
+    let root = tempfile::tempdir().map_err(|err| format!("tempdir: {err}"))?;
+    let root_path = root.path();
+    std::fs::write(root_path.join("Cargo.toml"), "[workspace]\nmembers = []\n")
+        .map_err(|err| format!("root manifest: {err}"))?;
+
+    for (bytes, label) in [
+        (b"crates/a\\b".to_vec(), "backslash"),
+        (b"crates/nonutf8\xffpkg".to_vec(), "non-utf8"),
+        (b"crates/plainutf8".to_vec(), "control"),
+    ] {
+        let dir = root_path.join(std::ffi::OsString::from_vec(bytes));
+        std::fs::create_dir_all(&dir).map_err(|err| format!("create {label} dir: {err}"))?;
+        std::fs::write(
+            dir.join("Cargo.toml"),
+            format!("[package]\nname = \"{label}_pkg\"\nversion = \"0.1.0\"\nedition = \"2021\"\n"),
+        )
+        .map_err(|err| format!("write {label} manifest: {err}"))?;
+    }
+
+    // Literal backslash (`%5C` in stable path) survives in `--manifest-path`.
+    assert_eq!(
+        suggested_new_test_run_command(root_path, "crates/a%5Cb/tests/check.rs", "check_test"),
+        format!(
+            "cargo test --manifest-path {} check_test",
+            crate::agent::loop_commands::shell_arg("crates/a\\b/Cargo.toml")
+        )
+    );
+
+    // Non-UTF-8 byte (`%FF` in stable path) falls back to bare filter, never U+FFFD.
+    assert_eq!(
+        suggested_new_test_run_command(
+            root_path,
+            "crates/nonutf8%FFpkg/tests/check.rs",
+            "check_test"
+        ),
+        "cargo test check_test"
+    );
+
+    // UTF-8 control still binds the owning manifest.
+    assert_eq!(
+        suggested_new_test_run_command(root_path, "crates/plainutf8/tests/check.rs", "check_test"),
+        "cargo test --manifest-path crates/plainutf8/Cargo.toml check_test"
     );
     Ok(())
 }

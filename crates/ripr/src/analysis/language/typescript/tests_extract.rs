@@ -510,6 +510,7 @@ fn extract_tests_expanding_suite_factories(
         // binding checks. Reach and assertion observations need the same
         // spelling for calls through transparent callee wrappers (#19168).
         let test_source = wrapped_callee::direct_call_source(&ret.program, source);
+        scope.setup_hook_admission = setup_hook_admission(&imports, &test_source);
         // One line index per source; every test and assertion line is a
         // binary search against it rather than a rescan from byte 0.
         collect_tests_from_statements(
@@ -723,14 +724,8 @@ fn extract_tests_expanding_suite_factories(
                 test.member_replacements_in_file = replacements.clone();
             }
         }
-        // Only a module-table write reads a key from a `const` (#21706).
-        let table_keys = if source.contains("require.cache[") {
-            super::function_replacement::sole_string_consts(&ret.program)
-        } else {
-            Default::default()
-        };
         let function_replacements =
-            super::function_replacement::replaced_function_member_names(source, &table_keys);
+            super::function_replacement::replaced_function_member_names(source, &ret.program);
         if !function_replacements.is_empty() {
             let function_replacements: Shared<_> = function_replacements.into();
             for test in &mut tests {
@@ -1471,6 +1466,72 @@ impl RegistrationScope {
     }
 }
 
+/// Collect the tests under each arm of `if_stmt`. A chain of nested `if`s
+/// without braces is one statement of the list that holds it, so it opens no
+/// level of its own: that would cost the square of its depth (#20756).
+fn collect_tests_from_branches<'s, 'a>(
+    if_stmt: &'s oxc_ast::ast::IfStatement<'a>,
+    file: &Path,
+    source: &SourceText<'_>,
+    imports: &[TypeScriptImport],
+    scope: &mut TestScope,
+    tests: &mut Vec<TypeScriptTest>,
+) {
+    // #10438: a registration under a platform or environment guard
+    // is indexed so it reaches its owner, marked conditional so its
+    // assertions earn no credit. The condition is the guard for the
+    // consequent; the alternate runs under its negation.
+    let condition = snippet_for_span(
+        source.text(),
+        if_stmt.test.span().start as usize,
+        if_stmt.test.span().end as usize,
+    );
+    // #18939: `if (todo)` over a literal table's rows. An arm some
+    // row takes is known to run; the other arm stays guarded.
+    let rows = scope.row_condition(&if_stmt.test);
+    for (branch, guard, runs) in std::iter::once((
+        &if_stmt.consequent,
+        condition.clone(),
+        rows.is_some_and(|rows| rows.some_truthy),
+    ))
+    .chain(if_stmt.alternate.iter().map(|alternate| {
+        (
+            alternate,
+            format!("!({condition})"),
+            rows.is_some_and(|rows| rows.some_falsy),
+        )
+    })) {
+        if runs {
+            scope.row_branches += 1;
+        } else {
+            scope.guards.push(guard);
+        }
+        match branch {
+            Statement::BlockStatement(block) => {
+                collect_tests_from_statements(&block.body, file, source, imports, scope, tests)
+            }
+            // Every name, hook and exit in a nested `if` was read with
+            // the statement list the outer one is in.
+            Statement::IfStatement(nested) if constant_condition_value(&nested.test).is_none() => {
+                collect_tests_from_branches(nested, file, source, imports, scope, tests);
+            }
+            other => collect_tests_from_statements(
+                std::slice::from_ref(other),
+                file,
+                source,
+                imports,
+                scope,
+                tests,
+            ),
+        }
+        if runs {
+            scope.row_branches -= 1;
+        } else {
+            scope.guards.pop();
+        }
+    }
+}
+
 pub(crate) fn collect_tests_from_statements<'s, 'a>(
     statements: &'s [Statement<'a>],
     file: &Path,
@@ -1744,7 +1805,9 @@ pub(crate) fn collect_tests_from_statements<'s, 'a>(
         {
             continue;
         }
-        if let Some((describe_name, body, guard)) = {
+        // Only a call can open a suite. A chain of nested `if`s reads no names,
+        // which would cost the square of its depth (#20756).
+        if let Some((describe_name, body, guard)) = statement_call(stmt).and_then(|_| {
             // The context and the visible bindings are the same for every
             // registration in this statement list, so they are built once
             // (#10017); the renamed-alias gate reads the same inputs (#10987).
@@ -1756,7 +1819,7 @@ pub(crate) fn collect_tests_from_statements<'s, 'a>(
                     conditional_describe_body(stmt, source)
                         .map(|(name, body, guard)| (name, body, Some(guard)))
                 })
-        } {
+        }) {
             // #10629: a `describe.skipIf(cond)` / `describe.runIf(cond)` suite
             // is indexed under its factory call as the guard, like an `if`.
             // #21749: so is a `describe.each(table)` suite without a known row.
@@ -1808,59 +1871,7 @@ pub(crate) fn collect_tests_from_statements<'s, 'a>(
         if let Statement::IfStatement(if_stmt) = stmt
             && constant_condition_value(&if_stmt.test).is_none()
         {
-            // #10438: a registration under a platform or environment guard
-            // is indexed so it reaches its owner, marked conditional so its
-            // assertions earn no credit. The condition is the guard for the
-            // consequent; the alternate runs under its negation.
-            let condition = snippet_for_span(
-                source.text(),
-                if_stmt.test.span().start as usize,
-                if_stmt.test.span().end as usize,
-            );
-            // #18939: `if (todo)` over a literal table's rows. An arm some
-            // row takes is known to run; the other arm stays guarded.
-            let rows = scope.row_condition(&if_stmt.test);
-            for (branch, guard, runs) in std::iter::once((
-                &if_stmt.consequent,
-                condition.clone(),
-                rows.is_some_and(|rows| rows.some_truthy),
-            ))
-            .chain(if_stmt.alternate.iter().map(|alternate| {
-                (
-                    alternate,
-                    format!("!({condition})"),
-                    rows.is_some_and(|rows| rows.some_falsy),
-                )
-            })) {
-                if runs {
-                    scope.row_branches += 1;
-                } else {
-                    scope.guards.push(guard);
-                }
-                match branch {
-                    Statement::BlockStatement(block) => collect_tests_from_statements(
-                        &block.body,
-                        file,
-                        source,
-                        imports,
-                        scope,
-                        tests,
-                    ),
-                    other => collect_tests_from_statements(
-                        std::slice::from_ref(other),
-                        file,
-                        source,
-                        imports,
-                        scope,
-                        tests,
-                    ),
-                }
-                if runs {
-                    scope.row_branches -= 1;
-                } else {
-                    scope.guards.pop();
-                }
-            }
+            collect_tests_from_branches(if_stmt, file, source, imports, scope, tests);
             continue;
         }
         // #10501: a loop over data static analysis cannot enumerate may run
@@ -2109,12 +2120,22 @@ fn file_has_vitest_jest_setup_provenance(imports: &[TypeScriptImport]) -> bool {
     })
 }
 
-/// Vitest/jest signal without mocha provenance: an explicit setup-hook import
-/// or runner imports / `vi.` / `jest.` usage that may rely on globals.
-fn file_admits_runner_setup_hook_extraction(imports: &[TypeScriptImport], source: &str) -> bool {
-    !file_has_mocha_provenance(imports, source)
-        && (file_has_vitest_jest_setup_provenance(imports)
-            || file_has_vitest_jest_runner_signal(imports, source))
+/// Read the file's runner signals once, using the same projected text as
+/// the hook collectors. Every arm of a top-level `else if` can open another
+/// statement list, but none changes the file's imports or text (#22866).
+fn setup_hook_admission(
+    imports: &[TypeScriptImport],
+    source: &str,
+) -> Option<SetupHookBodyAdmission> {
+    if file_has_mocha_provenance(imports, source) {
+        Some(SetupHookBodyAdmission::Mocha)
+    } else if file_has_vitest_jest_setup_provenance(imports)
+        || file_has_vitest_jest_runner_signal(imports, source)
+    {
+        Some(SetupHookBodyAdmission::Runner)
+    } else {
+        None
+    }
 }
 
 fn file_has_vitest_jest_runner_signal(imports: &[TypeScriptImport], source: &str) -> bool {
@@ -2148,7 +2169,10 @@ fn collect_mocha_setup_hook_bodies(
     imports: &[TypeScriptImport],
     scope: &TestScope,
 ) -> Vec<String> {
-    if !file_has_mocha_provenance(imports, source) {
+    if !matches!(
+        scope.setup_hook_admission,
+        Some(SetupHookBodyAdmission::Mocha)
+    ) {
         return Vec::new();
     }
     collect_admitted_setup_hook_bodies(
@@ -2170,7 +2194,10 @@ fn collect_runner_setup_hook_bodies(
     imports: &[TypeScriptImport],
     scope: &TestScope,
 ) -> Vec<String> {
-    if !file_admits_runner_setup_hook_extraction(imports, source) {
+    if !matches!(
+        scope.setup_hook_admission,
+        Some(SetupHookBodyAdmission::Runner)
+    ) {
         return Vec::new();
     }
     collect_admitted_setup_hook_bodies(
@@ -2428,6 +2455,10 @@ fn identifier_in_text(text: &str, word: &str) -> bool {
 /// Whether `name.` appears in `text` as a whole identifier followed by a
 /// member access (`jest.fn`, `vi.mock`), comments and strings included.
 fn member_use_in_text(text: &str, name: &str) -> bool {
+    // The scaling fixtures contain no runner signal, so every search
+    // examines the full input.
+    #[cfg(test)]
+    RUNNER_SEARCH_BYTES.set(RUNNER_SEARCH_BYTES.get() + text.len());
     text.match_indices(name).any(|(idx, _)| {
         let before = text[..idx].chars().next_back();
         text[idx + name.len()..].starts_with('.')
@@ -2449,6 +2480,9 @@ const TEST_RUNNER_MODULES: [&str; 5] = [
 /// The enclosing scopes of the statements being walked.
 #[derive(Default)]
 pub(crate) struct TestScope {
+    /// File-wide runner signals. Identity and shadowing still depend on the
+    /// statement list where each hook occurs.
+    setup_hook_admission: Option<SetupHookBodyAdmission>,
     /// The callable identity captured at each hook registration.
     hook_calls: HookCalls,
     /// What the file's testing modules may replace.
@@ -4636,11 +4670,22 @@ pub(super) fn collect_registration_scope_names(
     }
 }
 
+// #22866: these walks run during extraction, outside the conditional-credit
+// probe. Read the counters on the parse worker that visits the statements.
+#[cfg(test)]
+thread_local! {
+    pub(super) static RUNNER_SEARCH_BYTES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(super) static HOOK_REGION_IFS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(super) static HOIST_STATEMENTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 pub(super) fn collect_hoisted_names(
     statement: &Statement<'_>,
     out: &mut Vec<String>,
     block_functions_are_lexical: bool,
 ) {
+    #[cfg(test)]
+    HOIST_STATEMENTS.set(HOIST_STATEMENTS.get() + 1);
     let var_names = |declaration: &oxc_ast::ast::VariableDeclaration<'_>, out: &mut Vec<String>| {
         if declaration.kind == oxc_ast::ast::VariableDeclarationKind::Var && !declaration.declare {
             out.extend(declaration_binding_names(declaration));
@@ -8792,15 +8837,20 @@ fn find_conditional_assertion_credit(
         // for every statement walked each following statement once per
         // earlier one, quadratic in a file of many tests (#19963).
         let tail = &statements[index + 1..];
-        let skip_env_guards = matches!(
-            stmt,
-            Statement::IfStatement(if_stmt)
-                if if_chain_link_skips_environment_guards(
-                    &if_stmt.test,
-                    &if_stmt.consequent,
-                    &if_stmt.alternate,
-                )
-        );
+        // An exit can only guard a following statement. In a braceless
+        // chain the recursive slices hold one statement, so even a constant
+        // link must not search the nested tail again (#22866). The branch
+        // itself is still inspected below.
+        let skip_env_guards = tail.is_empty()
+            || matches!(
+                stmt,
+                Statement::IfStatement(if_stmt)
+                    if if_chain_link_skips_environment_guards(
+                        &if_stmt.test,
+                        &if_stmt.consequent,
+                        &if_stmt.alternate,
+                    )
+            );
         if !skip_env_guards {
             sample.count_walk(std::slice::from_ref(stmt));
         }
@@ -9255,6 +9305,11 @@ fn find_conditional_assertion_credit_in_expression(
 /// definitions the scan cannot attribute to a name, so every name is replaced.
 pub(crate) const MEMBER_REPLACEMENT_ANY: &str = "*";
 
+/// Prefix in [`member_replacement_names`] of a name that the file assigns
+/// (`cart.total = 3`) and replaces in no other way (#23432). An assignment
+/// replaces a method, and leaves a getter in place.
+pub(crate) const MEMBER_ONLY_ASSIGNED: &str = "=";
+
 /// Names a test file may replace, for the factory-built getter relation
 /// (#10402). A closed, fail-closed rule over the raw text (whitespace before
 /// `(` is tolerated; comments, strings and templates are not skipped, which
@@ -9271,11 +9326,14 @@ pub(crate) const MEMBER_REPLACEMENT_ANY: &str = "*";
 ///   recorded; anything else replaces every name;
 /// - `mock`, `doMock` and `stubGlobal` calls record every identifier of their
 ///   arguments, and one that is not a call replaces every name;
+/// - a mention of one of these words in a comment, or in a string that is
+///   prose, replaces nothing (#23437);
 /// - every `.name =` target is recorded, and an index assignment
 ///   (`target[key] = ...`) replaces every name;
 /// - an argument list longer than the scan bound replaces every name.
 pub(crate) fn member_replacement_names(source: &str) -> Vec<String> {
-    let mut names = member_replacement_names_scan(source);
+    let scanned = member_replacement_names_scan(source);
+    let mut names = Vec::new();
     let prototype = super::prototype_write_guard::prototype_writes(source);
     // A literal key names the one member replaced (#18840 review).
     names.extend(prototype.named);
@@ -9295,6 +9353,14 @@ pub(crate) fn member_replacement_names(source: &str) -> Vec<String> {
         names.push(MEMBER_REPLACEMENT_PROTOTYPE.to_string());
         names.push(MEMBER_REPLACEMENT_ANY.to_string());
     }
+    // A name another reader found is more than assigned.
+    let assigned_only = |entry: &String| {
+        entry
+            .strip_prefix(MEMBER_ONLY_ASSIGNED)
+            .is_none_or(|name| !names.iter().any(|other| other == name))
+    };
+    let scanned: Vec<String> = scanned.into_iter().filter(assigned_only).collect();
+    names.extend(scanned);
     names.sort();
     names.dedup();
     names
@@ -9329,6 +9395,7 @@ fn member_replacement_names_scan(source: &str) -> Vec<String> {
     const CALL_ONLY: [&str; 4] = ["stub", "replace", "mockImplementation", "mockReturnValue"];
     const MAX_ARGUMENT_BYTES: usize = 8192;
     let mut names = std::collections::BTreeSet::new();
+    let mut assigned = std::collections::BTreeSet::new();
     if ANY_MENTION
         .iter()
         .chain(TOOL_MENTION.iter())
@@ -9365,8 +9432,12 @@ fn member_replacement_names_scan(source: &str) -> Vec<String> {
                 continue;
             }
             let rest = &source[idx + word.len()..];
-            // `import { spyOn } from "ubqtest"` calls nothing.
-            if word == "spyOn" && is_plain_import_specifier(rest) {
+            // `import { spyOn } from "ubqtest"` calls nothing, and neither does
+            // `import { mock } from "node:test"`: each use is read by itself.
+            // A `mock` of another module may be a helper that replaces a member.
+            if (word == "spyOn" && is_plain_import_specifier(rest))
+                || (word == "mock" && is_imported_from_node_test(rest))
+            {
                 continue;
             }
             if word == "mock" && mock_mention_replaces_nothing(source, idx, rest, local_mock) {
@@ -9379,7 +9450,9 @@ fn member_replacement_names_scan(source: &str) -> Vec<String> {
                 return refuse_all();
             }
             let Some(args) = rest.trim_start().strip_prefix('(') else {
-                if CALL_ONLY.contains(&word) {
+                if CALL_ONLY.contains(&word)
+                    || super::prose_mention::is_prose(source, idx..idx + word.len())
+                {
                     continue;
                 }
                 return refuse_all();
@@ -9424,7 +9497,12 @@ fn member_replacement_names_scan(source: &str) -> Vec<String> {
             continue;
         }
         if assignment_follows(&rest[len..]) {
-            add_tokens(&rest[..len]);
+            // A write to a prototype is a replacement for every reader.
+            if source[..idx].ends_with("prototype") {
+                add_tokens(&rest[..len]);
+            } else {
+                assigned.insert(&rest[..len]);
+            }
         }
     }
     for (idx, _) in source.match_indices(']') {
@@ -9459,6 +9537,11 @@ fn member_replacement_names_scan(source: &str) -> Vec<String> {
             return refuse_all();
         }
     }
+    for name in assigned {
+        if names.insert(name.to_string()) {
+            names.insert(format!("{MEMBER_ONLY_ASSIGNED}{name}"));
+        }
+    }
     names.into_iter().collect()
 }
 
@@ -9469,6 +9552,14 @@ fn is_plain_import_specifier(rest: &str) -> bool {
     rest.starts_with([',', '}'])
         && rest.split_once('}').is_some_and(|(list, after)| {
             !list.contains(['(', ')', '{', ';', '=', ':']) && after.trim_start().starts_with("from")
+        })
+}
+
+fn is_imported_from_node_test(rest: &str) -> bool {
+    is_plain_import_specifier(rest)
+        && rest.split_once('}').is_some_and(|(_, after)| {
+            let module = after.trim_start().trim_start_matches("from").trim_start();
+            module.starts_with("'node:test'") || module.starts_with("\"node:test\"")
         })
 }
 
@@ -9562,12 +9653,30 @@ fn declares_local_mock_binding(source: &str) -> bool {
     !imports_mock && !bare_member
 }
 
+/// Whether `rest`, the text after `mock`, calls node:test's fake timers
+/// (`t.mock.timers.tick(100)`, #23465). They stand in for the clock functions
+/// (`Date`, `setTimeout`) and for no member of a tested class.
+fn drives_the_fake_clock(rest: &str) -> bool {
+    rest.strip_prefix(".timers.").is_some_and(|call| {
+        ["enable", "tick", "runAll", "setTime", "reset"]
+            .iter()
+            .any(|name| {
+                call.strip_prefix(name)
+                    .is_some_and(|arguments| arguments.starts_with('('))
+            })
+    })
+}
+
 /// Whether the `mock` mention at `idx` (with `rest` after it) cannot replace
-/// a member: a mock-function state read (`fn.mock.calls`), or a non-call,
-/// non-member mention of the file's own local `mock` binding
+/// a member: a call of the fake clock ([`drives_the_fake_clock`]), a
+/// mock-function state read (`fn.mock.calls`), or a non-call, non-member
+/// mention of the file's own local `mock` binding
 /// ([`declares_local_mock_binding`]). A call (`mock(...)`) is scanned as
 /// before either way.
 fn mock_mention_replaces_nothing(source: &str, idx: usize, rest: &str, local_mock: bool) -> bool {
+    if drives_the_fake_clock(rest) {
+        return true;
+    }
     let member = source[..idx].ends_with('.');
     if member {
         return rest.strip_prefix('.').is_some_and(|after| {

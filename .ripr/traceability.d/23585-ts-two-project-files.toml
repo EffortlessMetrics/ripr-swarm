@@ -1,0 +1,8 @@
+[[extend]]
+id = "RIPR-SPEC-0099"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/build_output/tests.rs::project_files_with_one_layout_are_one_build",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/build_output/scripts.rs",
+]

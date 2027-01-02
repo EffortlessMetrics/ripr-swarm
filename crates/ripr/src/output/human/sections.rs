@@ -19,12 +19,13 @@ use crate::output::preview_card_projection::{
     PREVIEW_RECEIPT_STATUS, PREVIEW_VERIFY_STATUS, PreviewCardProjection, PreviewCardRawEvidenceRef,
 };
 use crate::output::python_repair_card::{
-    PythonRepairCard, manual_python_raw, python_repair_card, rooted_pytest_action,
+    NO_VERIFIED_COMMAND, PythonRepairCard, manual_python_raw, one_line_command, python_repair_card,
+    rooted_pytest_action,
 };
 use crate::output::typescript_packet_projection::typescript_gap_record_for;
 use crate::output::typescript_preview_card::{
     TypeScriptPreviewCard, bun_cross_language_advisory_packet, stable_byte_proof_mode,
-    typescript_preview_card, unactivated_typescript_input,
+    typescript_input_gap, typescript_preview_card,
 };
 use std::path::Path;
 use unicode_segmentation::UnicodeSegmentation;
@@ -224,6 +225,17 @@ pub(super) fn digest_prints_missing_check(finding: &Finding) -> bool {
     digest_missing_entry(finding).is_some_and(|(label, _)| label.starts_with("Missing check"))
 }
 
+/// Whether the digest calls this finding's missing entry an analyzer limit.
+/// #20248: a `Hidden:` row for such a finding is not written as a test gap.
+pub(super) fn digest_names_analyzer_limit(finding: &Finding) -> bool {
+    digest_missing_entry(finding).is_some_and(|(label, _)| label == "Analyzer limit")
+}
+
+/// The test file the producer suggests for this finding's repair, if any.
+pub(super) fn suggested_test_file(finding: &Finding) -> Option<&str> {
+    repair_placement_from_evidence(finding).map(|placement| placement.test_file)
+}
+
 /// The digest's one missing-evidence line as `(label, value)`.
 pub(super) fn digest_missing_entry(finding: &Finding) -> Option<(String, String)> {
     // #9033: the digest names the first entry the full form's Weakness list
@@ -368,8 +380,7 @@ pub(super) fn why_class_line(finding: &Finding) -> Option<String> {
         })
         .or_else(|| unresolved_fixture_hint(finding))
         .or_else(|| {
-            unactivated_typescript_input(finding)
-                .map(|reason| trim_field_period(reason).to_string())
+            typescript_input_gap(finding).map(|input| trim_field_period(input.reason()).to_string())
         })
         .or_else(|| crate::domain::guard_refusal_digest_classification_hint(finding))
         .or_else(|| {
@@ -476,10 +487,14 @@ fn render_finding_digest_block(
             out.push('\n');
         }
     }
-    if let Some(gap) = &finding.canonical_gap {
+    // #17796: the shared accessor, so a TypeScript preview gap id that check
+    // JSON, SARIF and GitHub name is printed here too.
+    if let Some(gap_id) =
+        crate::output::typescript_packet_projection::finding_canonical_gap_id(finding)
+    {
         out.push_str(&format!(
             "  Gap ID (for scripts): {}\n",
-            crate::output::human::cap_rendered_identity(&gap.id)
+            crate::output::human::cap_rendered_identity(&gap_id)
         ));
     }
     let changed = finding
@@ -1159,10 +1174,14 @@ fn render_finding_block(
             crate::output::path::prose_path_text(&owner.0)
         ));
     }
-    if let Some(gap) = &finding.canonical_gap {
+    // #17796: the shared accessor, so a TypeScript preview gap id that check
+    // JSON, SARIF and GitHub name is printed here too.
+    if let Some(gap_id) =
+        crate::output::typescript_packet_projection::finding_canonical_gap_id(finding)
+    {
         out.push_str(&format!(
             "  gap id (for scripts): {}\n",
-            crate::output::human::cap_rendered_identity(&gap.id)
+            crate::output::human::cap_rendered_identity(&gap_id)
         ));
     }
 
@@ -1350,7 +1369,7 @@ fn render_finding_block(
         push_python_repair_card(&mut out, &card, finding, root, plain_repair_card_wording);
     } else if let Some(card) = typescript_preview_card(finding) {
         let explain = wording == JsonPointerWording::ExplainNamesCheck;
-        push_typescript_preview_card(&mut out, &card, root, explain);
+        push_typescript_preview_card(&mut out, &card, finding, root, explain);
         // §PR8 (RIPR-SPEC-0088): surface the full work-packet field-note when
         // actionable, or the named limitation when blocked. Emitted after the
         // preview card so it reads as a separate operator-facing section.
@@ -1543,6 +1562,7 @@ fn push_raw_ref(out: &mut String, raw_ref: &PreviewRawEvidenceRef) {
         if let Some(leg) = &raw_ref.leg {
             out.push_str(&format!("{leg} "));
         }
+        let file = crate::output::path::prose_path_text(file);
         out.push_str(&format!("{file}:{line}"));
         if let Some(kind) = &raw_ref.kind {
             out.push_str(&format!(" ({kind})"));
@@ -1581,6 +1601,7 @@ fn push_python_repair_card(
     root: &Path,
     plain_wording: bool,
 ) {
+    let one_line = |text: &str| card.line_break_names.spell_in(text);
     out.push_str("\nPython repair card (preview/advisory)\n");
     out.push_str(&format!("  card version: {}\n", card.card_version));
     out.push_str(&format!("  canonical gap: {}\n", card.canonical_gap_id));
@@ -1590,10 +1611,13 @@ fn push_python_repair_card(
     ));
     out.push_str(&format!("  repair action: {}\n", card.repair_action));
     out.push_str(&format!("  changed owner: {}\n", card.changed_owner));
-    out.push_str(&format!("  changed behavior: {}\n", card.changed_behavior));
+    out.push_str(&format!(
+        "  changed behavior: {}\n",
+        one_line(&card.changed_behavior)
+    ));
     out.push_str(&format!(
         "  current test evidence: {}\n",
-        card.current_test_evidence
+        one_line(&card.current_test_evidence)
     ));
     out.push_str(&format!(
         "  {}: {}\n",
@@ -1606,20 +1630,23 @@ fn push_python_repair_card(
     ));
     out.push_str(&format!(
         "  recommended test shape: {}\n",
-        card.recommended_test_shape
+        one_line(&card.recommended_test_shape)
     ));
     out.push_str(&format!(
         "  suggested assertion: {}\n",
         card.suggested_assertion
     ));
-    out.push_str(&format!("  suggested file: {}\n", card.suggested_test_file));
+    out.push_str(&format!(
+        "  suggested file: {}\n",
+        one_line(&card.suggested_test_file)
+    ));
     out.push_str(&format!(
         "  {}: {}\n",
         suggested_test_label(finding),
         card.suggested_test_name
     ));
     if let Some(node_id) = &card.suggested_test_node_id {
-        out.push_str(&format!("  pytest node: {node_id}\n"));
+        out.push_str(&format!("  pytest node: {}\n", one_line(node_id)));
     }
     push_project_pytest_forms(out, finding, root);
     if let Some(action) = rooted_pytest_action(finding, root) {
@@ -1634,9 +1661,7 @@ fn push_python_repair_card(
             raw
         ));
     } else {
-        out.push_str(
-            "  verify: no verified command; select and run a project test from the selected root\n",
-        );
+        out.push_str(&format!("  verify: {NO_VERIFIED_COMMAND}\n"));
     }
     if let Some(command) = &card.receipt_command {
         out.push_str(&format!("  receipt command: {command}\n"));
@@ -1662,9 +1687,11 @@ fn push_python_repair_card(
 fn push_typescript_preview_card(
     out: &mut String,
     card: &TypeScriptPreviewCard,
+    finding: &Finding,
     root: &Path,
     explain: bool,
 ) {
+    let names = crate::output::path::LineBreakNames::of_findings(root, [finding]);
     out.push_str("\nTypeScript preview card (advisory)\n");
     out.push_str(&format!("  card version: {}\n", card.card_version));
     out.push_str(&format!(
@@ -1678,7 +1705,10 @@ fn push_typescript_preview_card(
     if let Some(owner_kind) = &card.owner_kind {
         out.push_str(&format!("  owner kind: {owner_kind}\n"));
     }
-    out.push_str(&format!("  changed behavior: {}\n", card.changed_behavior));
+    out.push_str(&format!(
+        "  changed behavior: {}\n",
+        names.spell_in(&card.changed_behavior)
+    ));
     if let Some(test) = &card.related_test {
         out.push_str(&format!(
             "  related test: {}:{} {}\n",
@@ -1809,13 +1839,14 @@ fn push_typescript_preview_card(
         ));
     }
     if let Some(command) = &card.verify_command {
+        let verify = one_line_command(crate::output::python_repair_card::human_verify_display(
+            root,
+            card.verify_cwd.as_deref(),
+            command,
+        ));
         out.push_str(&format!(
             "  verify: {}\n",
-            crate::output::python_repair_card::human_verify_display(
-                root,
-                card.verify_cwd.as_deref(),
-                command
-            )
+            verify.as_deref().unwrap_or(NO_VERIFIED_COMMAND)
         ));
     }
     // #18348: in `explain`, the Preview actionability block above already

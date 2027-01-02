@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Agent packet suggested test commands now decode stable-path escaping for package manifest lookup, preserve literal Unix backslashes and keep non-UTF-8 manifest paths on the bare-filter fallback, prefix dash-leading manifest paths with `./`, and repair cards keep their canonical suggested test command rootless so card digests do not depend on the launch directory (#23864).

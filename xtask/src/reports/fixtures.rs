@@ -22,12 +22,16 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
+mod combined_wording;
 mod hidden_block;
 mod human_compaction;
+mod json_prose;
 mod next_step_lift;
 mod observation_tail_return;
 mod preparation;
+mod row_ids;
 mod shared_lines;
+mod stage_tests;
 mod transitional;
 mod undecided_preview_state;
 mod wording_migrations;
@@ -396,12 +400,14 @@ pub(crate) fn goldens_check_failure_message(
         let expected_text = read_text_lossy(Path::new(&entry.expected));
         let actual_text = read_text_lossy(Path::new(&entry.actual));
         if let (Ok(expected_text), Ok(actual_text)) = (expected_text, actual_text)
+            && let expected_text = normalize_golden_text(&expected_text)
             && let Some(hint) = first_line_difference(
-                &wording_migrations::in_current_wording(
+                &wording_migrations::in_current_wording(&entry.surface, &expected_text),
+                &row_ids::as_blessed(
                     &entry.surface,
-                    &normalize_golden_text(&expected_text),
+                    &expected_text,
+                    &normalize_golden_text(&actual_text),
                 ),
-                &normalize_golden_text(&actual_text),
             )
         {
             message.push_str(&format!("  first difference: {hint}\n"));
@@ -2094,6 +2100,11 @@ fn compare_golden_with(
         };
     let normalized_expected = normalize_golden_text(&expected_text);
     let normalized_actual = normalize_golden_text(&actual_text);
+    let normalized_actual = if shared_lines_by_class && surface == "check.json" {
+        stage_tests::drop_unpinned_stage_tests(&normalized_expected, &normalized_actual)
+    } else {
+        normalized_actual
+    };
     let aliased = surface != "check.json"
         && transitional_refusal_aliases_apply(
             fixture,
@@ -2101,6 +2112,7 @@ fn compare_golden_with(
             &normalized_expected,
             &normalized_actual,
         );
+    let without_ids = row_ids::as_blessed(surface, &normalized_expected, &normalized_actual);
     Ok(GoldenComparison {
         surface,
         expected: expected.to_path_buf(),
@@ -2108,15 +2120,16 @@ fn compare_golden_with(
         matches: aliased
             || normalized_expected == normalized_actual
             || (allow_wording_migrations
-                && undecided_preview_state::matches_after_migration(
-                    surface,
-                    &normalized_expected,
-                    &normalized_actual,
-                )),
+                && (normalized_expected == without_ids
+                    || undecided_preview_state::matches_after_migration(
+                        surface,
+                        &normalized_expected,
+                        &without_ids,
+                    ))),
         first_difference: if allow_wording_migrations {
             first_line_difference(
                 &wording_migrations::in_current_wording(surface, &normalized_expected),
-                &normalized_actual,
+                &without_ids,
             )
         } else {
             first_line_difference(&normalized_expected, &normalized_actual)

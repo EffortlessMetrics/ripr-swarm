@@ -125,6 +125,16 @@ impl<'a> Machine<'a> {
                     self.depth -= 1;
                 }
                 ElementKind::Tag(tag) => {
+                    // React leaves out what is in the first two and moves the
+                    // others to the head of the page, except a drawing's title.
+                    let elsewhere = match *tag {
+                        "noscript" | "template" | "meta" | "link" => true,
+                        "title" => !path.split('/').any(|part| part == "svg"),
+                        _ => false,
+                    };
+                    if elsewhere {
+                        return unknown("element that is not on the page");
+                    }
                     let path = format!("{path}/{tag}");
                     let mut children = Vec::new();
                     if let Some(inner) = prop(&element.props, "children") {

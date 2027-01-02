@@ -301,8 +301,7 @@ suite('Extension Smoke', () => {
       await vscode.commands.executeCommand('ripr.diagnoseSetup');
       await vscode.commands.executeCommand('ripr.showStatus');
 
-      await vscode.commands.executeCommand('ripr.copyFirstPrSummary');
-      const summary = await waitForClipboardText((text) =>
+      const summary = await copyWhileAnalysisSettles('ripr.copyFirstPrSummary', (text) =>
         text.includes('RIPR first-pr summary') &&
         text.includes('Gap identity: gap:rust:pricing:discount:threshold-boundary') &&
         text.includes('Does not prove runtime adequacy')
@@ -316,23 +315,20 @@ suite('Extension Smoke', () => {
         if (await repairPacketRefusedInUntrustedHost()) {
           return;
         }
-        await vscode.commands.executeCommand('ripr.copyFirstPrRepairPacket');
-        const repairPacket = await waitForClipboardText((text) =>
+        const repairPacket = await copyWhileAnalysisSettles('ripr.copyFirstPrRepairPacket', (text) =>
           text.includes('RIPR first-pr repair packet') &&
           text.includes('Repair route: AddBoundaryAssertion')
         );
         assert.ok(repairPacket.includes('Do not broaden scope.'), repairPacket);
 
-        await vscode.commands.executeCommand('ripr.copyFirstPrVerifyCommand');
-        assert.strictEqual(
-          await waitForClipboardText((text) => text === 'cargo xtask fixtures boundary_gap'),
-          'cargo xtask fixtures boundary_gap'
+        await copyWhileAnalysisSettles(
+          'ripr.copyFirstPrVerifyCommand',
+          (text) => text === 'cargo xtask fixtures boundary_gap'
         );
 
-        await vscode.commands.executeCommand('ripr.copyFirstPrReceiptCommand');
-        assert.strictEqual(
-          await waitForClipboardText((text) => text === 'ripr agent receipt --root . --json'),
-          'ripr agent receipt --root . --json'
+        await copyWhileAnalysisSettles(
+          'ripr.copyFirstPrReceiptCommand',
+          (text) => text === 'ripr agent receipt --root . --json'
         );
       });
 
@@ -2057,6 +2053,10 @@ suite('Extension Smoke', () => {
     { mode: 'refused', title: 'keeps the settings reason when the related test cannot be opened (#21633)' },
     { mode: 'deferred', title: 'does not use the settings fallback for a deferred start (#21633)' },
     { mode: 'far', title: 'does not jump to the test of a finding on another line (#21633)' },
+    { mode: 'gap-elsewhere', title: 'prefers the finding on the cursor line over a gap record on another line (#23060)' },
+    { mode: 'gap-on-line', title: 'keeps a gap record on the cursor line ahead of the finding (#23060)' },
+    { mode: 'gap-elsewhere-deferred', title: 'falls back to the nearest gap record when the cursor-line finding has no start (#23060)' },
+    { mode: 'gap-elsewhere-ts', title: 'copies the repair instructions of the cursor-line finding ahead of a gap record on another line (#23060)' },
   ]) {
     test(`startCurrentRepair ${title}`, async function (this: Mocha.Context) {
       skipUnlessTrustedTestHost(this);
@@ -2068,7 +2068,9 @@ suite('Extension Smoke', () => {
           disabled: { reason },
           data: {
             action_name: 'copy_agent_repair_command',
-            disabled_reason: mode === 'deferred' ? 'seam_evidence_deferred' : 'seam_inventory_not_enabled',
+            disabled_reason: mode === 'deferred' || mode === 'gap-elsewhere-deferred'
+              ? 'seam_evidence_deferred'
+              : 'seam_inventory_not_enabled',
           },
         }],
       });
@@ -2109,7 +2111,21 @@ suite('Extension Smoke', () => {
             'Fix site: related test `big_order` has a strong exact value oracle: assert_eq!(near(), 1);'
           ),
         ];
-        collection.set(uri, [diagnostic]);
+        // #23060: a gap record in the same file, on the cursor line or two
+        // lines below it.
+        const gapLine = mode === 'gap-on-line' ? 0 : mode.startsWith('gap-elsewhere') ? 2 : undefined;
+        if (gapLine !== undefined) {
+          const gap = new vscode.Diagnostic(
+            new vscode.Range(new vscode.Position(gapLine, 0), new vscode.Position(gapLine, 10)),
+            'test gap',
+            vscode.DiagnosticSeverity.Warning
+          );
+          gap.source = 'ripr';
+          gap.code = 'ripr-gap-weakly_exposed';
+          collection.set(uri, [diagnostic, gap]);
+        } else {
+          collection.set(uri, [diagnostic]);
+        }
         const selector = { language: 'rust', scheme: 'file' };
         // A lens for another finding on the same row must not be followed.
         disposables.push(vscode.languages.registerCodeLensProvider(selector, {
@@ -2131,10 +2147,27 @@ suite('Extension Smoke', () => {
               return action;
             };
             // Another finding's copy action is listed first.
-            return [
+            const offered = [
               inspect('probe:other:1:predicate', 'another finding context'),
               inspect('probe:near:1:predicate', 'settings fallback context'),
             ];
+            if (mode === 'gap-elsewhere-ts') {
+              const instructions = new vscode.CodeAction(
+                'Copy TypeScript repair instructions',
+                vscode.CodeActionKind.QuickFix
+              );
+              instructions.command = {
+                title: 'Copy TypeScript repair instructions',
+                command: 'ripr.copyContext',
+                arguments: [{
+                  label: 'typescript_repair_packet',
+                  finding_id: 'probe:near:1:predicate',
+                  packet: 'cursor finding repair instructions',
+                }],
+              };
+              offered.push(instructions);
+            }
+            return offered;
           },
         }));
 
@@ -2146,7 +2179,7 @@ suite('Extension Smoke', () => {
         const active = vscode.window.activeTextEditor?.document.uri.toString();
         const refusal = `ripr cannot start this repair yet. ${reason}`;
         assert.ok(!context.runRiprCalls.some((call) => call.args[0] === 'agent' && call.args[1] === 'repair'));
-        if (mode === 'opens') {
+        if (mode === 'opens' || mode === 'gap-elsewhere') {
           assert.strictEqual(active, testUri.toString(), 'the related test opens');
           assert.strictEqual(
             vscode.window.activeTextEditor?.selection.active.line,
@@ -2168,7 +2201,25 @@ suite('Extension Smoke', () => {
             context.infoMessages.join(' | ')
           );
           assert.ok(!context.infoMessages.includes(refusal), context.infoMessages.join(' | '));
+        } else if (mode === 'gap-elsewhere-ts') {
+          // The finding's instructions are its start: nothing is asked of
+          // the server about the gap two lines below, and no test opens.
+          assert.strictEqual(active, uri.toString(), 'the source editor stays active');
+          assert.strictEqual(
+            await waitForClipboardText((text) => text === 'cursor finding repair instructions'),
+            'cursor finding repair instructions'
+          );
+          assert.deepStrictEqual(context.client.requests, []);
+          assert.ok(!context.infoMessages.includes(refusal), context.infoMessages.join(' | '));
         } else {
+          if (mode === 'gap-elsewhere-deferred') {
+            // The finding was asked first and had no start; the refusal
+            // shown is the one read for the gap record's own range.
+            const askedLines = context.client.requests
+              .filter((request) => request.method === 'textDocument/codeAction')
+              .map((request) => (request.params as { range: { start: { line: number } } }).range.start.line);
+            assert.deepStrictEqual(askedLines, [0, 2]);
+          }
           assert.strictEqual(active, uri.toString(), 'the source editor stays active');
           assert.ok(context.infoMessages.includes(refusal), context.infoMessages.join(' | '));
           assert.ok(
@@ -2195,6 +2246,7 @@ suite('Extension Smoke', () => {
     { mode: 'auto', title: 'says why it opened the related test when nothing can be started (#18817)' },
     { mode: 'packet', title: 'adds no related-test note when it runs a repair packet' },
     { mode: 'refused', title: 'adds no related-test note when the open is refused (#18817)' },
+    { mode: 'other-stale', title: 'opens the related test when only the installed extension has stale analysis' },
   ]) {
     test(`startCurrentRepair ${title}`, async function (this: Mocha.Context) {
       skipUnlessTrustedTestHost(this);
@@ -2209,6 +2261,8 @@ suite('Extension Smoke', () => {
       const context = createControllerTestContext({ lspResult: [] });
       const collection = vscode.languages.createDiagnosticCollection('ripr-start-related-only');
       let provider: vscode.Disposable | undefined;
+      const unsavedPath = `src/start-related-only-${mode}-unsaved.rs`;
+      let unsaved: vscode.TextDocument | undefined;
       try {
         await writeWorkspaceFile(relativePath, 'pub fn near() {}\n');
         await writeWorkspaceFile(testPath, '#[test]\nfn test_wildcard() {}\n');
@@ -2251,6 +2305,20 @@ suite('Extension Smoke', () => {
         await context.controller.start();
         await waitForCodeAction(uri, diagnostic.range, (action) =>
           action.title === (packetOnly ? 'Copy repair instructions for an AI agent' : 'Write targeted test: open best related test'));
+        if (mode === 'other-stale') {
+          // An unsaved file makes the extension VS Code activated refuse the
+          // open. This test's controller has its own status, which allows it.
+          await writeWorkspaceFile(unsavedPath, 'pub fn unsaved() {}\n');
+          unsaved = await vscode.workspace.openTextDocument(workspaceFileUri(unsavedPath));
+          const edit = new vscode.WorkspaceEdit();
+          edit.insert(unsaved.uri, new vscode.Position(0, 0), '\n');
+          assert.ok(await vscode.workspace.applyEdit(edit));
+          assert.strictEqual(
+            await vscode.commands.executeCommand('ripr.openRelatedTest', { uri: testUri.toString(), line: 2 }),
+            false,
+            'control: the installed extension refuses while a file is unsaved'
+          );
+        }
         await context.controller.startCurrentRepair();
 
         const explained = context.infoMessages.filter((message) => message.startsWith('ripr has no repair to start for this spot'));
@@ -2275,9 +2343,11 @@ suite('Extension Smoke', () => {
       } finally {
         provider?.dispose();
         collection.dispose();
+        await unsaved?.save();
         await vscode.commands.executeCommand('workbench.action.closeAllEditors');
         await removeWorkspacePath(relativePath);
         await removeWorkspacePath(testPath);
+        await removeWorkspacePath(unsavedPath);
       }
     });
   }
@@ -3309,7 +3379,7 @@ suite('Extension Smoke', () => {
         ),
         tooltip
       );
-      assert.ok(tooltip.includes('Next safe action: Retry ripr.refreshDiagnostics'), tooltip);
+      assert.ok(tooltip.includes('Next safe action: Retry ripr: Refresh Full Analysis'), tooltip);
     } finally {
       await context.dispose();
     }
@@ -9225,6 +9295,31 @@ async function waitForClipboardText(
     await sleep(50);
   }
   throw new Error(`timed out waiting for clipboard text. Last clipboard:\n${lastText}`);
+}
+
+/**
+ * Runs a copy command until the clipboard holds the expected text.
+ *
+ * The files a test has just written can supersede the first analysis. The
+ * status is then `stale` until the next one starts, and a copy command rightly
+ * refuses, so one attempt fails on a busy machine (#23258).
+ */
+async function copyWhileAnalysisSettles(
+  command: string,
+  predicate: (text: string) => boolean,
+  timeoutMs = 20000
+): Promise<string> {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    await vscode.commands.executeCommand(command);
+    try {
+      return await waitForClipboardText(predicate, 1000);
+    } catch (error) {
+      if (Date.now() >= deadline) {
+        throw error;
+      }
+    }
+  }
 }
 
 async function waitForCodeAction(

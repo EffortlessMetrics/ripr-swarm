@@ -1118,6 +1118,31 @@ fn evidence_promotion_human_oracle_line_accepts_multi_word_test_names() {
 }
 
 #[test]
+fn evidence_promotion_human_oracle_line_accepts_a_row_shared_by_findings() {
+    // Two findings with the same evidence print the test once (#22217).
+    let test = "related test src/lib.rs:10 at_the_boundary uses strong exact value oracle: \
+                assert_eq!(over(10), true);";
+    let matches = |prefix: &str, strength: &str| {
+        crate::evidence_promotion_human_oracle_line_matches(
+            &format!("  {prefix}{test}"),
+            "exact_value",
+            strength,
+        )
+    };
+    assert!(matches("E5 [findings 1, 2]: ", "strong"));
+    assert!(!matches("E5 [findings 1, 2]: ", "weak"));
+    for not_a_shared_row in [
+        "E5: ",
+        "E [findings 1, 2]: ",
+        "E5 [findings ]: ",
+        "E5 [findings 1, two]: ",
+        "E5 [findings 1, 2]: no ",
+    ] {
+        assert!(!matches(not_a_shared_row, "strong"), "{not_a_shared_row}");
+    }
+}
+
+#[test]
 fn evidence_promotion_human_oracle_line_accepts_deduplicated_smoke_only_wording() {
     let line = "- related test tests/a.ts:3 t uses smoke only oracle: t.truthy(x)";
     assert!(crate::evidence_promotion_human_oracle_line_matches(

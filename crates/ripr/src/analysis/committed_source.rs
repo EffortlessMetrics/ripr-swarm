@@ -24,7 +24,7 @@
 
 use crate::core_error::CoreError;
 use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ffi::OsString;
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, OnceLock};
@@ -261,10 +261,24 @@ impl CommittedSourceOverlay {
             .is_none_or(|files| files.iter().any(|file| is_below(file, key)))
     }
 
+    /// The canonical root as Cargo spells it. On Windows `canonicalize` puts
+    /// the verbatim prefix `\\?\` before the drive and `cargo metadata` does
+    /// not; a root given by a short name (`REPO~1`) or through a junction
+    /// matches neither by itself.
+    fn plain_canonical_root(&self) -> Option<PathBuf> {
+        let root = self.canonical_root.as_deref()?;
+        Some(crate::analysis::plain_drive_verbatim_path(
+            root,
+            cfg!(windows),
+        ))
+    }
+
     fn serves(&self, root: &Path) -> bool {
-        root == self.root
-            || self.canonical_root.as_deref() == Some(root)
-            || absolute_lexical(root) == self.absolute_root
+        if root == self.root || self.canonical_root.as_deref() == Some(root) {
+            return true;
+        }
+        let absolute = absolute_lexical(root);
+        absolute == self.absolute_root || self.plain_canonical_root() == Some(absolute)
     }
 
     /// Root-relative key of `path`, a path joined onto any spelling of the
@@ -275,7 +289,9 @@ impl CommittedSourceOverlay {
             .find_map(|root| normalized_key(path.strip_prefix(root).ok()?))
             .or_else(|| {
                 let absolute = absolute_lexical(path);
-                normalized_key(absolute.strip_prefix(&self.absolute_root).ok()?)
+                std::iter::once(self.absolute_root.clone())
+                    .chain(self.plain_canonical_root())
+                    .find_map(|root| normalized_key(absolute.strip_prefix(root).ok()?))
             })
     }
 
@@ -599,6 +615,87 @@ pub(crate) fn any_snapshot_input_differs(root: &Path) -> bool {
 /// always did.
 pub(crate) fn tracked_snapshot_files(root: &Path) -> Option<HashSet<String>> {
     tracked_files_matching(root, |path| path.ends_with(".snap"))
+}
+
+#[derive(Clone)]
+enum IgnoredDirectoryPrefixCacheEntry {
+    Known(Vec<String>),
+    Unavailable,
+}
+
+thread_local! {
+    static IGNORED_DIRECTORY_PREFIX_CACHE: RefCell<HashMap<PathBuf, IgnoredDirectoryPrefixCacheEntry>> =
+        RefCell::new(HashMap::new());
+}
+
+/// Drop cached ignored-prefix answers for the current thread.
+pub(crate) fn clear_ignored_directory_prefix_command_cache() {
+    IGNORED_DIRECTORY_PREFIX_CACHE.with(|cache| cache.borrow_mut().clear());
+}
+
+/// Git-ignored directory prefixes under `root`, root-relative and
+/// `/`-separated, from one `git status` call. `None` when the repository
+/// cannot answer (no repository, inherited selector, unavailable Git): the
+/// workspace walk keeps legacy behavior. `Some` with an empty vector means
+/// no ignored directories were reported.
+///
+/// The first answer per workspace root on this thread is retained for the
+/// rest of the command, including an unavailable result, so later walks do
+/// not repeat the same `git status` call (#20757).
+pub(crate) fn git_ignored_directory_prefixes(root: &Path) -> Option<Vec<String>> {
+    if crate::git::inherited_repository_selector().is_some() {
+        return None;
+    }
+    let root = std::path::absolute(root).unwrap_or_else(|_| root.to_path_buf());
+    if crate::analysis::syntax::run_memo::scope_active() {
+        return git_ignored_directory_prefixes_uncached(&root);
+    }
+    if let Some(entry) =
+        IGNORED_DIRECTORY_PREFIX_CACHE.with(|cache| cache.borrow().get(&root).cloned())
+    {
+        return match entry {
+            IgnoredDirectoryPrefixCacheEntry::Known(directories) => Some(directories),
+            IgnoredDirectoryPrefixCacheEntry::Unavailable => None,
+        };
+    }
+    let answer = git_ignored_directory_prefixes_uncached(&root);
+    let entry = match &answer {
+        Some(directories) => IgnoredDirectoryPrefixCacheEntry::Known(directories.clone()),
+        None => IgnoredDirectoryPrefixCacheEntry::Unavailable,
+    };
+    IGNORED_DIRECTORY_PREFIX_CACHE.with(|cache| cache.borrow_mut().insert(root, entry));
+    answer
+}
+
+fn git_ignored_directory_prefixes_uncached(root: &Path) -> Option<Vec<String>> {
+    let deadline = crate::app::env_or_default_git_timeout(std::env::var("RIPR_GIT_TIMEOUT"))
+        .ok()
+        .flatten();
+    let status = git_bytes(
+        root,
+        &[
+            "status",
+            "--porcelain",
+            "-z",
+            "--untracked-files=all",
+            "--ignored=matching",
+            "--",
+            ".",
+        ],
+        deadline,
+    )
+    .ok()?;
+    let prefix =
+        String::from_utf8(git_bytes(root, &["rev-parse", "--show-prefix"], deadline).ok()?).ok()?;
+    let prefix = prefix.trim_end_matches(['\n', '\r']);
+    let records = parse_porcelain_z(&status, prefix).ok()?;
+    let directories: Vec<String> = records
+        .ignored_directories
+        .into_iter()
+        .filter_map(|path| path.strip_prefix(prefix).map(str::to_string))
+        .filter(|path| !path.is_empty())
+        .collect();
+    Some(directories)
 }
 
 /// Untracked, gitignored paths under `root` (#17559), root-relative and

@@ -320,6 +320,56 @@ fn limited_journey_private_helper_detail_refuses_same_name_indexed_entries() -> 
     Ok(())
 }
 
+/// Every finding of one owner names the edge its helper chain stops at. The
+/// chain is resolved once per owner, and says what a fresh index says.
+#[test]
+fn the_failing_edge_of_an_owner_is_resolved_once_for_all_its_findings() {
+    // `inner` <- `middle` <- `top`; `lonely` has no caller, and two functions
+    // named `twin` leave the chain without a first edge.
+    let mut other_twin = make_fn("twin", vec![]);
+    other_twin.id = SymbolId("src/lib.rs::other::twin".to_string());
+    other_twin.start_line = 20;
+    let index = index_with(
+        vec![
+            make_fn("inner", vec![]),
+            make_fn("middle", vec!["inner"]),
+            make_fn("top", vec!["middle"]),
+            make_fn("lonely", vec![]),
+            make_fn("twin", vec![]),
+            other_twin,
+        ],
+        vec![make_test("test_top", vec!["top"])],
+    );
+    let owners = ["inner", "lonely", "twin", "absent"];
+    let entries = ["top", "elsewhere"];
+    let ask = |reach: &TransitiveReachIndex<'_>, owner: &str, entry: &str| {
+        reach.first_failing_edge(&SymbolId(format!("src/lib.rs::{owner}")), entry)
+    };
+    let reach = TransitiveReachIndex::new(&index);
+    for _ in 0..3 {
+        for owner in owners {
+            for entry in entries {
+                let fresh = ask(&TransitiveReachIndex::new(&index), owner, entry);
+                assert_eq!(ask(&reach, owner, entry), fresh, "{owner} toward {entry}");
+            }
+        }
+    }
+    let resolved = &reach.settled_chains_resolved;
+    assert_eq!(
+        resolved.load(std::sync::atomic::Ordering::Relaxed),
+        owners.len()
+    );
+    // Fixture premise: some answers name an edge and some do not.
+    let twin = ask(&reach, "twin", "elsewhere");
+    assert!(
+        twin.as_deref()
+            .is_some_and(|edge| edge.contains("stops at `twin`")),
+        "{twin:?}"
+    );
+    assert_eq!(ask(&reach, "inner", "top"), None);
+    assert_eq!(ask(&reach, "absent", "top"), None);
+}
+
 // #13754: every probe of one changed function asks for the same owner's
 // witness, so the searches answer from a per-owner memo. A memoized
 // answer must equal a fresh index's answer for a bounded witness, a
@@ -1472,12 +1522,33 @@ fn interned_walk_agrees_with_the_walk_over_names() {
             );
         }
     }
-    // A start named twice is walked once.
     let call = |name: &str| CallFact {
         line: 1,
         name: name.to_string(),
         text: format!("{name}()").into(),
     };
+    // The per-name walk visits the same functions in the same order; a name
+    // the visitor settles is not visited by a later walk, and a name it does
+    // not settle is.
+    let from_a1 = vec![call("a1"), call("decode")];
+    let mut settled = Vec::new();
+    let mut visited: Vec<&FunctionSummary> = Vec::new();
+    reach.for_each_unsettled_name_reached_from(&from_a1, 5, &mut settled, |named| {
+        visited.extend_from_slice(named);
+        named.iter().any(|function| function.name == "a2")
+    });
+    assert_eq!(ids(visited), ids(reach.functions_reached_from(&from_a1, 5)));
+    let mut revisited: Vec<&FunctionSummary> = Vec::new();
+    reach.for_each_unsettled_name_reached_from(&from_a1, 5, &mut settled, |named| {
+        revisited.extend_from_slice(named);
+        false
+    });
+    let unsettled: Vec<String> = ids(reach.functions_reached_from(&from_a1, 5))
+        .into_iter()
+        .filter(|id| !id.ends_with("::a2"))
+        .collect();
+    assert_eq!(ids(revisited), unsettled);
+    // A start named twice is walked once.
     let repeated = vec![call("a1"), call("a1"), call("decode")];
     assert_eq!(
         ids(reach.functions_reached_from(&repeated, 2)),

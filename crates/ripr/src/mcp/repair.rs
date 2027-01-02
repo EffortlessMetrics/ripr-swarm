@@ -1210,6 +1210,27 @@ fn refusal_next(
     next
 }
 
+/// #11978: says that the stub command is for another line's gap, as
+/// `ripr agent stub`'s `at_target` does. Nothing is added when no command is
+/// named or the command is for the finding's own gap.
+fn mark_stub_target(
+    mut next: Value,
+    requested_line: Option<usize>,
+    stub_seam_id: Option<&str>,
+    stub_route: Option<&(String, usize, &'static str)>,
+) -> Value {
+    if let (Some(requested), None, Some((_, nearest, _))) =
+        (requested_line, stub_seam_id, stub_route)
+        && next.get("stub_route").is_some()
+    {
+        next["stub_route"]["at_target"] = json!({
+            "requested_line": requested,
+            "nearest_line": nearest,
+        });
+    }
+    next
+}
+
 fn cli_gap_repair_next(route: &GapRepairRoute, address: &str) -> Value {
     json!({
         "kind": "run_cli_repair",
@@ -1294,6 +1315,9 @@ fn ready_cli_start(
     seam_id: &str,
 ) -> Result<Value, String> {
     const LIST_IDS: &str = "run `ripr pilot --root .` from the repository root to list repair IDs with their exact commands";
+    // A hold that names its own way out (a commit, a refresh) carries no
+    // pilot hint: the listed commands would be refused for the same reason
+    // (#21582 item 8).
     let withheld = |reason: &str| format!("({reason}); {LIST_IDS}");
     let gap_id = item.canonical_id.as_str();
     if !gap_id.starts_with("gap:rust:") {
@@ -1326,9 +1350,7 @@ fn ready_cli_start(
     let head = revisions.head_commit.as_ref();
     let base_commit = revisions.base_commit.as_ref();
     if head.is_none() || crate::agent::artifact::current_git_head(root).ok().as_ref() != head {
-        return Err(withheld(
-            "HEAD is not the commit this snapshot analyzed; run ripr_refresh",
-        ));
+        return Err("(HEAD is not the commit this snapshot analyzed); run ripr_refresh, then call ripr_prepare_repair again".into());
     }
     if base_commit.is_none()
         || crate::agent::artifact::resolve_commit_rev(root, base)
@@ -1336,9 +1358,7 @@ fn ready_cli_start(
             .as_ref()
             != base_commit
     {
-        return Err(withheld(
-            "the base no longer names the commit this snapshot analyzed; run ripr_refresh",
-        ));
+        return Err("(the base no longer names the commit this snapshot analyzed); run ripr_refresh, then call ripr_prepare_repair again".into());
     }
     match seam_start_hold(root, &snapshot.findings, entry, &producers.candidate_seams) {
         None => {}
@@ -1352,10 +1372,10 @@ fn ready_cli_start(
             ));
         }
         Some(SeamStartHold::Uncommitted(files)) => {
-            return Err(withheld(&format!(
-                "the before phase refuses to start over uncommitted {}; commit or restore it, then run ripr_refresh",
+            return Err(format!(
+                "(the before phase refuses to start over uncommitted {}); commit or stash the change, then run ripr_refresh and call ripr_prepare_repair again",
                 named_files(&files)
-            )));
+            ));
         }
         Some(SeamStartHold::UnreadableWorktree) => {
             return Err(withheld(
@@ -1374,7 +1394,7 @@ fn ready_cli_start(
         }
         Some(SeamStartHold::BuildOutputMissing(output)) => {
             return Err(format!(
-                "(Cargo's build directory `{output}/` does not exist yet, so its ignore rule cannot be checked); add `/{output}/` to .gitignore if it is missing there, build the project once or create the directory, then call ripr_prepare_repair again"
+                "(the before phase checks the ignore rule of Cargo's default build directory `{output}/` under the root, wherever CARGO_TARGET_DIR points, and this read cannot check the rule while that directory does not exist); add `/{output}/` to .gitignore if it is missing there, create the directory `{output}/` under the root, then call ripr_prepare_repair again"
             ));
         }
     }
@@ -1590,6 +1610,33 @@ pub(super) fn record_uncompared_sources(root: &Path, snapshot: &mut super::works
         })
         .collect();
     snapshot.uncompared_sources = uncompared;
+    // A finding keeps a bounded window of its related tests. An item bound to
+    // no seam is compared over the files of the kept rows only, so a test
+    // outside the window can change unseen (#21582). Keyed by finding: items
+    // that share a canonical id are bound one by one (#20431).
+    let unlisted = snapshot
+        .items
+        .iter()
+        .filter_map(|item| {
+            let bound = snapshot.card_producers.as_ref().is_some_and(|producers| {
+                producers
+                    .bindings
+                    .iter()
+                    .any(|binding| binding.item_finding_id == item.finding_id)
+            });
+            let finding = snapshot
+                .findings
+                .iter()
+                .find(|finding| finding.id == item.finding_id)?;
+            let rows = unlisted_related_rows(
+                bound,
+                finding.related_tests.len(),
+                finding.related_tests_total(),
+            )?;
+            Some((item.finding_id.clone(), rows))
+        })
+        .collect();
+    snapshot.unlisted_related_tests = unlisted;
 }
 
 /// The drift half of [`prepare_custody`], shared by the evidence reads
@@ -1661,6 +1708,28 @@ pub(super) fn uncompared_source_note(path: &Path) -> String {
     )
 }
 
+/// The (kept, matched) related-test rows of an item whose reads cannot
+/// compare every related test (#21582): it is bound to no seam and its
+/// finding matched more rows than it kept. A bound item is compared through
+/// its seam's evidence files. A finding that lists no row at all dropped
+/// them on purpose (an unowned literal), so its total says nothing here.
+pub(super) fn unlisted_related_rows(
+    bound: bool,
+    kept: usize,
+    matched: usize,
+) -> Option<(usize, usize)> {
+    (!bound && kept > 0 && matched > kept).then_some((kept, matched))
+}
+
+/// The limitation line of an item bound to no seam whose finding matched
+/// more related-test rows than it kept (#21582). A refresh does not clear
+/// it: the same finding keeps the same rows.
+pub(super) fn unlisted_related_tests_note(kept: usize, matched: usize) -> String {
+    format!(
+        "source custody is not checked for the related tests this item does not list ({kept} of {matched} matched rows are kept; the rest may sit in other files), so a later change to one of them is not detected; after editing tests, commit your edits and run ripr_refresh, or run ripr_refresh with source: \"worktree\". This line stays while the item lists fewer rows than matched"
+    )
+}
+
 /// #15240: never mint (or replay) a ready transaction over source that
 /// changed after the snapshot captured it, as observed when this check
 /// reads the files (a point-in-time check, like the card's; the server does
@@ -1684,9 +1753,7 @@ fn prepare_custody(
     let mut custody_notes: Vec<String> = Vec::new();
     super::repair_card::refuse_source_moved_during_refresh(snapshot, item, "repair preparation")?;
     let uncompared = snapshot.uncompared_source(item);
-    if let Some(path) = uncompared {
-        custody_notes.push(uncompared_source_note(path));
-    }
+    custody_notes.extend(snapshot.custody_gap_note(item));
     // A workspace with no card producers still compares preview sources.
     if snapshot.card_producers.is_none()
         && let Some(root) = root
@@ -1942,14 +2009,19 @@ impl WorkspaceSession {
             let mut next = if let Some(route) = cli_gap_route {
                 cli_gap_repair_next(route, item.address())
             } else {
-                refusal_next(
-                    reason,
-                    item.class(),
-                    item.address(),
-                    item.stub_route.as_ref(),
+                mark_stub_target(
+                    refusal_next(
+                        reason,
+                        item.class(),
+                        item.address(),
+                        item.stub_route.as_ref(),
+                        item.stub_seam_id.as_deref(),
+                        item.stub_route_was.as_deref(),
+                        item.terminal_static_limit().as_ref(),
+                    ),
+                    item.stub_requested_line,
                     item.stub_seam_id.as_deref(),
-                    item.stub_route_was.as_deref(),
-                    item.terminal_static_limit().as_ref(),
+                    item.stub_route.as_ref(),
                 )
             };
             // A seam held only by an uncommitted inline test target: a refresh

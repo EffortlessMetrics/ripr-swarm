@@ -1,0 +1,8 @@
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/tests/guard_return_closed_pin.rs::a_comment_behind_the_changed_guard_return_leaves_the_reading_alone",
+]
+code = [
+  "crates/ripr/src/analysis/classify/owner_pin.rs",
+]

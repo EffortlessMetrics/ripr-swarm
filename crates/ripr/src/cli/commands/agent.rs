@@ -1401,9 +1401,11 @@ pub(super) fn classify_incomparable_pair_error(
             kind: AgentVerifyRefusalKind::InputDrift,
             message: AGENT_VERIFY_INPUT_DRIFT_ERROR.to_string(),
         },
-        ComparablePairError::Other(reason) => AgentVerifyError::Operational(format!(
-            "agent verify artifacts are incomparable: {reason}"
-        )),
+        reason @ (ComparablePairError::ScopeMismatch { .. } | ComparablePairError::Other(_)) => {
+            AgentVerifyError::Operational(format!(
+                "agent verify artifacts are incomparable: {reason}"
+            ))
+        }
     }
 }
 
@@ -4829,6 +4831,8 @@ fn run_agent_repair_phase(
                 format!("serialize after-phase result document failed: {error}; report this as a ripr bug with the command you ran")
             })?;
             let receipt_path = root.join("target/ripr/reports/agent-receipt.json");
+            // #23045: a gap-bound closure is already check's own reading.
+            let ask_check = gap_lines.is_empty();
             let mut summary_lines = gap_lines;
             // #14079: a finish that recorded the caller's focused result
             // reports it on the test-run line, not "none recorded".
@@ -4838,6 +4842,12 @@ fn run_agent_repair_phase(
                 reported_run.as_ref(),
                 restart.as_ref(),
             ));
+            if ask_check
+                && let Some(line) =
+                    super::agent_finish_check_reading::finish_line(&root, &receipt_path)
+            {
+                insert_after_result(&mut summary_lines, line);
+            }
             // #17731: repeat the packet's test command under the next step.
             summary_lines.extend(super::agent_finish_verify_command::finish_line(
                 &root,
@@ -5085,6 +5095,13 @@ fn repair_after_summary_lines(
             crate::output::path::human_path(receipt_path)
         )],
     }
+}
+
+/// Puts `line` right under the movement line, which is the first one, so the
+/// two are read together (#23045).
+fn insert_after_result(lines: &mut Vec<String>, line: String) {
+    let at = lines.len().min(1);
+    lines.insert(at, line);
 }
 
 /// Upper bound on cage violations the after-phase narration lists; the attempt
@@ -6127,6 +6144,11 @@ fn recovered_focused_after_output(
         reported_run.as_ref(),
         open_attempt_end(&status, manifest.repair_attempt_id.as_str(), root).as_ref(),
     ));
+    if verify_doc.get("bound_gap").is_none()
+        && let Some(line) = super::agent_finish_check_reading::finish_line(root, &receipt_path)
+    {
+        insert_after_result(&mut summary, line);
+    }
     summary.extend(super::agent_finish_verify_command::finish_line(
         root,
         &receipt_path,
@@ -6360,6 +6382,11 @@ fn repair_receipt_summary_lines(
             _ => format!("{before} -> {after} ({movement})"),
         };
         lines.push(format!("result for gap `{seam_id}`: {words}.{summary}"));
+    }
+    // #23777: a receipt from a seam-file pair says what was compared, so the
+    // result above is never read as a statement about the whole repository.
+    if let Some(statement) = crate::output::agent_receipt::snapshot_scope_statement(&value) {
+        lines.push(format!("scope: {statement}"));
     }
     // Static movement is not a test result: a failing focused test still
     // reads `improved`. Say so before the next step, not only inside it.

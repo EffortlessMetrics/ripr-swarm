@@ -27,8 +27,12 @@ GATES = "Ripr Rust Small on GitHub Hosted / Rust gates"
 # #20606: PR evidence left the gates job for its own job in the same workflow.
 EVIDENCE = "Ripr Rust Small on GitHub Hosted / PR evidence"
 EVIDENCE_STEP = "PR evidence"
+# #20606: the Perl library tests left the evidence job for their own job.
+PERL = "Ripr Rust Small on GitHub Hosted / Perl library tests"
+PERL_STEP = "Perl adapter library tests (lang-perl)"
 TESTS = "Ripr Rust Small tests on GitHub Hosted"
-SHARDS = {f"{TESTS} / Rust tests shard {i} of 2" for i in (1, 2)}
+SHARD_ORDER = tuple(f"{TESTS} / Rust tests shard {i} of 2" for i in (1, 2))
+SHARDS = set(SHARD_ORDER)
 PACKED = f"{TESTS} / Rust tests packed workspace"
 PACKED_STEPS = (
     "Build the test binaries one memory-heavy crate at a time",
@@ -39,7 +43,6 @@ PACKED_STEPS = (
     "Required Rust tests (concurrent native partitions)",
     "Upload partition 1 results",
     "Upload partition 2 results",
-    "Perl adapter library tests (lang-perl)",
     "Strict Rust-only ripr library Clippy",
 )
 VERIFY = f"{TESTS} / Rust test shards verify"
@@ -307,6 +310,30 @@ def judge(run, jobs, result):
         if EVIDENCE in jobs or not legacy and [step.get("conclusion") for step in inline] != ["success"]:
             require(not legacy and not inline, "mixed_evidence_generation")
             required.add(EVIDENCE)
+        # The Perl library tests have their own job. A run without it is an
+        # earlier generation only if its exact historical owner shows the green
+        # step: the evidence job alone (#20418), or before that test shard 1,
+        # whose matrix twin on shard 2 carried the same step skipped. A
+        # retired-route layout predates both rules. A run from before the step
+        # existed (#17207) shows it nowhere and reads unknown by design.
+        perl_steps = {name: [(step.get("status"), step.get("conclusion"))
+                             for step in jobs.get(name, {}).get("steps") or [] if step.get("name") == PERL_STEP]
+                      for name in (EVIDENCE, *SHARD_ORDER)}
+        ran, unused = [("completed", "success")], [("completed", "skipped")]
+        if PERL in jobs:
+            require(not legacy and not any(perl_steps.values()), "mixed_perl_generation")
+            # A green job whose test step was skipped, absent or repeated is
+            # not evidence that the tests ran.
+            steps = jobs[PERL].get("steps")
+            require(type(steps) is list and all(type(step) is dict for step in steps)
+                    and [(step.get("status"), step.get("conclusion")) for step in steps
+                         if step.get("name") == PERL_STEP] == ran,
+                    "missing_or_failed_perl_library_tests")
+            required.add(PERL)
+        elif not legacy:
+            found = tuple(perl_steps[name] for name in (EVIDENCE, *SHARD_ORDER))
+            require(found == (ran, [], []) or found[:2] == ([], ran) and found[2] in ([], unused),
+                    "missing_or_failed_perl_library_tests")
     # The routed workflow added both failure stops together. Green runs from
     # that generation include both skipped rows; earlier runs have neither.
     if not FAILURE_STOPS.isdisjoint(jobs):

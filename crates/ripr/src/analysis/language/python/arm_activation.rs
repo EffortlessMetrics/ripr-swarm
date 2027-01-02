@@ -33,6 +33,7 @@ use super::guard_activation::{
     parameter_rebound_before,
 };
 use super::module_constants::mentions_identifier;
+use super::one_line_body::{bodies_under_one_header, split_header};
 use super::related_tests::PythonRelatedCandidate;
 use crate::domain::{OracleStrength, OwnerKind, ValueContext};
 use crate::value_origins::LocatedValueFact;
@@ -72,7 +73,9 @@ pub(super) fn python_unreached_arm_gap(
     related_candidates: &[PythonRelatedCandidate<'_>],
     focus: &PythonAssertionFocus,
 ) -> Option<GuardedArmGap> {
-    let arm = match_arm(owner, owner_source, changed_line);
+    // `case 1: return "one"`, with the pattern as it was.
+    let beside = old_line.is_some_and(|old| bodies_under_one_header(old, new_line).is_some());
+    let arm = match_arm(owner, owner_source, changed_line, beside);
     let default = old_line.and_then(|old| {
         default_site(
             old,
@@ -189,9 +192,14 @@ fn observed_subject_values(subject: &str, rows: &[CallRow]) -> Vec<String> {
 // ---------------------------------------------------------------- match arms
 
 /// The `case` arm whose body directly holds `changed_line`, with the arms
-/// before it. None when the line is not a direct arm body line, the subject
+/// before it. With `beside` the body stands on the line of its `case`. None when the line is not a direct arm body line, the subject
 /// is not a bare name, or the nesting cannot be read.
-fn match_arm(owner: &PythonOwner, owner_source: &str, changed_line: usize) -> Option<MatchArm> {
+fn match_arm(
+    owner: &PythonOwner,
+    owner_source: &str,
+    changed_line: usize,
+    beside: bool,
+) -> Option<MatchArm> {
     let lines = super::line_index::line_index(owner_source);
     let changed_index = changed_line.checked_sub(1)?;
     let changed = lines.line(changed_index)?;
@@ -209,7 +217,8 @@ fn match_arm(owner: &PythonOwner, owner_source: &str, changed_line: usize) -> Op
                     .indent(*index)
                     .is_some_and(|indent| indent < body_indent)
         })
-    })?;
+    });
+    let case_index = if beside { changed_index } else { case_index? };
     let case_indent = lines.indent(case_index)?;
     let pattern = case_pattern(lines.line(case_index)?)?;
     let mut earlier = Vec::new();
@@ -256,10 +265,13 @@ fn match_arm(owner: &PythonOwner, owner_source: &str, changed_line: usize) -> Op
     })
 }
 
-/// The pattern text of a `case PATTERN:` header line.
+/// The pattern text of a `case PATTERN:` header, with or without a body beside it.
 fn case_pattern(raw: &str) -> Option<String> {
-    let rest = raw.trim().strip_prefix("case ")?;
-    Some(rest.trim_end().strip_suffix(':')?.trim().to_string())
+    let header = match split_header(raw) {
+        Some((header, _)) => header,
+        None => raw.trim_end().strip_suffix(':')?,
+    };
+    Some(header.trim().strip_prefix("case ")?.trim().to_string())
 }
 
 /// Whether `row` provably never enters the arm: the subject value matches no

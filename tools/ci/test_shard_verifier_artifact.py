@@ -11,6 +11,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import tomllib
 import unittest
 from unittest import mock
 import warnings
@@ -22,6 +23,18 @@ SPEC = importlib.util.spec_from_file_location("verifier_artifact", SCRIPT)
 MODULE = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(MODULE)
 SHA = "1" * 40
+
+
+def default_xtask_features():
+    """The features Cargo enables for the real xtask driver, so the reader's pinned list cannot drift."""
+    table = tomllib.loads((ROOT / "xtask/Cargo.toml").read_text(encoding="utf-8"))["features"]
+    enabled, pending = set(), ["default"]
+    while pending:
+        name = pending.pop()
+        if name in table and name not in enabled:
+            enabled.add(name)
+            pending.extend(table[name])
+    return sorted(enabled)
 
 
 class ExecutableArtifact(unittest.TestCase):
@@ -503,7 +516,7 @@ class PackedProductFixture(unittest.TestCase):
         tool_image = str(target / "debug/xtask")
         tool = dict(units[-1], package_id=xtask_id, executable=tool_image, filenames=[tool_image],
                     target=dict(units[-1]["target"], name="xtask", src_path=str(self.cwd / "xtask/src/main.rs")),
-                    features=["automation", "default", "policy", "product", "resident-session"])
+                    features=default_xtask_features())
         (root / "driver").write_text("".join(json.dumps(u) + "\n" for u in (dep, tool, package[-1])))
         (root / "package").write_text("".join(json.dumps(u) + "\n" for u in package))
         units.append(dict(dep, features=["sibling"]))

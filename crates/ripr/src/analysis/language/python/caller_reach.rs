@@ -23,6 +23,8 @@
 //! A method starts from its class and is followed where the class is named
 //! beside it. A nested function starts from the function around it.
 
+mod module_getattr;
+
 use super::module_constants::{
     visit_exprs_in_statements, visit_statement_exprs, visit_statements, visit_statements_while,
     walk_expr,
@@ -247,8 +249,12 @@ impl<'a> CallerReachIndex<'a> {
             member,
             owner: true,
         };
-        let mut seen: Seen = HashMap::from([(start.clone(), None)]);
         let mut queue = VecDeque::from([start]);
+        // Nobody calls a module's `__getattr__` by that name.
+        if owner.class_path.is_empty() && queue.iter().any(|it| it.name == "__getattr__") {
+            queue.extend(self.served_names(&owner.file));
+        }
+        let mut seen: Seen = queue.iter().cloned().map(|it| (it, None)).collect();
         let words = path_words(&owner.file);
         // Whether what was found holds however a later search gets here: no
         // test was passed over for a patched name on the way, and no class for

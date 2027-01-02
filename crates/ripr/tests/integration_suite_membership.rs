@@ -172,10 +172,10 @@ fn manifest_members(manifest: &str) -> Result<Vec<String>, String> {
         .map(|line| line.replace([' ', '\t', '"', '\''], ""))
         .filter(|line| line.contains("test=false") && !line.starts_with("doctest="))
         .count();
-    if manifest
-        .lines()
-        .any(|line| line.replace(' ', "").starts_with("autotests=false"))
-    {
+    if manifest.lines().any(|line| {
+        line.replace([' ', '\t', '"', '\''], "")
+            .starts_with("autotests=false")
+    }) {
         return Err(
             "Cargo.toml sets `autotests = false`, so no suite root and no unlisted file is built"
                 .to_string(),
@@ -293,6 +293,52 @@ fn problems(
     found
 }
 
+/// Test ids in a policy ledger that name a program the default build no longer
+/// has. A ledger names a test as `ripr::<program> <test path>`. For a suite
+/// member the program is its suite and the path starts with the file name, so
+/// an id that still names the member's own program finds no test in a default
+/// run and its record stops matching. An id written without a program, as
+/// `<file>::<test>`, is refused the same way when the file is a member.
+fn ledger_problems(
+    ledger: &str,
+    text: &str,
+    members: &[String],
+    suites: &BTreeMap<String, Vec<String>>,
+) -> Vec<String> {
+    let mut found = Vec::new();
+    for line in text.lines() {
+        let Some(id) = line
+            .trim()
+            .strip_prefix("test = \"")
+            .and_then(|rest| rest.strip_suffix('"'))
+        else {
+            continue;
+        };
+        let parts = match id.strip_prefix("ripr::") {
+            Some(rest) => rest.split_once(' '),
+            None if id.contains(' ') => None,
+            None => id.split_once("::"),
+        };
+        let Some((program, path)) = parts else {
+            continue;
+        };
+        if members.iter().any(|member| member == program) {
+            let suite = suite_for(program).unwrap_or("its suite");
+            found.push(format!(
+                "{ledger}: `{id}` names a suite member without its suite; write `ripr::{suite} {program}::{path}`"
+            ));
+        } else if let Some(modules) = suites.get(program) {
+            let module = path.split("::").next().unwrap_or(path);
+            if !modules.iter().any(|mounted| mounted == module) {
+                found.push(format!(
+                    "{ledger}: `{id}` names `{module}`, which {program} does not mount"
+                ));
+            }
+        }
+    }
+    found
+}
+
 fn read(path: &Path) -> Result<String, String> {
     fs::read_to_string(path).map_err(|error| format!("read {}: {error}", path.display()))
 }
@@ -338,7 +384,14 @@ fn suite_roots_and_manifest_member_list_agree() -> Result<(), String> {
             ));
         }
     }
-    let found = problems(&members, &suites, &files);
+    let mut found = problems(&members, &suites, &files);
+    for ledger in ["policy/flaky-tests.toml", "policy/test-time-budget.toml"] {
+        let text = read(&package.join("../..").join(ledger))?;
+        if !text.contains("test = \"") {
+            return Err(format!("{ledger} holds no `test` line; its shape changed"));
+        }
+        found.extend(ledger_problems(ledger, &text, &members, &suites));
+    }
     if found.is_empty() {
         Ok(())
     } else {
@@ -578,4 +631,29 @@ fn each_name_selects_one_suite() {
     }
     assert_eq!(suite_for(""), None);
     assert_eq!(suite_for("9lives"), None);
+}
+
+#[test]
+fn a_ledger_id_that_names_a_member_program_or_an_unmounted_module_is_refused() {
+    let members = names(&["python_x", "mcp_stdio"]);
+    let suites = BTreeMap::from([
+        ("suite_python".to_string(), names(&["python_x"])),
+        ("suite_m".to_string(), names(&["mcp_stdio"])),
+    ]);
+    let ledger = "id = \"a\"\ntest = \"ripr::python_x one\"\ntest = \"ripr::suite_m mcp_stdio::two\"\ntest = \"ripr::suite_m gone::three\"\ntest = \"ripr::cli_smoke four\"\ntest = \"xtask::bin five\"\ntest = \"mcp_stdio::six\"\ntest = \"ripr analysis::seven\"\n";
+    let found = ledger_problems("ledger.toml", ledger, &members, &suites);
+    assert_eq!(found.len(), 3, "{found:?}");
+    let all = found.join("\n");
+    assert!(
+        all.contains("write `ripr::suite_python python_x::one`"),
+        "{all}"
+    );
+    assert!(
+        all.contains("write `ripr::suite_m mcp_stdio::six`"),
+        "{all}"
+    );
+    assert!(
+        all.contains("names `gone`, which suite_m does not mount"),
+        "{all}"
+    );
 }

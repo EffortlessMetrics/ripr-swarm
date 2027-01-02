@@ -1,0 +1,9 @@
+# Registers the #23465 proof under RIPR-SPEC-0243.
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/tests/push_length_tests.rs::the_fake_clock_of_node_test_replaces_no_member",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/tests_extract.rs",
+]

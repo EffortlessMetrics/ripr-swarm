@@ -1,0 +1,10 @@
+diff --git a/parser.py b/parser.py
+index fbf40ad..0a76893 100644
+--- a/parser.py
++++ b/parser.py
+@@ -4,4 +4,4 @@ def parse(text):
+ 
+ def split_fields(text):
+     pairs = [part.split("=") for part in text.split(",")]
+-    return [(name.strip(), value) for name, value in pairs]
++    return [(name, value) for name, value in pairs]

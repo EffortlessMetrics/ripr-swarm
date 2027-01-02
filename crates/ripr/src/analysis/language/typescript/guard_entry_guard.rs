@@ -22,6 +22,7 @@ use oxc_parser::Parser;
 use std::path::Path;
 
 pub(crate) mod jsx_prop_arm;
+mod other_exits;
 
 /// One condition an enclosing block needs (`want == true`) or needs to be
 /// false (`want == false`, an `else` arm) for the changed line to run.
@@ -86,6 +87,13 @@ impl GuardCondition {
         } else {
             format!("!({text})")
         }
+    }
+
+    /// Replace the text with one that names only parameters and literals.
+    /// It no longer reads what the statements before the guard bind.
+    pub(crate) fn write_out(&mut self, text: String) {
+        self.text = text;
+        self.entry_prefix = None;
     }
 }
 
@@ -310,12 +318,21 @@ pub(crate) fn enclosing_conditions(
             ')' => parens = parens.saturating_sub(1),
             ';' if parens == 0 => {
                 prior_exits.statement(&mut stack, &masked_chars, &original, segment_start..at);
+                prior_exits.other_statement(
+                    &stack,
+                    &masked_chars[segment_start..at],
+                    chain.as_deref(),
+                );
+                let depth = stack.len();
                 if let Some(block) = stack.last_mut().filter(|block| block.switch.is_some()) {
                     let segment: String = masked_chars[segment_start..at].iter().collect();
                     let segment_original: String = original[segment_start..at].iter().collect();
                     let rest = absorb_clause(block, &segment, &segment_original);
                     let rest = segment[rest..].trim_start();
                     block.terminal = !has_label_word(rest) && ends_clause(rest);
+                    if depth == 2 && block.terminal && starts_exit(rest) {
+                        PriorExits::clause(block, &masked_chars[..at], &original[..at]);
+                    }
                 }
                 chain = None;
                 segment_start = at + 1;
@@ -355,16 +372,20 @@ pub(crate) fn enclosing_conditions(
                         .filter(|_| stack.len() == 1)
                         .map(|start| byte_offset(start)..byte_offset(segment_start)),
                 );
-                let exit = prior_exits.arm(&stack, &header, &next_chain);
+                let exit = prior_exits
+                    .arm(&stack, &header, &next_chain)
+                    .or_else(|| other_exits::else_arm(&stack, &header, &conditions, &next_chain));
                 closing_conditions.push(next_chain);
                 body_start.get_or_insert(at + 1);
                 let mut block = Block::new(conditions, switch);
                 block.control = opens_control_block(&header);
                 block.exit = exit;
+                block.opened_at = at + 1;
                 stack.push(block);
                 segment_start = at + 1;
             }
             '}' if parens == 0 => {
+                other_exits::drop_arm_left_by_label(&mut stack, &masked_chars[..at]);
                 prior_exits.close(&mut stack, &masked_chars, segment_start..at);
                 stack.pop()?;
                 if let Some(parent) = stack.last_mut() {
@@ -458,7 +479,7 @@ pub(crate) fn enclosing_conditions(
 const LINE_HEADS: [&str; 5] = ["if", "else", "for", "while", "switch"];
 /// Words that leave the statement open at a line end, so the next line
 /// continues it.
-const OPEN_ENDS: [&str; 38] = [
+const OPEN_ENDS: [&str; 37] = [
     "const",
     "let",
     "var",
@@ -483,7 +504,6 @@ const OPEN_ENDS: [&str; 38] = [
     "keyof",
     "else",
     "do",
-    "return",
     "throw",
     "typeof",
     "in",
@@ -582,6 +602,16 @@ fn continues_head(before: &str) -> bool {
     closing_callee(before) == Some("if")
 }
 
+/// Whether masked text ends in the keyword `return`, not in a member name
+/// (`a.return`) or a longer identifier. JavaScript always ends the statement
+/// at a line break there, whatever the next line starts with.
+fn ends_in_bare_return(before: &str) -> bool {
+    before.strip_suffix("return").is_some_and(|rest| {
+        !rest.ends_with(|c: char| is_identifier_char(c) || c == '#')
+            && !rest.trim_end().ends_with('.')
+    })
+}
+
 /// The word before the `(` that the closing `)` of `before` matches.
 fn closing_callee(before: &str) -> Option<&str> {
     let mut depth = 0usize;
@@ -612,7 +642,8 @@ fn closing_callee(before: &str) -> Option<&str> {
 /// #21149: the statements of `text` that end at a line break, as ranges
 /// into `text`. A break splits only at bracket depth zero, where the text
 /// so far ends a statement ([`ends_statement`]) and the next line starts
-/// with a name that is not a binary keyword operator. Every other break
+/// with a name that is not a binary keyword operator; a break after a bare
+/// `return` ([`ends_in_bare_return`]) always splits. Every other break
 /// stays inside its piece, so an unreadable run is one coarse piece.
 fn line_statements(text: &[char]) -> Vec<std::ops::Range<usize>> {
     let mut pieces = Vec::new();
@@ -633,12 +664,13 @@ fn line_statements(text: &[char]) -> Vec<std::ops::Range<usize>> {
                     .chars()
                     .next()
                     .is_some_and(|c| c.is_alphabetic() || matches!(c, '_' | '$'));
-                if starts_name
-                    && !matches!(
-                        next.as_str(),
-                        "in" | "of" | "instanceof" | "as" | "satisfies" | "is" | "extends"
-                    )
-                    && ends_statement(before.trim_end())
+                if ends_in_bare_return(before.trim_end())
+                    || (starts_name
+                        && !matches!(
+                            next.as_str(),
+                            "in" | "of" | "instanceof" | "as" | "satisfies" | "is" | "extends"
+                        )
+                        && ends_statement(before.trim_end()))
                 {
                     pieces.push(start..at);
                     start = at + 1;
@@ -697,6 +729,11 @@ struct Block {
     /// For the arm of a plain first-level `if`: what a call needs to get
     /// past it should the arm always exit.
     exit: Option<Vec<GuardCondition>>,
+    /// Where the text after the block's `{` starts.
+    opened_at: usize,
+    /// For a first-level `switch`: what a call needs to get past the clauses
+    /// that always exit.
+    clause_exits: Vec<GuardCondition>,
 }
 impl Block {
     fn new(conditions: Vec<GuardCondition>, switch: Option<String>) -> Self {
@@ -708,6 +745,8 @@ impl Block {
             control: false,
             exits: false,
             exit: None,
+            opened_at: 0,
+            clause_exits: Vec::new(),
         }
     }
 }
@@ -732,9 +771,9 @@ fn starts_exit(statement: &str) -> bool {
 /// throw (#17978): `if (p < 10) { return a; }` and `if (p < 10) return a;`.
 /// Only a plain `if` directly in the function body is read, and only when
 /// the last statement of its arm, at the arm's own level, is a `return` or
-/// `throw`. An `else if` arm, an arm that ends in a nested block or an
-/// object literal, and a guard inside a loop or `try` are not read, which
-/// keeps the verdict.
+/// `throw`. An `else` arm and a `switch` clause are read in `other_exits`.
+/// An arm that ends in a nested block or an object literal, and a guard
+/// inside a loop or `try`, are not read, which keeps the verdict.
 #[derive(Default)]
 struct PriorExits {
     conditions: Vec<GuardCondition>,
@@ -753,6 +792,8 @@ impl PriorExits {
         let Some(block) = stack.last_mut() else {
             return;
         };
+        // Only the last statement of the span ends at the `;` (#23209).
+        let span = other_exits::last_piece(masked, span);
         let statement: String = masked[span.clone()].iter().collect();
         block.exits = starts_exit(&statement);
         if depth != 1 || block.switch.is_some() {
@@ -828,15 +869,21 @@ impl PriorExits {
         let Some(block) = stack.last_mut() else {
             return;
         };
-        // #21149: the block's last statement may follow others that end
-        // at their line breaks.
+        // #21149: statements may end at their line breaks. Only `span`, the
+        // text since the block's last `;`, `{` or `}`, is read here: the arm
+        // exits when any of its pieces starts with `return` or `throw`, so
+        // `return` then `null` on the next line exits (#21961), while
+        // `return; x` does not. A conditional one (`if (c)` then `return`)
+        // stays one piece that starts with its head. JSX text is blank in
+        // `masked`, so a `return` written there is no piece.
         let tail = &masked[span];
-        if let Some(last) = line_statements(tail)
+        let pieces: Vec<String> = line_statements(tail)
             .into_iter()
             .map(|piece| tail[piece].iter().collect::<String>())
-            .rfind(|piece| !piece.trim().is_empty())
-        {
-            block.exits = starts_exit(&last);
+            .filter(|piece| !piece.trim().is_empty())
+            .collect();
+        if !pieces.is_empty() {
+            block.exits = pieces.iter().any(|piece| starts_exit(piece));
         }
         if block.exits
             && let Some(conditions) = block.exit.take()
@@ -847,6 +894,7 @@ impl PriorExits {
                     ..condition
                 }));
         }
+        self.conditions.append(&mut block.clause_exits);
         let depth = stack.len();
         if let Some(parent) = depth.checked_sub(2).and_then(|at| stack.get_mut(at)) {
             parent.exits = false;
@@ -1454,8 +1502,10 @@ fn parameter_texts(owner_source: &str, params: &[String]) -> Option<Vec<(String,
     }
     let mut texts = Vec::new();
     for ((part, start), name) in parts.into_iter().zip(params) {
-        let at = open + 1 + start + (part.len() - part.trim_start().len());
-        let part = part.trim();
+        // `private readonly n: number` of a constructor declares `n: number`.
+        let declared = without_parameter_modifiers(part);
+        let at = open + 1 + start + (part.len() - declared.len());
+        let part = declared.trim_end();
         let ident: String = part
             .chars()
             .take_while(|c| is_identifier_char(*c))
@@ -1466,6 +1516,22 @@ fn parameter_texts(owner_source: &str, params: &[String]) -> Option<Vec<(String,
         texts.push((part.to_string(), at));
     }
     Some(texts)
+}
+
+/// A written parameter from its name on.
+fn without_parameter_modifiers(part: &str) -> &str {
+    let mut rest = part.trim_start();
+    while let Some(next) = ["public", "private", "protected", "readonly", "override"]
+        .iter()
+        .find_map(|modifier| rest.strip_prefix(modifier))
+        .filter(|next| {
+            next.starts_with(char::is_whitespace)
+                && next.trim_start().starts_with(is_identifier_char)
+        })
+    {
+        rest = next.trim_start();
+    }
+    rest
 }
 
 /// How a destructured property gets its value when the call omits it.

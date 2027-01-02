@@ -1,0 +1,6 @@
+# `ripr init` keeps every language a check with no config file reads (#22083).
+[[extend]]
+id = "RIPR-SPEC-0009"
+tests = [
+  "crates/ripr/src/cli/commands/init_tests.rs::generated_config_enables_python_beside_nested_rust_crates",
+]

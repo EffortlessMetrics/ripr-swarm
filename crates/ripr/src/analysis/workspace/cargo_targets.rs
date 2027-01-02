@@ -49,7 +49,7 @@
 //! output — fails closed to `manifest_unavailable`: a registration
 //! grants nothing, never over-credits.
 
-use crate::analysis::committed_source::is_file_at;
+use crate::analysis::committed_source::{canonicalize_at, is_file_at};
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -614,7 +614,7 @@ impl ManifestInventory {
             cfg!(windows),
         )));
         inventory.package_dirs.contains(&anchored)
-            || std::fs::canonicalize(&absolute).is_ok_and(|real| {
+            || canonicalize_at(&absolute).is_ok_and(|real| {
                 inventory.package_dirs.contains(&lexical(&normalize(
                     &crate::analysis::plain_drive_verbatim_path(&real, cfg!(windows)),
                 )))
@@ -689,7 +689,8 @@ impl ManifestInventory {
         if let Some(owners) = targets.get(&anchored) {
             return (Some(anchored), InventoryLookup::Present(owners.clone()));
         }
-        let Some((matched, owners)) = std::fs::canonicalize(&absolute)
+        // A committed file the disk has lost still has its place at `HEAD`.
+        let Some((matched, owners)) = canonicalize_at(&absolute)
             .ok()
             .and_then(|real| targets.get_key_value(&key(&real)))
         else {
@@ -1755,9 +1756,7 @@ pub(crate) fn explicit_target_roots_are_covered(
     }
     roots.into_iter().all(|target| {
         lexical(&target).strip_prefix(&root).is_ok_and(|relative| {
-            !super::discover::path_enters_ignored_dir(
-                &relative.to_string_lossy().replace('\\', "/"),
-            ) && indexed(relative)
+            super::discover::walk_enters(&root, relative) && indexed(relative)
         })
     })
 }
@@ -1850,6 +1849,7 @@ where
     // sits in its own directory, both lexically resolved and anchored.
     let mut module_dirs: BTreeSet<(PathBuf, PathBuf)> = BTreeSet::new();
     for file in &files {
+        context.record_target_dirs(workspace_root, [*file]);
         let anchored = workspace_root.join(file);
         let Some(root) = owning_package_dir(workspace_root, &anchored) else {
             continue;
@@ -1925,9 +1925,7 @@ impl SourceRoleContext {
                 && !["tests", "benches", "examples"]
                     .iter()
                     .any(|dir| local.starts_with(dir))
-                && !super::discover::path_enters_ignored_dir(
-                    &relative.to_string_lossy().replace('\\', "/"),
-                )
+                && super::discover::walk_enters(workspace_root, relative)
                 && super::discover::is_regular_source_below_root(workspace_root, relative)
                 && !self.build_scripts.contains(relative)
                 && !self.declared_test_targets.contains(relative)
@@ -2024,6 +2022,21 @@ fn strip_root(workspace_root: &Path, targets: &BTreeSet<PathBuf>) -> BTreeSet<Pa
                 .map(normalize)
         })
         .collect()
+}
+
+/// One declared Cargo target path as a workspace-relative `/` key, or
+/// `None` when the target resolves outside the workspace root.
+pub(crate) fn workspace_relative_target_key(
+    workspace_root: &Path,
+    target: &Path,
+) -> Option<String> {
+    strip_root(workspace_root, &BTreeSet::from([target.to_path_buf()]))
+        .into_iter()
+        .next()
+        .and_then(|relative| {
+            let key = super::classify::normalize_path(relative.as_path());
+            (!key.is_empty()).then_some(key)
+        })
 }
 
 /// The nearest ancestor directory of `file` that holds a `Cargo.toml`,

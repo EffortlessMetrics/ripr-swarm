@@ -266,6 +266,15 @@ fn gap_ledger_source_refusal(source: &GapDecisionLedgerSource, root: &str, cause
     let cause = cause
         .strip_suffix("; regenerate the input with the command that wrote it, then rerun")
         .unwrap_or(cause);
+    // A cause that already names its own next step (a repo-exposure file
+    // that does not cover the repository, #23777) keeps it alone: the generic
+    // producer writes a seam-limited file in the same repository.
+    if cause.contains("next step:") {
+        return format!(
+            "reports gap-ledger {flag} {} could not be read as {expected}: {cause}; the ledger was written as `blocked` with no records",
+            output::path::human_path(source.path()),
+        );
+    }
     format!(
         "reports gap-ledger {flag} {} could not be read as {expected}: {cause}; the ledger was written as `blocked` with no records. Pass the right file, or generate one with {producer}",
         output::path::human_path(source.path()),
@@ -364,6 +373,23 @@ fn typescript_false_actionable(args: &[String]) -> Result<(), String> {
 }
 
 fn parse_report_packet_index_options(args: &[String]) -> Result<ReportPacketIndexOptions, String> {
+    // #23746: a repeat of one of these with a different value is refused.
+    crate::cli::parse::refuse_conflicting_repeats(
+        args,
+        "reports index",
+        &[
+            "--reports-dir",
+            "--review-dir",
+            "--receipts-dir",
+            "--workflow-dir",
+            "--agent-dir",
+            "--pilot-dir",
+            "--ci-dir",
+            "--out",
+            "--out-md",
+        ],
+        &["--root"],
+    )?;
     let mut root = ".".to_string();
     let mut root_explicit = false;
     let mut reports_dir = None;
@@ -468,6 +494,19 @@ fn parse_report_packet_index_options(args: &[String]) -> Result<ReportPacketInde
 }
 
 fn parse_gap_decision_ledger_options(args: &[String]) -> Result<GapDecisionLedgerOptions, String> {
+    // #23746: a repeat of one of these with a different value is refused.
+    crate::cli::parse::refuse_conflicting_repeats(
+        args,
+        "reports gap-ledger",
+        &[
+            "--records",
+            "--repo-exposure",
+            "--check-output",
+            "--out",
+            "--out-md",
+        ],
+        &["--root"],
+    )?;
     let mut root = ".".to_string();
     let mut root_explicit = false;
     let mut records = None;
@@ -574,6 +613,13 @@ fn refuse_gap_ledger_output_naming_input(options: &GapDecisionLedgerOptions) -> 
 fn parse_typescript_limitations_options(
     args: &[String],
 ) -> Result<TypeScriptLimitationsOptions, String> {
+    // #23746: a repeat of one of these with a different value is refused.
+    crate::cli::parse::refuse_conflicting_repeats(
+        args,
+        "reports ts-limitations",
+        &["--check-output", "--out", "--out-md"],
+        &["--root"],
+    )?;
     let mut root = ".".to_string();
     let mut root_explicit = false;
     let mut check_output = None;
@@ -641,6 +687,13 @@ fn parse_typescript_limitations_options(
 fn parse_typescript_false_actionable_options(
     args: &[String],
 ) -> Result<TypeScriptFalseActionableOptions, String> {
+    // #23746: a repeat of one of these with a different value is refused.
+    crate::cli::parse::refuse_conflicting_repeats(
+        args,
+        "reports ts-false-actionable",
+        &["--corpus", "--out", "--out-md"],
+        &["--root"],
+    )?;
     let mut root = ".".to_string();
     let mut root_explicit = false;
     let mut corpus = None;

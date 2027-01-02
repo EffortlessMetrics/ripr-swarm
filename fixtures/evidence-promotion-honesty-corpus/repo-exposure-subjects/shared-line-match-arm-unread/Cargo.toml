@@ -1,0 +1,8 @@
+[package]
+name = "shared_line_arms"
+version = "0.0.0"
+edition = "2024"
+
+[lib]
+name = "shared_line_arms"
+path = "src/lib.rs"

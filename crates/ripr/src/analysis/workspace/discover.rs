@@ -1,4 +1,5 @@
 use crate::analysis::cancellation;
+use crate::analysis::committed_source::{is_dir_at, is_file_at};
 use crate::analysis::language::{
     LanguageAdapter, LanguageId, RustAdapter, route, unanalyzed_source_language,
 };
@@ -10,7 +11,9 @@ use crate::config::language_detection::is_skipped_walk_dir_name;
 use std::path::{Path, PathBuf};
 
 mod unreadable;
+mod walk_prune;
 pub(crate) use unreadable::refuse_unreadable_dir_over_changed_path;
+pub(crate) use walk_prune::clear_command_walk_prune_cache;
 
 const DEFAULT_IGNORED_DIRS: &[&str] = &[
     ".git",
@@ -26,16 +29,118 @@ pub(crate) fn is_ignored_dir_name(name: &str) -> bool {
     DEFAULT_IGNORED_DIRS.contains(&name)
 }
 
+/// Directories below which Cargo resolves a package's modules.
+const SOURCE_TREE_DIRS: [&str; 4] = ["src", "tests", "benches", "examples"];
+
+/// The answer of [`walk_skips_rust_dir`] for a consumer that holds only a
+/// path: whether a directory named `target`, with the components `before` it
+/// and `next` after it, holds Rust sources rather than Cargo's build output
+/// (#23446). It sits in a source tree, or it is a package that owns a `src`
+/// (Cargo never writes `target/src`). A consumer with the workspace at hand
+/// records [`walk_enters`] in the source-role context instead, which wins.
+pub(crate) fn is_source_target_dir(before: &[&str], next: Option<&str>) -> bool {
+    next == Some("src")
+        || before
+            .iter()
+            .any(|component| SOURCE_TREE_DIRS.contains(component))
+}
+
+/// Whether the Rust source walk never enters `dir`, below the analysis root
+/// `root`: an ignored name other than `target`, or a Cargo build directory
+/// ([`walk_skips_build_dir`]). The single owner of that rule for every walk
+/// that must see the same Rust files as discovery.
+pub(crate) fn walk_skips_rust_dir(root: &Path, dir: &Path) -> bool {
+    walk_skips_build_dir(root, dir)
+        || dir
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name != "target" && is_ignored_dir_name(name))
+}
+
+/// Whether `dir` holds what Cargo built, judged by position and never by the
+/// name `target` alone (#23446). A `target` is build output beside a
+/// `Cargo.toml`, beside a source tree ([`holds_build_output`]) or when it
+/// carries Cargo's marker files. A `target` with its own `Cargo.toml` is a
+/// package of that name and is entered; when Cargo also builds into it, its
+/// output directories are not. A fixed number of names is looked up, never a
+/// directory listing: the walk asks once per file.
+pub(crate) fn walk_skips_build_dir(root: &Path, dir: &Path) -> bool {
+    let Some(name) = dir.file_name().and_then(|name| name.to_str()) else {
+        return false;
+    };
+    let parent = dir.parent().unwrap_or(dir);
+    if parent.file_name().is_some_and(|parent| parent == "target")
+        && !SOURCE_TREE_DIRS.contains(&name)
+        && (matches!(name, "debug" | "release" | "package" | "doc" | "tmp")
+            || has_profile_lock(dir)
+            || has_profile_lock(&dir.join("debug"))
+            || has_profile_lock(&dir.join("release")))
+        && has_build_markers(parent)
+        && is_file_at(&parent.join("Cargo.toml"))
+    {
+        return true;
+    }
+    name == "target"
+        && !is_file_at(&dir.join("Cargo.toml"))
+        && (is_file_at(&parent.join("Cargo.toml"))
+            || holds_build_output(root, parent)
+            || has_build_markers(dir))
+}
+
+/// Whether a `target` in `parent` is build output without a manifest: `parent`
+/// is the analysis root or holds a `src`, and is not itself a source tree.
+/// Fixtures and layouts Cargo did not write have no `Cargo.toml` to say so.
+fn holds_build_output(root: &Path, parent: &Path) -> bool {
+    !parent
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| SOURCE_TREE_DIRS.contains(&name))
+        && (parent == root || is_dir_at(&parent.join("src")))
+}
+
+/// The markers Cargo writes into a build directory. They are never committed,
+/// so they are read from disk even on a committed-history run.
+fn has_build_markers(dir: &Path) -> bool {
+    dir.join("CACHEDIR.TAG").is_file()
+        || dir.join(".rustc_info.json").is_file()
+        || has_profile_lock(&dir.join("debug"))
+        || has_profile_lock(&dir.join("release"))
+}
+
+fn has_profile_lock(dir: &Path) -> bool {
+    dir.join(".cargo-lock").is_file()
+}
+
+/// Whether the Rust source walk reaches the file `relative` below `root`: it
+/// skips no directory on the way.
+pub(crate) fn walk_enters(root: &Path, relative: &Path) -> bool {
+    let Some(parent) = relative.parent() else {
+        return true;
+    };
+    let mut dir = root.to_path_buf();
+    parent.components().all(|component| {
+        dir.push(component);
+        !walk_skips_rust_dir(root, &dir)
+    })
+}
+
 /// Whether any directory component of a repo-relative `/`-separated path is
-/// one the workspace walk never enters. The single owner of that rule, so a
-/// consumer deciding "would the producer have analyzed this file" cannot drift
-/// from `visit` (#9599).
+/// one the workspace walk never enters by name. The single owner of that
+/// rule, so a consumer deciding "would the producer have analyzed this file"
+/// cannot drift from `visit` (#9599), with one name left to the walk itself.
+/// A `target` component never decides a `.rs` path:
+/// the walk judges that name by position ([`walk_enters`]), which a path
+/// cannot show (a workspace member `crates/target/foo/src/lib.rs` and a
+/// packaged copy `target/package/foo/src/lib.rs` have the same shape). A
+/// consumer holding only the path joins it against the files the producer's
+/// walk listed (#23446).
 pub(crate) fn path_enters_ignored_dir(path: &str) -> bool {
     let mut components = path.split('/').collect::<Vec<_>>();
     components.pop();
-    components
-        .iter()
-        .any(|component| DEFAULT_IGNORED_DIRS.contains(component))
+    let rust = path.ends_with(".rs");
+    components.iter().any(|component| {
+        DEFAULT_IGNORED_DIRS.contains(component) && !(rust && *component == "target")
+    })
 }
 
 /// Changed source files that are not regular files in the working tree.
@@ -319,7 +424,15 @@ pub(crate) fn discover_rust_files_tolerating_unreadable(
     let mut out = Vec::new();
     let mut unreadable = Vec::new();
     let adapter = RustAdapter;
-    visit(root, root, &adapter, &mut out, &mut unreadable)?;
+    let prune = walk_prune::WalkPrune::shared(root);
+    visit(
+        root,
+        root,
+        &adapter,
+        &mut out,
+        &mut unreadable,
+        prune.as_ref(),
+    )?;
     out.sort();
     unreadable.sort();
     Ok((out, unreadable))
@@ -442,8 +555,11 @@ pub(crate) fn limitations_for_unreadable_unchanged_paths(
 /// vendor, example and generated files are counted, so a result is a presence
 /// signal and may include non-production files (fail-closed).
 pub(crate) fn discover_preview_language_files(root: &Path) -> Vec<(LanguageId, PathBuf)> {
-    let mut out = discover_routed_language_files(root);
+    let prune = walk_prune::WalkPrune::shared(root);
+    let mut out: Vec<(LanguageId, PathBuf)> = Vec::new();
+    visit_classified(root, root, &mut out, &route, false, prune.as_ref());
     out.retain(|(language, _)| *language != LanguageId::Rust);
+    out.sort_by(|a, b| a.1.cmp(&b.1));
     out
 }
 
@@ -455,10 +571,31 @@ pub(crate) fn discover_preview_language_files(root: &Path) -> Vec<(LanguageId, P
 /// files (Rust included) are counted, so the Rust count is a presence signal
 /// that may include non-production files (fail-closed).
 pub(crate) fn discover_routed_language_files(root: &Path) -> Vec<(LanguageId, PathBuf)> {
+    let prune = walk_prune::WalkPrune::shared(root);
     let mut out: Vec<(LanguageId, PathBuf)> = Vec::new();
-    visit_classified(root, root, &mut out, &route, false);
+    visit_classified(root, root, &mut out, &route, false, prune.as_ref());
     out.sort_by(|a, b| a.1.cmp(&b.1));
     out
+}
+
+/// The Rust source files a run reads from the working tree, as paths relative
+/// to `root` (#20354). It is the same walk as
+/// [`discover_routed_language_files`], so a directory the walk never enters
+/// (build output, a gitignored tree) contributes nothing. The enabled
+/// language set does not narrow it: review guidance reads Rust evidence
+/// whatever `[languages]` lists. Files in the preview languages are not
+/// listed: the guidance that reaches the gate is projected from Rust evidence
+/// alone, and a changed preview file already keeps the decision from `pass`.
+/// A link is not listed: the walk reads regular files only.
+pub(crate) fn discover_rust_evidence_files(root: &Path) -> Vec<PathBuf> {
+    discover_routed_language_files(root)
+        .into_iter()
+        .filter(|(language, _)| *language == LanguageId::Rust)
+        .filter(|(_, relative)| {
+            std::fs::symlink_metadata(root.join(relative)).is_ok_and(|meta| meta.is_file())
+        })
+        .map(|(_, relative)| relative)
+        .collect()
 }
 
 /// Python test files a Rust diff cannot be linked to (#6340): the count and one
@@ -551,6 +688,7 @@ pub(crate) fn discover_python_test_files(
     let mut unnamed = 0usize;
     let mut example: Option<PathBuf> = None;
     let mut visited = 0usize;
+    let prune = walk_prune::WalkPrune::shared(root);
     let mut stack = vec![root.to_path_buf()];
     let mut capped = false;
     'walk: while let Some(dir) = stack.pop() {
@@ -579,7 +717,11 @@ pub(crate) fn discover_python_test_files(
             };
             if kind.is_dir() {
                 let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
-                if !DEFAULT_IGNORED_DIRS.contains(&name) && !PYTHON_VENDOR_DIRS.contains(&name) {
+                let relative = path.strip_prefix(root).unwrap_or(&path);
+                if !DEFAULT_IGNORED_DIRS.contains(&name)
+                    && !PYTHON_VENDOR_DIRS.contains(&name)
+                    && !prune.skip_directory(relative, &path)
+                {
                     stack.push(path);
                 }
             } else if kind.is_file() {
@@ -628,6 +770,7 @@ pub(crate) fn discover_unanalyzed_source_files_bounded(
     root: &Path,
     max_entries: usize,
 ) -> (Vec<(&'static str, PathBuf)>, bool) {
+    let prune = walk_prune::WalkPrune::shared(root);
     let mut out: Vec<(&'static str, PathBuf)> = Vec::new();
     let mut budget = EntryBudget::new(max_entries);
     visit_bounded(
@@ -637,6 +780,7 @@ pub(crate) fn discover_unanalyzed_source_files_bounded(
         &unanalyzed_source_language,
         &|_| false,
         &mut budget,
+        prune.as_ref(),
     );
     out.sort_by(|a, b| a.1.cmp(&b.1));
     (out, budget.partial)
@@ -651,6 +795,7 @@ pub(crate) fn discover_preview_language_files_bounded(
     root: &Path,
     max_entries: usize,
 ) -> Vec<(LanguageId, PathBuf)> {
+    let prune = walk_prune::WalkPrune::shared(root);
     let mut out: Vec<(LanguageId, PathBuf)> = Vec::new();
     let mut budget = EntryBudget::new(max_entries);
     visit_bounded(
@@ -660,6 +805,7 @@ pub(crate) fn discover_preview_language_files_bounded(
         &route,
         &is_skipped_walk_dir_name,
         &mut budget,
+        prune.as_ref(),
     );
     out.retain(|(language, _)| *language != LanguageId::Rust);
     out.sort_by(|a, b| a.1.cmp(&b.1));
@@ -693,6 +839,7 @@ fn visit_bounded<T>(
     classify: &dyn Fn(&Path) -> Option<T>,
     skip_dir: &dyn Fn(&str) -> bool,
     budget: &mut EntryBudget,
+    prune: &walk_prune::WalkPrune,
 ) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
@@ -712,13 +859,15 @@ fn visit_bounded<T>(
         let path = entry.path();
         let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
         if entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+            let relative = path.strip_prefix(root).unwrap_or(&path);
             if DEFAULT_IGNORED_DIRS.contains(&name)
                 || skip_dir(name)
                 || is_vendored_dir(&path, name)
+                || prune.skip_directory(relative, &path)
             {
                 continue;
             }
-            visit_bounded(root, &path, out, classify, skip_dir, budget);
+            visit_bounded(root, &path, out, classify, skip_dir, budget, prune);
         } else if let Some(class) = classify(&path) {
             let relative = path.strip_prefix(root).unwrap_or(&path).to_path_buf();
             out.push((class, relative));
@@ -736,6 +885,7 @@ fn visit_bounded<T>(
 /// Rust or preview-language file there still counts, as routed discovery
 /// still reads it.
 pub(crate) fn has_inspectable_source_file(root: &Path) -> bool {
+    let prune = walk_prune::WalkPrune::shared(root);
     fn inspectable(path: &Path, in_vendored: bool) -> bool {
         RustAdapter.accepts_path(path)
             || route(path).is_some_and(|language| {
@@ -749,7 +899,7 @@ pub(crate) fn has_inspectable_source_file(root: &Path) -> bool {
             })
             || (!in_vendored && unanalyzed_source_language(path).is_some())
     }
-    fn walk(dir: &Path, in_vendored: bool) -> bool {
+    fn walk(root: &Path, dir: &Path, in_vendored: bool, prune: &walk_prune::WalkPrune) -> bool {
         let Ok(entries) = std::fs::read_dir(dir) else {
             return false;
         };
@@ -763,8 +913,15 @@ pub(crate) fn has_inspectable_source_file(root: &Path) -> bool {
             };
             if kind.is_dir() {
                 let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
+                let relative = path.strip_prefix(root).unwrap_or(&path);
                 if !DEFAULT_IGNORED_DIRS.contains(&name)
-                    && walk(&path, in_vendored || is_vendored_dir(&path, name))
+                    && !prune.skip_directory(relative, &path)
+                    && walk(
+                        root,
+                        &path,
+                        in_vendored || is_vendored_dir(&path, name),
+                        prune,
+                    )
                 {
                     return true;
                 }
@@ -774,7 +931,7 @@ pub(crate) fn has_inspectable_source_file(root: &Path) -> bool {
         }
         false
     }
-    walk(root, false)
+    walk(root, root, false, prune.as_ref())
 }
 
 fn visit_classified<T>(
@@ -783,6 +940,7 @@ fn visit_classified<T>(
     out: &mut Vec<(T, PathBuf)>,
     classify: &dyn Fn(&Path) -> Option<T>,
     skip_vendored: bool,
+    prune: &walk_prune::WalkPrune,
 ) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
@@ -797,12 +955,14 @@ fn visit_classified<T>(
         let path = entry.path();
         let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
         if entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+            let relative = path.strip_prefix(root).unwrap_or(&path);
             if DEFAULT_IGNORED_DIRS.contains(&name)
                 || (skip_vendored && is_vendored_dir(&path, name))
+                || prune.skip_directory(relative, &path)
             {
                 continue;
             }
-            visit_classified(root, &path, out, classify, skip_vendored);
+            visit_classified(root, &path, out, classify, skip_vendored, prune);
         } else if let Some(class) = classify(&path) {
             let relative = path.strip_prefix(root).unwrap_or(&path).to_path_buf();
             out.push((class, relative));
@@ -816,6 +976,7 @@ fn visit(
     adapter: &RustAdapter,
     out: &mut Vec<PathBuf>,
     unreadable: &mut Vec<UnreadableDir>,
+    prune: &walk_prune::WalkPrune,
 ) -> Result<(), String> {
     let entries = match crate::analysis::committed_source::read_dir_at(dir) {
         Ok(entries) => entries,
@@ -846,16 +1007,16 @@ fn visit(
             }
         };
         let path = entry.path();
-        let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
         // `file_type` does not follow links. A committed `src/x.rs` symlink
         // can name `/dev/zero`, a FIFO or a file outside the checkout, so only
         // regular files are sources, as in the Python and TypeScript reads.
         let file_type = entry.file_type().ok();
         if file_type.is_some_and(|kind| kind.is_dir()) {
-            if DEFAULT_IGNORED_DIRS.contains(&name) {
+            let relative = path.strip_prefix(root).unwrap_or(&path);
+            if walk_skips_rust_dir(root, &path) || prune.skip_directory(relative, &path) {
                 continue;
             }
-            visit(root, &path, adapter, out, unreadable)?;
+            visit(root, &path, adapter, out, unreadable, prune)?;
         } else if file_type.is_some_and(|kind| kind.is_file()) && adapter.accepts_path(&path) {
             let relative = path.strip_prefix(root).unwrap_or(&path).to_path_buf();
             out.push(relative);
@@ -866,3 +1027,7 @@ fn visit(
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "discover/walk_prune_tests.rs"]
+mod walk_prune_tests;

@@ -138,3 +138,58 @@ fn a_spent_budget_still_reads_the_conftest_above_the_test() -> Result<(), String
     assert_eq!(partial["findings"], complete["findings"]);
     Ok(())
 }
+
+/// #20754: a literal of a million digits in the changed file kept the check
+/// busy for over half a minute, once per reader that lexes the file. Each
+/// place ends in a named limitation instead: beside the change, inside the
+/// changed function, and on the changed line itself.
+#[test]
+fn a_very_long_number_in_the_changed_file_is_a_named_limitation() -> Result<(), String> {
+    let long = "7".repeat(1_000_000);
+    let started = std::time::Instant::now();
+    for (label, source, diff) in [
+        (
+            "beside",
+            format!("{SOURCE}\n\nLIMIT = {long}\n"),
+            DIFF.to_string(),
+        ),
+        (
+            "inside",
+            SOURCE.replace(
+                "    return amount\n",
+                &format!("    return amount or {long}\n"),
+            ),
+            DIFF.replace(
+                "     return amount\n",
+                &format!("     return amount or {long}\n"),
+            ),
+        ),
+        (
+            "changed",
+            SOURCE.replace(">= 100", &format!(">= {long}")),
+            DIFF.replace(">= 100", &format!(">= {long}")),
+        ),
+    ] {
+        let workspace = Workspace::new(&format!("long-{label}"))?;
+        workspace.write("shop/discount.py", &source)?;
+        workspace.write("diff.patch", &diff)?;
+        let read = workspace.check(64 * 1024 * 1024)?;
+        assert_eq!(
+            read["analysis_outcome"]["analysis_complete"], false,
+            "{label}"
+        );
+        let limitations = read["analysis_outcome"]["outcome"]["limitations"].to_string();
+        assert!(
+            limitations.contains("shop/discount.py"),
+            "{label}: {limitations:.2000}"
+        );
+    }
+    // Three runs took about two minutes before; the bound only tells a return
+    // of the quadratic lexer from a slow machine.
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(60),
+        "{:?}",
+        started.elapsed()
+    );
+    Ok(())
+}

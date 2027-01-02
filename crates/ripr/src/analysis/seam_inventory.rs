@@ -559,6 +559,7 @@ pub(crate) fn inventory_repair_scoped_seams_report(
         .filter(|_| rust_index::declined_rust_files(index).is_empty());
     let limit = limit_and_source.as_ref().map(|(limit, _)| *limit);
     let (bounded, shared_context) = inventory_seams_from_index_bounded_with_context(
+        PrimeEvidenceTables::No,
         &prepared.production_files,
         index,
         ceiling.or(limit),
@@ -1495,6 +1496,7 @@ fn inventory_classified_seams_from_state_with_config(
         repair_ceiling.filter(|_| rust_index::declined_rust_files(&cached.index).is_empty());
     let limit = limit_and_source.as_ref().map(|(limit, _)| *limit);
     let (bounded, shared_context) = inventory_seams_from_index_bounded_with_context(
+        PrimeEvidenceTables::No,
         production_files,
         &cached.index,
         repair_ceiling.or(limit),
@@ -2962,6 +2964,12 @@ pub(crate) trait ScopedEvidenceConsumer {
     /// would still have evaluated. The consumer must not present anything it
     /// observed in the second stage as part of a complete selection.
     fn second_stage_stopped(&mut self, _pending: usize) {}
+    /// The diff this consumer's changed-line seams are read against
+    /// (#20561). `None` (the default) reads every seam from the head source
+    /// alone.
+    fn changed_line_reading(&self) -> Option<Arc<test_grip_evidence::ChangedLineReading>> {
+        None
+    }
 }
 
 const DEFAULT_REVIEW_EVIDENCE_WINDOW: usize = 32;
@@ -3054,7 +3062,10 @@ fn classify_scoped_seams_streamed_with_shared_context<'index>(
     }
     #[cfg(test)]
     source_lifetime_probe::observe_evidence_boundary();
-    let pass = test_grip_evidence::EvidencePass::with_shared_context(index, shared_context);
+    let mut pass = test_grip_evidence::EvidencePass::with_shared_context(index, shared_context);
+    if let Some(reading) = consumer.changed_line_reading() {
+        pass.read_changed_lines(reading);
+    }
     cancellation::checkpoint()?;
     let mut first = Vec::new();
     let mut rest = Vec::new();
@@ -3317,13 +3328,26 @@ fn classify_evidence_windows(
     let mut consumer = LivePayloadMeter::begin(pass, consumer);
     for window in ordinals.chunks(window_size) {
         cancellation::checkpoint()?;
+        // #20561: a seam the review's diff reads at another boundary than
+        // the head source spells is evaluated as read, so its evidence, its
+        // class and its required boundary come from that one reading. The
+        // entry keeps the changed line's own text.
         let window_seams = window
             .iter()
-            .map(|ordinal| seams[*ordinal].clone())
+            .map(|ordinal| {
+                let seam = &seams[*ordinal];
+                pass.seam_read_against_diff(seam)
+                    .unwrap_or_else(|| seam.clone())
+            })
             .collect::<Vec<_>>();
         let evidence = pass.evidence_for(&window_seams);
         pass.clear_window_memos();
         cancellation::checkpoint()?;
+        let window_seams = window_seams
+            .into_iter()
+            .zip(window)
+            .map(|(seam, ordinal)| seam.spelled_as(&seams[*ordinal]))
+            .collect();
         let classified = seam_classification::classify_seams_owned(window_seams, evidence);
         if classified.len() != window.len() {
             return Err(
@@ -3590,7 +3614,14 @@ pub(crate) fn evaluate_diff_scoped_classified_seams_from_prepared<'a>(
     // walk's field admission and the evidence pass below read it instead of
     // each building their own (#20591).
     let (repo_seam_limit, limit_walk_context) = if with_repo_seam_limit {
-        let (limit, context) = repo_seam_limit_from_index(production_files, &cached.index)?;
+        // A changed production file means an evidence pass follows this
+        // walk, so the walk's idle cores build the table that pass reads.
+        let prime = if changed_file_set.is_empty() {
+            PrimeEvidenceTables::No
+        } else {
+            PrimeEvidenceTables::Yes
+        };
+        let (limit, context) = repo_seam_limit_from_index(production_files, &cached.index, prime)?;
         (Some(limit), context)
     } else {
         (None, None)
@@ -3905,6 +3936,19 @@ pub(crate) mod diff_scoped_preparation_probe;
 #[path = "seam_inventory/evaluation_probe_tests.rs"]
 pub(crate) mod evaluation_probe;
 
+/// Whether a seam walk fills, on spare threads, the two whole-index memos
+/// a small evidence pass after it would fill lazily: the grip context's
+/// trait-reach table and the index's owner-side macro binding sites.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PrimeEvidenceTables {
+    /// A first-stage evidence pass over this walk's context follows, below
+    /// the size at which the pass warms its tables itself.
+    Yes,
+    /// Nothing is filled ahead: no pass follows, or the pass that follows
+    /// is a whole-inventory one that warms its tables before queuing seams.
+    No,
+}
+
 /// The seam-limit fact of one index: the cut, if any, or the invalid
 /// override's message.
 type SeamLimitFact = Result<Option<SeamLimitInfo>, String>;
@@ -3924,6 +3968,7 @@ const COUNT_ONLY: Option<usize> = Some(0);
 fn repo_seam_limit_from_index<'index>(
     production_files: &[PathBuf],
     index: &'index RustIndex,
+    prime: PrimeEvidenceTables,
 ) -> Result<
     (
         SeamLimitFact,
@@ -3935,8 +3980,12 @@ fn repo_seam_limit_from_index<'index>(
         Ok(limit) => limit,
         Err(error) => return Ok((Err(error), None)),
     };
-    let (bounded, walk_context) =
-        inventory_seams_from_index_bounded_with_context(production_files, index, COUNT_ONLY)?;
+    let (bounded, walk_context) = inventory_seams_from_index_bounded_with_context(
+        prime,
+        production_files,
+        index,
+        COUNT_ONLY,
+    )?;
     let every_file_admitted = rust_index::declined_rust_files(index).is_empty();
     let limit_fact = limit_and_source.and_then(|(limit, source)| {
         // The consumer of this fact judges completeness the way `ripr repair`
@@ -5573,13 +5622,20 @@ pub(crate) fn inventory_seams_from_index_bounded(
     index: &RustIndex,
     limit: Option<usize>,
 ) -> Result<BoundedSeamInventory, String> {
-    Ok(inventory_seams_from_index_bounded_with_context(production_files, index, limit)?.0)
+    Ok(inventory_seams_from_index_bounded_with_context(
+        PrimeEvidenceTables::No,
+        production_files,
+        index,
+        limit,
+    )?
+    .0)
 }
 
 /// `inventory_seams_from_index_bounded` plus the field admission's grip
 /// context when admission built one (Wave F2a; see
 /// [`inventory_seams_from_index_checked_with_context`]).
 pub(crate) fn inventory_seams_from_index_bounded_with_context<'index>(
+    prime: PrimeEvidenceTables,
     production_files: &[PathBuf],
     index: &'index RustIndex,
     limit: Option<usize>,
@@ -5596,65 +5652,107 @@ pub(crate) fn inventory_seams_from_index_bounded_with_context<'index>(
     rust_index::eprint_index_limit_disclosures(index);
     let mut collector = BoundedSeamCollector::new(limit);
     let admission = FieldSeamAdmission::new(index);
-    for file in production_files {
-        cancellation::checkpoint()?;
-        let Some(facts) = index.files().get(file) else {
-            continue;
-        };
-        if facts.probe_shapes.is_empty() {
-            continue;
+    let token = cancellation::current_token();
+    let overlay = crate::analysis::committed_source::current_overlay();
+    // This walk is serial. Spare threads fill the two whole-index memos that
+    // the evidence pass over the scoped seams, when it is too small to warm
+    // its tables up front, would otherwise fill in line on the first worker
+    // to ask while the others wait (#20591): the owner-side macro
+    // binding sites, and, once field admission has built the grip context,
+    // that context's trait-reach table. The scope joins both before the
+    // context is handed on, so a cancelled or failed walk returns after a
+    // started fill finishes, and the caller must not be a worker of the pool
+    // the macro scan fans out over.
+    std::thread::scope(|scope| -> Result<(), String> {
+        // A thread the host refuses to start only forgoes the head start.
+        let spare_thread = || std::thread::Builder::new().name("ripr-evidence-primer".to_string());
+        if prime == PrimeEvidenceTables::Yes {
+            // This memo needs only the index, so it starts with the walk.
+            let token = token.clone();
+            let overlay = overlay.clone();
+            let _ = spare_thread().spawn_scoped(scope, move || {
+                test_grip_evidence::prime_owner_macro_binding_sites(
+                    index,
+                    token.as_ref(),
+                    &overlay,
+                );
+            });
         }
-        let owners = FileOwners {
-            lookup: rust_index::FileOwnerLookup::new(facts.functions.iter()),
-            // #15000: one owner opt-out decision per file, the same one diff
-            // scope applies, so a seam inside a skipped `impl`, `trait`,
-            // inline module or file is withheld like a fn-level one.
-            opt_outs: owner_opt_out::FileOwnerOptOuts::decide(
-                &facts.source,
-                facts.used_lexical_fallback,
-                facts.functions.iter(),
-            ),
-        };
-        // One line index per file: span derivation reuses it for every shape
-        // instead of rescanning the source per seam.
-        let line_starts = build_line_starts(&facts.source);
-        let crlf_pairs = CrlfPairPositions::build(&facts.source);
-        // Arm spans are for returned seams. The sort key uses the arrow
-        // offset and expression extent, and only field writes need evidence
-        // for admission. Their spans come from the shape itself (#21684).
-        let arm_ranges = if limit == COUNT_ONLY {
-            BTreeMap::new()
-        } else {
-            match_arm_source_ranges(&facts.source, &facts.probe_shapes)
-        };
-        let twins = rust_index::error_path_twins(&facts.probe_shapes, &facts.source);
-        let build = |shape: &ProbeShapeFact| {
-            build_seam_from_shape(
-                file,
-                shape,
-                &owners,
-                &facts.source,
-                &line_starts,
-                &crlf_pairs,
-                &arm_ranges,
-            )
-        };
-        let shared = SharedOrigins::measure(&facts.probe_shapes, &twins, build);
-        // One seam is live at a time: the bounded collector's live-object
-        // bound holds per seam, not per file (#4997, #16996).
-        for (shape, twin) in facts.probe_shapes.iter().zip(&twins) {
-            if *twin {
-                continue;
+        let mut primer_started = false;
+        for file in production_files {
+            cancellation::checkpoint()?;
+            // Checked before each file, so a context the last file's
+            // admission built is left to the pass: nothing would overlap.
+            if prime == PrimeEvidenceTables::Yes
+                && !primer_started
+                && let Some(context) = admission.context.get()
+            {
+                primer_started = true;
+                let token = token.clone();
+                let overlay = overlay.clone();
+                let _ = spare_thread().spawn_scoped(scope, move || {
+                    test_grip_evidence::prime_type_mentions(context, token.as_ref(), &overlay);
+                });
             }
-            let Some(seam) = build(shape) else {
+            let Some(facts) = index.files().get(file) else {
                 continue;
             };
-            let seam = shared.key(seam, &crlf_pairs);
-            if admission.admits(&seam, &facts.source, &owners.lookup)? {
-                collector.push(seam);
+            if facts.probe_shapes.is_empty() {
+                continue;
+            }
+            let owners = FileOwners {
+                lookup: rust_index::FileOwnerLookup::new(facts.functions.iter()),
+                // #15000: one owner opt-out decision per file, the same one diff
+                // scope applies, so a seam inside a skipped `impl`, `trait`,
+                // inline module or file is withheld like a fn-level one.
+                opt_outs: owner_opt_out::FileOwnerOptOuts::decide(
+                    &facts.source,
+                    facts.used_lexical_fallback,
+                    facts.functions.iter(),
+                ),
+            };
+            // One line index per file: span derivation reuses it for every shape
+            // instead of rescanning the source per seam.
+            let line_starts = build_line_starts(&facts.source);
+            let crlf_pairs = CrlfPairPositions::build(&facts.source);
+            // Arm spans are for returned seams. The sort key uses the arrow
+            // offset and expression extent, and only field writes need evidence
+            // for admission. Their spans come from the shape itself (#21684).
+            let arm_ranges = if limit == COUNT_ONLY {
+                BTreeMap::new()
+            } else {
+                match_arm_source_ranges(&facts.source, &facts.probe_shapes)
+            };
+            let twins = rust_index::error_path_twins(&facts.probe_shapes, &facts.source);
+            let build = |shape: &ProbeShapeFact| {
+                build_seam_from_shape(
+                    file,
+                    shape,
+                    &owners,
+                    &facts.source,
+                    &line_starts,
+                    &crlf_pairs,
+                    &arm_ranges,
+                )
+            };
+            let shared = SharedOrigins::measure(&facts.probe_shapes, &twins, build);
+            // One seam is live at a time: the bounded collector's live-object
+            // bound holds per seam, not per file (#4997, #16996).
+            for (shape, twin) in facts.probe_shapes.iter().zip(&twins) {
+                if *twin {
+                    continue;
+                }
+                let Some(seam) = build(shape) else {
+                    continue;
+                };
+                let seam = shared.key(seam, &crlf_pairs);
+                if admission.admits(&seam, &facts.source, &owners.lookup)? {
+                    collector.push(seam);
+                }
             }
         }
-    }
+        Ok(())
+    })?;
     Ok((collector.finish(), admission.into_shared_context()))
 }
 

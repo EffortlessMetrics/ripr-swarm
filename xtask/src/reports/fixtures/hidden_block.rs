@@ -157,7 +157,7 @@ fn parse(line: &str) -> Option<Row<'_>> {
     })
 }
 
-fn parse_lines(text: &str) -> Option<BTreeSet<usize>> {
+pub(super) fn parse_lines(text: &str) -> Option<BTreeSet<usize>> {
     let mut lines = BTreeSet::new();
     for run in text.split(", ") {
         let (first, last) = run.split_once('-').unwrap_or((run, run));
@@ -244,7 +244,7 @@ fn render(rows: &[Row<'_>], gloss: &str, commands_shown: bool) -> Option<String>
     Some(out)
 }
 
-fn runs(lines: &BTreeSet<usize>) -> Option<String> {
+pub(super) fn runs(lines: &BTreeSet<usize>) -> Option<String> {
     let mut runs: Vec<(usize, usize)> = Vec::new();
     for &line in lines {
         match runs.last_mut() {

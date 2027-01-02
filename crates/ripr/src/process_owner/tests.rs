@@ -1622,6 +1622,24 @@ fn sweep_without_a_process_snapshot_leaves_the_descendant_running() -> Result<()
 
 #[cfg(unix)]
 #[test]
+fn dropping_an_opted_in_owner_ends_a_wrappers_descendant() -> Result<(), String> {
+    // #23708: an error return that drops the owner without `terminate_tree`
+    // must not leave the program behind a wrapper `git` running.
+    let (owned, descendant) = wrapper_with_descendant()?;
+    drop(owned.sweep_descendants_on_terminate());
+    let stopped = descendant_stops_running(descendant);
+    if !matches!(stopped, Ok(true)) {
+        end_descendant(descendant);
+    }
+    assert!(
+        stopped?,
+        "descendant {descendant} outlived an opted-in owner's drop"
+    );
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
 fn terminate_tree_sweeps_descendants_only_for_an_opted_in_owner() -> Result<(), String> {
     // The production dispatch: `/proc` on Linux, `ps` on macOS and the other
     // Unix platforms (#19412, #19417).

@@ -675,7 +675,7 @@ pub(super) fn source_facts_syntax_parse_error(
 /// also lexes the source as written for that index (#10914).
 pub(super) fn extract_workspace_source_facts(file: &Path, source: &str) -> PythonSourceFacts {
     let mut facts = extract_source_facts_with(file, source, true, true);
-    facts.foreign_lexes = Some(super::module_value::ForeignLexes::of(source));
+    facts.foreign_lexes = super::module_value::ForeignLexes::for_workspace(source);
     facts
 }
 
@@ -787,21 +787,41 @@ fn extract_source_facts_with(
         }
         super::admission::mark_helper_reach(source, &module.body, &mut rewritten.tests);
         // The body of a helper read whole into its tests spells their calls again.
-        let read = super::helper_inline::helpers_read_whole(
+        let called = super::helper_inline::helpers_read_whole(
             (source, &module.body),
             (&inlined, &inlined_module.body),
         );
-        if !read.is_empty() {
-            let names = super::constant_arithmetic::names_outside_tests_and(
+        if !called.is_empty() {
+            let names_outside = |left_out: &std::collections::BTreeSet<String>| {
+                super::constant_arithmetic::names_outside_tests_and(
+                    &inlined,
+                    &inlined_module.body,
+                    left_out,
+                )
+                .map(std::sync::Arc::new)
+            };
+            // A function that nothing runs is left out as well (#22204), and
+            // comes back when something outside the file may run it.
+            let mut read = called.clone();
+            read.extend(super::helper_inline::functions_nothing_runs(
                 &inlined,
                 &inlined_module.body,
-                &read,
-            )
-            .map(std::sync::Arc::new);
+            ));
+            let called_names = names_outside(&called);
+            let names = if read.len() == called.len() {
+                called_names.clone()
+            } else {
+                names_outside(&read)
+            };
+            let others_called = super::admission::module_helpers_but(&inlined_module.body, &called);
             let others = super::admission::module_helpers_but(&inlined_module.body, &read);
             for test in &mut rewritten.tests {
-                test.constant_rebinding.names_outside_read_helpers = names.clone();
-                test.constant_rebinding.helper_reach_inlined |= !others;
+                let bindings = &mut test.constant_rebinding;
+                bindings.names_outside_called_helpers = called_names.clone();
+                bindings.names_outside_read_helpers = names.clone();
+                bindings.helper_reach_inlined |= !others_called;
+                bindings.helper_reach_unrun_only = !bindings.helper_reach_inlined && !others;
+                bindings.helper_reach_inlined |= !others;
             }
         }
         rewritten.assigned_attributes = snapshot.assigned_attributes;
@@ -889,6 +909,14 @@ fn extract_source_facts_with(
             .into_iter()
             .map(|(class, ancestors)| (class, ancestors.map(std::sync::Arc::new)))
             .collect();
+    // A class itself: a subclass may have no method of its own (#23553).
+    for owner in snapshot
+        .owners
+        .iter_mut()
+        .filter(|owner| owner.is_class_definition())
+    {
+        owner.class_facts.ancestors = class_ancestors.get(&owner.name).cloned().flatten();
+    }
     let mut class_descendants = std::collections::BTreeMap::new();
     for owner in snapshot
         .owners
@@ -908,11 +936,13 @@ fn extract_source_facts_with(
             .clone();
     }
     // #18358: a name dispatch is read only where `getattr` is the builtin.
+    // A write on a method's own object (`setattr(self, key, value)`,
+    // `self.__dict__.update(..)`) leaves the builtin alone (#21643).
     if snapshot
         .owners
         .iter()
         .any(|owner| !owner.same_class_dispatch.is_empty())
-        && !super::module_constants::ModuleBindingFacts::of(source, &module.body).unbound("getattr")
+        && !super::getattr_builtin_gate::getattr_is_the_builtin(source, &module.body)
     {
         for owner in &mut snapshot.owners {
             owner.same_class_dispatch.clear();
@@ -1179,6 +1209,15 @@ fn extract_source_facts_with(
         let outside_test_names =
             super::constant_arithmetic::names_outside_tests(source, &module.body)
                 .map(std::sync::Arc::new);
+        // A function of the file that nothing runs holds no call of its own
+        // (#22204); the file as written keeps its names in `outside_test_names`.
+        let unrun = super::helper_inline::functions_nothing_runs(source, &module.body);
+        let names_outside_read_helpers = (!unrun.is_empty())
+            .then(|| {
+                super::constant_arithmetic::names_outside_tests_and(source, &module.body, &unrun)
+            })
+            .flatten()
+            .map(std::sync::Arc::new);
         let helper_names = std::sync::Arc::new(super::admission::module_helper_names(&module.body));
         let helpers_wired = super::admission::module_helpers_wired(source, &module.body);
         let route_clients = std::sync::Arc::new(super::route_client::module_route_clients(
@@ -1196,6 +1235,10 @@ fn extract_source_facts_with(
             test.constant_rebinding.setup_reach |= setup_reach;
             test.constant_rebinding.header_reach |= header_reach;
             test.constant_rebinding.outside_test_names = outside_test_names.clone();
+            if names_outside_read_helpers.is_some() {
+                test.constant_rebinding.names_outside_read_helpers =
+                    names_outside_read_helpers.clone();
+            }
         }
         super::value_helpers::attach_value_helpers(
             file,

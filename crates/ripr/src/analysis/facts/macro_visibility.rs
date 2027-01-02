@@ -41,6 +41,9 @@ thread_local! {
     /// Test-only count of `macro_scope` parses `MacroVisibility::scope` ran
     /// on this thread, so a test can assert the lookups do not re-parse.
     static SCOPE_PARSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Test-only count of files whose text was searched for one attributed
+    /// module name on this thread.
+    static NAME_SEARCHES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// Child modules followed through `#[macro_use]` and parents followed
@@ -65,6 +68,9 @@ pub(crate) struct MacroVisibility {
     /// first ask, parsing only the files whose text can spell such a
     /// declaration.
     attributed: SyncMemo<BTreeMap<String, Arc<Vec<PathBuf>>>>,
+    /// The files that may declare any module behind an attribute, read once
+    /// for every name (see `attributed_declarers`).
+    attributed_declarers: OnceLock<Vec<PathBuf>>,
     /// File name to the files (the first two found suffice) whose text
     /// spells it as the end of a string next to `path`, so a
     /// `#[path = "tool.rs"] mod other;` may mount it under another name.
@@ -143,6 +149,7 @@ impl Clone for MacroVisibility {
             generators: self.generators.clone(),
             scopes: SyncMemo::default(),
             attributed: SyncMemo::default(),
+            attributed_declarers: OnceLock::new(),
             path_mounts: SyncMemo::default(),
             exports: OnceLock::new(),
             fn_nested_calls: self.fn_nested_calls,
@@ -239,6 +246,21 @@ fn may_declare_module_named(source: &str, name: &str, attributed: bool) -> bool 
     })
 }
 
+/// Whether `source` could declare a module of any name behind an attribute:
+/// a superset of `may_declare_module_named(source, name, true)` over the
+/// names `macro_scope` lists, so a `false` rules the file out for all names.
+fn may_declare_attributed_module(source: &str) -> bool {
+    let bytes = source.as_bytes();
+    let is_ident = |byte: u8| byte == b'_' || byte.is_ascii_alphanumeric();
+    source.match_indices("mod").any(|(start, word)| {
+        (start == 0 || !is_ident(bytes[start - 1]))
+            && bytes
+                .get(start + word.len())
+                .is_none_or(|&byte| !is_ident(byte))
+            && may_follow_attribute(&source[..start])
+    })
+}
+
 /// `text` (trailing whitespace trimmed) ends in a block comment or a
 /// non-ASCII byte that the lexer may read as whitespace, or, when `own_line`,
 /// its last line holds a line comment (which only a name on a line of its own
@@ -327,6 +349,33 @@ impl MacroVisibility {
         }
     }
 
+    /// A resolver for every workspace `macro_rules!`, whatever it expands to:
+    /// which definitions a test's own macro calls run (#21279).
+    pub(crate) fn for_every_macro(files: impl Iterator<Item = (PathBuf, Arc<str>)>) -> Self {
+        Self::with_generator_marker(files, "macro_rules")
+    }
+
+    /// `file` and the files that declare it, up to its crate root: the
+    /// modules whose `use` items a `super::*` glob can bring into `file`.
+    /// `None` when the chain does not reach a root.
+    pub(crate) fn declaring_sources(&self, file: &Path) -> Option<Vec<&str>> {
+        let root = self.crate_root(file)?;
+        let mut chain = vec![file.to_path_buf()];
+        while let Some(current) = chain.last()
+            && *current != root
+        {
+            let (parent, _) = self.parent(current)?;
+            if chain.len() > CRATE_ROOT_DEPTH {
+                return None;
+            }
+            chain.push(parent);
+        }
+        chain
+            .iter()
+            .map(|path| self.sources.get(path).map(|source| &**source))
+            .collect()
+    }
+
     fn with_generator_marker(
         files: impl Iterator<Item = (PathBuf, Arc<str>)>,
         marker: &str,
@@ -352,10 +401,10 @@ impl MacroVisibility {
             }
             acc
         };
-        // The assertion-wrapper resolver is built lazily inside a classify
+        // The other two resolvers are built lazily inside a classify
         // worker, under a `OnceLock`; nested rayon work there could steal a
         // sibling probe that waits on the same lock. Scan it in line.
-        let generators: BTreeSet<String> = if marker == "assert" {
+        let generators: BTreeSet<String> = if marker != "test" {
             candidates.iter().fold(BTreeSet::new(), names_of)
         } else {
             candidates.par_iter().fold(BTreeSet::new, names_of).reduce(
@@ -371,6 +420,7 @@ impl MacroVisibility {
             generators,
             scopes: SyncMemo::default(),
             attributed: SyncMemo::default(),
+            attributed_declarers: OnceLock::new(),
             path_mounts: SyncMemo::default(),
             exports: OnceLock::new(),
             fn_nested_calls: false,
@@ -770,7 +820,12 @@ impl MacroVisibility {
         let cached = self.attributed.borrow().get(name).cloned();
         let declarers = cached.unwrap_or_else(|| {
             let mut found = Vec::new();
-            for (path, source) in &self.sources {
+            for path in self.attributed_declarers() {
+                let Some(source) = self.sources.get(path) else {
+                    continue;
+                };
+                #[cfg(test)]
+                NAME_SEARCHES.with(|count| count.set(count.get() + 1));
                 if !may_declare_module_named(source, name, true) {
                     continue;
                 }
@@ -795,6 +850,22 @@ impl MacroVisibility {
             found
         });
         declarers.iter().any(|candidate| candidate != file)
+    }
+
+    /// The files `attributed_elsewhere` has to search for a name, in path
+    /// order. A large workspace asks for every module it has, and few files
+    /// put an attribute on a `mod`, so reading every file's text again for
+    /// each name was most of the lookup.
+    fn attributed_declarers(&self) -> &[PathBuf] {
+        // Read in line: this can run on a pool worker, where nested rayon
+        // work could steal a sibling that waits on this same lock.
+        self.attributed_declarers.get_or_init(|| {
+            self.sources
+                .iter()
+                .filter(|(_, source)| may_declare_attributed_module(source))
+                .map(|(path, _)| path.clone())
+                .collect()
+        })
     }
 
     /// Whether a file other than `file` may name it in a `#[path]`

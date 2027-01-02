@@ -1,5 +1,6 @@
 mod adapter;
 mod bolero;
+mod closed_local_macros;
 pub(crate) mod constant_items;
 mod constant_return;
 pub(crate) mod external_docs;
@@ -47,12 +48,14 @@ pub(crate) use mut_parameter::mut_parameter_unwritten_at;
 pub(crate) use owner_pin::COMPARISON_NESTED_MACROS;
 pub(crate) use owner_pin::CORE_PRELUDE_MACROS;
 pub(crate) use owner_pin::LEVELED_LOGGING_MACROS;
+pub(crate) use owner_pin::TRUSTED_ATTRIBUTE_CRATES;
 pub(crate) use owner_pin::attribute_ignores_test;
 pub(crate) use owner_pin::cfg_if_module_name;
 pub(crate) use owner_pin::debug_assert_eq_calls;
 pub(crate) use owner_pin::dereferenced_identifier;
 pub(crate) use owner_pin::earlier_macro_takes_binding;
 pub(crate) use owner_pin::enable_process_assertion_readings;
+pub(crate) use owner_pin::is_row_access;
 pub(crate) use owner_pin::macro_binding_candidates;
 pub(crate) use owner_pin::macro_binding_scan_needed;
 pub(crate) use owner_pin::module_declaration_unestablished_gate;
@@ -64,11 +67,11 @@ pub(crate) use owner_pin::take_binding_free_index_count;
 pub(crate) use owner_pin::unraw as unraw_identifier;
 pub(crate) use owner_pin::{
     AssertionContextRefusal, EmptyVec, HelperLoan, MacroBindingCandidates, MacroBindingKind,
-    MacroBindingSite, OwnerPinAssertions, TRUSTED_MACRO_NAMES, attribute_settles_test_outcome,
-    constant_table_call_column, constant_table_column, constant_table_column_around,
-    direct_literal_call_column, eager_doctest_let_macros, empty_local_macro_invocation_ranges,
-    empty_macro_binding_ambiguities, empty_vec_reference, err_return_guard_key,
-    literal_root_macro_exports, local_empty_macro_names, macro_binding_scan,
+    MacroBindingSite, OwnerPinAssertions, PanicGuard, TRUSTED_MACRO_NAMES,
+    attribute_settles_test_outcome, constant_table_call_column, constant_table_column,
+    constant_table_column_around, direct_literal_call_column, eager_doctest_let_macros,
+    empty_local_macro_invocation_ranges, empty_macro_binding_ambiguities, empty_vec_reference,
+    err_return_guard_key, literal_root_macro_exports, local_empty_macro_names, macro_binding_scan,
     macro_call_is_statement, may_rebind_empty_vec, node_has_macro_escape, opaque_row_names,
     owner_pin_assertions, owner_pin_assertions_with_default_features, owner_reference_count,
     owner_reference_count_with_vec_argument, qualified_matches_paths, repeated_table_column,
@@ -92,6 +95,9 @@ pub(crate) mod ra;
 
 pub use adapter::{
     LexicalRustSyntaxAdapter, RaRustSyntaxAdapter, RustSyntaxAdapter, SyntaxNodeFact, TextRange,
+};
+pub(crate) use closed_local_macros::{
+    closed_local_macros, closed_visible_macros, macro_input_declares,
 };
 pub(crate) use generated_owner_macros::{
     ExpandedOwnerMacro, changed_owner_tail, expand_owner_macro_at,
@@ -123,8 +129,8 @@ pub(crate) use name_scope::{
 pub(crate) use nesting::nesting_parse_calls;
 pub(crate) use nesting::{
     WordHasher, block_comment_only_lines, non_code_token_end, parse_clean_expression,
-    parse_clean_source_file, parse_clean_source_file_memoized, rust_nesting_refusal, share_parses,
-    string_literal_continuation_lines,
+    parse_clean_source_file, parse_clean_source_file_memoized, rust_nesting_refusal,
+    rust_source_has_syntax_error, share_parses, string_literal_continuation_lines,
 };
 pub(crate) use parent_module_cfg_gate::owner_gated_by_parent_mod_declarations;
 pub(crate) use ra::awaited_wherever_named;
@@ -143,9 +149,10 @@ pub(crate) use ra::{
     enclosing_scopes, fn_name_binding_count, forwarded_callback_params, governed_cfg_test_modules,
     has_test_attribute, inline_unit_module_layout, invoked_callback_params,
     invoked_callback_params_many, lendable_names, macro_call_columns, module_item_scopes,
-    module_path_targets, module_statics_by_fn, opaque_callable_param_names, param_never_mentioned,
-    passes_call_making_closure, passes_call_making_closure_many,
-    unconditionally_invoked_param_positions, unresolved_module_path_literals,
+    module_path_targets, module_statics_by_fn, nested_module_path_literals,
+    opaque_callable_param_names, param_never_mentioned, passes_call_making_closure,
+    passes_call_making_closure_many, unconditionally_invoked_param_positions,
+    unresolved_module_path_literals,
 };
 use ra::{every_mention_awaited, helper_defers_code};
 pub(crate) use ra::{parser_oracles_for_function, parser_oracles_for_functions_many};

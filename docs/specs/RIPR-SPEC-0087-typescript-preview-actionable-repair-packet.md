@@ -352,8 +352,15 @@ that ineligibility and remains the sole packet-readiness authority.
   evidence, #20482) also fails closed with the placeholder: an argument equal
   to the boundary literal is not shown to reach the comparison
   (`const half = ms / 2; if (half >= 3600000)` under `f(3_600_000)`).
+  So does a parameter of a function inside the owner
+  (`typescript_boundary_inner_parameter` evidence, #23009).
   So does an input beside a changed operator that has no boundary-input fact
   (`typescript_boundary_unconfirmed` evidence, #22276).
+  An edit that makes the limit itself throw (`n > 50` to `n >= 50` before a
+  `throw`, `typescript_boundary_throws` evidence, #21886) asks for that throw:
+  `expect(() => load(50)).toThrow("too big")`, spelled for the related test's
+  assertion library. It names the literal message of a built-in error, else the
+  thrown class, else nothing.
 
 - **G-H. Refused strong effect observer (#7514).** For `SideEffect` and
   `CallDeletion`, a selected strong oracle whose typed observation state is

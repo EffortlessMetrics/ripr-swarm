@@ -4,6 +4,8 @@
 
 use super::*;
 
+mod other_exits;
+
 const PRICE: &str = "export function price(qty: number, coupon?: string): number {\n  let total = qty * 10;\n  if (coupon === 'HALF') {\n    total = total / 3;\n  }\n  return total;\n}\n";
 const ELSE_PRICE: &str = "export function price(qty: number, coupon?: string): number {\n  let total = qty * 10;\n  if (coupon) {\n    total = total / 3;\n  } else {\n    total = total + 7;\n  }\n  return total;\n}\n";
 
@@ -113,7 +115,7 @@ fn a_renamed_default_import_can_prove_an_unentered_guard() -> Result<(), String>
             "import helper from '../src/helper';\n",
             "cost(5)",
             "5",
-            ExposureClass::Exposed,
+            ExposureClass::WeaklyExposed,
         ),
     ] {
         let test = format!(
@@ -872,6 +874,65 @@ fn a_guard_after_a_semicolon_free_statement_is_read() -> Result<(), String> {
     Ok(())
 }
 
+/// #21961: `if (!opts) return` without a semicolon is an early exit, read as
+/// `return;` is. A test that only leaves through it cannot see the edit.
+#[test]
+fn a_guard_after_a_bare_return_is_read() -> Result<(), String> {
+    for (form, guard) in [
+        ("same-line", "if (!coupon) return"),
+        ("own-line", "if (!coupon)\n    return"),
+        (
+            "braced-dead-text",
+            "if (!coupon) {\n    return\n    null\n  }",
+        ),
+        (
+            "after-decrement",
+            "if (!coupon) return null\n  if (qty > 5) qty--",
+        ),
+    ] {
+        let source = format!(
+            "export function price(qty: number, coupon?: string) {{\n  {guard}\n  if (qty === 1) {{\n    return 'uno'\n  }}\n  return 'other'\n}}\n"
+        );
+        let line = source
+            .lines()
+            .position(|line| line.trim() == "return 'uno'")
+            .ok_or("changed line")?
+            + 1;
+        for (label, calls, class) in [
+            (
+                "leaves",
+                vec![("price(1)", "undefined")],
+                ExposureClass::ReachableUnrevealed,
+            ),
+            (
+                "passes",
+                vec![("price(1, 'x')", "'one'")],
+                ExposureClass::Exposed,
+            ),
+            (
+                "sibling-passes",
+                vec![("price(1)", "undefined"), ("price(1, 'x')", "'one'")],
+                ExposureClass::Exposed,
+            ),
+        ] {
+            let finding = finding_at(
+                &format!("bare-return-{form}-{label}"),
+                &source,
+                line,
+                "    return 'one'",
+                "    return 'uno'",
+                &test_with(&calls),
+            )?;
+            assert_eq!(
+                finding.class, class,
+                "{form} {label}: {:?}",
+                finding.missing
+            );
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn entry_typeof_member_credits_only_possible_calls() -> Result<(), String> {
     let source = "export function price(opts: { kind?: unknown }): number {\n  if (typeof opts.kind === 'string') {\n    return opts.kind.length + 1;\n  }\n  return 2;\n}\n";
@@ -1486,7 +1547,39 @@ fn test_file_constants_keep_exposed_when_entered_or_unread() -> Result<(), Strin
             "const-nan-shadow",
             test_with_prelude("const NaN = 'HALF';\n", &[("price(3, NaN)", "10")]),
         ),
-        // A mutable constant the file names again may reach the owner.
+        (
+            "const-object-with-entry",
+            test_with_prelude("const h = { c: 'HALF' };\n", &[("price(3, h.c)", "10")]),
+        ),
+        // A statement that calls the owner outside the test, or names it.
+        (
+            "const-arrow",
+            test_with_prelude(
+                "const go = () => price(3, 'HALF');\n",
+                &[("price(2)", "20")],
+            ),
+        ),
+        (
+            "const-second-statement",
+            test_with_prelude("const K = 'a'; price(3, 'HALF');\n", &[("price(2)", "20")]),
+        ),
+        (
+            "const-string-names-owner",
+            test_with_prelude("const K = 'price';\n", &[("price(2)", "20")]),
+        ),
+    ];
+    for (label, test) in cases {
+        let finding = then_arm(label, &test)?;
+        assert_eq!(
+            finding.class,
+            ExposureClass::Exposed,
+            "{label}: {:?}",
+            finding.missing
+        );
+    }
+    // The entry reader does not read these files, but the one call of the owner
+    // that the file holds stays out of the changed branch.
+    let not_entered: Vec<(&str, String)> = vec![
         (
             "const-object-mutated",
             test_with_prelude(
@@ -1495,24 +1588,12 @@ fn test_file_constants_keep_exposed_when_entered_or_unread() -> Result<(), Strin
             ),
         ),
         (
-            "const-object-with-entry",
-            test_with_prelude("const h = { c: 'HALF' };\n", &[("price(3, h.c)", "10")]),
-        ),
-        // Initializers or statements that can run code, or are not read.
-        (
             "const-template",
             test_with_prelude("const C = `HALF`;\n", &[("price(2)", "20")]),
         ),
         (
             "const-call",
             test_with_prelude("const C = String(1);\n", &[("price(2)", "20")]),
-        ),
-        (
-            "const-arrow",
-            test_with_prelude(
-                "const go = () => price(3, 'HALF');\n",
-                &[("price(2)", "20")],
-            ),
         ),
         (
             "const-function-type",
@@ -1535,10 +1616,6 @@ fn test_file_constants_keep_exposed_when_entered_or_unread() -> Result<(), Strin
             test_with_prelude("const K = 1; // note\n", &[("price(2)", "20")]),
         ),
         (
-            "const-second-statement",
-            test_with_prelude("const K = 'a'; price(3, 'HALF');\n", &[("price(2)", "20")]),
-        ),
-        (
             "const-hidden-statement",
             test_with_prelude("const K = 'a'; x = 'b';\n", &[("price(2)", "20")]),
         ),
@@ -1546,16 +1623,12 @@ fn test_file_constants_keep_exposed_when_entered_or_unread() -> Result<(), Strin
             "const-hex",
             test_with_prelude("const K = 0x10;\n", &[("price(2)", "20")]),
         ),
-        (
-            "const-string-names-owner",
-            test_with_prelude("const K = 'price';\n", &[("price(2)", "20")]),
-        ),
     ];
-    for (label, test) in cases {
+    for (label, test) in not_entered {
         let finding = then_arm(label, &test)?;
         assert_eq!(
             finding.class,
-            ExposureClass::Exposed,
+            ExposureClass::WeaklyExposed,
             "{label}: {:?}",
             finding.missing
         );

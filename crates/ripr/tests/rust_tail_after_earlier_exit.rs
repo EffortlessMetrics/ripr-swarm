@@ -262,3 +262,82 @@ fn a_guard_that_calls_the_owner_again_through_a_helper_keeps_its_credit() -> Res
     }
     Ok(())
 }
+
+/// #23526: `check(-1)` leaves at `if n < 0`, so a `matches!` pin of its
+/// variant shows nothing about the error the later `if n > 100` guard
+/// returns (line 12), although `check(200)` enters that guard.
+fn range_check(big: &str) -> String {
+    format!(
+        "#[derive(Debug, PartialEq)]\npub enum E {{\n    Negative,\n    TooBig,\n}}\n\npub fn check(n: i32) -> Result<i32, E> {{\n    if n < 0 {{\n        return Err(E::Negative);\n    }}\n    if n > 100 {{\n        return Err(E::{big});\n    }}\n    Ok(n)\n}}\n"
+    )
+}
+
+const CHANGED_ERROR_LINE: &[u64] = &[12];
+
+fn range_test(body: &str) -> String {
+    format!("use app::*;\n\n#[test]\nfn rejects_out_of_range() {{\n{body}}}\n")
+}
+
+#[test]
+fn a_matches_pin_of_a_call_that_returns_earlier_withholds_credit() -> Result<(), String> {
+    for body in [
+        "    assert!(check(200).is_err());\n    assert!(matches!(check(-1), Err(E::Negative)));\n",
+        "    assert!(matches!(check(200), Err(_)));\n    assert!(matches!(check(-1), Err(E::Negative)));\n",
+        "    assert!(check(200).is_err());\n    let got = check(-1);\n    assert!(matches!(got, Err(E::Negative)));\n",
+        "    assert!(check(200).is_err());\n    assert!(matches!(check(-1), Err(E::Negative)), \"negative\");\n",
+        "    assert!(check(200).is_err());\n    assert!(std::matches!(check(-1), Err(E::Negative)));\n",
+        "    assert!(check(200).is_err());\n    assert!(/* early */ matches!(check(-1), Err(E::Negative) | Err(E::Negative)));\n",
+    ] {
+        let found = findings(
+            &range_check("TooBig"),
+            &range_check("Negative"),
+            &range_test(body),
+            CHANGED_ERROR_LINE,
+        )?;
+        assert_withheld(&found, body)?;
+        // The `return_value` finding may read lower still; `assert_withheld`
+        // already holds it below `exposed`.
+        let errors: Vec<_> = found
+            .iter()
+            .filter(|(_, family, _)| family == "error_path")
+            .collect();
+        if errors.is_empty() || !errors.iter().all(|(_, _, class)| class == "weakly_exposed") {
+            return Err(format!(
+                "{body}: the changed error reads weakly_exposed: {found:?}"
+            ));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_matches_pin_of_a_call_that_enters_the_changed_guard_keeps_its_credit() -> Result<(), String> {
+    for body in [
+        "    assert!(matches!(check(200), Err(E::Negative)));\n",
+        "    assert!(matches!(check(200), Err(E::Negative)));\n    assert!(matches!(check(-1), Err(E::Negative)));\n",
+        "    let got = check(200);\n    assert!(matches!(got, Err(E::Negative)));\n    assert!(matches!(check(-1), Err(E::Negative)));\n",
+        "    assert_eq!(check(200), Err(E::Negative));\n    assert!(matches!(check(-1), Err(E::Negative)));\n",
+        // A guard is code: it may check the call that enters the guard. (The
+        // same guard reading a bound `let big = check(200)` is withheld by the
+        // shared-error rule of #22314, not by this one, so it has no row.)
+        "    assert!(matches!(check(-1), Err(E::Negative) if check(200) == Err(E::Negative)));\n",
+        // The binding may hold the entering call's value by then.
+        "    let mut got = check(-1);\n    got.clone_from(&check(200));\n    assert!(matches!(got, Err(E::Negative)));\n",
+        "    let got = check(-1);\n    assert!(got.is_err());\n    for got in [check(200)] {\n        assert!(matches!(got, Err(E::Negative)));\n    }\n",
+        // (A test-local closure named like the owner is withheld by #22314
+        // on `main` already, so it has no row here either.)
+    ] {
+        let found = findings(
+            &range_check("TooBig"),
+            &range_check("Negative"),
+            &range_test(body),
+            CHANGED_ERROR_LINE,
+        )?;
+        if !found.iter().all(|(_, _, class)| class == "exposed") {
+            return Err(format!(
+                "{body}: a pin of the call that enters the guard keeps exposed: {found:?}"
+            ));
+        }
+    }
+    Ok(())
+}

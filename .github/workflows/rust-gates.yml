@@ -65,7 +65,7 @@ on:
         default: 35
         type: number
       use-scratch:
-        description: Configure self-hosted scratch and sccache for the gates job; the PR evidence job never uses them.
+        description: Configure self-hosted scratch and sccache for the gates job; the PR evidence and Perl library test jobs never use them.
         required: false
         default: true
         type: boolean
@@ -74,7 +74,7 @@ on:
         required: true
         type: string
       job-timeout-minutes:
-        description: Hard deadline for each of the gates job and the PR evidence job.
+        description: Hard deadline for each of the gates, PR evidence and Perl library test jobs.
         required: false
         default: 60
         type: number
@@ -1019,7 +1019,8 @@ jobs:
           mode: release
 
       # An advisory record, only after hosted gates completed. The terminal Result
-      # still requires the PR evidence job, shards, verifier, review and eligibility.
+      # still requires the PR evidence job, the Perl library tests job, shards,
+      # verifier, review and eligibility.
       - name: Record hosted group checkout
         id: group_receipt
         if: success() && github.event_name == 'merge_group' && inputs.group-members != ''
@@ -1208,6 +1209,9 @@ jobs:
           # 60 s to reach analysis_timeout instead of refusing in under a
           # second. Raise both together only with a deliberate CI-cost change.
           RIPR_REVIEW_GUIDANCE_MAX_INDEX_FILES: "1200"
+          # Existing bounded stderr telemetry attributes long-tail analyzer cost.
+          # Diagnostics only: no analysis scope, timeout or verdict changes.
+          RIPR_REPO_EXPOSURE_LATENCY_TRACE: "1"
           # Do not start the base and head snapshots on a tree this large. In
           # every sampled run since November 2026 both reached their 120 s limit
           # and gave nothing: over four minutes a run (#16627). They already
@@ -1345,3 +1349,149 @@ jobs:
             target/xtask/impacted-evidence/
           if-no-files-found: ignore
           retention-days: 5
+
+  # #20606, #20418: the Perl library tests in their own job, beside the gates and
+  # the PR evidence. At the end of the evidence job they sat on the critical path
+  # whenever the evidence ran long. This job has no `needs`, so a queue run no
+  # longer waits for the evidence, nor skips these tests after it failed. The
+  # caller reads one result for the whole reusable workflow, so a failed,
+  # cancelled or timed-out job here fails `rust-github`. No job in this file may
+  # carry a job-level `if:`. Like the evidence job it never enters the
+  # /mnt/ci-scratch trees, whose names and lease belong to one job per attempt.
+  perl-lib-tests:
+    name: Perl library tests
+    runs-on: ${{ fromJSON(inputs.runner-config) }}
+    timeout-minutes: ${{ inputs.job-timeout-minutes }}
+    permissions:
+      contents: read
+      actions: read
+      checks: read
+    env:
+      CARGO_BUILD_JOBS: ${{ inputs.cargo-build-jobs }}
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 0
+          ref: ${{ inputs.subject-sha || github.sha }}
+
+      - name: Check native queue group before Perl library test setup
+        uses: ./.github/actions/queue-group-current
+
+      - name: Verify admitted integration before proof
+        id: admitted
+        env:
+          PROFILE: ${{ inputs.proof-profile }}
+          SUBJECT_JSON: ${{ inputs.subject-json }}
+          ADMITTED_HEAD: ${{ inputs.head-sha }}
+          ADMITTED_BASE: ${{ inputs.base-sha }}
+          ADMITTED_MERGE: ${{ inputs.subject-sha }}
+          ADMITTED_TREE: ${{ inputs.subject-tree }}
+          GENERATION: ${{ inputs.workflow-generation }}
+          IDENTITY: ${{ inputs.subject-identity }}
+          REPOSITORY_ID: ${{ github.event.repository.node_id }}
+          PR_ID: ${{ inputs.constituent-pr-node-id }}
+          PR_NUMBER: ${{ inputs.constituent-pr-number }}
+          CONSTITUENT_HEAD: ${{ inputs.constituent-head-sha }}
+        run: |
+          set -euo pipefail
+          case "$PROFILE" in
+            legacy)
+              for value in "$SUBJECT_JSON" "$ADMITTED_HEAD" "$ADMITTED_BASE" "$ADMITTED_MERGE" "$ADMITTED_TREE" "$GENERATION" "$IDENTITY" "$PR_ID" "$PR_NUMBER" "$CONSTITUENT_HEAD"; do
+                [[ -z "$value" ]] || { echo 'Partial qualification cannot use legacy profile' >&2; exit 1; }
+              done
+              # Legacy publishes no outputs: consumers fall back to the original event expressions.
+              ;;
+            qualification)
+              for value in "$ADMITTED_HEAD" "$ADMITTED_BASE" "$ADMITTED_MERGE" "$ADMITTED_TREE" "$GENERATION"; do [[ "$value" =~ ^[0-9a-f]{40}$ ]]; done
+              [[ "$IDENTITY" =~ ^[0-9a-f]{64}$ && "$GENERATION" == "$GITHUB_WORKFLOW_SHA" ]]
+              # Constituent identity comes only from the caller's inputs: merge_group events carry no pull_request object.
+              [[ "$PR_NUMBER" =~ ^[1-9][0-9]{0,9}$ && -n "$PR_ID" && -n "$REPOSITORY_ID" && "$CONSTITUENT_HEAD" == "$ADMITTED_HEAD" ]]
+              jq -e -s --arg repo "$GITHUB_REPOSITORY" --arg repo_id "$REPOSITORY_ID" --arg pr_id "$PR_ID" --argjson number "$PR_NUMBER" --arg head "$ADMITTED_HEAD" --arg base "$ADMITTED_BASE" --arg merge "$ADMITTED_MERGE" --arg tree "$ADMITTED_TREE" --arg generation "$GENERATION" '
+                length == 1 and (.[0] | type == "object") and
+                .[0].version == 2 and .[0].repository == $repo and .[0].repository_id == $repo_id and .[0].pr_id == $pr_id and .[0].pr_number == $number and
+                .[0].destination_repository_id == $repo_id and .[0].destination_ref == "refs/heads/main" and
+                .[0].head == $head and .[0].base == $base and .[0].merge == $merge and .[0].tree == $tree and
+                .[0].parents == [$base,$head] and .[0].workflow_generation == $generation' <<< "$SUBJECT_JSON" >/dev/null
+              canonical=$(jq -cS . <<< "$SUBJECT_JSON")
+              [[ "$(printf '%s' "$canonical" | sha256sum | cut -d ' ' -f1)" == "$IDENTITY" ]]
+              [[ "$(git cat-file -t HEAD)" == commit && "$(git rev-parse HEAD)" == "$ADMITTED_MERGE" ]]
+              [[ "$(git rev-parse 'HEAD^{tree}')" == "$ADMITTED_TREE" ]]
+              [[ "$(git show -s --format=%P HEAD)" == "$ADMITTED_BASE $ADMITTED_HEAD" ]]
+              printf 'head=%s\nbase=%s\nmerge=%s\ntree=%s\n' "$ADMITTED_HEAD" "$ADMITTED_BASE" "$ADMITTED_MERGE" "$ADMITTED_TREE" >> "$GITHUB_OUTPUT"
+              ;;
+            *) echo 'Unknown source profile' >&2; exit 1 ;;
+          esac
+
+      - name: Isolate hosted Rust toolchain
+        if: ${{ !inputs.use-scratch }}
+        # The cache action hashes the home path. Keep it stable across images.
+        run: |
+          rustup_home="${RUNNER_TEMP:?}/ripr-rustup"
+          mkdir -- "$rustup_home"
+          printf 'RUSTUP_HOME=%s\n' "$rustup_home" >> "$GITHUB_ENV"
+
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: 1.100.0
+        id: rust_toolchain
+
+      - name: Verify hosted Rust toolchain
+        if: ${{ !inputs.use-scratch }}
+        uses: ./.github/actions/verify-hosted-rustup
+        with:
+          toolchain: ${{ steps.rust_toolchain.outputs.name }}
+
+      - name: Align hosted dev and test debug settings
+        if: ${{ !inputs.use-scratch }}
+        run: printf '%s\n' CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_DEV_STRIP=symbols >> "$GITHUB_ENV"
+
+      - name: Restore hosted Rust cache
+        # Reads the gates job's domain. It never saves: this smaller build would
+        # race the gates job for the same key on a manual main qualification.
+        if: ${{ !inputs.use-scratch }}
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: ripr-swarm-rust-small-${{ runner.os }}
+          save-if: "false"
+
+      - name: Add swap headroom for the memory-heavy builds
+        if: ${{ !inputs.use-scratch }}
+        run: |
+          swapfile=/mnt/ci-swapfile-8g
+          if [ ! -d /mnt ]; then swapfile=/ci-swapfile-8g; fi
+          if sudo fallocate -l 8G "$swapfile" && sudo chmod 600 "$swapfile" && sudo mkswap "$swapfile" > /dev/null && sudo swapon "$swapfile"; then
+            echo "swap enabled:"; swapon --show
+          else
+            echo "::warning::could not enable swap; the memory-heavy builds run without extra headroom (#15935)"
+          fi
+          free -m
+
+      # The same lockfiles these tests had beside the other producers: `ripr`
+      # reads registry sources offline.
+      - name: Fetch locked dependencies for the Perl library tests
+        run: |
+          for manifest in Cargo.toml fixtures/owner_return_pin_fallible_literal/input/Cargo.toml fixtures/owner_return_pin_json_real_literal/input/Cargo.toml crates/ripr/tests/fixtures/proptest_singleton/input/Cargo.toml; do
+            cargo fetch --locked --manifest-path "$manifest"
+          done
+
+      # #17207: the Perl adapter is behind the non-default `lang-perl` feature,
+      # which no other required test command enables. These are the library tests
+      # whose path names `perl`: the adapter module plus the Perl output, config,
+      # doctor and check controls, about 310 tests. The rest of the library is not
+      # run here: its process-sensitive tests belong to nextest in the shards.
+      # The feature needs its own library test build whatever job runs it. It
+      # does not depend on the event, so a manual run executes it too.
+      # The guard reads the groups ahead (#17438): this is the last point at
+      # which the job can stop before the build and test run (10 to 18 minutes
+      # measured beside a warm evidence build; longer when this job compiles the
+      # dependencies itself, which the 30-minute step limit allows for).
+      - name: Check native queue group before Perl library tests
+        uses: ./.github/actions/queue-group-current
+        with:
+          predecessors: 'true'
+
+      - name: Perl adapter library tests (lang-perl)
+        id: perl-lib-tests
+        timeout-minutes: 30
+        run: cargo test -p ripr --lib --locked --features lang-perl -- perl

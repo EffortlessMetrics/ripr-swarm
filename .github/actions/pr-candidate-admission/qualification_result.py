@@ -13,13 +13,15 @@ import sys
 
 GATES = "Ripr Rust Small on GitHub Hosted / Rust gates"
 EVIDENCE = "Ripr Rust Small on GitHub Hosted / PR evidence"
+PERL = "Ripr Rust Small on GitHub Hosted / Perl library tests"
 PREFIX = "Ripr Rust Small tests on GitHub Hosted"
 PACKED = PREFIX + " / Rust tests packed workspace"
 VERIFY = PREFIX + " / Rust test shards verify"
 DOCS = "Ripr Docs Gate"
 EDITOR = "vscode extension e2e / vscode"
 ADMIT = "Admit PR Candidate"
-OWNERS = {GATES: "rust-github", EVIDENCE: "rust-github", PACKED: "rust-github-tests", VERIFY: "rust-github-tests",
+OWNERS = {GATES: "rust-github", EVIDENCE: "rust-github", PERL: "rust-github",
+          PACKED: "rust-github-tests", VERIFY: "rust-github-tests",
           DOCS: "docs-gate", EDITOR: "vscode-e2e"}
 # Multiple obligations may share one invocation. The partition verifier
 # independently checks native lists, producer provenance, exact cover and JUnit.
@@ -41,7 +43,7 @@ STEPS = {
     "rust.partition_1": (PACKED, "Upload partition 1 results"),
     "rust.partition_2": (PACKED, "Upload partition 2 results"),
     "repository.covered_by": (PACKED, "Check covered-by with the prepared workspace binary"),
-    "rust.lang_perl": (PACKED, "Perl adapter library tests (lang-perl)"),
+    "rust.lang_perl": (PERL, "Perl adapter library tests (lang-perl)"),
     "rust.rust_only_clippy": (PACKED, "Strict Rust-only ripr library Clippy"),
     "contract.capability_producers": (GATES, "Capability producer inventory"),
     "contract.capability_docs": (GATES, "Capability registry docs block"),
@@ -121,7 +123,7 @@ def verify(raw, frame, env):
     require(expected == plan["expected_results"], "wrong required producer set")
     require((GATES in selected) == (PACKED in selected) == (VERIFY in selected)
             and (GATES in selected) != (DOCS in selected)
-            and (EVIDENCE not in selected or GATES in selected), "inconsistent product partition")
+            and (not {EVIDENCE, PERL} & selected or GATES in selected), "inconsistent product partition")
     if PACKED in selected:
         wanted.update({(ADMIT, "Format admitted integration before allocation"),
                        (PACKED, "Required Rust tests (concurrent native partitions)"),
@@ -131,6 +133,9 @@ def verify(raw, frame, env):
         # only sets up); the PR rows of contract.schema_sweep are fed there.
         selected.add(EVIDENCE)
         wanted.add((EVIDENCE, "Schema producer sweep of PR evidence"))
+        # The Perl library tests run in their own job on every event.
+        selected.add(PERL)
+        wanted.add((PERL, "Perl adapter library tests (lang-perl)"))
     if EDITOR in selected:
         wanted.add((EDITOR, "Run npm ci"))
     for job in selected | {ADMIT}:

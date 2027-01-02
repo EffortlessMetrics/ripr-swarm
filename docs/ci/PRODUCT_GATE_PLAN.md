@@ -109,7 +109,7 @@ intentionally dual:
 | --- | --- | --- | --- |
 | lib, bin, integration, and example test binaries | `cargo nextest run --workspace --profile ci` | default | fresh `junit.xml` naming at least one test, plus `run-context.txt` with checkout SHA, tool versions, and blob identities of `Cargo.lock`, `.config/nextest.toml`, and `rust-gates.yml` |
 | Rust doctests | `cargo test --workspace --doc` | default | job log only |
-| Perl adapter library tests | `cargo test -p ripr --lib --locked --features lang-perl -- perl` | default plus lang-perl | required job log |
+| Perl adapter library tests | `cargo test -p ripr --lib --locked --features lang-perl -- perl` | default plus lang-perl | log of the Perl library tests job |
 | Feature-specific lint | `cargo clippy -p ripr --all-targets --all-features -- -D warnings` and `cargo clippy -p ripr --lib --locked --no-default-features --features lang-rust -- -D warnings` | all / Rust-only | required job logs |
 
 Nextest cannot execute doctests, so a green nextest row never stands in for the
@@ -134,8 +134,8 @@ Hosted sharded form (#10507, #12777, #20418). On the GitHub-hosted route the sam
 two `cargo nextest run --workspace --profile ci` jobs in `rust-test-shards.yml`,
 shard 1 with the library, program and example unit tests and the `xtask`
 integration tests, shard 2 with the other integration tests. They are started by `routed-rust.yml` in parallel with the hosted
-`rust-gates.yml` jobs: `Rust gates` (every other gate and doctests) and
-`PR evidence` (#20606). The gates
+`rust-gates.yml` jobs: `Rust gates` (every other gate and doctests),
+`PR evidence` and `Perl library tests` (#20606). The gates
 job is called with `test-shards: 2`, so its own `rust-tests` step is skipped, the
 single `if: inputs.test-shards == 1` condition `xtask/src/product_gate_plan.rs` allows on
 that row. The self-hosted routes keep the unpartitioned step in their gates job.

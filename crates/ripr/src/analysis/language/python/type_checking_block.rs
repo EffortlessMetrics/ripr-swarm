@@ -16,8 +16,8 @@
 //! that does not parse.
 
 use super::source_facts::parse_module_result;
+use crate::analysis::language::python::rustpython_substrate::lexer::lex;
 use rustpython_parser::ast::{self, Expr, Mod, Ranged, Stmt};
-use rustpython_parser::lexer::lex;
 use rustpython_parser::{Mode, Tok};
 use std::collections::BTreeSet;
 use std::ops::RangeInclusive;
