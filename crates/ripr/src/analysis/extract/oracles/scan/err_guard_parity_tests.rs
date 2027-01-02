@@ -138,6 +138,25 @@ fn quoted_return_text_and_prior_statements_are_not_terminal_failure_prefixes() -
 }
 
 #[test]
+fn concrete_bang_guard_twin_stays_relational() -> Result<(), String> {
+    let guard = "if weight(4) != 12 { return Err(\"mismatch\"); }";
+    let twin = err_return_guard_assertion(guard).ok_or("missing twin")?;
+    assert!(twin.contains("weight(4) == 12"), "{twin}");
+    let genuine = super::classify_assertion(&format!("{twin};"));
+    if genuine.kind != OracleKind::RelationalCheck || genuine.strength != OracleStrength::Weak {
+        return Err(format!(
+            "source assert! twin stays relational at extract time: {genuine:?}"
+        ));
+    }
+    let fact = terminal_err_return_guard_oracle(guard, 5, &std::collections::BTreeSet::new())
+        .ok_or("missing guard oracle")?;
+    if fact.kind != OracleKind::RelationalCheck || fact.strength != OracleStrength::Weak {
+        return Err(format!("guard must stay relational: {fact:?}"));
+    }
+    Ok(())
+}
+
+#[test]
 fn err_return_guard_is_an_oracle_equal_to_its_assert_twin() {
     // #3284: `if actual != expected { return Err(...) }` in a test body
     // is the manual expansion of a message-carrying assertion; leaving

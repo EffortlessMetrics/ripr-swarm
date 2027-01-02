@@ -7,8 +7,12 @@ use super::arguments::{
     assertion_oracle_text, complete_block_body, delimited_contents_at, discarded_matcher_scrutinee,
     parenthesized_contents, starts_discarded_matcher_computation,
 };
-use super::classify::{classify_assertion, classify_assertion_with, without_unfilled_expected};
+use super::classify::{
+    assertion_reads_placeholder, classify_assertion, classify_assertion_with,
+    classify_err_return_guard_twin, downgrade_concrete_bang_promotion, without_unfilled_expected,
+};
 use super::pattern_admission::LazyDecls;
+use super::patterns::boolean_assertion_with_concrete_equality;
 use super::patterns::{
     ExpectErrForm, contains_macro_invocation, contains_named_enum_variant, has_argument_tokens,
     is_bound_result_error_assertion, is_custom_assertion_helper,
@@ -143,6 +147,17 @@ pub(crate) fn extract_assertions_in(
             let preceding_lines = leading_blank_lines(&trimmed);
             trimmed = trimmed.trim().to_string();
             let mut classification = classify_assertion_with(&trimmed, decls.get());
+            let placeholders = &scope.on_line(body, origin.first_row + preceding_lines, &trimmed);
+            // #14882 / #20467: while an unfilled placeholder is in scope but
+            // unread, keep #20467 concrete-bang promotion off the lexical fact
+            // so `assert!(owner(100) == 90)` does not read strong beside a
+            // stub `todo!()` sibling (#14810).
+            if !placeholders.is_empty()
+                && !assertion_reads_placeholder(&trimmed, placeholders)
+                && boolean_assertion_with_concrete_equality(&trimmed)
+            {
+                classification = downgrade_concrete_bang_promotion(classification, &trimmed);
+            }
             // RIPR-SPEC-0106: upgrade exact assertions on unwrap_err-bound
             // variables to ExactErrorVariant so the ErrorVariant seam can credit
             // them as a kind-matching discriminator. Constructor-payload
@@ -161,11 +176,7 @@ pub(crate) fn extract_assertions_in(
                 classification.kind = OracleKind::ExactErrorVariant;
                 classification.strength = OracleStrength::Strong;
             }
-            let classification = without_unfilled_expected(
-                classification,
-                &trimmed,
-                &scope.on_line(body, origin.first_row + preceding_lines, &trimmed),
-            );
+            let classification = without_unfilled_expected(classification, &trimmed, placeholders);
             let observed_tokens = extract_identifier_tokens(&trimmed);
             out.push(OracleFact {
                 line: start_line + origin.first_row + preceding_lines,
@@ -2222,7 +2233,8 @@ pub(crate) fn terminal_err_return_guard_oracle(
         return None;
     }
     let twin = err_return_guard_assertion(statement)?;
-    let classification = without_unfilled_expected(classify_assertion(&twin), &twin, placeholders);
+    let classification =
+        without_unfilled_expected(classify_err_return_guard_twin(&twin), &twin, placeholders);
     let observed_tokens = extract_identifier_tokens(condition);
     Some(OracleFact {
         line: line_number,
@@ -2248,7 +2260,7 @@ where
     let equivalent_assertion = err_return_guard_assertion(trimmed)?;
     // #14882: lowered like the assertion twin it stands for (#14810).
     let classification = without_unfilled_expected(
-        classify_assertion(&equivalent_assertion),
+        classify_err_return_guard_twin(&equivalent_assertion),
         &equivalent_assertion,
         placeholders,
     );

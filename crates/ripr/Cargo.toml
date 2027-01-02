@@ -141,6 +141,7 @@ test = [
   { name = "computed_return_tail_13037", path = "tests/computed_return_tail_13037.rs", test = false },
   { name = "computed_return_tail_crate_qualified", path = "tests/computed_return_tail_crate_qualified.rs", test = false },
   { name = "concat_literal_return", path = "tests/concat_literal_return.rs", test = false },
+  { name = "concrete_bang_conditional_workspace", path = "tests/concrete_bang_conditional_workspace.rs", test = false },
   { name = "condition_granularity", path = "tests/condition_granularity.rs", test = false },
   { name = "config_inert_language_sections", path = "tests/config_inert_language_sections.rs", test = false },
   { name = "config_link_escape_refusal", path = "tests/config_link_escape_refusal.rs", test = false },

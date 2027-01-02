@@ -30,19 +30,20 @@ pub(crate) use mask::{
 pub(crate) use oracles::{
     BoolLocals, LazyDecls, OracleClassification, OracleTextShape, PlaceholderScope,
     assertion_compared_operands, assertion_compares_only_literals, assertion_oracle_text,
-    assertion_reads_placeholder, call_result_variables, classify_assertion,
-    classify_assertion_with, complete_macro_arguments, equality_assertion_arguments,
-    err_return_guard_oracles, err_return_guard_twin, extract_assertions, extract_assertions_in,
-    extract_line_scanned_oracles, guarded_result_match_scan_with_shadow_authority,
-    has_oracle_text_shape, is_bound_result_error_assertion, is_exact_membership_any_assertion,
-    is_inequality_assertion, is_inline_unwrap_err_error_assertion,
-    is_unwrap_err_bound_error_assertion, lines_touching_unreached, outer_assertion_condition,
-    placeholder_bound_variables, retain_reached_oracles, terminal_err_return_guard_oracle,
-    uncompared_unwrap_err, unwrap_err_bound_variables, with_bool_local_inlined,
-    without_unfilled_expected, without_unfilled_expected_parts,
+    assertion_reads_placeholder, boolean_assertion_with_concrete_equality, call_result_variables,
+    classify_assertion, classify_assertion_with, complete_macro_arguments,
+    equality_assertion_arguments, err_return_guard_oracles, err_return_guard_twin,
+    extract_assertions, extract_assertions_in, extract_line_scanned_oracles,
+    guarded_result_match_scan_with_shadow_authority, has_oracle_text_shape,
+    is_bound_result_error_assertion, is_exact_membership_any_assertion, is_inequality_assertion,
+    is_inline_unwrap_err_error_assertion, is_unwrap_err_bound_error_assertion,
+    lines_touching_unreached, outer_assertion_condition, placeholder_bound_variables,
+    retain_reached_oracles, terminal_err_return_guard_oracle, uncompared_unwrap_err,
+    unwrap_err_bound_variables, with_bool_local_inlined, without_unfilled_expected,
+    without_unfilled_expected_parts,
 };
 #[cfg(test)]
-pub(crate) use oracles::{contains_macro_invocation, table_builds};
+pub(crate) use oracles::{classify_err_return_guard_twin, contains_macro_invocation, table_builds};
 pub(in crate::analysis) use oracles::{
     delimited_contents_at, delimited_range, split_top_level_commas,
 };

@@ -47,6 +47,30 @@ pub(crate) fn classify_assertion(line: &str) -> OracleClassification {
     classify_assertion_against(line, &LocalDecls::default())
 }
 
+/// Classify the synthetic `assert!` twin of a terminal Err-return guard
+/// (#3284). Guard twins keep the pre-#20467 reading for bare `assert!(lhs ==
+/// concrete)` so harness guards do not masquerade as strong exact-value
+/// assertions in repair guidance (#20467, `owner_return_pin_err_guard`).
+pub(crate) fn classify_err_return_guard_twin(line: &str) -> OracleClassification {
+    downgrade_concrete_bang_promotion(classify_assertion(line), line)
+}
+
+/// Peel-off and guard paths keep relational readings for bare `assert!(lhs ==
+/// concrete)` even when the lone conjunct would earn #20467 promotion.
+pub(crate) fn downgrade_concrete_bang_promotion(
+    classification: OracleClassification,
+    assertion: &str,
+) -> OracleClassification {
+    if classification.kind == OracleKind::ExactValue
+        && classification.strength == OracleStrength::Strong
+        && super::patterns::boolean_assertion_with_concrete_equality(assertion)
+    {
+        RELATION
+    } else {
+        classification
+    }
+}
+
 /// RIPR-SPEC-0231 rule 3 (#6737): classify `line` using `struct` / `enum`
 /// declarations from the same source. A unique local `struct Cfg` or
 /// single-variant `enum Only { Value }` shows `Cfg { .. }` and `Only::Value`
@@ -331,11 +355,15 @@ fn classify_assertion_against(line: &str, decls: &LocalDecls) -> OracleClassific
             // strength.
             let whole = classify_after_bool_reading(line, scalar_integer_relation, decls);
             let rest = classify_assertion_against(&rest, decls);
-            return if rest.strength.rank() <= whole.strength.rank() {
+            let picked = if rest.strength.rank() <= whole.strength.rank() {
                 rest
             } else {
                 whole
             };
+            if pattern_comparison_polarity(line) == Some(PatternPolarity::NotPositive) {
+                return capped_at_inequality(picked);
+            }
+            return picked;
         }
         None => {}
     }
@@ -361,7 +389,15 @@ fn classify_after_bool_reading(
         return if rest.is_empty() {
             INEQUALITY
         } else {
-            classify_assertion_against(&rest, decls)
+            let classification = classify_assertion_against(&rest, decls);
+            if rest.starts_with("assert!")
+                || rest.starts_with("debug_assert!")
+                || rest.starts_with("prop_assert!")
+            {
+                downgrade_concrete_bang_promotion(classification, &rest)
+            } else {
+                classification
+            }
         };
     }
     // A conjunct whose `matches!` sits under an unread operator, call or

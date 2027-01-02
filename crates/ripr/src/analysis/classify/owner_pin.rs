@@ -1753,7 +1753,10 @@ impl OwnerPinSyntax {
         // outside the return-value context.
         let bare_predicate = family == ProbeFamily::Predicate
             && !matches_context
-            && matches!(outer.as_deref(), Some("assert" | "debug_assert"));
+            && matches!(outer.as_deref(), Some("assert" | "debug_assert"))
+            // #20467: promoted `assert!(lhs == concrete)` reads like `assert_eq!`
+            // for skipped blocks, not like a bare bool `assert!`.
+            && !crate::analysis::extract::boolean_assertion_with_concrete_equality(&assertion.text);
         // #5429: a match arm's equality has already been reduced to its
         // macro-identity refusals (`assertion_family_refusal`), so any refusal
         // left withholds credit.
@@ -10045,6 +10048,40 @@ impl OwnerReturnPin {
             && probe.uncomputed_field.get()
     }
 
+    fn indexed_owner<'a>(&self, index: &'a RustIndex) -> Option<&'a FunctionSummary> {
+        index.functions().iter().find(|function| {
+            function.name == self.name
+                && function.file == self.owner_file
+                && function.start_line == self.owner_start_line
+        })
+    }
+
+    fn equality_execution_family(&self) -> ProbeFamily {
+        if matches!(self.path, ReturnPathGate::ErrVariant { .. }) {
+            ProbeFamily::ErrorPath
+        } else {
+            ProbeFamily::ReturnValue
+        }
+    }
+
+    /// RIPR-SPEC-0197 / #20467: `assert!(lhs == concrete)` and its guard twin
+    /// read like `assert_eq!` and take the same family execution admission.
+    fn admits_promoted_equality_execution(
+        &self,
+        test: &TestSummary,
+        assertion: &OracleFact,
+        index: &RustIndex,
+        syntax: &OwnerPinSyntax,
+    ) -> bool {
+        syntax.admits_assertion_family(
+            self.equality_execution_family(),
+            self.indexed_owner(index),
+            test,
+            assertion,
+            index,
+        )
+    }
+
     fn admits_candidate(
         &self,
         test: &TestSummary,
@@ -11065,7 +11102,14 @@ impl OwnerReturnPin {
         }) {
             return false;
         }
-        if !syntax.admits(test, assertion, index) {
+        // #20467: promoted `assert!(lhs == concrete)` shares execution admission
+        // with `assert_eq!`. Err-return guard twins are not that promotion;
+        // they keep the syntax admission that refuses a shadowed `Err` (#7130).
+        if equality.is_some() && !is_guard {
+            if !self.admits_promoted_equality_execution(test, assertion, index, syntax) {
+                return false;
+            }
+        } else if !syntax.admits(test, assertion, index) {
             return false;
         }
         // The assertion must be the test's own, or an assertion the
