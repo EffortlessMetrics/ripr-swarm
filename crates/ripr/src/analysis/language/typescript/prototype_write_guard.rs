@@ -20,7 +20,7 @@
 //! `Object.assign({}, o)`, `const [a, b] = x` and `arr[i] = v` are not writes.
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::related_tests::is_javascript_identifier_char;
 
@@ -913,5 +913,418 @@ fn assignment_follows(after: &str) -> bool {
         || compound.iter().any(|op| after.starts_with(op))
 }
 
+/// Extra read-only callees for class-prototype mentions beyond [`READ_ONLY_CALLEES`].
+const CLASS_PROTOTYPE_READ_CALLEE_EXTRAS: [&str; 2] = ["Object.getPrototypeOf", "Object.keys"];
+
+/// `true` when `source` holds a `{class_name}.prototype` mention that is not one
+/// of the factory-safe read shapes (#21710). Any other mention keeps the old
+/// substring refusal: stored or returned prototype handles must not admit reach.
+pub(crate) fn same_file_class_prototype_may_be_mutated(source: &str, class_name: &str) -> bool {
+    if !source.contains(class_name) || !source.contains("prototype") {
+        return false;
+    }
+    let key = format!("{class_name}.prototype");
+    if !source.contains(&key) {
+        return false;
+    }
+    let aliases = prototype_aliases_wired_to_class(source, class_name);
+    source.match_indices(&key).any(|(idx, _)| {
+        !bounded_class_prototype_token(source, idx, key.len())
+            || class_prototype_member_access_follows(&source[idx + key.len()..])
+            || !class_prototype_mention_is_allowlisted(source, idx, &key)
+    }) || wired_prototype_alias_has_disallowed_mention(source, class_name, &aliases)
+        || any_unlisted_prototype_dot_mention(source, class_name, &aliases)
+        || wired_alias_has_disallowed_identifier_mention(source, class_name, &aliases)
+}
+
+/// After `X.prototype = Class.prototype`, every other `X.prototype` mention must
+/// be the same wire shape or a read-only intrinsic call (#21710).
+fn wired_prototype_alias_has_disallowed_mention(
+    source: &str,
+    class_name: &str,
+    aliases: &BTreeSet<String>,
+) -> bool {
+    for alias in aliases {
+        let key = format!("{alias}.prototype");
+        if source.match_indices(&key).any(|(idx, _)| {
+            !bounded_class_prototype_token(source, idx, key.len())
+                || !prototype_wired_alias_mention_is_allowlisted(source, idx, alias, class_name)
+        }) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Any `.prototype` that is not a bounded `{class}.prototype` or wired `alias.prototype`.
+fn any_unlisted_prototype_dot_mention(
+    source: &str,
+    class_name: &str,
+    aliases: &BTreeSet<String>,
+) -> bool {
+    source.match_indices(".prototype").any(|(dot_idx, _)| {
+        !prototype_dot_belongs_to_class_mention(source, dot_idx, class_name)
+            && !prototype_dot_belongs_to_wired_alias(source, dot_idx, aliases)
+    })
+}
+
+fn prototype_dot_belongs_to_class_mention(source: &str, dot_idx: usize, class_name: &str) -> bool {
+    let class_key = format!("{class_name}.prototype");
+    let Some(start) = dot_idx.checked_sub(class_name.len()) else {
+        return false;
+    };
+    source
+        .get(start..dot_idx + ".prototype".len())
+        .is_some_and(|slice| slice == class_key)
+        && bounded_class_prototype_token(source, start, class_key.len())
+}
+
+fn prototype_dot_belongs_to_wired_alias(
+    source: &str,
+    dot_idx: usize,
+    aliases: &BTreeSet<String>,
+) -> bool {
+    aliases.iter().any(|alias| {
+        let alias_key = format!("{alias}.prototype");
+        let Some(start) = dot_idx.checked_sub(alias.len()) else {
+            return false;
+        };
+        source
+            .get(start..dot_idx + ".prototype".len())
+            .is_some_and(|slice| slice == alias_key)
+            && bounded_class_prototype_token(source, start, alias_key.len())
+    })
+}
+
+/// Every bounded mention of a wired alias must be declaration, call, export, or
+/// allowlisted `alias.prototype` (#21710).
+fn wired_alias_has_disallowed_identifier_mention(
+    source: &str,
+    class_name: &str,
+    aliases: &BTreeSet<String>,
+) -> bool {
+    aliases.iter().any(|alias| {
+        bounded_identifier_mentions(source, alias).any(|idx| {
+            !wired_alias_identifier_mention_is_allowlisted(source, idx, alias, class_name)
+        })
+    })
+}
+
+fn bounded_identifier_mentions<'a>(
+    source: &'a str,
+    ident: &'a str,
+) -> impl Iterator<Item = usize> + 'a {
+    source.match_indices(ident).filter_map(move |(idx, _)| {
+        bounded_simple_identifier_token(source, idx, ident.len()).then_some(idx)
+    })
+}
+
+fn bounded_simple_identifier_token(source: &str, idx: usize, len: usize) -> bool {
+    !source[..idx]
+        .chars()
+        .next_back()
+        .is_some_and(is_javascript_identifier_char)
+        && !source[idx + len..]
+            .chars()
+            .next()
+            .is_some_and(is_javascript_identifier_char)
+}
+
+fn wired_alias_identifier_mention_is_allowlisted(
+    source: &str,
+    idx: usize,
+    alias: &str,
+    class_name: &str,
+) -> bool {
+    let end = idx + alias.len();
+    let after = source[end..].trim_start();
+    if after.starts_with(".prototype") {
+        return prototype_wired_alias_mention_is_allowlisted(source, idx, alias, class_name);
+    }
+    if after.starts_with('(') {
+        return true;
+    }
+    if after.starts_with('[') || after.starts_with(')') {
+        return false;
+    }
+    if after
+        .strip_prefix("as")
+        .is_some_and(keyword_suffix_boundary)
+    {
+        return false;
+    }
+    if after.starts_with(',') {
+        return wired_alias_mention_in_export_list(source, idx);
+    }
+    if wired_alias_mention_is_declaration(source, idx) {
+        return true;
+    }
+    wired_alias_mention_is_export_default(source, idx, alias)
+}
+
+fn keyword_suffix_boundary(rest: &str) -> bool {
+    rest.chars()
+        .next()
+        .is_none_or(|ch| !is_javascript_identifier_char(ch))
+}
+
+fn wired_alias_mention_is_declaration(source: &str, idx: usize) -> bool {
+    let before = source[..idx].trim_end();
+    if before.ends_with("function") {
+        let prefix = before[..before.len().saturating_sub(8)].trim_end();
+        return prefix.is_empty() || prefix.ends_with("export") || prefix.ends_with("async");
+    }
+    for keyword in ["const", "let", "var"] {
+        if !before.ends_with(keyword) {
+            continue;
+        }
+        let prefix = before[..before.len().saturating_sub(keyword.len())].trim_end();
+        return prefix.is_empty() || prefix.ends_with("export");
+    }
+    false
+}
+
+fn wired_alias_mention_is_export_default(source: &str, idx: usize, alias: &str) -> bool {
+    let before = source[..idx].trim_end();
+    if !before.ends_with("default") {
+        return false;
+    }
+    let prior = before[..before.len().saturating_sub(7)].trim_end();
+    if !prior.ends_with("export") {
+        return false;
+    }
+    source[idx + alias.len()..]
+        .chars()
+        .all(|ch| matches!(ch, ' ' | '\t' | '\r' | '\n' | ';'))
+}
+
+fn wired_alias_mention_in_export_list(source: &str, idx: usize) -> bool {
+    let before = source[..idx].trim_end();
+    if !(before.ends_with('{') || before.ends_with(',')) {
+        return false;
+    }
+    let Some(export_idx) = source[..idx].rfind("export") else {
+        return false;
+    };
+    let between = &source[export_idx..idx];
+    between.contains('{') && !between.contains('(')
+}
+
+fn prototype_aliases_wired_to_class(source: &str, class_name: &str) -> BTreeSet<String> {
+    let class_key = format!("{class_name}.prototype");
+    let mut aliases = BTreeSet::new();
+    for (idx, _) in source.match_indices(&class_key) {
+        if !bounded_class_prototype_token(source, idx, class_key.len())
+            || !class_prototype_rhs_wires_another_prototype(source, idx, &class_key)
+        {
+            continue;
+        }
+        let Some(alias) = prototype_wire_lhs_assigns_to_class(source, idx, class_name) else {
+            continue;
+        };
+        if alias == class_name {
+            continue;
+        }
+        aliases.insert(alias.to_string());
+    }
+    aliases
+}
+
+/// Text immediately before `{class}.prototype` on a `lhs.prototype = {class}.prototype` wire.
+fn prototype_wire_lhs_assigns_to_class<'a>(
+    source: &'a str,
+    class_idx: usize,
+    class_name: &str,
+) -> Option<&'a str> {
+    let class_key = format!("{class_name}.prototype");
+    let before = source[..class_idx].trim_end().strip_suffix('=')?.trim_end();
+    if !before.ends_with(".prototype") {
+        return None;
+    }
+    let lhs = before.strip_suffix(".prototype")?.trim_end();
+    let alias = prototype_wire_lhs_trailing_identifier(lhs)?;
+    if alias == class_name {
+        return None;
+    }
+    if !source[class_idx..].starts_with(class_key.as_str()) {
+        return None;
+    }
+    Some(alias)
+}
+
+/// Simple name at the end of the LHS text before `.prototype` on a wire assignment.
+fn prototype_wire_lhs_trailing_identifier(lhs: &str) -> Option<&str> {
+    let lhs = lhs.trim_end();
+    let ident_len = lhs
+        .chars()
+        .rev()
+        .take_while(|ch| is_javascript_identifier_char(*ch))
+        .count();
+    if ident_len == 0 {
+        return None;
+    }
+    let total_chars = lhs.chars().count();
+    let ident_start = lhs
+        .char_indices()
+        .nth(total_chars.saturating_sub(ident_len))?
+        .0;
+    let alias = lhs.get(ident_start..)?;
+    if alias.is_empty() || !alias.chars().all(is_javascript_identifier_char) {
+        return None;
+    }
+    let prefix = lhs.get(..ident_start)?;
+    let prefix_no_space_tab = prefix.trim_end_matches([' ', '\t']);
+    if prefix_no_space_tab.is_empty() {
+        return Some(alias);
+    }
+    match prefix_no_space_tab.chars().next_back() {
+        Some('\n' | '\r' | ';' | '{' | '}') => Some(alias),
+        _ => None,
+    }
+}
+
+fn prototype_wired_alias_mention_is_allowlisted(
+    source: &str,
+    idx: usize,
+    alias: &str,
+    class_name: &str,
+) -> bool {
+    prototype_alias_lhs_wires_class(source, idx, alias, class_name)
+        || class_prototype_mention_in_read_only_call(source, idx)
+}
+
+/// `alias.prototype = Class.prototype` with the class token as the whole RHS.
+fn prototype_alias_lhs_wires_class(
+    source: &str,
+    idx: usize,
+    alias: &str,
+    class_name: &str,
+) -> bool {
+    let alias_key = format!("{alias}.prototype");
+    if !source[idx..].starts_with(alias_key.as_str()) {
+        return false;
+    }
+    if !bounded_class_prototype_token(source, idx, alias_key.len()) {
+        return false;
+    }
+    let class_key = format!("{class_name}.prototype");
+    let rest = source[idx + alias_key.len()..].trim_start();
+    let Some(after_eq) = rest.strip_prefix('=') else {
+        return false;
+    };
+    let after_eq = after_eq.trim_start();
+    if !after_eq.starts_with(class_key.as_str()) {
+        return false;
+    }
+    class_prototype_rhs_expression_ends(&after_eq[class_key.len()..])
+}
+
+fn bounded_class_prototype_token(source: &str, idx: usize, key_len: usize) -> bool {
+    if source[..idx]
+        .chars()
+        .next_back()
+        .is_some_and(|ch| is_javascript_identifier_char(ch) || ch == '.')
+    {
+        return false;
+    }
+    let rest = &source[idx + key_len..];
+    !rest
+        .chars()
+        .next()
+        .is_some_and(is_javascript_identifier_char)
+}
+
+fn class_prototype_member_access_follows(rest: &str) -> bool {
+    let rest = rest.trim_start();
+    rest.strip_prefix('.')
+        .and_then(|suffix| suffix.chars().next())
+        .is_some_and(is_javascript_identifier_char)
+}
+
+fn class_prototype_mention_is_allowlisted(source: &str, idx: usize, key: &str) -> bool {
+    class_prototype_rhs_wires_another_prototype(source, idx, key)
+        || class_prototype_mention_in_read_only_call(source, idx)
+}
+
+/// `other.prototype = Class.prototype` with the class token as the whole RHS.
+fn class_prototype_rhs_wires_another_prototype(source: &str, idx: usize, key: &str) -> bool {
+    let before = source[..idx].trim_end();
+    let Some(before) = before.strip_suffix('=') else {
+        return false;
+    };
+    if !before.trim_end().ends_with(".prototype") {
+        return false;
+    }
+    class_prototype_rhs_expression_ends(&source[idx + key.len()..])
+}
+
+/// After `{class}.prototype` on a `other.prototype = …` RHS, only whitespace,
+/// `;`, or a line break may follow before the next statement (#21710 / Graphite
+/// `prototype_write_guard.rs:1007`).
+fn class_prototype_rhs_expression_ends(after_key: &str) -> bool {
+    for ch in after_key.chars() {
+        match ch {
+            ' ' | '\t' | '\r' => {}
+            '\n' => return true,
+            ';' => return true,
+            _ => break,
+        }
+    }
+    let rest = after_key.trim_start_matches([' ', '\t', '\r']);
+    if rest.starts_with(';') {
+        return true;
+    }
+    let line_end = rest.find('\n').unwrap_or(rest.len());
+    rest[..line_end].trim().is_empty()
+}
+
+fn class_prototype_mention_in_read_only_call(source: &str, idx: usize) -> bool {
+    let rebound = NameAnswers::new(source, |_, _| false);
+    let Some(open) = enclosing_call_open_paren(source, idx) else {
+        return false;
+    };
+    let callee = source[..open].trim_end();
+    class_prototype_read_only_callee(callee, &rebound)
+}
+
+fn enclosing_call_open_paren(source: &str, at: usize) -> Option<usize> {
+    let mut depth = 0usize;
+    for (i, ch) in source[..=at].char_indices().rev() {
+        match ch {
+            ')' | ']' | '}' => depth += 1,
+            '(' => {
+                if depth == 0 {
+                    return Some(i);
+                }
+                depth = depth.saturating_sub(1);
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn class_prototype_read_only_callee(callee: &str, rebound: &NameAnswers<'_>) -> bool {
+    if read_only_intrinsic_call(rebound, callee) {
+        return true;
+    }
+    let path_len: usize = callee
+        .chars()
+        .rev()
+        .take_while(|ch| is_javascript_identifier_char(*ch) || *ch == '.')
+        .map(char::len_utf8)
+        .sum();
+    if path_len == 0 {
+        return false;
+    }
+    let path = &callee[callee.len() - path_len..];
+    if !CLASS_PROTOTYPE_READ_CALLEE_EXTRAS.contains(&path) {
+        return false;
+    }
+    let Some((receiver, _)) = path.split_once('.') else {
+        return false;
+    };
+    !rebound.answer(receiver)
+}
 #[cfg(test)]
 mod tests;
