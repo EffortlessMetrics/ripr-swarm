@@ -436,10 +436,12 @@ pub(crate) struct CallIdentityMemos {
     /// sources, so the per-(seam, test) enum-variant check reads it once
     /// instead of masking every file that mentions the name each time.
     sole_type_declarers: Mutex<BTreeMap<String, Option<std::path::PathBuf>>>,
-    /// Whole-index facts about workspace `use`/`extern crate` bindings
-    /// (does any file bind a name, rebind a std root), keyed by fact. Each
-    /// answer masks and flattens every indexed file and depends on the
-    /// indexed sources alone, so it is read once per index.
+    /// Yes/no facts that depend on the indexed sources alone, each under a
+    /// key that starts with its own prefix and names everything else the
+    /// answer depends on: workspace `use`/`extern crate` bindings (does any
+    /// file bind a name, rebind a std root), and per-file answers such as
+    /// whether a test file declares a free function of a name. Each answer
+    /// reads the whole index or many files, so it is read once per index.
     workspace_import_facts: Mutex<BTreeMap<String, bool>>,
     /// Whether a bare name in one test file is an imported unit variant of
     /// one enum (#12940). The receiver check asks this for every bare
@@ -7688,15 +7690,24 @@ pub(in crate::analysis) fn test_body_glob_overrides_file_root_fn_rival(
     if test.file == owner.file || owner.item.container != FunctionContainer::Free {
         return false;
     }
-    // Asked for every related test of every verdict, over every function of
-    // the workspace: the name is compared first, since a path comparison
-    // walks both paths' components and nearly every function fails the name.
+    // Asked for every related test of every verdict, so each (test file,
+    // owner name) pair is answered once per index, and that one answer reads
+    // only the functions of that name from the index's by-name positions
+    // instead of every function of the workspace.
     let owner_name = unraw_identifier(&owner.name);
-    if !index.functions().iter().any(|function| {
-        unraw_identifier(&function.name) == owner_name
-            && function.item.container == FunctionContainer::Free
-            && function.item.has_body
-            && function.file == test.file
+    let key = format!("file-root-fn-rival:{:?}:{owner_name}", test.file);
+    if !index.call_identity_memos.workspace_import_fact(&key, || {
+        let functions = index.functions();
+        index
+            .call_identity_memos
+            .function_positions_named(index, owner_name)
+            .iter()
+            .filter_map(|&position| functions.get(position))
+            .any(|function| {
+                function.item.container == FunctionContainer::Free
+                    && function.item.has_body
+                    && function.file == test.file
+            })
     }) {
         return false;
     }
