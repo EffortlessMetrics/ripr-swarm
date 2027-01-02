@@ -40,7 +40,7 @@ use super::owner_pin::{
 };
 use super::related_tests::is_display_fmt_owner;
 use super::reveal::assertion_comparison_operands;
-use crate::analysis::diff::{ChangedFile, ModuleDeclarations, verified_base_owner};
+use crate::analysis::diff::{ChangedFile, ModuleDeclarations, OwnerChanges, verified_base_owner};
 use crate::analysis::extract::mask_comments_and_strings;
 use crate::analysis::facts::{FunctionSummary, OracleFact, TestSummary};
 use crate::analysis::rust_index::{RustIndex, find_file_facts};
@@ -85,12 +85,13 @@ pub(in crate::analysis) struct DisplayTextReading<'a> {
 pub(in crate::analysis) fn evaluate_display_text_flow<'a>(
     probe: &Probe,
     owner: &FunctionSummary,
-    changed: &ChangedFile,
+    changes: &OwnerChanges<'_>,
     index: &'a RustIndex,
     syntax: &OwnerPinSyntax,
     modules: &ModuleDeclarations,
     workspace_complete: bool,
 ) -> Option<DisplayTextReading<'a>> {
+    let changed = changes.file;
     if !workspace_complete
         || !is_display_fmt_owner(owner)
         || probe.owner.as_ref() != Some(&owner.id)
@@ -106,9 +107,8 @@ pub(in crate::analysis) fn evaluate_display_text_flow<'a>(
         return None;
     }
     let base = verified_base_owner(
-        &facts.source,
+        changes,
         &owner.file,
-        changed,
         modules,
         &owner.name,
         owner.start_line,

@@ -27,7 +27,8 @@ use super::gap_admission::is_ignored;
 use super::owner_pin::{OwnerPinSyntax, whole_word_offsets};
 use super::reveal::assertion_comparison_operands;
 use crate::analysis::diff::{
-    BaseOwner, ChangedFile, ChangedLine, ModuleDeclarations, OldSources, verified_base_owner,
+    BaseOwner, ChangedFile, ChangedLine, ModuleDeclarations, OldSources, OwnerChanges,
+    verified_base_owner,
 };
 use crate::analysis::facts::{FunctionContainer, FunctionSummary, OracleFact, TestSummary};
 use crate::analysis::rust_index::{RustIndex, find_file_facts};
@@ -59,12 +60,13 @@ pub(in crate::analysis) struct FromStrFlow {
 pub(in crate::analysis) fn evaluate_from_str_flow<'a>(
     probe: &Probe,
     owner: &FunctionSummary,
-    changed: &ChangedFile,
+    changes: &OwnerChanges<'_>,
     index: &'a RustIndex,
     syntax: &OwnerPinSyntax,
     modules: &ModuleDeclarations,
     workspace_complete: bool,
 ) -> Option<(FromStrFlow, Vec<&'a TestSummary>)> {
+    let changed = changes.file;
     if !workspace_complete
         || owner.name != "from_str"
         || probe.owner.as_ref() != Some(&owner.id)
@@ -88,9 +90,8 @@ pub(in crate::analysis) fn evaluate_from_str_flow<'a>(
         return None;
     }
     let base = verified_base_owner(
-        &facts.source,
+        changes,
         &owner.file,
-        changed,
         modules,
         &owner.name,
         owner.start_line,

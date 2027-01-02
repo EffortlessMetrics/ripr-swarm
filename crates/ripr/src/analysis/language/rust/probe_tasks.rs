@@ -11,11 +11,22 @@ use rayon::prelude::*;
 /// takes seconds. Such a block kept one worker busy for minutes while the
 /// others had nothing left to take. One line costs far more than one task, so
 /// the finer split has no price.
-pub(super) fn classify_each<T: Sync, R: Send>(
-    items: &[T],
-    classify: impl Fn(&T) -> R + Sync + Send,
-) -> Vec<R> {
-    items.par_iter().with_max_len(1).map(classify).collect()
+///
+/// An item passed by value is dropped when its task ends, so a caller can
+/// release what the items share as soon as the last of them is done (#17226).
+pub(super) fn classify_each<I, R: Send>(
+    items: I,
+    classify: impl Fn(I::Item) -> R + Sync + Send,
+) -> Vec<R>
+where
+    I: IntoParallelIterator,
+    I::Iter: IndexedParallelIterator,
+{
+    items
+        .into_par_iter()
+        .with_max_len(1)
+        .map(classify)
+        .collect()
 }
 
 #[cfg(test)]
