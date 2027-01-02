@@ -487,6 +487,159 @@ fn long_lived_session_serves_what_a_fresh_session_serves() -> Result<(), String>
     shutdown_exit_and_wait(&mut aged)
 }
 
+/// #13754. `ripr lsp` keeps two per-file readings of the test-style pass
+/// between saves: the name scopes around each test of a file that renames an
+/// import, and a file's `use .. as test` import. A session that saves such a
+/// file through several texts, returns to earlier texts, and refreshes over
+/// unchanged test bytes in between serves what a fresh session serves at
+/// every step. Both readings decide what is served here: repointing the
+/// renamed import changes the report, and so does repointing the `test`
+/// alias from the workspace's wrapper macro to a name that is not one.
+#[test]
+fn warm_saves_follow_a_renamed_import_and_a_test_alias() -> Result<(), String> {
+    const EDGE: &str = "tests/edge.rs";
+    const LIB: &str = "src/lib.rs";
+    const CALLS_GATE: &str =
+        "use read_gate::gate as dt;\n\n#[test]\nfn boundary() {\n    assert_eq!(dt(10), 1);\n}\n";
+    let calls_other = CALLS_GATE.replace("read_gate::gate as dt", "read_gate::other as dt");
+    // `#[self::test]` is a test only while the file's `test` alias names the
+    // workspace's own test-wrapping attribute macro.
+    let wrapped = CALLS_GATE
+        .replace("#[test]", "#[self::test]")
+        .replace(";\n\n", ";\nuse read_gate::wrapped as test;\n\n");
+    let unwrapped = wrapped.replace("read_gate::wrapped as test", "read_gate::absent as test");
+    let lib = |pulse: usize| {
+        format!(
+            "pub fn gate(input: u32) -> u32 {{\n    if input >= 10 {{ 1 }} else {{ 0 }}\n}}\npub fn other(input: u32) -> u32 {{\n    input\n}}\n#[proc_macro_attribute]\npub fn wrapped(_attr: TokenStream, item: TokenStream) -> TokenStream {{\n    item\n}}\n#[cfg(test)]\nmod unit {{\n    #[test]\n    fn runs() {{}}\n}}\n// pulse {pulse}\n"
+        )
+    };
+    let mut ws = Workspace {
+        owned: unique_compat_fixture_root("warm-renamed-import")?,
+        next_cache: 0,
+    };
+    ws.write(
+        "Cargo.toml",
+        "[package]\nname = \"read_gate\"\nversion = \"0.0.0\"\nedition = \"2024\"\n[workspace]\n",
+    )?;
+    ws.write(LIB, &lib(0).replace(">= 10", "> 10"))?;
+    ws.write(EDGE, CALLS_GATE)?;
+    ws.commit_base()?;
+    ws.write(LIB, &lib(0))?;
+    let owner = ws.uri(LIB)?;
+    let edge = ws.uri(EDGE)?;
+    let open = |session: &mut LspSession, uri: &str, text: &str| {
+        session.notify(
+            "textDocument/didOpen",
+            Some(json!({"textDocument": {
+                "uri": uri, "languageId": "rust", "version": 1, "text": text
+            }})),
+        )
+    };
+    let live_cache = ws.fresh_cache()?;
+    let mut live = start_session(&ws.root(), &live_cache)?;
+    open(&mut live, &owner, &lib(0))?;
+    let mut current = await_refresh(&mut live, "", "did_open")?;
+    let mut generation = refresh_generation(&current)?;
+    // A pulse edits only a comment of the owner file, so the refresh after
+    // it reads test bytes the session has already read.
+    let steps = [
+        (CALLS_GATE, 0),
+        (CALLS_GATE, 1),
+        (calls_other.as_str(), 1),
+        (calls_other.as_str(), 2),
+        (CALLS_GATE, 2),
+        (wrapped.as_str(), 2),
+        (wrapped.as_str(), 3),
+        (unwrapped.as_str(), 3),
+        (unwrapped.as_str(), 4),
+        (wrapped.as_str(), 4),
+    ];
+    let mut prior = steps[0];
+    let mut version = 1;
+    type Report = Vec<(String, Vec<Value>)>;
+    let mut served_by_text: Vec<(&str, Report)> = Vec::new();
+    for (step, (text, pulse)) in steps.into_iter().enumerate() {
+        let source = lib(pulse);
+        if step > 0 {
+            if step == 1 {
+                open(&mut live, &edge, CALLS_GATE)?;
+                assert_eq!(refresh_generation(&status(&mut live)?)?, generation);
+            }
+            let (path, uri, saved) = if prior.0 == text {
+                assert_ne!(prior.1, pulse, "fixture: step {step} changes nothing");
+                (LIB, &owner, source.as_str())
+            } else {
+                assert_eq!(prior.1, pulse, "fixture: step {step} changes two files");
+                (EDGE, &edge, text)
+            };
+            assert_ne!(ws.read(path)?, saved);
+            version += 1;
+            live.notify(
+                "textDocument/didChange",
+                Some(json!({
+                    "textDocument": {"uri": uri, "version": version},
+                    "contentChanges": [{"text": saved}]
+                })),
+            )?;
+            ws.write(path, saved)?;
+            live.notify(
+                "textDocument/didSave",
+                Some(json!({"textDocument": {"uri": uri}})),
+            )?;
+            current = await_refresh(
+                &mut live,
+                status_text(&current, "/analysis_status/attempt_id"),
+                "did_save",
+            )?;
+            let next = refresh_generation(&current)?;
+            assert!(next > generation, "step {step} committed no new snapshot");
+            generation = next;
+        }
+        prior = (text, pulse);
+        assert_eq!(ws.read(EDGE)?, text);
+        assert_eq!(ws.read(LIB)?, source);
+        let live_served = served(&mut live)?;
+
+        let mut fresh = start_session(&ws.root(), &ws.fresh_cache()?)?;
+        open(&mut fresh, &owner, &source)?;
+        let fresh_status = await_refresh(&mut fresh, "", "did_open")?;
+        let fresh_served = served(&mut fresh)?;
+        shutdown_exit_and_wait(&mut fresh)?;
+        assert_eq!(
+            status_text(&current, "/run_status"),
+            status_text(&fresh_status, "/run_status"),
+            "step {step}"
+        );
+        if count(&fresh_served, is_finding) != 1 {
+            return Err(format!(
+                "fixture: step {step} must serve the one finding on the changed predicate, served: {fresh_served:?}"
+            ));
+        }
+        if let Some(difference) = first_difference(&fresh_served, &live_served) {
+            return Err(format!("step {step}: {difference}"));
+        }
+        // The same test text gives the same report whatever was saved in
+        // between: the owner's comment is not in any diagnostic.
+        match served_by_text.iter().find(|(known, _)| *known == text) {
+            Some((_, earlier)) => assert_eq!(earlier, &fresh_served, "step {step}"),
+            None => served_by_text.push((text, fresh_served)),
+        }
+    }
+    // Fixture: both readings are read. Pointing the renamed import at
+    // another function, and the `test` alias at a name that is no wrapper
+    // macro, each change what is reported for the changed predicate.
+    assert_eq!(served_by_text.len(), 4);
+    assert_ne!(
+        served_by_text[0].1, served_by_text[1].1,
+        "fixture: the renamed import's target must change the report"
+    );
+    assert_ne!(
+        served_by_text[2].1, served_by_text[3].1,
+        "fixture: the test alias's target must change the report"
+    );
+    shutdown_exit_and_wait(&mut live)
+}
+
 /// Case 3, and its Rust control. A clean source rewritten outside the editor
 /// refreshes on the watched-file event alone, in every analyzed language, and
 /// the session then serves what a fresh session serves.
