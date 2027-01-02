@@ -1,0 +1,15 @@
+[[extend]]
+id = "RIPR-SPEC-0219"
+tests = [
+  "xtask/tests/semantic_evidence_inventory.rs::retained_owners_keep_truth_output_runtime_and_approximations_separate",
+  "xtask/src/reports/verdict_corpus_record_tests.rs::typed_records_reject_shadowed_keys_before_a_map_can_erase_them",
+  "xtask/src/reports/verdict_corpus_record_tests.rs::typed_records_name_the_file_for_invalid_kinds_and_truth",
+  "xtask/src/reports/verdict_corpus_record_tests.rs::typed_records_bind_the_diff_and_keep_observations_out_of_truth",
+  "xtask/src/reports/verdict_corpus_record_tests.rs::typed_records_keep_expected_rows_out_of_authored_inputs",
+  "xtask/src/reports/verdict_corpus_record_tests.rs::typed_records_keep_the_retained_source_pin_byte_exact",
+]
+code = [
+  "xtask/src/reports/verdict_corpus_records.rs",
+  "xtask/src/reports/verdict_corpus.rs",
+  "xtask/src/corpus_identity.rs",
+]

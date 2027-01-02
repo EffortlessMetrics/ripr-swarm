@@ -68,6 +68,12 @@ and `validate` names any other file in `cases/` or `subjects/`, and records load
 record lets parallel PRs add cases without editing a shared array, and the
 corpus carries no version line that every PR would bump.
 
+Each JSON object in the header, subject, case and expected row files must
+have unique keys, including after escape decoding. The loader checks the
+header kind and version and decodes each typed record at its own file.
+A case requires its runtime label even when a labeling observation exists.
+Expected rows enter only when the committed report is read.
+
 A subject has an `origin`. An `upstream` subject (the default) is one
 pinned upstream repository: URL, 40-hex commit, version label, license, an
 optional reference into the shared Rust corpus manifest (`corpus_version`
@@ -214,8 +220,8 @@ a reaching row ranked below the window goes uncounted.
   `target/ripr/reports/verdict-corpus/<language>/`.
 - `check-affected` is a local check over supplied changed paths. It reports
   the selected languages and identifies omitted corpora as unrun. A change
-  to the shared scorer, fixture preparation, process runner or xtask
-  entrypoint selects every discovered corpus. For example, removing
+  to the shared record parser, scorer, fixture preparation, process runner
+  or xtask entrypoint selects every discovered corpus. For example, removing
   `lang-perl` from the Rust fixture builder affects the Perl corpus. The
   protected Rust gate continues to run `check-all`.
 - `bless` runs the whole corpus and replaces `expected/` with one row file
@@ -815,6 +821,11 @@ reported but never gated. `validate` does not run the grid.
 
 ## Test Mapping
 
+`xtask/src/reports/verdict_corpus_record_tests.rs` checks duplicate keys,
+typed file diagnostics, byte digests and the boundary between runtime labels
+and product observations. `xtask/tests/semantic_evidence_inventory.rs` checks
+their separate roles in the inventory.
+
 Tests live in `xtask/src/reports/verdict_corpus_tests.rs`:
 
 - `check_affected_classification_matrix` maps fixture and process-runner
@@ -946,6 +957,8 @@ Oracle-accuracy tests live in
 
 ## Implementation Mapping
 
+- `xtask/src/reports/verdict_corpus_records.rs` loads the physical records
+  using the strict parser in `xtask/src/corpus_identity.rs`.
 - `xtask/src/reports/verdict_corpus.rs` owns validation, materialization,
   scoring, and rendering.
 - `xtask/src/reports/verdict_corpus_coverage.rs` owns the numbered-example
