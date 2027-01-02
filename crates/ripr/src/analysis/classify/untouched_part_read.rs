@@ -40,6 +40,9 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::rc::Rc;
 
+mod unread_field;
+pub(in crate::analysis) use unread_field::unread_changed_field;
+
 /// Constructors that call each other are followed this far.
 const MAX_CONSTRUCTOR_HOPS: usize = 3;
 
@@ -1123,6 +1126,11 @@ fn is_wrapper(path: &str) -> bool {
 
 /// Whether the owner returns `value` as it is, or inside `Ok(..)`/`Some(..)`.
 fn is_returned(value: &SyntaxNode, function: &SyntaxNode) -> bool {
+    is_returned_in(value, function, &["Ok", "Some"])
+}
+
+/// Whether the owner returns `value` as it is, or inside one of `wrappers`.
+fn is_returned_in(value: &SyntaxNode, function: &SyntaxNode, wrappers: &[&str]) -> bool {
     let mut at = value.clone();
     while let Some(parent) = at.parent() {
         if parent == *function {
@@ -1145,7 +1153,7 @@ fn is_returned(value: &SyntaxNode, function: &SyntaxNode) -> bool {
                 .parent()
                 .and_then(ast::CallExpr::cast)
                 .and_then(|call| call_path(&call))
-                .is_some_and(|path| is_wrapper(&path.syntax().text().to_string())),
+                .is_some_and(|path| wrappers.contains(&path.syntax().text().to_string().as_str())),
             SyntaxKind::CALL_EXPR => at.kind() == SyntaxKind::ARG_LIST,
             _ => false,
         };

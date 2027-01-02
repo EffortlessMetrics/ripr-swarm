@@ -3433,6 +3433,12 @@ tests = [
   "crates/ripr/src/analysis/canonical_gap/tests.rs::canonical_gap_id_distinguishes_same_function_name_in_different_modules",
   "crates/ripr/src/analysis/canonical_gap/tests.rs::canonical_gap_identities_report_group_size_for_equivalent_gaps",
   "crates/ripr/src/output/evidence_record/tests.rs::evidence_record_carries_identity_path_guidance_and_calibration_placeholder",
+  "crates/ripr/tests/imitate_needs_oracle_12824.rs::a_test_with_no_credited_oracle_is_a_place_to_work_not_a_model",
+  "crates/ripr/tests/imitate_needs_oracle_12824.rs::a_test_that_asserts_nothing_is_skipped_for_one_that_asserts",
+  "crates/ripr/tests/imitate_needs_oracle_12824.rs::a_weaker_model_elsewhere_does_not_move_the_place_to_work",
+  "crates/ripr/src/output/ripr_zero_status/tests.rs::ripr_zero_status_related_test_names_the_place_to_work_not_a_proposal",
+  "crates/ripr/src/output/test_oracle_assistant_proof/tests.rs::test_oracle_assistant_proof_treats_a_null_imitate_test_as_absent",
+  "crates/ripr/src/output/test_oracle_assistant_proof/tests.rs::test_oracle_assistant_proof_names_the_place_to_work_over_the_first_row",
   "crates/ripr/src/output/evidence_record/tests.rs::evidence_record_carries_supplied_canonical_gap_identity",
   "crates/ripr/src/output/evidence_record/tests.rs::evidence_record_names_static_limitations_from_unknown_stages",
   "crates/ripr/src/output/evidence_record/tests.rs::evidence_record_marks_opaque_seams_as_static_limitation_work",
@@ -3951,6 +3957,7 @@ tests = [
   "crates/ripr/tests/inherited_config_reduced_build.rs::doctor_without_a_config_names_the_missing_feature_not_an_invalid_file",
   "crates/ripr/tests/inherited_config_reduced_build.rs::doctor_without_a_config_skips_rust_checks_without_blaming_a_file",
   "crates/ripr/tests/inherited_config_reduced_build.rs::doctor_with_a_malformed_config_still_calls_the_file_invalid",
+  "crates/ripr/tests/inherited_config_reduced_build.rs::check_inert_preview_sections_do_not_advise_an_uncompiled_language",
   "xtask/src/reports/pr_evidence.rs::tests::repository_language_policy_admits_real_mixed_language_change",
   "crates/ripr-contract/src/analysis/source_kind/tests.rs::ts_js_extension_authority_classifies_exactly_the_routed_surface",
   "crates/ripr/src/cli/rerun/tests.rs::typescript_rerun_covers_every_accepted_extension",
@@ -4287,6 +4294,8 @@ tests = [
   "crates/ripr/src/analysis/language/typescript/infection_shape_tests.rs::a_predicate_seam_has_no_fallback_shape",
   "crates/ripr/src/analysis/language/typescript/infection_shape_tests.rs::a_call_argument_assignment_is_not_a_default_parameter",
   "crates/ripr/src/analysis/language/typescript/infection_shape_tests.rs::dropping_a_semicolon_before_a_comment_is_not_comment_only",
+  "crates/ripr/src/analysis/language/typescript/tests/infection_tests/unshown_input.rs::an_edit_no_tested_input_shows_offers_no_target_shape",
+  "crates/ripr/src/analysis/language/typescript/tests/infection_tests/unshown_input.rs::a_shape_that_does_show_the_change_is_still_offered",
   "crates/ripr/src/analysis/language/typescript/tests/infection_tests.rs::an_arm_no_test_input_enters_reads_infection_no_and_is_not_weakly_exposed",
   "crates/ripr/src/analysis/language/typescript/tests/infection_tests.rs::an_arm_some_test_input_enters_stays_weakly_exposed",
   "crates/ripr/src/analysis/language/typescript/tests/infection_tests.rs::unmodeled_shapes_read_infection_unknown_and_never_a_packet",
@@ -8318,6 +8327,9 @@ tests = [
     "crates/ripr/src/lsp/backend/list_actionable_items_tests.rs::list_actionable_items_scope_disclosure_controls",
     "crates/ripr/src/lsp/backend/pull_disclosure_dedup_tests.rs::no_evidence_hover_names_an_empty_scope_instead_of_generic_advice",
     "crates/ripr/src/lsp/tests.rs::refresh_completion_log_message_names_the_analysis_outcome_kind",
+    "crates/ripr/src/lsp/resolved_findings_tests.rs::closing_test_name_ignores_new_weak_oracle_when_old_strengthens",
+    "crates/ripr/src/lsp/resolved_findings_tests.rs::closing_test_name_names_new_strong_exact_test",
+    "crates/ripr/src/lsp/resolved_findings_tests.rs::closing_test_name_picks_strong_new_test_not_weak_peer",
     "crates/ripr-contract/src/analysis_outcome/tests.rs::empty_scope_cause_sentences_and_mcp_routes_are_byte_stable",
 ]
 fixtures = []
@@ -8337,6 +8349,7 @@ code = [
     "crates/ripr/src/lsp/diagnostics.rs",
     "crates/ripr/src/lsp/hover.rs",
     "crates/ripr/src/lsp/actions.rs",
+  "crates/ripr/src/lsp/resolved_findings.rs",
   "crates/ripr/src/lsp/refresh_scheduler.rs",
   "crates/ripr/src/lsp/state.rs",
   "crates/ripr/src/lsp.rs",
@@ -10118,11 +10131,14 @@ tests = [
   "crates/ripr/src/lsp/lens/tests.rs::code_lens_response_preview_finding_softens",
   "crates/ripr/src/lsp/lens/tests.rs::code_lens_response_uncertain_class_does_not_claim_grip",
   "crates/ripr/src/lsp/lens/tests.rs::code_lens_response_static_language_clean",
+  "crates/ripr/src/lsp/backend/work_done_progress_guard_tests.rs::dropped_refresh_guard_marks_retained_lenses_stale",
 ]
 code = [
   "crates/ripr/src/lsp/lens.rs",
   "crates/ripr/src/lsp/capabilities.rs",
   "crates/ripr/src/lsp/backend.rs",
+  "crates/ripr/src/lsp/backend/stale_reads.rs",
+  "crates/ripr/src/lsp/backend/refresh_orchestrator.rs",
   "crates/ripr/src/lsp.rs",
 ]
 outputs = [
@@ -10778,6 +10794,7 @@ tests = [
   "crates/ripr/tests/committed_config_reads.rs::a_lost_member_still_answers_for_the_commit",
   "crates/ripr/tests/committed_config_reads.rs::an_uncommitted_runner_configuration_runs_no_excluded_test",
   "crates/ripr/src/analysis/committed_source/tests.rs::cargo_metadata_runs_beside_the_committed_manifests",
+  "crates/ripr/src/analysis/committed_source/tests.rs::the_name_cargo_gives_the_root_reads_the_commit",
 ]
 fixtures = []
 code = [
@@ -15171,6 +15188,8 @@ tests = [
   "xtask/src/reports/python_repair_verification.rs::python_repair_verification_semantics::malformed_shapes_fail_with_the_field_named",
   "xtask/src/reports/python_repair_verification.rs::python_repair_verification_semantics::not_run_is_never_a_pass",
   "xtask/src/reports/python_repair_verification.rs::python_repair_verification_semantics::invalid_only_receipts_fail_closed_as_inconsistent",
+  "crates/ripr/src/edit_cage/tests.rs::python_cache_exemption_ignores_executable_bits_git_does_not_record",
+  "crates/ripr/src/edit_cage/tests.rs::python_cache_exemption_never_covers_links_or_executables",
   "crates/ripr/src/edit_cage/tests.rs::python_cache_exemption_does_not_hide_a_production_edit",
   "crates/ripr/src/edit_cage/tests.rs::python_cache_exemption_does_not_hide_importable_or_misplaced_files",
   "crates/ripr/src/edit_cage/tests.rs::python_cache_exemption_covers_coverage_variants_nested_caches_and_pyo",
@@ -17877,6 +17896,7 @@ tests = [
   "crates/ripr/src/lsp/progress_stages/tests.rs::bridge_forwards_events_without_blocking_the_producer",
   "crates/ripr/src/lsp/progress_stages/tests.rs::stalled_progress_sink_cannot_block_the_bounded_stage_drain",
   "crates/ripr/src/lsp/tests.rs::work_done_progress_stage_reports_through_real_refresh_journey",
+  "crates/ripr/src/lsp/diagnostics.rs::full_refresh_reports_building_output_after_the_spot_inventory",
 ]
 fixtures = []
 code = [
@@ -22422,6 +22442,7 @@ tests = [
   "crates/ripr/src/cli/commands/cache_tests.rs::export_parser_requires_one_destination_and_keeps_its_flags_separate",
   "crates/ripr/src/cli/commands/cache_tests.rs::run_help_and_subcommand_routing_are_non_destructive",
   "crates/ripr/src/cli/commands/cache_tests.rs::export_preserves_relative_analysis_root_identity",
+  "crates/ripr/src/cli/commands/cache_tests.rs::a_short_removal_refusal_is_waited_out_on_windows",
   "crates/ripr/src/analysis/seam_cache/export/tests.rs::snapshot_keeps_current_manifest_references_and_file_facts_without_history",
   "crates/ripr/src/analysis/seam_cache/export/tests.rs::snapshot_refuses_missing_corrupt_wrong_key_and_escaping_shards",
   "crates/ripr/src/analysis/seam_cache/export/tests.rs::snapshot_counts_missing_optional_facts_and_refuses_corrupt_present_facts",

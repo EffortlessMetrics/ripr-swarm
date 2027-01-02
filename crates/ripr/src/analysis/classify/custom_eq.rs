@@ -87,6 +87,39 @@ pub(super) fn pushed_element_may_compare_leniently(literal: &str, index: &RustIn
     !defined
 }
 
+/// #21796: whether `==` on the enum of the returned `variant` path may take
+/// two variants for one value: it is hand-written, a declaration of that name
+/// does not derive `PartialEq` itself (a macro, an alias or a renamed trait
+/// may write it), or the enum is not declared in the workspace and is not
+/// std's comparison `Ordering`. A bare `Self` is read as `self_type`.
+pub(super) fn returned_variant_may_compare_leniently(
+    variant: &str,
+    self_type: Option<&str>,
+    index: &RustIndex,
+) -> bool {
+    let spelled = match (variant.strip_prefix("Self::"), self_type) {
+        (Some(name), Some(self_type)) => format!("{self_type}::{name}"),
+        _ => variant.to_string(),
+    };
+    if !pushed_element_may_compare_leniently(&spelled, index) {
+        return element_type_names(&spelled).is_none_or(|element| {
+            !super::returned_equality::every_declaration_derives_equality(&element.type_name, index)
+        });
+    }
+    let std_ordering = matches!(spelled.rsplit("::").nth(1), Some("Ordering"))
+        && matches!(
+            spelled.rsplit("::").next(),
+            Some("Less" | "Equal" | "Greater")
+        )
+        && !index.files().values().any(|facts| {
+            super::owner_pin::source_declares_or_aliases_type(
+                facts.data().source.as_ref(),
+                "Ordering",
+            )
+        });
+    !std_ordering
+}
+
 /// The element type a pushed literal builds, and its variant when the literal
 /// is `Enum::Variant { .. }`.
 struct ElementType {

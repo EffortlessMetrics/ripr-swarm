@@ -1419,7 +1419,18 @@ fn const_consumer_route(
         if tried > CONSUMER_FN_LIMIT {
             break;
         }
-        for kind in CONSUMER_KINDS {
+        // A comparison whose limit moved: only the predicate stub looks for an
+        // input that tells the old limit from the new one (#22282).
+        let limit_moved =
+            resolve_at_location(root, config, file, line, Some("predicate"), seam_index, old)
+                .is_ok_and(|resolution| {
+                    resolution.outcome.is_ok() && !resolution.old_condition_unknown
+                });
+        let kinds = limit_moved
+            .then_some("predicate")
+            .into_iter()
+            .chain(CONSUMER_KINDS);
+        for kind in kinds {
             let Ok(resolution) =
                 resolve_at_location(root, config, file, line, Some(kind), seam_index, old)
             else {
@@ -2818,7 +2829,8 @@ pub(crate) fn run_command(
         TestStubPlacement::NewIntegrationFile { .. }
         | TestStubPlacement::ExistingIntegrationFile { .. } => Some(format!(
             "cargo test --manifest-path {manifest}{select} --test {} {}",
-            target?, stub.test_name
+            shell_arg(target?),
+            stub.test_name
         )),
         _ => Some(format!(
             "cargo test --manifest-path {manifest}{select} {}",

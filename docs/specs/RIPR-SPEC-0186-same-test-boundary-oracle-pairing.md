@@ -114,6 +114,8 @@ threshold, for the returned comparison as for the predicate (#19799): after
 `score >= 70` becomes `score >= 71`, `assert_eq!(ok(69), false)` and
 `assert_eq!(ok(71), true)` hold on both lines, so the `return_value` finding
 reads `weakly_exposed` beside its `predicate` twin.
+A limit written on the left reads the same (#21954): `10 <= v` moved to
+`11 <= v` asks for `v == 10`, not for `v == 11`, where both versions agree.
 A test that names the owner exactly once, as `let got = gate(10);`, pairs
 through that call when every later read of `got` sits on the lines of one
 admitted owner pin (`assert_eq!(got, true)`, or a check helper's call
@@ -391,6 +393,19 @@ reach the call; so does an `if`, `match`, `while`, `loop`, nested `for`,
 for some rows alone (`if let Some(want) = want { .. }`), and so does any macro
 argument that names the column beside `|`, `let`, `for`, `fn` or `=>`, since
 the parser cannot see a rebinding there.
+
+The name may also stand for a part of the row (#23002): a field read from it
+(`row.0`), a name in a nested tuple pattern, or a name that plain `let`
+statements of the loop's own body take from the row (`let (amount, want) =
+row;`, `let amount = *row_amount;`), through any number of such steps up to
+eight. A name bound twice counts only when the later `let` holds the same part
+as the loop's own binding (`let amount = *amount;`). A `..` in the pattern, a
+`mut` or `ref` binding, `let .. else`, an attribute and any other initializer
+yield nothing. A `for` whose last statement is `break;` or `return;` runs its
+first row only. Under a last `if amount == 0 { break; }`, with an integer
+literal and integer cells, the rows up to the first equal cell run. Any other
+early exit still voids the column.
+
 Cells of one row stay together: a call with two table-bound arguments is one
 input row per table row, so `[(100, 99, ..), (99, 100, ..)]` never feeds
 `amount == threshold`. A literal or `let`-bound argument holds for every row

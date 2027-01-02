@@ -401,9 +401,10 @@ work ([measurement](https://github.com/EffortlessMetrics/ripr-swarm/issues/14500
 A group stops once a hosted lane has failed. When the gates lane or the
 sharded test lane concludes `failure` on a `merge_group` run, a small job with
 no candidate code cancels the rest of the run. The gates lane is the `Rust
-gates` and `PR evidence` jobs of `rust-gates.yml`: it fails when either job
-fails, but only after both have ended, so a gate failure does not stop the group
-while PR evidence is still running (#20606). `Summarize routed result` still
+gates`, `PR evidence` and `Perl library tests` jobs of `rust-gates.yml`: it
+fails when any of them fails, but only after all have ended, so a gate failure
+does not stop the group while PR evidence or the Perl tests are still running
+(#20606). `Summarize routed result` still
 runs and fails on the cancelled lane, so the queue ejects the entry without
 waiting for the rest of the group. A cancellation can end a group early but
 never pass it. PR admission and manual dispatch do not stop early.
@@ -809,12 +810,15 @@ run.
 
 ## Existing implementation owners and cutover order
 
-Keep #8082's existing caller owner and the landed #8890/#8327 request work.
-Do not overwrite their branches or recreate their completed slices.
+Keep the routed caller on `main` and the landed #8890/#8327 request work. PR
+#8082, the staged caller draft, was closed unmerged on 2027-01-01: per-constituent
+admission (#14671) and the label-only request route (#8890, its first slice)
+have landed, and #12973 retired the auxiliary development Actions. Do not
+recreate completed slices.
 
 | Seam | Existing owner | Queue-specific work |
 |---|---|---|
-| Subject and trust | #4836 / #8082 | Replace PR-only assumptions with actual G identity and verified constituent admission; preserve source/control separation |
+| Subject and trust | #4836 | Replace PR-only assumptions with actual G identity and verified constituent admission; preserve source/control separation |
 | Review and request | #4985 / #4986 / #8157 | Exact-H admission and pre-enqueue final judgment; late finding/head-change withdrawal; no repeated expensive PR run |
 | Portfolio/event perimeter | #4987 / #4841 | One applicable G transaction, conservative selectors, required child completeness; retire duplicate broad callers only after replacement proof |
 | Cache and settings | #7827 / #4832 / #4834 / #4838 | Cold fixture/dependency preparation, safe cache writer, reviewed live enforcement apply/readback and rollback |

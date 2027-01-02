@@ -162,6 +162,20 @@ pub(in crate::analysis) struct TransitiveReachIndex<'a> {
     reaching: Mutex<HashMap<String, ReachingSlot<'a>>>,
     /// [`OwnerDispatch`] by owner name.
     dispatch: Mutex<HashMap<String, DispatchSlot<'a>>>,
+    /// The settled helper chain of an owner, by owner id; `None` when the
+    /// owner is not indexed. See [`Self::first_failing_edge`].
+    settled_chains: Mutex<HashMap<String, Option<Arc<SettledChain>>>>,
+    #[cfg(test)]
+    settled_chains_resolved: std::sync::atomic::AtomicUsize,
+}
+
+/// What [`TransitiveReachIndex::first_failing_edge`] reads of one owner's
+/// helper chain.
+struct SettledChain {
+    owner: String,
+    /// The callers on the chain, from the owner up.
+    callers: Vec<String>,
+    stop_above: Option<String>,
 }
 
 type DispatchSlot<'a> = Arc<OnceLock<Arc<OwnerDispatch<'a>>>>;
@@ -1612,6 +1626,9 @@ pub(in crate::analysis) struct OwnerReach<'g, 'a> {
     /// Every name with a name path to the owner at any depth, built on the
     /// first assertion that asks (#11552).
     unbounded_reaching: OnceLock<UnboundedReaching<'a>>,
+    /// #23280: set when the change is in what the owner writes while it
+    /// returns the value from before.
+    old_value_returned: Option<super::OldValueReturned>,
 }
 
 /// Every name with a name path to one owner at any depth, and what was read
@@ -1837,8 +1854,9 @@ impl OwnerReach<'_, '_> {
     /// #17875: whether every call of the owner's name in `assertion_text` is
     /// a method call on a value of another workspace type that declares its
     /// own method of that name, none of which can run the owner
-    /// (`other_receiver_method`). Fail closed when the owner may be reached
-    /// implicitly or through a path the name walk does not trace.
+    /// (`other_receiver_method`), or `test` sees nothing of the owner but the
+    /// old value it hands back (#23280). Fail closed when the owner may be
+    /// reached implicitly or through a path the name walk does not trace.
     pub(in crate::analysis) fn assertion_reads_other_receiver_method(
         &self,
         owner: &FunctionSummary,
@@ -1852,14 +1870,30 @@ impl OwnerReach<'_, '_> {
         let closure = self
             .unbounded_reaching
             .get_or_init(|| self.graph.names_reaching_unbounded(&self.owner_name));
+        let may_run_owner = |name: &str| self.reaching.contains(name) || closure.contains(name);
+        if let Some(returned) = &self.old_value_returned
+            && returned.is_all_that(test, &may_run_owner)
+        {
+            return true;
+        }
         super::other_receiver_method::assertion_reads_other_receiver_method(
             self.index,
             test,
             owner,
             assertion,
             assertion_text,
-            &|name| self.reaching.contains(name) || closure.contains(name),
+            &may_run_owner,
         )
+    }
+
+    /// The same walk for an owner that hands back the value from before the
+    /// changed write.
+    pub(in crate::analysis) fn handing_back_the_old_value(
+        mut self,
+        returned: super::OldValueReturned,
+    ) -> Self {
+        self.old_value_returned = Some(returned);
+        self
     }
 
     /// #21039: whether a value the owner returned may reach `assertion`
@@ -2589,6 +2623,9 @@ impl<'a> TransitiveReachIndex<'a> {
             witnesses: WitnessMemo::default(),
             reaching: Mutex::new(HashMap::new()),
             dispatch: Mutex::new(HashMap::new()),
+            settled_chains: Mutex::new(HashMap::new()),
+            #[cfg(test)]
+            settled_chains_resolved: std::sync::atomic::AtomicUsize::new(0),
         }
     }
 
@@ -3261,6 +3298,7 @@ impl<'a> TransitiveReachIndex<'a> {
             dispatch: self.owner_dispatch(owner_name, &reaching),
             reaching,
             unbounded_reaching: OnceLock::new(),
+            old_value_returned: None,
         }
     }
 
@@ -3454,24 +3492,56 @@ impl<'a> TransitiveReachIndex<'a> {
         owner_id: &crate::domain::SymbolId,
         entry_name: &str,
     ) -> Option<String> {
-        let owner = self
-            .index
-            .functions()
-            .iter()
-            .find(|function| &function.id == owner_id)?;
-        let chain = super::LinkReading::Settled
-            .within(|| super::resolve_chain_for(owner, self.index, true, &[]));
-        if chain.hops.iter().any(|hop| hop.caller.name == entry_name) {
+        let chain = self.settled_chain(owner_id)?;
+        if chain.callers.iter().any(|caller| caller == entry_name) {
             return None;
         }
-        let lowest = chain
-            .hops
-            .last()
-            .map_or(owner.name.as_str(), |hop| hop.caller.name.as_str());
-        let stop = chain.stop_above?;
+        let lowest = chain.callers.last().unwrap_or(&chain.owner);
+        let stop = chain.stop_above.as_ref()?;
         Some(format!(
             "helper chain from the owner stops at `{lowest}`: {stop}"
         ))
+    }
+
+    /// The owner's helper chain over settled links. It reads only the
+    /// immutable index, and every probe of one changed function asks again:
+    /// between two releases of uv it was resolved 139 times for 29 functions,
+    /// more than a third of the check.
+    fn settled_chain(&self, owner_id: &crate::domain::SymbolId) -> Option<Arc<SettledChain>> {
+        if let Some(chain) = self
+            .settled_chains
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&owner_id.0)
+        {
+            return chain.clone();
+        }
+        // Without the lock: the answer is pure, so a racing worker can only
+        // insert the same one.
+        #[cfg(test)]
+        self.settled_chains_resolved
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let chain = self
+            .index
+            .functions()
+            .iter()
+            .find(|function| &function.id == owner_id)
+            .map(|owner| {
+                let chain = super::LinkReading::Settled
+                    .within(|| super::resolve_chain_for(owner, self.index, true, &[]));
+                let callers = chain.hops.into_iter().map(|hop| hop.caller.name);
+                Arc::new(SettledChain {
+                    owner: owner.name.clone(),
+                    callers: callers.collect(),
+                    stop_above: chain.stop_above,
+                })
+            });
+        self.settled_chains
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .entry(owner_id.0.clone())
+            .or_insert(chain)
+            .clone()
     }
 
     /// Every production function, for checks that scan impl owners.

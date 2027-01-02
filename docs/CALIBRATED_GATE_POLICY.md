@@ -107,11 +107,15 @@ The gate mode is the policy boundary:
 | `calibrated-gate` | yes, narrowly | You have baseline and calibration inputs and want only new, high-confidence, policy-eligible gaps to block. |
 
 `calibrated-gate` also blocks, with no calibration input, when a changed Rust
-file could not be parsed, when a changed file is missing from the working
+source file could not be parsed (an unparsed file under `tests/` did not block
+in our runs), when a changed file is missing from the working
 tree, or when the files read were not the head commit's: another commit is
 checked out, or tracked files have uncommitted changes
-([exit codes](EXIT_CODES.md)). The other modes warn. A Python or TypeScript file with a syntax
-error did not block it in our runs: the gate reported `pass`.
+([exit codes](EXIT_CODES.md)). The other modes warn. A Python or TypeScript
+file with a syntax error did not block it in our runs: `ripr gate check`
+reported `advisory`. The generated workflow hands the gate its `ripr check`
+report as well, and there an unparsed changed file in any language is a
+`config_error` (exit `2`) in every mode.
 
 Every mode writes the same JSON and Markdown surfaces. Blocking modes return a
 non-zero exit only after writing `target/ripr/reports/gate-decision.json` and

@@ -196,7 +196,7 @@ fn hides_its_value(node: &SyntaxNode) -> bool {
 
 /// `tail` on one line, without its comments. `None` when a token itself spans
 /// lines (a string literal), whose text one line cannot hold.
-fn one_line_text(tail: &SyntaxNode) -> Option<String> {
+pub(super) fn one_line_text(tail: &SyntaxNode) -> Option<String> {
     let mut text = String::new();
     let mut gap = false;
     for token in tokens(tail) {

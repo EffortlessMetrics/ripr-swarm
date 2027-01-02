@@ -114,6 +114,13 @@ owner's own name (#4103 shape 1). A property key that only names the
 local (`const { cost: other } = helpers`) or a destructuring inside a
 nested block also counts, which under-credits and fails closed.
 
+**Rule 3. The boundary and result witnesses read the same local (#23640).** A
+call `mm(3)` of a renamed default import, or of `const mm = require("./pick")`
+where the module exports the owner as a whole, witnesses the changed boundary
+as `pick(3)` does. So do the witnesses for a returned value, an added guard, a
+throwing boundary, a default parameter, a returned array, a boolean pin, a loose
+equality and `toBeCloseTo`. The conditions are those of rules 1 and 2.
+
 ### Decisions
 
 The owner delegated these choices on 2026-10-04 ("make reasonable
@@ -137,7 +144,8 @@ documented decisions and proceed"). Recorded on #6654.
 
 - A default import re-exported through a barrel (`export { default as
   cost } from "./priceRenamed"`) is not followed.
-- `require` and dynamic `import()` bindings are not covered.
+- `require` bindings count for rule 3 only, and dynamic `import()` bindings are
+  not covered.
 - The shadow checks rule 1 shares with the same-name and alias-rename
   paths read only line-start declarations, enclosing `describe`
   declarations and rule 2's destructuring. A catch, function or for-of

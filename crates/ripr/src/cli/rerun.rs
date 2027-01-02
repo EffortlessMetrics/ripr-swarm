@@ -486,6 +486,13 @@ fn run_refusing(mut options: RerunOptions) -> Result<(), String> {
 }
 
 fn parse_options(args: &[String]) -> Result<RerunOptions, String> {
+    // #23746: a repeat of one of these with a different value is refused.
+    crate::cli::parse::refuse_conflicting_repeats(
+        args,
+        "rerun",
+        &["--gap-ledger", "--out", "--before"],
+        &["--root", "--changed-test", "--gap"],
+    )?;
     let mut root = PathBuf::from(".");
     let mut root_explicit = false;
     let mut changed_test = None;

@@ -99,7 +99,15 @@ impl Repo {
             let Some(arguments) = line.strip_prefix("ripr agent stub ") else {
                 continue;
             };
-            let arguments: Vec<&str> = arguments.split_whitespace().collect();
+            // Every second piece between single quotes is one argument.
+            let arguments: Vec<&str> = arguments
+                .split('\'')
+                .enumerate()
+                .flat_map(|(piece, text)| match piece % 2 {
+                    0 => text.split_whitespace().collect(),
+                    _ => vec![text],
+                })
+                .collect();
             let (ok, output) = self.ripr(&[&["agent", "stub"][..], &arguments[..]].concat())?;
             assert!(
                 ok && !output.contains("no test stub for seam"),
@@ -394,6 +402,89 @@ fn changed_constant_consumer_stub_names_no_inputs() -> Result<(), String> {
         !check.contains("Inputs from the changed code"),
         "the consumer route promises no input:\n{check}"
     );
+    Ok(())
+}
+
+/// #22282: a changed constant that is the limit of a comparison routes to the
+/// predicate stub, whose input tells the old limit from the new one. A
+/// constant that is no limit keeps the consumer's return value stub.
+#[test]
+fn a_changed_limit_routes_to_the_input_that_tells_the_versions_apart() -> Result<(), String> {
+    for (old, new, body, command, input) in [
+        // 10 is the one value the versions differ at.
+        (
+            "10",
+            "11",
+            "if v >= MAX { 1 } else { 2 }",
+            "--kind predicate --was 'v >= 10'",
+            "so that v == MAX - 1",
+        ),
+        (
+            "10",
+            "11",
+            "if v < MAX { 1 } else { 2 }",
+            "--kind predicate --was 'v < 10'",
+            "so that v == MAX - 1",
+        ),
+        (
+            "10",
+            "50",
+            "if v >= MAX { 1 } else { 2 }",
+            "--kind predicate --was 'v >= 10'",
+            "let v: i64 = 10;",
+        ),
+        // Here the new limit itself does.
+        (
+            "10",
+            "11",
+            "if v > MAX { 1 } else { 2 }",
+            "--kind predicate",
+            "so that v == MAX (where",
+        ),
+        (
+            "10",
+            "11",
+            "if v <= MAX { 1 } else { 2 }",
+            "--kind predicate",
+            "so that v == MAX (where",
+        ),
+        (
+            "11",
+            "10",
+            "if v >= MAX { 1 } else { 2 }",
+            "--kind predicate",
+            "so that v == MAX (where",
+        ),
+        // The constant is a result, not a limit.
+        (
+            "10",
+            "11",
+            "if v >= 3 { MAX } else { 2 }",
+            "--kind return_value",
+            "choose `v`\"",
+        ),
+    ] {
+        let source = |value: &str| {
+            format!("const MAX: i64 = {value};\n\npub fn f(v: i64) -> i64 {{\n    {body}\n}}\n")
+        };
+        let repo = Repo::create(
+            &source(old),
+            &source(new),
+            "use dd::f;\n#[test]\nfn t() {\n    let _ = f(1);\n}\n",
+        )?;
+        let check = repo.check()?;
+        assert!(
+            check
+                .lines()
+                .any(|line| line.contains("ripr agent stub ") && line.ends_with(command)),
+            "{old} -> {new}, {body}: no `{command}` in\n{check}"
+        );
+        let stubs = repo.printed_stub_outputs(&check)?;
+        assert!(
+            stubs.iter().any(|stub| stub.contains(input)),
+            "{old} -> {new}, {body}: no `{input}` in\n{stubs:?}"
+        );
+    }
     Ok(())
 }
 

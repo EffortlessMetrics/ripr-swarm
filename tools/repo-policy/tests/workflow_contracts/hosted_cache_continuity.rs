@@ -106,16 +106,24 @@ fn findings(caller: &str, gates: &str, shards: &str) -> Vec<&'static str> {
             findings.push("selected hosted producer binding changed");
         }
     }
-    // #20606: the PR evidence job reads the gates job's domain and never saves.
+    // #20606: the PR evidence and Perl library test jobs read the gates job's
+    // domain and never save.
     let jobs = block(gates, "jobs", 0).unwrap_or("");
     let gate_job = block(jobs, "rust-gates", 2).unwrap_or("");
     let evidence_job = block(jobs, "pr-evidence", 2).unwrap_or("");
-    if gates.matches("uses: Swatinem/rust-cache@").count() != 2 {
-        findings.push("rust-gates.yml has one cache writer and one restore-only reader");
+    let perl_job = block(jobs, "perl-lib-tests", 2).unwrap_or("");
+    if gates.matches("uses: Swatinem/rust-cache@").count() != 3 {
+        findings.push("rust-gates.yml has one cache writer and two restore-only readers");
     }
     for (source, key, guard, scratch) in [
         (
             evidence_job,
+            "ripr-swarm-rust-small-${{ runner.os }}",
+            "\"false\"",
+            true,
+        ),
+        (
+            perl_job,
             "ripr-swarm-rust-small-${{ runner.os }}",
             "\"false\"",
             true,
@@ -259,6 +267,11 @@ fn evidence_reader_cannot_save_or_leave_the_gates_domain() {
     let (before, last) = GATES.rsplit_once(key).unwrap_or(("", ""));
     let changed = format!("{before}shared-key: other-${{{{ runner.os }}}}{last}");
     assert_ne!(before, "");
+    assert!(!findings(CALLER, &changed, SHARDS).is_empty());
+    // The Perl job is the last reader in the file; its copy is judged alone.
+    let (before, last) = GATES.rsplit_once("save-if: \"false\"").unwrap_or(("", ""));
+    assert_ne!(before, "");
+    let changed = format!("{before}save-if: \"true\"{last}");
     assert!(!findings(CALLER, &changed, SHARDS).is_empty());
 }
 

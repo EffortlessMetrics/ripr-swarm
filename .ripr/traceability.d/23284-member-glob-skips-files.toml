@@ -1,0 +1,7 @@
+# A file a member glob matches is no package (#23284), RIPR-SPEC-0197.
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/tests/member_glob_beside_file.rs::a_file_the_member_glob_matches_is_no_package",
+]
+code = ["crates/ripr/src/analysis/facts/build.rs"]

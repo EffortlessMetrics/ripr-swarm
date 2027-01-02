@@ -15,8 +15,9 @@ pub(in crate::analysis) use calls::path_value_map::{
 pub(crate) use calls::stringify_ranges;
 pub(crate) use calls::{
     MAX_CALL_FACTS_PER_LINE, attribute_ranges, call_name_bounds_before_paren, extract_call_facts,
-    has_saturated_line, line_at_call_budget, local_fn_pointer_call,
-    offsets_inside_macro_invocation_delimiters, runs_its_arguments, turbofish_len,
+    has_saturated_line, is_passed_by_name, line_at_call_budget, local_fn_pointer_call,
+    method_runs_argument, offsets_inside_macro_invocation_delimiters, runs_its_arguments,
+    turbofish_len,
 };
 pub(crate) use groups::{delimiters_balance, group_end};
 pub(crate) use literals::{extract_literal_facts, extract_literals};
@@ -48,8 +49,8 @@ pub(in crate::analysis) use oracles::{
 pub(crate) use returns::extract_return_facts;
 pub(crate) use shadow::{
     ShadowAuthority, direct_call_start_offset_in_body, extract_pattern_words,
-    fact_body_defines_callee_fn, fact_body_let_shadow_line, test_body_defines_callee_fn,
-    test_body_let_shadow_line,
+    fact_body_defines_callee_fn, fact_body_let_shadow_line, test_binds_an_asserted_or_every_call,
+    test_binds_every_call, test_body_defines_callee_fn, test_body_let_shadow_line,
 };
 pub(crate) use test_case_arrow::{arrow_row_is_read, arrow_row_oracles, arrow_row_oracles_for_fn};
 pub(crate) use text::extract_identifier_tokens;

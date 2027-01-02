@@ -14,6 +14,13 @@ pub(crate) fn annotations(args: &[String]) -> Result<(), String> {
 }
 
 pub(crate) fn parse_options(args: &[String]) -> Result<AnnotationOptions, String> {
+    // #23746: a repeat of one of these with a different value is refused.
+    crate::cli::parse::refuse_conflicting_repeats(
+        args,
+        "annotations",
+        &["--comments", "--out"],
+        &[],
+    )?;
     let mut options = AnnotationOptions::default();
     let mut i = 0usize;
     while i < args.len() {

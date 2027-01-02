@@ -1,6 +1,7 @@
 mod baseline_change;
 mod baseline_match;
 mod causal;
+mod console;
 mod exception_policy;
 mod guidance_currentness;
 mod input;
@@ -14,6 +15,7 @@ use super::review_comments::SUMMARY_REASON_NO_SAFE_PLACEMENT;
 use crate::domain::DeltaAttribution;
 use baseline_match::{BaselineIndex, BaselineMatch, BaselineRelocationContext, match_baseline};
 use causal::CausalDeltaAuthority;
+pub(crate) use console::gate_decision_console_lines;
 use model::*;
 pub(crate) use model::{GateEvaluateInput, GateMode, GuidanceOrigin};
 pub(crate) use presentation::gate_decision_baseline_change;
@@ -58,7 +60,7 @@ pub(crate) const ABSENT_BLOCK_WARNING: &str = "gate mode calibrated-gate blocks 
 
 /// The warning that marks a calibrated-gate block caused by guidance that was
 /// read from files other than the head commit's (#21184).
-pub(crate) const HEAD_UNBOUND_BLOCK_WARNING: &str = "gate mode calibrated-gate blocks while the PR guidance was not shown to be read from the head commit: a gap in that commit can be missing from it, so the listed decisions are not evidence that the change is tested; check out the head commit with no uncommitted changes to tracked files and rerun, or run in a mode that does not block on unjudged changes";
+pub(crate) const HEAD_UNBOUND_BLOCK_WARNING: &str = "gate mode calibrated-gate blocks while the PR guidance was not shown to be read from the head commit: a gap in that commit can be missing from it, so the listed decisions are not evidence that the change is tested; check out the head commit with no uncommitted changes to tracked files and no untracked source files and rerun, or run in a mode that does not block on unjudged changes";
 
 /// The warning that marks a calibrated-gate block caused by the review cap
 /// dropping seams that a card would place on a changed line (#21204).

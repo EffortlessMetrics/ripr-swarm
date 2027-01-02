@@ -1,6 +1,6 @@
 //! RIPR-SPEC-0027 / #21726: a method written on one line is read like the same
-//! method over several lines. Every case runs `ripr check`, the production
-//! path.
+//! method over several lines, and so is a one-line guard (#23388). Every case
+//! runs `ripr check`, the production path.
 
 #![cfg(feature = "lang-typescript")]
 
@@ -103,6 +103,45 @@ fn call(receiver: &str, arguments: &str, expected: &str) -> String {
     format!(
         "import {{ N }} from \"./m\";\nit(\"reads\", () => {{ expect({receiver}.ok({arguments})).toBe({expected}); }});"
     )
+}
+
+/// #23388: a guard with its body on the same line reads like the guard over
+/// three lines, for a live check and for one no version passes.
+#[test]
+fn a_guard_on_one_line_reads_like_the_same_guard_over_several_lines() -> Result<(), String> {
+    let several = "if (n > 50) {\n    return n - 5;\n  }\n  return n;";
+    let one = [
+        "if (n > 50) { return n - 5; }\n  return n;",
+        "if (n > 50) {return n - 5} // the discount\n  return n;",
+        "if (n > 50) { return n - 5; } else { return n; }",
+        "if (n > 50) { n -= 5; }\n  return n;",
+    ];
+    for guard in one.into_iter().chain([several]) {
+        let module = format!("export function total(n: number): number {{\n  {guard}\n}}\n");
+        for (check, class) in [
+            ("expect(total(50)).toBe(45);", "exposed"),
+            ("expect(total(50)).toBe(47);", "weakly_exposed"),
+            ("expect(total(60)).toBe(55);", "weakly_exposed"),
+        ] {
+            let test =
+                format!("import {{ total }} from \"./m\";\nit(\"reads\", () => {{ {check} }});");
+            let found = class_of_edit(&module, ("n > 50", "n >= 50"), &test)?;
+            assert_eq!(found, class, "{guard}\n{check}");
+        }
+    }
+    Ok(())
+}
+
+/// A one-line guard whose body only calls returns the same on both sides, so
+/// a check of the result earns nothing (#23407).
+#[test]
+fn a_one_line_guard_that_only_calls_stays_withheld() -> Result<(), String> {
+    let module = "function log(n: number): void {}\n\nexport function total(n: number): number {\n  if (n > 50) { log(n); }\n  return n;\n}\n";
+    let test =
+        "import { total } from \"./m\";\nit(\"reads\", () => { expect(total(50)).toBe(50); });";
+    let found = class_of_edit(module, ("n > 50", "n >= 50"), test)?;
+    assert_eq!(found, "weakly_exposed");
+    Ok(())
 }
 
 #[test]

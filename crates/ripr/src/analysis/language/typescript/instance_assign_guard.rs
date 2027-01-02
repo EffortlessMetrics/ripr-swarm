@@ -17,7 +17,10 @@
 //!
 //! - a call whose first argument is an object or array literal builds a
 //!   fresh object (`Object.assign({}, defaults)`) and writes nothing the test
-//!   already holds, so it is skipped;
+//!   already holds, so it is skipped. An arrow function,
+//!   `vi.fn()`, `jest.fn()` and `new X()` of a built-in class the file does not name
+//!   itself (`new Error('x')`, `new Map()`, `new EventEmitter()` of
+//!   `node:events`) build a fresh object too ([`builds_an_unrelated_object`]);
 //! - otherwise every identifier of each later object-literal argument is
 //!   recorded as a replaced member name (keys included, quoted or not), and
 //!   any later argument that is not an object literal (a variable, a spread,
@@ -31,7 +34,7 @@
 use super::classifier::balanced_close_offset;
 use super::prototype_write_guard::PrototypeWrites;
 use super::related_tests::is_javascript_identifier_char;
-use super::tests_extract::second_argument_literal;
+use super::tests_extract::{second_argument_literal, word_occurrences};
 
 const MAX_ARGUMENT_BYTES: usize = 8192;
 
@@ -77,7 +80,8 @@ pub(crate) fn instance_assign_writes(source: &str) -> PrototypeWrites {
         let Some((target, sources)) = arguments.split_first() else {
             continue;
         };
-        if target.trim_start().starts_with(['{', '[']) {
+        if target.trim_start().starts_with(['{', '[']) || builds_an_unrelated_object(target, source)
+        {
             continue;
         }
         // The argument split tracks quotes but not comments, so an
@@ -107,6 +111,105 @@ pub(crate) fn instance_assign_writes(source: &str) -> PrototypeWrites {
         }
     }
     writes
+}
+
+/// Global classes whose instances hold no method of a class under test.
+const BUILT_IN_CLASSES: [&str; 14] = [
+    "AbortController",
+    "Array",
+    "Date",
+    "Error",
+    "EventTarget",
+    "Headers",
+    "Map",
+    "RangeError",
+    "Set",
+    "SyntaxError",
+    "TypeError",
+    "URL",
+    "WeakMap",
+    "WeakSet",
+];
+
+/// Whether `target` is an expression that builds an object nothing else holds
+/// and that is no instance of a class under test: writing members onto it
+/// leaves every method another object has. The whole expression must be read:
+/// `new Map() && service` and `vi.fn()(service)` name something else.
+fn builds_an_unrelated_object(target: &str, source: &str) -> bool {
+    let target = target.trim();
+    for mock in ["vi.fn(", "jest.fn("] {
+        if let Some(rest) = target.strip_prefix(mock) {
+            return balanced_close_offset(rest) == Some(rest.len() - 1);
+        }
+    }
+    // An arrow function's body runs to the end of the argument.
+    let arrow = target.strip_prefix("async ").unwrap_or(target).trim_start();
+    if let Some(rest) = arrow.strip_prefix('(')
+        && let Some(end) = balanced_close_offset(rest)
+        && rest[end + 1..].trim_start().starts_with("=>")
+    {
+        return true;
+    }
+    let Some(construction) = target.strip_prefix("new ").map(str::trim_start) else {
+        return false;
+    };
+    let end = construction
+        .find(|ch: char| !is_javascript_identifier_char(ch))
+        .unwrap_or(construction.len());
+    let (class, rest) = construction.split_at(end);
+    let whole = rest.is_empty()
+        || rest
+            .strip_prefix('(')
+            .is_some_and(|arguments| balanced_close_offset(arguments) == Some(arguments.len() - 1));
+    if !whole {
+        return false;
+    }
+    if BUILT_IN_CLASSES.contains(&class) {
+        return !may_bind(source, class);
+    }
+    class == "EventEmitter" && node_event_emitter(source)
+}
+
+/// Whether `EventEmitter` is the class of Node.js: one plain import from
+/// `node:events` or `events`, and no other binding of the name.
+fn node_event_emitter(source: &str) -> bool {
+    for names in ["{ EventEmitter }", "EventEmitter"] {
+        for module in ["\"node:events\"", "'node:events'", "\"events\"", "'events'"] {
+            let import = format!("import {names} from {module}");
+            if let Some((before, after)) = source.split_once(&import) {
+                return !may_bind(before, "EventEmitter") && !may_bind(after, "EventEmitter");
+            }
+        }
+    }
+    false
+}
+
+/// Whether the text `source` may give the name `class` a meaning of its own:
+/// a declaration, an import or destructuring list, a parameter, a key or an
+/// assignment. Comments and strings are read as well, which only withholds.
+fn may_bind(source: &str, class: &str) -> bool {
+    word_occurrences(source, class).any(|at| {
+        let before = source[..at].trim_end();
+        let after = source[at + class.len()..].trim_start();
+        let declared = ["class", "const", "let", "var", "function", "as", "import"]
+            .iter()
+            .any(|keyword| {
+                before.strip_suffix(keyword).is_some_and(|rest| {
+                    !rest
+                        .chars()
+                        .next_back()
+                        .is_some_and(is_javascript_identifier_char)
+                })
+            });
+        let listed = before.ends_with(['{', ',', '(']) && after.starts_with(['}', ',', ':', '=']);
+        let assigned = after.starts_with('=') && !after.starts_with("==");
+        let parameter = before.ends_with(['(', ','])
+            && after.strip_prefix(')').is_some_and(|rest| {
+                let rest = rest.trim_start();
+                rest.starts_with("=>") || rest.starts_with('{') || rest.starts_with(':')
+            });
+        declared || listed || assigned || parameter
+    })
 }
 
 /// The members `source` writes by a string-literal key through
