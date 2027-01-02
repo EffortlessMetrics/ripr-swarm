@@ -9018,9 +9018,8 @@ fn inherent_receiver_call_resolves_with_method_return_proof(
         }
     };
     let unit_struct = |name: &str| {
-        index.is_some_and(|index| {
-            super::owner_pin::unit_struct_value(name, &test.file, index, pin_syntax)
-        })
+        index
+            .is_some_and(|index| super::owner_pin::unit_struct_value(name, test, index, pin_syntax))
     };
     let unit_variant = |name: &str| {
         index.is_some_and(|index| {

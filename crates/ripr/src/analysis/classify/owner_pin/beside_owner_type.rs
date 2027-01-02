@@ -95,7 +95,7 @@ impl FileScopes {
     /// Whether the test's `fn` is nested in another `fn`, whose body may
     /// hold a `use` or item the module scope does not show. A test with no
     /// one matching `fn` node (macro-generated, duplicated) answers `true`.
-    fn test_sits_in_another_fn(&self, source: &str, test: &TestSummary) -> bool {
+    pub(super) fn test_sits_in_another_fn(&self, source: &str, test: &TestSummary) -> bool {
         let wanted = strip_raw(&test.name);
         let line_of = |offset: u32| {
             source
@@ -214,7 +214,7 @@ fn scope_takes_type(
 /// glob or names `type_name`. Such an import may be absent from the build
 /// that runs the test, and the name then comes from wherever else it can.
 /// An unreadable file answers `true`.
-fn conditional_use_may_bind(
+pub(super) fn conditional_use_may_bind(
     scope: &ModuleScope,
     type_name: &str,
     index: &RustIndex,
@@ -255,6 +255,6 @@ fn conditional_use_may_bind(
 }
 
 /// `path` without whitespace.
-fn compact(path: &str) -> String {
+pub(super) fn compact(path: &str) -> String {
     path.chars().filter(|ch| !ch.is_whitespace()).collect()
 }
